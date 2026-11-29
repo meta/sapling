@@ -74,9 +74,7 @@ prettytable-rs = { git = "https://github.com/asm89/prettytable-rs", rev = "d5e2a
 protobuf-build = { git = "https://github.com/fbsource/protobuf-build", rev = "5dd65b7da5da2e30b3eb7490832477e9c456f5cc" }
 quiche = { git = "https://github.com/shayne-fletcher/quiche", rev = "5b2fd7d463c17184673eea7db1e65076aa0952c3" }
 quickcheck_async = { git = "https://github.com/markbt/quickcheck_async", rev = "76b13525ca93e0725e757f841fc6ccab8bae1913" }
-re_redap_browser = { git = "https://github.com/a7or/rerun.git", rev = "679573aa62eafedf9eace32cd0af6fb858d96bcb" }
 re_redap_browser-0-40 = { package = "re_redap_browser", git = "https://github.com/a7or/rerun.git", rev = "84d2dc3c159fb832c48aa90d3305f36da3b58312" }
-re_viewer = { git = "https://github.com/a7or/rerun.git", rev = "679573aa62eafedf9eace32cd0af6fb858d96bcb" }
 re_viewer-0-40 = { package = "re_viewer", git = "https://github.com/a7or/rerun.git", rev = "84d2dc3c159fb832c48aa90d3305f36da3b58312" }
 rerun-cli-0-40 = { package = "rerun-cli", git = "https://github.com/a7or/rerun.git", rev = "84d2dc3c159fb832c48aa90d3305f36da3b58312" }
 riscv = { git = "https://github.com/rust-embedded/riscv", rev = "c2c9c7b77091a43b64bf0fd6a876c81a29438cf5" }
