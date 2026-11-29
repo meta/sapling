@@ -35,6 +35,7 @@ use metaconfig_types::RepoConfigRef;
 use mononoke_app::MononokeApp;
 use mononoke_app::args::RepoArgs;
 use p4_import::ImportOptions;
+use p4_import::SkipMismatched;
 use p4_import::SkipUnreadable;
 use p4_import::UnreadableRevision;
 use p4_source::FilelogOptions;
@@ -91,6 +92,9 @@ pub(crate) struct Settings {
     pub(crate) skip_unreadable_servers: HashSet<String>,
     /// How those servers' revisions are retried.
     pub(crate) skip_unreadable: SkipUnreadable,
+    /// The servers, by alias, whose revisions that print other content than describe's are
+    /// skipped once their other prints return the same.
+    pub(crate) skip_mismatched_servers: HashSet<String>,
     /// How integration records are asked for.
     pub(crate) filelog: FilelogOptions,
     pub(crate) p4_connect_retries: u32,
@@ -372,6 +376,8 @@ pub(crate) struct Source {
     unreadable_revisions: Arc<HashSet<UnreadableRevision>>,
     /// Set if its server is one of the `--skip-unreadable-revisions`.
     skip_unreadable: Option<SkipUnreadable>,
+    /// Set if its server is one of the `--skip-mismatched-revisions`.
+    skip_mismatched: Option<SkipMismatched>,
 }
 
 /// Those of a server's `--unreadable-revision`s that are under `depot_root`: another depot's
@@ -436,6 +442,11 @@ impl RepoShardedProcess for P4SyncProcess {
                         .skip_unreadable_servers
                         .contains(alias)
                         .then_some(self.settings.skip_unreadable),
+                    skip_mismatched: self
+                        .settings
+                        .skip_mismatched_servers
+                        .contains(alias)
+                        .then(SkipMismatched::default),
                     alias: alias.to_owned(),
                     depot,
                     p4: p4
@@ -543,6 +554,11 @@ impl P4SyncProcessExecutor {
                 .as_ref()
                 .ok()
                 .and_then(|source| source.skip_unreadable),
+            skip_mismatched: self
+                .source
+                .as_ref()
+                .ok()
+                .and_then(|source| source.skip_mismatched),
             ..self.settings.import_options.clone()
         };
         // A caught-up depot has little to list, and windows would only add listings.

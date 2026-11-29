@@ -423,6 +423,32 @@ pub struct ArchiveUnreadable {
     pub missing: bool,
 }
 
+/// A content's length and MD5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeAndDigest {
+    pub size: u64,
+    pub digest: Md5Digest,
+}
+
+/// `p4 print` of a revision ran clean (it exited 0 and wrote nothing to stderr), but what it
+/// printed is not the content describe's digest is of. See `ChangeSource::print`.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[error(
+    "p4 printed {} bytes with MD5 {} for {depot_path}#{revision}, describe gives {} bytes with MD5 {}",
+    printed.size,
+    printed.digest,
+    described.size,
+    described.digest
+)]
+pub struct ContentMismatch {
+    pub depot_path: String,
+    pub revision: u32,
+    /// What describe gives for the revision.
+    pub described: SizeAndDigest,
+    /// What the print returned, all of it: its MD5 is never `described`'s.
+    pub printed: SizeAndDigest,
+}
+
 /// Where the importer reads Perforce from. Only the implementation knows how: the importer
 /// sees nothing but these domain types. The importer makes several calls at once, so an
 /// implementation must not rely on them coming one at a time.
@@ -454,6 +480,9 @@ pub trait ChangeSource: Send + Sync {
     /// error, from `print` itself or as the stream's last item, has an `ArchiveUnreadable`
     /// in its chain (`anyhow::Error::downcast_ref` finds it). Only then: never for a
     /// transport error, a timeout, a revision not found, or a size or digest mismatch.
+    /// When p4 ran clean and the content it printed, read to its end, is not the one the
+    /// revision's `digest` is of, the stream's last item has a `ContentMismatch` in its chain
+    /// instead. Only then: never for a print that failed, was cut short or timed out.
     async fn print(&self, file: &FileRevision) -> Result<BoxStream<'static, Result<Bytes>>>;
 
     /// The contents of `files`, in order, each checked as `print` checks it and held whole:

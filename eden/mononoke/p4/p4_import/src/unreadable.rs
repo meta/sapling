@@ -13,8 +13,10 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::Result;
+use p4_transform::WithoutContent;
 use p4_types::ArchiveUnreadable;
 use p4_types::FileRevision;
+use p4_types::SizeAndDigest;
 use thiserror::Error;
 
 /// A revision the caller approves importing without content if the server cannot read its
@@ -53,6 +55,12 @@ pub enum SkipReason {
     Approved,
     /// Every retry of `ImportOptions::skip_unreadable` failed.
     RetriesFailed,
+    /// Every print of `ImportOptions::skip_mismatched` returned `printed`, where describe
+    /// gives `described`.
+    Mismatched {
+        described: SizeAndDigest,
+        printed: SizeAndDigest,
+    },
 }
 
 impl SkipReason {
@@ -61,12 +69,23 @@ impl SkipReason {
         match self {
             SkipReason::Approved => "approved",
             SkipReason::RetriesFailed => "retries_failed",
+            SkipReason::Mismatched { .. } => "content_mismatch",
+        }
+    }
+
+    /// As the changeset records it.
+    pub(crate) fn without_content(self) -> WithoutContent {
+        match self {
+            SkipReason::Approved | SkipReason::RetriesFailed => WithoutContent::Unreadable,
+            SkipReason::Mismatched { described, printed } => {
+                WithoutContent::Mismatched { described, printed }
+            }
         }
     }
 }
 
 /// A revision imported without content, as a deletion of its path: the server could not read
-/// its archive.
+/// its archive, or prints other content than describe's digest is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkippedRevision {
     pub depot_path: String,

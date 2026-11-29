@@ -9,7 +9,6 @@
 //! I/O, so the same inputs always give the same result.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::BonsaiChangesetMut;
@@ -28,6 +27,7 @@ use p4_types::Changelist;
 use p4_types::FileRevision;
 use p4_types::Integration;
 use p4_types::IntegrationHow;
+use p4_types::SizeAndDigest;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -74,6 +74,26 @@ pub const SERVER_ID_EXTRA: &str = "p4-server-id";
 /// revision is, and keeps its line in `FILE_REVS_EXTRA`.
 pub const UNREADABLE_REVS_EXTRA: &str = "p4-unreadable-revs";
 
+/// The changelist's revisions for which `p4 print` returns other content than describe's
+/// digest is of, one
+/// `<rev>\t<described size>\t<described MD5>\t<printed size>\t<printed MD5>\t<repo path>\n`
+/// line each, in `FILE_REVS_EXTRA`'s path order: only when there are some. Each is a deletion
+/// of its path, as an unreadable revision is, and keeps its line in `FILE_REVS_EXTRA`; it is
+/// not in `UNREADABLE_REVS_EXTRA`.
+pub const MISMATCHED_REVS_EXTRA: &str = "p4-mismatched-revs";
+
+/// Why a revision that Perforce says has content is imported without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WithoutContent {
+    /// The server cannot read its archive of the revision.
+    Unreadable,
+    /// `p4 print` returns other content than describe's digest is of.
+    Mismatched {
+        described: SizeAndDigest,
+        printed: SizeAndDigest,
+    },
+}
+
 /// For a description that isn't UTF-8, its original bytes; the message is their
 /// `String::from_utf8_lossy` decoding.
 pub const DESCRIPTION_BYTES_EXTRA: &str = "p4-description-bytes";
@@ -92,27 +112,28 @@ pub fn changeset(
     contents: &HashMap<String, ContentMetadataV2>,
     copy_sources: &HashMap<String, NonRootMPath>,
 ) -> Result<BonsaiChangeset, TransformError> {
-    changeset_with_unreadable(
+    changeset_without_contents(
         depot_root,
         server_id,
         changelist,
         parent,
         contents,
         copy_sources,
-        &HashSet::new(),
+        &HashMap::new(),
     )
 }
 
-/// Like `changeset`, but each revision whose depot path is in `unreadable` has no content: it
-/// is a deletion of its path, without a copy source, and is listed in `UNREADABLE_REVS_EXTRA`.
-pub fn changeset_with_unreadable(
+/// Like `changeset`, but each revision whose depot path is in `without_content` has no
+/// content: it is a deletion of its path, without a copy source, and is listed in
+/// `UNREADABLE_REVS_EXTRA` or `MISMATCHED_REVS_EXTRA`, as its reason says.
+pub fn changeset_without_contents(
     depot_root: &str,
     server_id: &str,
     changelist: &Changelist,
     parent: Option<ChangesetId>,
     contents: &HashMap<String, ContentMetadataV2>,
     copy_sources: &HashMap<String, NonRootMPath>,
-    unreadable: &HashSet<String>,
+    without_content: &HashMap<String, WithoutContent>,
 ) -> Result<BonsaiChangeset, TransformError> {
     if changelist.user.contains('\n') {
         return Err(TransformError::NewlineInAuthor {
@@ -129,7 +150,7 @@ pub fn changeset_with_unreadable(
         .map_err(invalid)?;
     let mut file_changes = Vec::new();
     for revision in &changelist.files {
-        let file_change = if unreadable.contains(&revision.depot_path) {
+        let file_change = if without_content.contains_key(&revision.depot_path) {
             repo_path(depot_root, &revision.depot_path)?.map(|path| (path, FileChange::Deletion))
         } else {
             // Without a parent the source can't be in it, so the copy is dropped.
@@ -158,15 +179,20 @@ pub fn changeset_with_unreadable(
     );
     let unreadable_revs = revs(
         depot_root,
-        changelist
-            .files
-            .iter()
-            .filter(|revision| unreadable.contains(&revision.depot_path)),
+        changelist.files.iter().filter(|revision| {
+            without_content.get(&revision.depot_path) == Some(&WithoutContent::Unreadable)
+        }),
     )?;
     if !unreadable_revs.is_empty() {
         bonsai
             .hg_extra
             .insert(UNREADABLE_REVS_EXTRA.to_owned(), unreadable_revs);
+    }
+    let mismatched_revs = mismatched_revs(depot_root, changelist, without_content)?;
+    if !mismatched_revs.is_empty() {
+        bonsai
+            .hg_extra
+            .insert(MISMATCHED_REVS_EXTRA.to_owned(), mismatched_revs);
     }
     bonsai
         .hg_extra
@@ -212,6 +238,37 @@ fn revs<'a>(
     }
     let revs: P4FileRevs = in_depot.into_iter().collect();
     Ok(revs.as_bytes().to_vec())
+}
+
+/// The `MISMATCHED_REVS_EXTRA` value for `changelist`'s revisions in the depot at
+/// `depot_root` that `without_content` says are mismatched. Their paths have no newline:
+/// `file_revs` has checked every path of the changelist.
+fn mismatched_revs(
+    depot_root: &str,
+    changelist: &Changelist,
+    without_content: &HashMap<String, WithoutContent>,
+) -> Result<Vec<u8>, TransformError> {
+    let mut in_depot = Vec::new();
+    for revision in &changelist.files {
+        if let Some(WithoutContent::Mismatched { described, printed }) =
+            without_content.get(&revision.depot_path)
+            && let Some(path) = repo_path(depot_root, &revision.depot_path)?
+        {
+            in_depot.push((path, revision.revision, *described, *printed));
+        }
+    }
+    in_depot.sort_unstable_by(|(a, _, _, _), (b, _, _, _)| a.cmp(b));
+    let mut value = Vec::new();
+    for (path, revision, described, printed) in in_depot {
+        let fields = format!(
+            "{revision}\t{}\t{}\t{}\t{}\t",
+            described.size, described.digest, printed.size, printed.digest
+        );
+        value.extend_from_slice(fields.as_bytes());
+        value.extend_from_slice(&path.to_vec());
+        value.push(b'\n');
+    }
+    Ok(value)
 }
 
 /// The `SERVER_ID_EXTRA` value `changeset` recorded, if it has one.

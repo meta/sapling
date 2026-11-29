@@ -42,6 +42,7 @@ mod commit_before_failure_flag;
 mod connect_retries_flag;
 mod content_reuse_flag;
 mod filelog_flags;
+mod skip_mismatched_flag;
 mod skip_unreadable_flag;
 mod unreadable_revision_flag;
 

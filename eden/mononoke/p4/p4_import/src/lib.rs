@@ -70,6 +70,7 @@ use mononoke_types::FileType;
 use mononoke_types::NonRootMPath;
 use mononoke_types::P4ChangelistId;
 use p4_transform::CopySource;
+use p4_transform::WithoutContent;
 use p4_types::ChangeSource;
 use p4_types::Changelist;
 use p4_types::Depot;
@@ -94,16 +95,19 @@ define_stats! {
     content_reuse_digest_mismatches: timeseries(Rate, Sum),
     unreadable_revisions: timeseries(Rate, Sum),
     unreadable_revisions_skipped_after_retries: timeseries(Rate, Sum),
+    mismatched_revisions: timeseries(Rate, Sum),
 }
 
 mod built_files;
 mod content_reuse;
 mod fetch_ahead;
+mod mismatched;
 mod unreadable;
 
 use built_files::BuiltFiles;
 pub use content_reuse::ContentReuse;
 pub use content_reuse::ContentReuseReport;
+pub use mismatched::SkipMismatched;
 pub use unreadable::SkipReason;
 pub use unreadable::SkipUnreadable;
 pub use unreadable::SkippedRevision;
@@ -305,6 +309,10 @@ pub struct ImportOptions {
     /// Whether any other revision the server cannot read is imported as a deletion too, once
     /// its retries have failed. `None` fails its changelist.
     pub skip_unreadable: Option<SkipUnreadable>,
+    /// Whether a revision whose print runs clean but returns other content than describe's
+    /// digest is of is imported as a deletion too, once every other print of it has returned
+    /// that same content. `None` fails its changelist.
+    pub skip_mismatched: Option<SkipMismatched>,
     /// Whether the changelists being fetched keep running while an earlier one is built.
     /// Without it they are polled only while no fetched changelist waits for the build, so
     /// a build that outlasts a p4 command's timeout fails each of their commands that still
@@ -334,6 +342,7 @@ impl Default for ImportOptions {
             content_reuse: ContentReuse::Off,
             unreadable_revisions: Arc::default(),
             skip_unreadable: None,
+            skip_mismatched: None,
             fetch_during_build: false,
             index_built_files: false,
             commit_before_failure: false,
@@ -440,7 +449,8 @@ pub struct BuiltChangeset {
     pub dropped_copy_sources: usize,
     /// Several sources, so none is used.
     pub ambiguous_copy_sources: usize,
-    /// The revisions whose archive the server cannot read, imported as deletions.
+    /// The revisions imported as deletions: the server cannot read their archive, or prints
+    /// other content than describe's digest is of.
     pub skipped_revisions: Vec<SkippedRevision>,
     pub timings: ChangelistTimings,
 }
@@ -472,7 +482,11 @@ pub struct ImportedChangelist {
     pub shadowed_deletions: usize,
     pub dropped_copy_sources: usize,
     pub ambiguous_copy_sources: usize,
+    /// Revisions imported as deletions because the server cannot read their archive.
     pub unreadable_revisions: usize,
+    /// Revisions imported as deletions because their prints return other content than
+    /// describe's digest is of.
+    pub mismatched_revisions: usize,
     pub timings: ChangelistTimings,
 }
 
@@ -591,8 +605,8 @@ struct FetchedChangelist {
     timings: ChangelistTimings,
     /// The revisions whose content was reused, not printed.
     reused: Vec<FileRevision>,
-    /// The revisions whose archive the server cannot read.
-    unreadable: Vec<SkippedRevision>,
+    /// The revisions that have no content: see `Uploaded::skipped`.
+    skipped: Vec<SkippedRevision>,
 }
 
 async fn fetch_changelist(
@@ -609,7 +623,8 @@ async fn fetch_changelist(
         let mode = match options.content_reuse {
             ContentReuse::Off
                 if !options.unreadable_revisions.is_empty()
-                    || options.skip_unreadable.is_some() =>
+                    || options.skip_unreadable.is_some()
+                    || options.skip_mismatched.is_some() =>
             {
                 content_reuse::Mode::Off
             }
@@ -645,6 +660,7 @@ async fn fetch_changelist(
                 mode,
                 approved_unreadable: &options.unreadable_revisions,
                 skip_unreadable: options.skip_unreadable,
+                skip_mismatched: options.skip_mismatched,
             },
         )
         .await
@@ -671,7 +687,7 @@ async fn fetch_changelist(
         copy_sources,
         ambiguous_copy_sources,
         reused: uploaded.reused,
-        unreadable: uploaded.unreadable,
+        skipped: uploaded.skipped,
     })
 }
 
@@ -692,14 +708,14 @@ async fn build_changeset(
         ambiguous_copy_sources,
         mut timings,
         reused: _,
-        unreadable,
+        skipped,
     } = fetched;
-    let unreadable_paths: HashSet<String> = unreadable
+    let without_content: HashMap<String, WithoutContent> = skipped
         .iter()
-        .map(|skipped| skipped.depot_path.clone())
+        .map(|skipped| (skipped.depot_path.clone(), skipped.reason.without_content()))
         .collect();
-    // Unreadable revisions are deletions, so have no copy source to check.
-    copy_sources.retain(|target, _| !unreadable_paths.contains(target));
+    // Revisions without content are deletions, so have no copy source to check.
+    copy_sources.retain(|target, _| !without_content.contains_key(target));
     // Mononoke doesn't check that copy_from exists in the parent, but derived data and
     // blame would follow it anyway.
     let (copy_source_checks, missing) = async {
@@ -727,14 +743,14 @@ async fn build_changeset(
         .last()
         .map(|b| b.changeset.get_changeset_id())
         .or(base);
-    let changeset = p4_transform::changeset_with_unreadable(
+    let changeset = p4_transform::changeset_without_contents(
         depot_root,
         commit_server_id,
         &changelist,
         parent,
         &contents,
         &copy_sources,
-        &unreadable_paths,
+        &without_content,
     )?;
     let mut other_depot_files = 0;
     for revision in &changelist.files {
@@ -751,7 +767,7 @@ async fn build_changeset(
         changeset,
         dropped_copy_sources: missing.len(),
         ambiguous_copy_sources,
-        skipped_revisions: unreadable,
+        skipped_revisions: skipped,
         timings,
     })
 }
@@ -840,6 +856,27 @@ async fn build_changesets_until_failure(
                 let mut fetched: FetchedChangelist = fetched?;
                 let change = fetched.changelist.number;
                 // Every earlier changelist has been fetched by now.
+                if options.content_reuse == ContentReuse::On {
+                    let stored = content_reuse::reuse_mismatched(
+                        ctx,
+                        repo,
+                        &fetched.changelist,
+                        &options.unreadable_revisions,
+                        &mut fetched.skipped,
+                        concurrency,
+                    )
+                    .await
+                    .with_context(|| BuildingChangelist(change))?;
+                    for (revision, metadata) in stored {
+                        let reuse = &mut fetched.timings.content_reuse;
+                        reuse.reused_files += 1;
+                        reuse.reused_bytes += metadata.total_size;
+                        fetched
+                            .contents
+                            .insert(revision.depot_path.clone(), metadata);
+                        fetched.reused.push(revision);
+                    }
+                }
                 let reused = std::mem::take(&mut fetched.reused);
                 let reprinted =
                     content_reuse::reprint_collided(ctx, repo, source, reused, concurrency)
@@ -1328,6 +1365,11 @@ async fn commit_built(
         .into_iter()
         .map(|built| {
             let cs_id = built.changeset.get_changeset_id();
+            let mismatched_revisions = built
+                .skipped_revisions
+                .iter()
+                .filter(|skipped| matches!(skipped.reason, SkipReason::Mismatched { .. }))
+                .count();
             let imported = ImportedChangelist {
                 change: built.change,
                 cs_id,
@@ -1336,7 +1378,8 @@ async fn commit_built(
                 shadowed_deletions: built.shadowed_deletions,
                 dropped_copy_sources: built.dropped_copy_sources,
                 ambiguous_copy_sources: built.ambiguous_copy_sources,
-                unreadable_revisions: built.skipped_revisions.len(),
+                unreadable_revisions: built.skipped_revisions.len() - mismatched_revisions,
+                mismatched_revisions,
                 timings: built.timings,
             };
             (
@@ -1548,6 +1591,13 @@ fn log_skipped(ctx: &CoreContext, skipped: &[(u64, ChangesetId, Vec<SkippedRevis
                 .add("depot_path", revision.depot_path.as_str())
                 .add("revision", revision.revision)
                 .add("skip_reason", revision.reason.as_str());
+            if let SkipReason::Mismatched { described, printed } = revision.reason {
+                scuba
+                    .add("described_size", described.size)
+                    .add("described_digest", described.digest.to_string())
+                    .add("printed_size", printed.size)
+                    .add("printed_digest", printed.digest.to_string());
+            }
             scuba.log_with_msg("P4 revision skipped", None);
         }
     }
@@ -1575,6 +1625,10 @@ fn log_imported(ctx: &CoreContext, batch: &ImportedBatch, content_reuse: Content
         if imported.unreadable_revisions > 0 {
             STATS::unreadable_revisions.add_value(imported.unreadable_revisions as i64);
             scuba.add("unreadable_revisions", imported.unreadable_revisions);
+        }
+        if imported.mismatched_revisions > 0 {
+            STATS::mismatched_revisions.add_value(imported.mismatched_revisions as i64);
+            scuba.add("mismatched_revisions", imported.mismatched_revisions);
         }
         let reuse = &timings.content_reuse;
         if content_reuse != ContentReuse::Off {
@@ -1615,6 +1669,15 @@ fn trace_imported(
                 imported.change,
                 imported.cs_id,
                 imported.unreadable_revisions,
+                ctx.metadata().session_id(),
+            );
+        }
+        if imported.mismatched_revisions > 0 {
+            tracing::warn!(
+                "changelist {} -> {}: {} revisions that print other content than describe's digest is of imported as deletions; session {}",
+                imported.change,
+                imported.cs_id,
+                imported.mismatched_revisions,
                 ctx.metadata().session_id(),
             );
         }

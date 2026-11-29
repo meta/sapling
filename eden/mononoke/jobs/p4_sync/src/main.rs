@@ -125,6 +125,21 @@ struct P4SyncArgs {
     )]
     skip_unreadable_servers: Vec<String>,
 
+    /// A server, by alias, on which any revision whose `p4 print` exits 0 with nothing on
+    /// stderr but returns other content than `p4 describe`'s digest is of is imported as a
+    /// deletion of its path, once it has been printed 3 times in all and every print returned
+    /// the same length and MD5. Each is recorded in its changeset and in Scuba with the size
+    /// and MD5 described and printed. A revision whose print verifies is imported as usual; a
+    /// print that fails any other way, or returns yet another content, fails the changelist. What
+    /// is imported cannot be changed afterwards. Without this, such a revision fails its
+    /// changelist. Repeat the flag for each server
+    #[clap(
+        long = "skip-mismatched-revisions",
+        value_name = "ALIAS",
+        help_heading = "PERFORCE OPTIONS"
+    )]
+    skip_mismatched_servers: Vec<String>,
+
     /// Prints of a revision tried again while its server says it has no archive of it, before
     /// `--skip-unreadable-revisions` skips it (3 to 10)
     #[clap(
@@ -423,8 +438,8 @@ fn unreadable_by_server(
         .collect()
 }
 
-/// The `--skip-unreadable-revisions` aliases that are neither a `--p4-server` nor in the
-/// tier's `p4_servers`: they skip nothing.
+/// The aliases of a `--skip-unreadable-revisions` or `--skip-mismatched-revisions` that are
+/// neither a `--p4-server` nor in the tier's `p4_servers`: they skip nothing.
 fn aliases_without_a_server<'a, F, T>(
     skip: &'a [String],
     flags: &HashMap<String, F>,
@@ -497,6 +512,11 @@ async fn async_main(app: MononokeApp) -> Result<()> {
             "--skip-unreadable-revisions {alias}: no --p4-server or p4_servers entry has that alias, so it skips nothing"
         );
     }
+    for alias in aliases_without_a_server(&args.skip_mismatched_servers, &servers, tier) {
+        tracing::error!(
+            "--skip-mismatched-revisions {alias}: no --p4-server or p4_servers entry has that alias, so it skips nothing"
+        );
+    }
     let settings = sharded::Settings {
         exit_file: args.exit_file,
         servers,
@@ -507,6 +527,7 @@ async fn async_main(app: MononokeApp) -> Result<()> {
             retries: args.unreadable_retries,
             first_retry_delay: Duration::from_millis(args.unreadable_retry_delay_ms),
         },
+        skip_mismatched_servers: args.skip_mismatched_servers.into_iter().collect(),
         filelog: filelog_options(
             args.filelog_files,
             args.filelog_concurrency,

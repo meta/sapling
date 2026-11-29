@@ -19,6 +19,7 @@ use mononoke_types_mocks::contentid::ONES_CTID;
 
 use super::*;
 
+mod mismatched;
 mod unreadable;
 
 const DEPOT: &str = "//test1/";

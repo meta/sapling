@@ -18,6 +18,7 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::pin::pin;
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -27,9 +28,11 @@ use anyhow::Result;
 use blobstore::BlobstoreBytes;
 use blobstore::BlobstoreGetData;
 use blobstore::KeyedBlobstore;
+use bytes::Bytes;
 use context::CoreContext;
 use filestore::FetchKey;
 use filestore::FilestoreConfigRef;
+use futures::Stream;
 use futures::StreamExt;
 use futures::TryStreamExt;
 use futures::future;
@@ -43,6 +46,7 @@ use mononoke_types::FileType;
 use p4_types::Action;
 use p4_types::ChangeSource;
 use p4_types::Changelist;
+use p4_types::ContentMismatch;
 use p4_types::FileRevision;
 use p4_types::Md5Digest;
 use repo_blobstore::RepoBlobstoreRef;
@@ -51,6 +55,8 @@ use tokio::sync::Mutex;
 
 use crate::STATS;
 use crate::in_depot;
+use crate::mismatched;
+use crate::mismatched::SkipMismatched;
 use crate::store_printed;
 use crate::unreadable;
 use crate::unreadable::SkipReason;
@@ -106,8 +112,9 @@ pub(crate) struct Uploaded {
     pub(crate) report: ContentReuseReport,
     /// The revisions not printed, for `reprint_collided`.
     pub(crate) reused: Vec<FileRevision>,
-    /// The revisions whose archive the server cannot read: they have no content.
-    pub(crate) unreadable: Vec<SkippedRevision>,
+    /// The revisions whose archive the server cannot read, or whose prints all return the
+    /// same content that is not describe's: they have no content.
+    pub(crate) skipped: Vec<SkippedRevision>,
 }
 
 impl Uploaded {
@@ -255,6 +262,19 @@ pub(crate) struct Upload<'a> {
     /// Whether any other revision has no content if the server still cannot read its archive
     /// after retries.
     pub(crate) skip_unreadable: Option<SkipUnreadable>,
+    /// Whether a revision has no content if every print of it returns the same content,
+    /// which is not the one describe's digest is of.
+    pub(crate) skip_mismatched: Option<SkipMismatched>,
+}
+
+/// What became of a revision's content.
+enum Fetched {
+    /// Stored, or failed: the rules for unreadable revisions decide on a failure.
+    Tried(Result<StoredRevision>),
+    /// Every print returned this content, which is not describe's.
+    Mismatched(ContentMismatch),
+    /// A print after a mismatch failed, or returned yet another content.
+    Inconclusive(anyhow::Error),
 }
 
 /// Like `upload_changelist_contents`, but each revision that the mode allows to be reused is
@@ -263,7 +283,10 @@ pub(crate) struct Upload<'a> {
 /// stored, reused or skipped. A revision whose archive the server cannot read has no content
 /// if it is approved, or if `skip_unreadable` is set and its retries fail too; otherwise the
 /// rest are stored and the changelist fails with `UnreadableRevisions`, at once after
-/// `MAX_REPORTED` of them. Any other error fails it at once.
+/// `MAX_REPORTED` of them. A revision whose print runs clean but returns other content than
+/// describe's has no content if `skip_mismatched` is set, no print of it has verified, and
+/// its other prints return that same content (see `reprint_mismatched`). Any other error
+/// fails the changelist at once.
 pub(crate) async fn upload_changelist_contents_reusing(
     ctx: &CoreContext,
     repo: &(impl RepoBlobstoreRef + FilestoreConfigRef),
@@ -278,6 +301,7 @@ pub(crate) async fn upload_changelist_contents_reusing(
         mode,
         approved_unreadable,
         skip_unreadable,
+        skip_mismatched,
     } = upload;
     let change = changelist.number;
     let revisions = in_depot(depot_root, changelist, |revision| {
@@ -287,27 +311,70 @@ pub(crate) async fn upload_changelist_contents_reusing(
     let mut stored = pin!(
         stream::iter(revisions.into_iter().cloned())
             .map(|revision| async move {
-                let (skip, stored) =
-                    if unreadable::is_approved(approved_unreadable, change, &revision) {
-                        let stored = store_revision(ctx, repo, source, &revision, mode, true).await;
-                        (Some(SkipReason::Approved), stored)
-                    } else if let Some(policy) = skip_unreadable {
-                        let stored =
-                            store_revision_retrying(ctx, repo, source, &revision, mode, policy)
-                                .await;
-                        (Some(SkipReason::RetriesFailed), stored)
-                    } else {
-                        let stored =
-                            store_revision(ctx, repo, source, &revision, mode, false).await;
-                        (None, stored)
-                    };
-                (revision, skip, stored)
+                let approved = unreadable::is_approved(approved_unreadable, change, &revision);
+                let verified = AtomicBool::new(false);
+                let how = How {
+                    mode,
+                    approved,
+                    verified: &verified,
+                };
+                let (skip, retried, stored) = if approved {
+                    let stored = store_revision_noting(ctx, repo, source, &revision, how).await;
+                    (Some(SkipReason::Approved), 0, stored)
+                } else if let Some(policy) = skip_unreadable {
+                    let (retried, stored) =
+                        store_revision_retrying(ctx, repo, source, &revision, how, policy).await;
+                    (Some(SkipReason::RetriesFailed), retried, stored)
+                } else {
+                    let stored = store_revision_noting(ctx, repo, source, &revision, how).await;
+                    (None, 0, stored)
+                };
+                // Only a mismatch on the revision's first try, none of whose prints has
+                // verified: one that follows a retry or a print that verified comes from a
+                // server that has answered in two ways already.
+                let consistent = retried == 0 && !verified.load(Ordering::Relaxed);
+                let first = match (&stored, skip_mismatched) {
+                    (Err(error), Some(policy)) if consistent => {
+                        mismatched::content_mismatch(error, &revision)
+                            .cloned()
+                            .map(|first| (first, policy))
+                    }
+                    _ => None,
+                };
+                let fetched = match first {
+                    Some((first, policy)) => {
+                        let reprint = Reprint {
+                            mode,
+                            approved,
+                            policy,
+                        };
+                        reprint_mismatched(ctx, repo, source, &revision, reprint, first).await
+                    }
+                    None => Fetched::Tried(stored),
+                };
+                (revision, skip, fetched)
             })
             .buffer_unordered(concurrency)
     );
     let mut uploaded = Uploaded::default();
     let mut unapproved = Unapproved::new(change);
-    while let Some((revision, skip, stored)) = stored.next().await {
+    while let Some((revision, skip, fetched)) = stored.next().await {
+        let stored = match fetched {
+            Fetched::Tried(stored) => stored,
+            Fetched::Mismatched(mismatch) => {
+                progress.fetch_add(1, Ordering::Relaxed);
+                uploaded.skipped.push(SkippedRevision {
+                    depot_path: revision.depot_path,
+                    revision: revision.revision,
+                    reason: SkipReason::Mismatched {
+                        described: mismatch.described,
+                        printed: mismatch.printed,
+                    },
+                });
+                continue;
+            }
+            Fetched::Inconclusive(error) => return Err(error),
+        };
         let error = match stored {
             Ok(stored) => {
                 progress.fetch_add(1, Ordering::Relaxed);
@@ -323,11 +390,13 @@ pub(crate) async fn upload_changelist_contents_reusing(
         let skip = skip.filter(|reason| match reason {
             SkipReason::Approved => true,
             SkipReason::RetriesFailed => unreadable::is_archive_missing(&error, &revision),
+            // Never `skip`, which is the reason an unreadable revision would be skipped for.
+            SkipReason::Mismatched { .. } => false,
         });
         match skip {
             Some(reason) => {
                 progress.fetch_add(1, Ordering::Relaxed);
-                uploaded.unreadable.push(SkippedRevision {
+                uploaded.skipped.push(SkippedRevision {
                     depot_path: revision.depot_path,
                     revision: revision.revision,
                     reason,
@@ -374,20 +443,21 @@ pub(crate) async fn reprint_collided(
         .await
 }
 
-/// `store_revision`, tried again up to `policy.retries` times for as long as the server says
-/// it has no archive of the revision. Any other failure is returned at once.
+/// `store_revision_noting`, tried again up to `policy.retries` times for as long as the
+/// server says it has no archive of the revision. Any other failure is returned at once.
+/// Returns the number of retries made with the last try's result.
 async fn store_revision_retrying(
     ctx: &CoreContext,
     repo: &(impl RepoBlobstoreRef + FilestoreConfigRef),
     source: &impl ChangeSource,
     revision: &FileRevision,
-    mode: Mode,
+    how: How<'_>,
     policy: SkipUnreadable,
-) -> Result<StoredRevision> {
+) -> (u32, Result<StoredRevision>) {
     let mut delay = policy.first_retry_delay;
     let mut retried = 0;
     loop {
-        match store_revision(ctx, repo, source, revision, mode, false).await {
+        match store_revision_noting(ctx, repo, source, revision, how).await {
             Err(error)
                 if retried < policy.retries && unreadable::is_archive_missing(&error, revision) =>
             {
@@ -395,13 +465,165 @@ async fn store_revision_retrying(
                 delay = delay.saturating_mul(2);
                 retried += 1;
             }
-            stored => return stored,
+            stored => return (retried, stored),
         }
     }
 }
 
-/// An `approved` revision is never looked up, so always printed: its archive may be one the
-/// server cannot read.
+/// How `reprint_mismatched` prints a revision again.
+struct Reprint {
+    mode: Mode,
+    /// As `store_revision` takes it.
+    approved: bool,
+    policy: SkipMismatched,
+}
+
+/// Prints `revision` again, after a print that ran clean but returned `first`, which is not
+/// the content describe's digest is of: `mismatched::PRINTS` prints in all,
+/// `policy.reprint_delay` apart, each read to its end and none of it kept. The revision is
+/// mismatched only if every print returned `first`, length and MD5, unless its content
+/// turns out to be stored already (see `reuse_mismatched`). Once a print verifies,
+/// the revision is stored as usual, and fails its changelist if that fails. A print that
+/// fails in any other way, an archive the server cannot read included, or that returns yet
+/// another content, is inconclusive.
+async fn reprint_mismatched(
+    ctx: &CoreContext,
+    repo: &(impl RepoBlobstoreRef + FilestoreConfigRef),
+    source: &impl ChangeSource,
+    revision: &FileRevision,
+    reprint: Reprint,
+    first: ContentMismatch,
+) -> Fetched {
+    let Reprint {
+        mode,
+        approved,
+        policy,
+    } = reprint;
+    for _ in 1..mismatched::PRINTS {
+        tokio::time::sleep(policy.reprint_delay).await;
+        let Err(error) = print_to_its_end(source, revision).await else {
+            return match store_revision(ctx, repo, source, revision, mode, approved).await {
+                Ok(stored) => Fetched::Tried(Ok(stored)),
+                Err(error) => Fetched::Inconclusive(error),
+            };
+        };
+        match mismatched::content_mismatch(&error, revision) {
+            Some(again) if *again == first => {}
+            Some(_) => {
+                let differs = format!(
+                    "an earlier print of {}#{} returned {} bytes with MD5 {}",
+                    first.depot_path, first.revision, first.printed.size, first.printed.digest,
+                );
+                return Fetched::Inconclusive(error.context(differs));
+            }
+            None => return Fetched::Inconclusive(error),
+        }
+    }
+    Fetched::Mismatched(first)
+}
+
+/// Prints `revision` and reads all of its content, which the source checks, keeping none.
+async fn print_to_its_end(source: &impl ChangeSource, revision: &FileRevision) -> Result<()> {
+    source
+        .print(revision)
+        .await?
+        .try_for_each(|_chunk| future::ok(()))
+        .await
+        .with_context(|| {
+            format!(
+                "printing {}#{} again",
+                revision.depot_path, revision.revision
+            )
+        })
+}
+
+/// The mismatched revisions among `skipped` whose content is stored by now, under the MD5
+/// and size describe gives for them, with that content: each is taken out of `skipped`. A
+/// revision is looked up when it is fetched, which can be before the revision it is a copy of
+/// has been stored: this is for when every earlier changelist has been fetched. Only the
+/// revisions `ContentReuse::On` would not have printed with their record there: those that
+/// may be reused and are not approved. A record that cannot be looked up fails the
+/// changelist, which would otherwise lose the revision for not knowing.
+pub(crate) async fn reuse_mismatched(
+    ctx: &CoreContext,
+    repo: &impl RepoBlobstoreRef,
+    changelist: &Changelist,
+    approved_unreadable: &HashSet<UnreadableRevision>,
+    skipped: &mut Vec<SkippedRevision>,
+    concurrency: usize,
+) -> Result<Vec<(FileRevision, ContentMetadataV2)>> {
+    let mismatched: HashSet<&str> = skipped
+        .iter()
+        .filter(|skipped| matches!(skipped.reason, SkipReason::Mismatched { .. }))
+        .map(|skipped| skipped.depot_path.as_str())
+        .collect();
+    if mismatched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reusable: Vec<(FileRevision, Identity)> = changelist
+        .files
+        .iter()
+        .filter(|revision| {
+            mismatched.contains(revision.depot_path.as_str())
+                && may_reuse(revision.action)
+                && !unreadable::is_approved(approved_unreadable, changelist.number, revision)
+        })
+        .filter_map(|revision| Some((revision.clone(), Identity::of(revision)?)))
+        .collect();
+    let stored: Vec<(FileRevision, ContentMetadataV2)> = stream::iter(reusable)
+        .map(|(revision, identity)| async move {
+            let metadata = look_up(ctx, repo, identity).await.with_context(|| {
+                format!(
+                    "looking up the content of {}#{} again",
+                    revision.depot_path, revision.revision
+                )
+            })?;
+            anyhow::Ok(metadata.map(|metadata| (revision, metadata)))
+        })
+        .buffer_unordered(concurrency)
+        .try_filter_map(|stored| async move { Ok(stored) })
+        .try_collect()
+        .await?;
+    skipped.retain(|skipped| {
+        !stored
+            .iter()
+            .any(|(revision, _)| revision.depot_path == skipped.depot_path)
+    });
+    Ok(stored)
+}
+
+/// How `store_revision_noting` stores a revision.
+#[derive(Clone, Copy)]
+struct How<'a> {
+    mode: Mode,
+    /// An approved revision is never looked up, so always printed: its archive may be one
+    /// the server cannot read.
+    approved: bool,
+    /// Set once a print of the revision has ended without an error: the source has checked
+    /// its content against describe by then.
+    verified: &'a AtomicBool,
+}
+
+/// `content`, setting `verified` once it has ended without an error.
+fn noting_a_clean_end<'a>(
+    content: impl Stream<Item = Result<Bytes>> + Send + 'a,
+    verified: &'a AtomicBool,
+) -> impl Stream<Item = Result<Bytes>> + Send + 'a {
+    let mut failed = false;
+    content
+        .map(Some)
+        .chain(stream::iter([None]))
+        .filter_map(move |item| {
+            match &item {
+                Some(Err(_)) => failed = true,
+                None if !failed => verified.store(true, Ordering::Relaxed),
+                Some(Ok(_)) | None => {}
+            }
+            future::ready(item)
+        })
+}
+
+/// `store_revision_noting`, for a caller that has no use for what its prints did.
 async fn store_revision(
     ctx: &CoreContext,
     repo: &(impl RepoBlobstoreRef + FilestoreConfigRef),
@@ -410,6 +632,26 @@ async fn store_revision(
     mode: Mode,
     approved: bool,
 ) -> Result<StoredRevision> {
+    let how = How {
+        mode,
+        approved,
+        verified: &AtomicBool::new(false),
+    };
+    store_revision_noting(ctx, repo, source, revision, how).await
+}
+
+async fn store_revision_noting(
+    ctx: &CoreContext,
+    repo: &(impl RepoBlobstoreRef + FilestoreConfigRef),
+    source: &impl ChangeSource,
+    revision: &FileRevision,
+    how: How<'_>,
+) -> Result<StoredRevision> {
+    let How {
+        mode,
+        approved,
+        verified,
+    } = how;
     let name = || format!("{}#{}", revision.depot_path, revision.revision);
     let size = revision
         .size
@@ -450,11 +692,12 @@ async fn store_revision(
         if let Some(md5) = md5_of_print {
             *md5.lock().expect("md5 lock poisoned") = Md5::new();
         }
-        anyhow::Ok(content.inspect_ok(move |chunk| {
+        let content = content.inspect_ok(move |chunk| {
             if let Some(md5) = md5_of_print {
                 md5.lock().expect("md5 lock poisoned").update(chunk);
             }
-        }))
+        });
+        anyhow::Ok(noting_a_clean_end(content, verified))
     };
     let file_type = p4_transform::file_type(&revision.file_type);
     let metadata = store_printed(ctx, repo, file_type, size, print)

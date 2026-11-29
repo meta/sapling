@@ -14,8 +14,11 @@ fn numbered(depot_path: &str, action: Action, rev: u32) -> FileRevision {
     }
 }
 
-fn unreadable(depot_paths: &[&str]) -> HashSet<String> {
-    depot_paths.iter().map(|path| path.to_string()).collect()
+fn unreadable(depot_paths: &[&str]) -> HashMap<String, WithoutContent> {
+    depot_paths
+        .iter()
+        .map(|path| (path.to_string(), WithoutContent::Unreadable))
+        .collect()
 }
 
 #[mononoke::test]
@@ -29,7 +32,7 @@ fn test_unreadable_revisions_are_deletions_listed_in_their_extra() {
     let contents = contents(&["//test1/z.txt", "//test1/b.txt", "//test1/c.txt"]);
     let copy_sources = HashMap::from([("//test1/b.txt".to_owned(), path("c.txt"))]);
 
-    let bcs = changeset_with_unreadable(
+    let bcs = changeset_without_contents(
         DEPOT,
         SERVER_ID,
         &changelist,
@@ -64,7 +67,7 @@ fn test_without_unreadable_revisions_there_is_no_extra() {
     let changelist = changelist(vec![numbered("//test1/a.txt", Action::Edit, 2)]);
     let contents = contents(&["//test1/a.txt"]);
     let build = |unreadable_paths: &[&str]| {
-        changeset_with_unreadable(
+        changeset_without_contents(
             DEPOT,
             SERVER_ID,
             &changelist,
@@ -106,7 +109,7 @@ fn test_unreadable_file_over_a_deleted_directory_keeps_its_deletions() {
         numbered("//test1/dir/f.txt", Action::Delete, 2),
     ]);
 
-    let bcs = changeset_with_unreadable(
+    let bcs = changeset_without_contents(
         DEPOT,
         SERVER_ID,
         &changelist,
