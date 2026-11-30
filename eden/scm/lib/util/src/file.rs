@@ -6,6 +6,7 @@
  */
 
 use std::io;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -19,6 +20,8 @@ use nix::unistd::Uid;
 use nix::unistd::User;
 
 use crate::errors::IOContext;
+#[cfg(any(unix, windows))]
+use crate::no_follow;
 
 static MAX_IO_RETRIES: LazyLock<u32> = LazyLock::new(|| {
     std::env::var("SL_IO_RETRIES")
@@ -100,6 +103,34 @@ fn is_retryable(err: &io::Error) -> bool {
     cfg!(target_os = "macos")
         && (err.kind() == io::ErrorKind::TimedOut
             || err.kind() == io::ErrorKind::StaleNetworkFileHandle)
+}
+
+#[cfg(any(unix, windows))]
+pub(crate) fn init_no_follow_retry() {
+    fn on_error(err: &io::Error, retries: usize) -> ControlFlow<()> {
+        if !is_retryable(err) {
+            return ControlFlow::Break(());
+        }
+
+        if retries >= *MAX_IO_RETRIES as usize {
+            if retries > 0 {
+                FILE_UTIL_RETRY_FAILURE.increment();
+            }
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    fn on_success(_retries: usize) {
+        FILE_UTIL_RETRY_SUCCESS.increment();
+    }
+
+    let _ = no_follow::Config::set_default(no_follow::Config {
+        on_error: Some(on_error),
+        on_success: Some(on_success),
+        default_dir_mode: no_follow::Config::default().default_dir_mode,
+    });
 }
 
 pub(crate) fn retry_io<F, T>(mut io_operation: F) -> io::Result<T>

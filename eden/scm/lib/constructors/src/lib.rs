@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 /// Register constructors.
 pub fn init() {
     static REGISTERED: LazyLock<()> = LazyLock::new(|| {
+        util::init();
+
         // File, tree stores.
         #[cfg(feature = "git")]
         gitstore::init();

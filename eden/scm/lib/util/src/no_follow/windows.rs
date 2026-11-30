@@ -101,10 +101,10 @@ use winapi::um::winnt::MAXIMUM_REPARSE_DATA_BUFFER_SIZE;
 use winapi::um::winnt::SYNCHRONIZE;
 
 use super::CheckedRelPath;
+use super::Config;
 use super::LiteMetadata;
 use super::OpenFlags;
 use super::types;
-use crate::file::retry_io;
 use crate::path_error;
 
 /// A root directory handle for no-follow filesystem operations.
@@ -116,6 +116,7 @@ use crate::path_error;
 pub struct NoFollowRoot {
     root: OwnedHandle,
     root_ancestor_pins: Vec<OwnedHandle>,
+    config: Config,
 }
 
 impl From<Metadata> for LiteMetadata {
@@ -156,7 +157,14 @@ impl NoFollowRoot {
     ///
     /// Symlinks in `root` itself are allowed.
     pub fn new(root: &Path) -> io::Result<Self> {
-        retry_io(|| Self::open_inner(root))
+        Self::new_with_config(root, Config::default())
+    }
+
+    /// Open `root` as a directory, using `config` for retry and mode defaults.
+    ///
+    /// Symlinks in `root` itself are allowed.
+    pub fn new_with_config(root: &Path, config: Config) -> io::Result<Self> {
+        super::retry_io(&config, || Self::open_inner(root, config))
             .map_err(super::normalize_not_directory)
             .map_err(|err| path_error::build(err, path_error::OPEN_FILE, root))
     }
@@ -171,7 +179,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| self.open_root_inner(path.as_path()))
+        self.retry_io(|| self.open_root_inner(path.as_path()))
             .map_err(super::normalize_not_directory)
             .map_err(|err| path_error::build(err, path_error::OPEN_FILE, path.as_path()))
     }
@@ -187,7 +195,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
             create_dir(parent.as_raw_handle() as HANDLE, leaf, mode)
         })
@@ -206,7 +214,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             path.as_path()
                 .iter()
                 .try_fold(
@@ -238,7 +246,7 @@ impl NoFollowRoot {
         let list_path = path
             .as_ref()
             .map_or_else(|| Path::new("."), CheckedRelPath::as_path);
-        retry_io(|| {
+        self.retry_io(|| {
             if let Some(path) = &path {
                 let root = self.open_root_inner(path.as_path())?;
                 list_dir(&root.root)
@@ -270,7 +278,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.ensure_parent_dir(path.as_path())?;
             write_file(parent.as_raw_handle() as HANDLE, leaf, contents)
         })
@@ -294,7 +302,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.ensure_parent_dir(path.as_path())?;
             AtomicReplaceFile::create(parent.into_owned()?, leaf)
         })
@@ -315,7 +323,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = if flags.creates_file() {
                 self.ensure_parent_dir(path.as_path())?
             } else {
@@ -352,7 +360,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.ensure_pinned_parent_dir(path.as_path())?;
             write_symlink(parent.as_raw_handle() as HANDLE, leaf, target)
         })
@@ -369,7 +377,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
             let handle = open_reparse_leaf(parent.as_raw_handle() as HANDLE, leaf)?;
             read_link(&handle)
@@ -389,13 +397,14 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let Some(path) = path else {
-            return retry_io(|| {
-                file_information(&self.root).map(|info| lite_metadata_from_info(&info))
-            })
-            .map_err(|err| path_error::build(err, path_error::SYMLINK_METADATA, "."));
+            return self
+                .retry_io(|| {
+                    file_information(&self.root).map(|info| lite_metadata_from_info(&info))
+                })
+                .map_err(|err| path_error::build(err, path_error::SYMLINK_METADATA, "."));
         };
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
             let handle = open_reparse_leaf(parent.as_raw_handle() as HANDLE, leaf)?;
             file_information(&handle).map(|info| lite_metadata_from_info(&info))
@@ -415,7 +424,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| self.remove_file_inner(path.as_path()))
+        self.retry_io(|| self.remove_file_inner(path.as_path()))
             .map_err(|err| path_error::build(err, path_error::REMOVE_FILE, path.as_path()))
     }
 
@@ -428,7 +437,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| self.remove_dir_inner(path.as_path()))
+        self.retry_io(|| self.remove_dir_inner(path.as_path()))
             .map_err(|err| path_error::build(err, path_error::REMOVE_DIR, path.as_path()))
     }
 
@@ -463,7 +472,7 @@ impl NoFollowRoot {
         path.try_into().map_err(Into::into).map(|_| ())
     }
 
-    fn open_inner(root: &Path) -> io::Result<Self> {
+    fn open_inner(root: &Path, config: Config) -> io::Result<Self> {
         let wide = path_to_wide_z(root)?;
         let handle = unsafe {
             // SAFETY: `wide` is NUL-terminated and lives for the call.
@@ -491,6 +500,7 @@ impl NoFollowRoot {
         Ok(Self {
             root,
             root_ancestor_pins,
+            config,
         })
     }
 
@@ -521,7 +531,15 @@ impl NoFollowRoot {
         Ok(Self {
             root,
             root_ancestor_pins: pins,
+            config: self.config,
         })
+    }
+
+    fn retry_io<F, T>(&self, io_operation: F) -> io::Result<T>
+    where
+        F: FnMut() -> io::Result<T>,
+    {
+        super::retry_io(&self.config, io_operation)
     }
 
     fn ensure_parent_dir<'root, 'p>(

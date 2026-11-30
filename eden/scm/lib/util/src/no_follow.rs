@@ -13,10 +13,12 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
+mod config;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -25,6 +27,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use config::Config;
 pub use types::LiteMetadata;
 pub use types::OpenFlags;
 #[cfg(unix)]
@@ -115,6 +118,34 @@ fn reject_ntfs_ads_component(path: &Path, component: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+fn retry_io<F, T>(config: &Config, mut io_operation: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    let mut retries = 0;
+    loop {
+        match io_operation() {
+            Ok(value) => {
+                if retries > 0
+                    && let Some(on_success) = config.on_success
+                {
+                    on_success(retries);
+                }
+                return Ok(value);
+            }
+            Err(err) => {
+                let Some(on_error) = config.on_error else {
+                    return Err(err);
+                };
+                match on_error(&err, retries) {
+                    ControlFlow::Continue(()) => retries += 1,
+                    ControlFlow::Break(()) => return Err(err),
+                }
+            }
+        }
+    }
+}
+
 #[cfg(any(unix, windows))]
 pub fn normalize_not_directory(err: io::Error) -> io::Error {
     // Used by `symlink_metadata(path)`.
@@ -140,4 +171,50 @@ pub fn normalize_not_directory(err: io::Error) -> io::Error {
 #[cfg(not(any(unix, windows)))]
 pub fn normalize_not_directory(err: io::Error) -> io::Error {
     err
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    static SUCCESS_RETRIES: AtomicUsize = AtomicUsize::new(0);
+
+    fn retry_once(_err: &io::Error, retries: usize) -> ControlFlow<()> {
+        if retries == 0 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
+    fn record_success(retries: usize) {
+        SUCCESS_RETRIES.store(retries, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn retry_io_reports_success_after_retry() -> io::Result<()> {
+        SUCCESS_RETRIES.store(0, Ordering::SeqCst);
+        let config = Config {
+            on_error: Some(retry_once),
+            on_success: Some(record_success),
+            default_dir_mode: Config::default().default_dir_mode,
+        };
+        let mut calls = 0;
+
+        retry_io(&config, || {
+            calls += 1;
+            if calls == 1 {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "try again"))
+            } else {
+                Ok(())
+            }
+        })?;
+
+        assert_eq!(calls, 2);
+        assert_eq!(SUCCESS_RETRIES.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
 }

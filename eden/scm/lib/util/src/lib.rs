@@ -27,3 +27,8 @@ pub use fs_err;
 pub use path_error::PathErrorDetails;
 pub use path_error::is_symlink_traversal_error;
 pub use path_error::path_error_details;
+
+pub fn init() {
+    #[cfg(any(unix, windows))]
+    file::init_no_follow_retry();
+}

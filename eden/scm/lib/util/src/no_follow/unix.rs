@@ -42,12 +42,11 @@ use std::vec::IntoIter;
 use nix::errno::Errno;
 
 use super::CheckedRelPath;
+use super::Config;
 use super::LiteMetadata;
 use super::OpenFlags;
-use crate::file::retry_io;
 use crate::path_error;
 
-const DEFAULT_DIR_MODE: u32 = 0o755;
 #[cfg(target_os = "linux")]
 static OPENAT2_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
@@ -76,6 +75,7 @@ impl From<Metadata> for LiteMetadata {
 #[derive(Debug)]
 pub struct NoFollowRoot {
     root: OwnedFd,
+    config: Config,
 }
 
 impl NoFollowRoot {
@@ -83,7 +83,14 @@ impl NoFollowRoot {
     ///
     /// Symlinks in `root` itself are allowed.
     pub fn new(root: &Path) -> io::Result<Self> {
-        let fd = retry_io(|| {
+        Self::new_with_config(root, Config::default())
+    }
+
+    /// Open `root` as a directory, using `config` for retry and mode defaults.
+    ///
+    /// Symlinks in `root` itself are allowed.
+    pub fn new_with_config(root: &Path, config: Config) -> io::Result<Self> {
+        let fd = super::retry_io(&config, || {
             std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
@@ -92,7 +99,7 @@ impl NoFollowRoot {
         .map(|file| file.into())
         .map_err(super::normalize_not_directory)
         .map_err(|err| path_error::build(err, path_error::OPEN_FILE, root))?;
-        Ok(Self { root: fd })
+        Ok(Self { root: fd, config })
     }
 
     /// Open an existing directory below this root as a new no-follow root.
@@ -106,7 +113,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let path = path_cstring(path.as_path())?;
             open_path(
                 self.root.as_fd(),
@@ -114,7 +121,10 @@ impl NoFollowRoot {
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 0,
             )
-            .map(|root| Self { root })
+            .map(|root| Self {
+                root,
+                config: self.config,
+            })
         })
         .map_err(super::normalize_not_directory)
         .map_err(|err| path_error::build(err, path_error::OPEN_FILE, path.as_path()))
@@ -132,9 +142,9 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
-            create_dir(parent.as_fd(), &leaf, mode)
+            create_dir(parent.as_fd(), &leaf, mode, self.config.default_dir_mode)
         })
         .map_err(super::normalize_not_directory)
         .map_err(|err| path_error::build(err, path_error::CREATE_DIR, path.as_path()))
@@ -152,7 +162,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             // Fast path for the common case where the full directory already exists.
             match open_dir_no_follow(self.root.as_fd(), path.as_path().as_os_str()) {
                 Ok(_) => return Ok(()),
@@ -163,7 +173,8 @@ impl NoFollowRoot {
             path.as_path()
                 .iter()
                 .try_fold(ParentFd::Borrowed(self.root.as_fd()), |dir, component| {
-                    open_or_create_dir(dir.as_fd(), component, mode).map(ParentFd::Owned)
+                    open_or_create_dir(dir.as_fd(), component, mode, self.config.default_dir_mode)
+                        .map(ParentFd::Owned)
                 })
                 .map(|_| ())
         })
@@ -187,7 +198,7 @@ impl NoFollowRoot {
         let list_path = path
             .as_ref()
             .map_or_else(|| Path::new("."), CheckedRelPath::as_path);
-        retry_io(|| {
+        self.retry_io(|| {
             // Open "." instead of dup-ing the root fd. Directory fds cloned
             // with dup share the same open file description, including the
             // readdir offset, so repeated root listings could otherwise
@@ -199,7 +210,7 @@ impl NoFollowRoot {
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 0,
             )?;
-            list_dir(dir)
+            list_dir(dir, self.config)
         })
         .map_err(super::normalize_not_directory)
         .map_err(|err| path_error::build(err, path_error::LIST_DIR, list_path))
@@ -219,7 +230,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.ensure_parent_dir(path.as_path())?;
             write_file(parent.as_fd(), &leaf, mode, contents)
         })
@@ -243,7 +254,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.ensure_parent_dir(path.as_path())?;
             AtomicReplaceFile::create(parent.into_owned()?, leaf, mode)
         })
@@ -262,7 +273,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             if !flags.creates_file() {
                 let path_c = path_cstring(path.as_path())?;
                 return open_file(self.root.as_fd(), &path_c, flags, mode);
@@ -289,7 +300,7 @@ impl NoFollowRoot {
         let path = path.try_into().map_err(Into::into)?;
         (|| {
             let target = path_cstring(target)?;
-            let (parent, leaf) = retry_io(|| self.ensure_parent_dir(path.as_path()))?;
+            let (parent, leaf) = self.retry_io(|| self.ensure_parent_dir(path.as_path()))?;
             // Do not retry `symlinkat` itself: if the kernel creates the link
             // and then returns a retryable error, a second create would report
             // `AlreadyExists` even though the requested operation succeeded.
@@ -308,7 +319,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
             readlinkat(parent.as_fd(), &leaf)
         })
@@ -327,13 +338,12 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let Some(path) = path else {
-            return retry_io(|| {
-                fstat(self.root.as_fd()).map(|stat| lite_metadata_from_stat(&stat))
-            })
-            .map_err(|err| path_error::build(err, path_error::SYMLINK_METADATA, "."));
+            return self
+                .retry_io(|| fstat(self.root.as_fd()).map(|stat| lite_metadata_from_stat(&stat)))
+                .map_err(|err| path_error::build(err, path_error::SYMLINK_METADATA, "."));
         };
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
             fstatat(parent.as_fd(), &leaf, libc::AT_SYMLINK_NOFOLLOW)
                 .map(|stat| lite_metadata_from_stat(&stat))
@@ -387,7 +397,7 @@ impl NoFollowRoot {
             // `remove_dir_all` retries individual fd-relative operations while
             // traversing. Do not retry the whole tree from here, since a
             // timeout late in a large tree should not restart the traversal.
-            remove_dir_all(parent.as_fd(), leaf)
+            remove_dir_all(parent.as_fd(), leaf, self.config)
         })()
         .map_err(|err| path_error::build(err, path_error::REMOVE_DIR, path.as_path()))
     }
@@ -402,7 +412,7 @@ impl NoFollowRoot {
         P::Error: Into<io::Error>,
     {
         let path = path.try_into().map_err(Into::into)?;
-        retry_io(|| {
+        self.retry_io(|| {
             let path = path_cstring(path.as_path())?;
             set_permissions(self.root.as_fd(), &path, mode)
         })
@@ -415,11 +425,18 @@ impl NoFollowRoot {
         flags: libc::c_int,
         kind: &'static str,
     ) -> io::Result<()> {
-        retry_io(|| {
+        self.retry_io(|| {
             let (parent, leaf) = self.open_parent_dir(path.as_path())?;
             unlinkat(parent.as_fd(), &leaf, flags)
         })
         .map_err(|err| path_error::build(err, kind, path.as_path()))
+    }
+
+    fn retry_io<F, T>(&self, io_operation: F) -> io::Result<T>
+    where
+        F: FnMut() -> io::Result<T>,
+    {
+        super::retry_io(&self.config, io_operation)
     }
 
     fn ensure_parent_dir(&self, path: &Path) -> io::Result<(ParentFd<'_>, CString)> {
@@ -433,11 +450,13 @@ impl NoFollowRoot {
             }
         }
 
-        let parent = parent_path
-            .iter()
-            .try_fold(ParentFd::Borrowed(self.root.as_fd()), |dir, component| {
-                open_or_create_dir(dir.as_fd(), component, None).map(ParentFd::Owned)
-            })?;
+        let parent = parent_path.iter().try_fold(
+            ParentFd::Borrowed(self.root.as_fd()),
+            |dir, component| {
+                open_or_create_dir(dir.as_fd(), component, None, self.config.default_dir_mode)
+                    .map(ParentFd::Owned)
+            },
+        )?;
         Ok((parent, leaf))
     }
 
@@ -560,20 +579,26 @@ fn split_parent_leaf(path: &Path) -> io::Result<(&Path, CString)> {
     Ok((parent, leaf_cstring(leaf)?))
 }
 
-fn create_dir(dir: BorrowedFd<'_>, leaf: &CString, mode: Option<u32>) -> io::Result<()> {
-    mkdirat(dir, leaf, mode.unwrap_or(DEFAULT_DIR_MODE) as libc::mode_t)
+fn create_dir(
+    dir: BorrowedFd<'_>,
+    leaf: &CString,
+    mode: Option<u32>,
+    default_dir_mode: u32,
+) -> io::Result<()> {
+    mkdirat(dir, leaf, mode.unwrap_or(default_dir_mode) as libc::mode_t)
 }
 
 fn open_or_create_dir(
     dir: BorrowedFd<'_>,
     component: &OsStr,
     mode: Option<u32>,
+    default_dir_mode: u32,
 ) -> io::Result<OwnedFd> {
     let name = component_cstring(component)?;
     match open_dir_no_follow_cstring(dir, &name) {
         Ok(fd) => Ok(fd),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            match create_dir(dir, &name, mode) {
+            match create_dir(dir, &name, mode, default_dir_mode) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
@@ -606,9 +631,9 @@ fn open_dir_no_follow_cstring(dir: BorrowedFd<'_>, rel_path: &CString) -> io::Re
     )
 }
 
-fn list_dir(dir: OwnedFd) -> io::Result<Vec<OsString>> {
+fn list_dir(dir: OwnedFd, config: Config) -> io::Result<Vec<OsString>> {
     let mut names = Vec::new();
-    read_dir_names(dir, |name| {
+    read_dir_names(dir, config, |name| {
         names.push(OsString::from_vec(name.into_bytes()));
         Ok(())
     })?;
@@ -700,19 +725,19 @@ fn write_symlink(dir: BorrowedFd<'_>, leaf: &CString, target: &CString) -> io::R
     symlinkat(target, dir, leaf)
 }
 
-fn remove_dir_all(dir: BorrowedFd<'_>, leaf: CString) -> io::Result<()> {
-    let child = retry_io(|| open_dir_no_follow_cstring(dir, &leaf))?;
-    let mut stack = vec![PendingDirRemove::read(dir, leaf, child)?];
+fn remove_dir_all(dir: BorrowedFd<'_>, leaf: CString, config: Config) -> io::Result<()> {
+    let child = super::retry_io(&config, || open_dir_no_follow_cstring(dir, &leaf))?;
+    let mut stack = vec![PendingDirRemove::read(dir, leaf, child, config)?];
 
     // Open one child at a time, keeping handles only for the active ancestor chain.
     while let Some(pending) = stack.last_mut() {
         let Some(name) = pending.names.next() else {
-            remove_empty_dir(pending.parent.as_fd(), &pending.name)?;
+            remove_empty_dir(pending.parent.as_fd(), &pending.name, config)?;
             stack.pop();
             continue;
         };
 
-        if let Some(child) = remove_child_all(pending.dir.as_fd(), name)? {
+        if let Some(child) = remove_child_all(pending.dir.as_fd(), name, config)? {
             stack.push(child);
         }
     }
@@ -728,11 +753,16 @@ struct PendingDirRemove {
 }
 
 impl PendingDirRemove {
-    fn read(parent: BorrowedFd<'_>, name: CString, dir: OwnedFd) -> io::Result<Self> {
+    fn read(
+        parent: BorrowedFd<'_>,
+        name: CString,
+        dir: OwnedFd,
+        config: Config,
+    ) -> io::Result<Self> {
         // Finish enumeration before deleting entries: mutating a directory while
         // iterating its stream is platform-sensitive.
         let mut names = Vec::new();
-        read_dir_names(dir.as_fd().try_clone_to_owned()?, |name| {
+        read_dir_names(dir.as_fd().try_clone_to_owned()?, config, |name| {
             names.push(name);
             Ok(())
         })?;
@@ -745,31 +775,35 @@ impl PendingDirRemove {
     }
 }
 
-fn remove_child_all(dir: BorrowedFd<'_>, name: CString) -> io::Result<Option<PendingDirRemove>> {
-    let stat = match retry_io(|| fstatat(dir, &name, libc::AT_SYMLINK_NOFOLLOW)) {
+fn remove_child_all(
+    dir: BorrowedFd<'_>,
+    name: CString,
+    config: Config,
+) -> io::Result<Option<PendingDirRemove>> {
+    let stat = match super::retry_io(&config, || fstatat(dir, &name, libc::AT_SYMLINK_NOFOLLOW)) {
         Ok(stat) => stat,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
 
     if stat.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        let child = match retry_io(|| open_dir_no_follow_cstring(dir, &name)) {
+        let child = match super::retry_io(&config, || open_dir_no_follow_cstring(dir, &name)) {
             Ok(child) => child,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
         };
-        return Ok(Some(PendingDirRemove::read(dir, name, child)?));
+        return Ok(Some(PendingDirRemove::read(dir, name, child, config)?));
     }
 
-    match unlinkat_making_dir_writable(dir, &name, 0) {
+    match unlinkat_making_dir_writable(dir, &name, 0, config) {
         Ok(()) => Ok(None),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-fn remove_empty_dir(dir: BorrowedFd<'_>, name: &CString) -> io::Result<()> {
-    match unlinkat_making_dir_writable(dir, name, libc::AT_REMOVEDIR) {
+fn remove_empty_dir(dir: BorrowedFd<'_>, name: &CString, config: Config) -> io::Result<()> {
+    match unlinkat_making_dir_writable(dir, name, libc::AT_REMOVEDIR, config) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
@@ -782,12 +816,13 @@ fn unlinkat_making_dir_writable(
     dir: BorrowedFd<'_>,
     name: &CString,
     flags: libc::c_int,
+    config: Config,
 ) -> io::Result<()> {
-    match retry_io(|| unlinkat(dir, name, flags)) {
+    match super::retry_io(&config, || unlinkat(dir, name, flags)) {
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             let mode = fstat(dir)?.st_mode & !libc::S_IFMT;
             fchmod(dir, mode | libc::S_IWUSR | libc::S_IXUSR)?;
-            retry_io(|| unlinkat(dir, name, flags))
+            super::retry_io(&config, || unlinkat(dir, name, flags))
         }
         result => result,
     }
@@ -970,7 +1005,7 @@ impl Drop for Dir {
     }
 }
 
-fn read_dir_names<F>(fd: OwnedFd, mut visit: F) -> io::Result<()>
+fn read_dir_names<F>(fd: OwnedFd, config: Config, mut visit: F) -> io::Result<()>
 where
     F: FnMut(CString) -> io::Result<()>,
 {
@@ -992,7 +1027,7 @@ where
     let dir = Dir(dir);
 
     loop {
-        let entry = retry_io(|| {
+        let entry = super::retry_io(&config, || {
             Errno::clear();
             let entry = unsafe {
                 // SAFETY: `dir` is a live DIR pointer. The returned pointer, when
