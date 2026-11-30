@@ -217,6 +217,8 @@ rust_binary(
             # out of the OSS deps avoids the unused-dependency check failure.
             "fbsource//third-party/rust:derive_more",
             "//common/rust/configo:configo",
+            "//eden/mononoke/metaconfig/facebook/repo_entity:metaconfig_repo_entity",
+            "//eden/mononoke/metaconfig/facebook/repo_entity_writer:metaconfig_repo_entity_writer",
             "//eden/mononoke/blobstore:blobstore_factory",
             "//eden/mononoke/blobstore:fileblob",
             "//eden/mononoke/common/sql_construct:sql_construct",
