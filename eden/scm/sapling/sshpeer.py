@@ -17,7 +17,7 @@ import re
 import subprocess
 import threading
 import weakref
-from typing import Any, Optional, Tuple
+from typing import Optional, Tuple
 
 from . import error, progress, stdiopeer, util
 from .i18n import _
@@ -35,16 +35,6 @@ def _serverquote(s: str) -> str:
     if re.match("[a-zA-Z0-9@%_+=:,./-]*$", s):
         return s
     return "'%s'" % s.replace("'", "'\\''")
-
-
-def _writessherror(ui: "Any", s: bytes) -> None:
-    if s and not ui.quiet:
-        for l in s.splitlines():
-            if l.startswith(b"ssh:"):
-                prefix = ""
-            else:
-                prefix = _("remote: ")
-            ui.write_err(prefix, l.decode(errors="replace"), "\n")
 
 
 class countingpipe:
@@ -115,7 +105,7 @@ class threadedstderr:
             if len(buf) == 0:
                 break
 
-            _writessherror(self._ui, buf)
+            stdiopeer._writestderror(self._ui, buf)
 
         # Close the pipe. It's likely already closed on the other end.
         # Note: during readline(), close() will raise an IOError. So there is
