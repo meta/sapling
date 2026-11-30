@@ -157,7 +157,7 @@ void TomlFileConfigSource::parseAndApply(
   } catch (const cpptoml::parse_exception& ex) {
     XLOGF(
         WARNING,
-        "Failed to parse config file: {}. Skipping, error: ",
+        "Failed to parse config file: {}. Skipping, error: {}",
         path_,
         ex.what());
     return;

@@ -9,6 +9,9 @@
 
 #include <boost/algorithm/string/replace.hpp>
 #include <folly/Range.h>
+#include <folly/ScopeGuard.h>
+#include <folly/logging/LoggerDB.h>
+#include <folly/logging/test/TestLogHandler.h>
 #include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
 #include <gtest/gtest.h>
@@ -754,6 +757,43 @@ TEST_F(EdenConfigTest, fallbackToOldSingleCertConfig) {
   EXPECT_EQ(
       edenConfig->getClientCertificate(),
       normalizeBestEffort(clientCertificate4.asString()));
+}
+
+TEST_F(EdenConfigTest, unparsableConfigFileLogsTheParseError) {
+  // The XLOG category name comes from the source path, which differs between
+  // platforms and build modes, so capture at the root and filter by prefix.
+  auto logHandler = std::make_shared<folly::TestLogHandler>();
+  auto* rootCategory = folly::LoggerDB::get().getCategory("");
+  auto previousHandlers = rootCategory->getHandlers();
+  rootCategory->addHandler(logHandler);
+  SCOPE_EXIT {
+    rootCategory->replaceHandlers(std::move(previousHandlers));
+  };
+
+  auto systemConfigDir = rootTestDir_ + "etc-eden-unparsable"_pc;
+  ensureDirectoryExists(systemConfigDir);
+  auto dynamicConfigPath = systemConfigDir + "edenfs_dynamic.rc"_pc;
+  writeFile(dynamicConfigPath, folly::StringPiece{"[]\n"}).value();
+  EdenConfig edenConfig{
+      getDefaultVariables(),
+      testHomeDir_,
+      systemConfigDir,
+      EdenConfig::SourceVector{std::make_shared<TomlFileConfigSource>(
+          dynamicConfigPath, ConfigSourceType::Dynamic)}};
+
+  // Only the path's spelling varies by platform, so match around it.
+  auto messages = logHandler->getMessageValues();
+  std::vector<std::string> parseFailures;
+  for (const auto& message : messages) {
+    if (message.starts_with("Failed to parse config file: ")) {
+      parseFailures.push_back(message);
+    }
+  }
+  ASSERT_EQ(1, parseFailures.size()) << testing::PrintToString(messages);
+  EXPECT_TRUE(
+      parseFailures[0].ends_with(
+          "edenfs_dynamic.rc. Skipping, error: Table name cannot be empty at line 1"))
+      << parseFailures[0];
 }
 
 TEST_F(EdenConfigTest, getValueByFullKey) {
