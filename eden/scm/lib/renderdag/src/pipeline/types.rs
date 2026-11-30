@@ -145,6 +145,7 @@ pub type GraphRowShapeOptions = crate::OutputRendererOptions;
 ///   │ │    very long message 5   // post_ancestry_line()
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 // This is `Serialize` so non-text environment (e.g. via wasm) can get
 // the rich data (than just ambiguous text characters) to render more
 // precisely. Example: `RenderDag.js` in D41252231.

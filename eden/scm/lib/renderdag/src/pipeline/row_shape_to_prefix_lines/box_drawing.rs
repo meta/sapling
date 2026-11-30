@@ -73,6 +73,36 @@ pub trait BoxDrawingGlyphSet {
     /// glyph, optionally wrapped in DEC special graphics escape sequences.
     /// The last entry draws vertical ancestor lines for `DashStyle::Once`.
     const GLYPHS: &'static [&'static str; glyph::COUNT];
+
+    /// Override the glyph for a link-line cell before it is reduced to a box
+    /// drawing slot. This lets callers use [Kitty's branch drawing glyphs] to
+    /// distinguish shapes that ordinary box drawing renders the same way (see
+    /// [jj #4904]).
+    ///
+    /// `column` indexes `row.link_line`; `cell` is its unmodified `LinkLine`.
+    /// Return `None` to use the ordinary selection from `GLYPHS`. Otherwise,
+    /// return a glyph that occupies one display column, without column padding,
+    /// and the `LinkLine` segments actually drawn by that glyph. The renderer
+    /// uses those segments to color the glyph and decide whether to fill the
+    /// spacing to its right with a horizontal connector from `GLYPHS`.
+    ///
+    /// For example, when a cell contains `VERTICAL | HORIZONTAL` but the
+    /// horizontal line wins, return `Some(("─", LinkLine::HORIZONTAL))`.
+    /// This keeps the glyph from taking the ID of the undrawn vertical stroke.
+    /// At a crossing the horizontal connector is kept even when the glyph
+    /// draws only the vertical line. The hook must honor the row's crossing
+    /// priority when selecting the glyph itself.
+    ///
+    /// [Kitty's branch drawing glyphs]: https://github.com/kovidgoyal/kitty/pull/7681
+    /// [jj #4904]: https://github.com/jj-vcs/jj/issues/4904
+    #[inline]
+    fn link_glyph<N>(
+        _row: &GraphRowShape<N>,
+        _column: usize,
+        _cell: LinkLine,
+    ) -> Option<(&'static str, LinkLine)> {
+        None
+    }
 }
 
 /// Curved box-drawing glyphs.
@@ -203,6 +233,27 @@ impl<G: BoxDrawingGlyphSet, N> PrefixLineRenderer<N> for BoxDrawingPrefixLineRen
         if let Some(link_row) = line.link_line.as_ref() {
             let mut link_line = PrefixLine::new(PrefixLineKind::Link);
             for (i, cur) in link_row.iter().enumerate() {
+                if let Some((glyph, segments)) = G::link_glyph(line, i, *cur) {
+                    writer.write_junction(i, segments, glyph, &mut link_line);
+                    let connector_segments = if cur.is_crossing() {
+                        LinkLine::HORIZONTAL
+                    } else {
+                        segments & RIGHT_CONNECTOR
+                    };
+                    if connector_segments.is_empty() {
+                        let (_, _, spacing, _) = split_glyph(glyphs[glyph::SPACE]);
+                        writer.write_plain(spacing, &mut link_line);
+                    } else {
+                        write_horizontal_connector(
+                            &writer,
+                            i,
+                            connector_segments,
+                            glyphs[glyph::HORIZONTAL],
+                            &mut link_line,
+                        );
+                    }
+                    continue;
+                }
                 let prefer_vertical =
                     line.style.crossing_priority == CrossingPriority::Vertical && cur.is_crossing();
                 let selected = if cur.intersects(LinkLine::HORIZONTAL) && !prefer_vertical {
@@ -323,6 +374,10 @@ where
     }
 }
 
+const RIGHT_CONNECTOR: LinkLine = LinkLine::HORIZONTAL
+    .union(LinkLine::RIGHT_FORK)
+    .union(LinkLine::RIGHT_MERGE);
+
 fn write_link_glyph(
     writer: &TextWriter<'_>,
     index: usize,
@@ -354,29 +409,40 @@ fn write_link_glyph(
     writer.write_plain(prefix, out);
     writer.write_junction(index, segments, column, out);
     if horizontal_connector {
-        // The column and connector can use different character sets.
-        let (horizontal_prefix, _, connector, horizontal_suffix) =
-            split_glyph(glyphs[glyph::HORIZONTAL]);
         writer.write_plain(suffix, out);
-        if !connector.is_empty() {
-            writer.write_plain(horizontal_prefix, out);
-            writer.write_link(index, LinkLine::HORIZONTAL, connector, out);
-            writer.write_plain(horizontal_suffix, out);
-        }
+        write_horizontal_connector(
+            writer,
+            index,
+            LinkLine::HORIZONTAL,
+            glyphs[glyph::HORIZONTAL],
+            out,
+        );
         return;
     }
     if connector.trim_matches(' ').is_empty() {
         writer.write_plain(connector, out);
     } else {
         // The connector has its own line IDs, independent of the intersection glyph.
-        writer.write_link(
-            index,
-            LinkLine::HORIZONTAL | LinkLine::RIGHT_FORK | LinkLine::RIGHT_MERGE,
-            connector,
-            out,
-        );
+        writer.write_link(index, RIGHT_CONNECTOR, connector, out);
     }
     writer.write_plain(suffix, out);
+}
+
+#[inline]
+fn write_horizontal_connector(
+    writer: &TextWriter<'_>,
+    index: usize,
+    segments: LinkLine,
+    horizontal_glyph: &str,
+    out: &mut PrefixLine,
+) {
+    // The column and connector can use different character sets.
+    let (prefix, _, connector, suffix) = split_glyph(horizontal_glyph);
+    if !connector.is_empty() {
+        writer.write_plain(prefix, out);
+        writer.write_link(index, segments, connector, out);
+        writer.write_plain(suffix, out);
+    }
 }
 
 fn render_pad_line(
@@ -403,5 +469,125 @@ fn pad_line_to_glyph(line: PadLine, ancestor: usize) -> usize {
         PadLine::Parent => glyph::PARENT,
         PadLine::Ancestor => ancestor,
         PadLine::Blank => glyph::SPACE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Custom;
+
+    impl BoxDrawingGlyphSet for Custom {
+        const GLYPHS: &'static [&'static str; glyph::COUNT] = Curved::GLYPHS;
+
+        fn link_glyph<N>(
+            row: &GraphRowShape<N>,
+            column: usize,
+            cell: LinkLine,
+        ) -> Option<(&'static str, LinkLine)> {
+            if cell.intersects(LinkLine::RIGHT_MERGE) {
+                Some(("m", cell))
+            } else if cell.intersects(LinkLine::RIGHT_FORK) {
+                Some(("f", cell))
+            } else if row.style.crossing_priority == CrossingPriority::Vertical
+                && cell.is_crossing()
+            {
+                assert_eq!(row.node_line[column], NodeLine::Parent);
+                Some(("v", LinkLine::VERTICAL))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn row() -> GraphRowShape<()> {
+        GraphRowShape {
+            node_line: vec![NodeLine::Parent; 5],
+            link_line: Some(vec![
+                LinkLine::VERT_PARENT | LinkLine::RIGHT_MERGE_PARENT,
+                LinkLine::VERT_PARENT | LinkLine::RIGHT_FORK_PARENT,
+                LinkLine::VERT_PARENT,
+                LinkLine::VERT_PARENT | LinkLine::HORIZ_PARENT,
+                LinkLine::HORIZ_PARENT,
+            ]),
+            ancestry_line: vec![PadLine::Parent; 5],
+            ..Default::default()
+        }
+    }
+
+    fn link<G: BoxDrawingGlyphSet>(row: &GraphRowShape<()>) -> PrefixLine {
+        BoxDrawingPrefixLineRenderer::<G>::new()
+            .next_prefix_lines(row)
+            .into_iter()
+            .find(|line| line.kind == PrefixLineKind::Link)
+            .unwrap()
+    }
+
+    fn link_text<G: BoxDrawingGlyphSet>(row: &GraphRowShape<()>) -> String {
+        let line = link::<G>(row);
+        line.parts
+            .iter()
+            .map(|(part, _)| match part {
+                PrefixLinePart::Text(text) => text.as_str(),
+                PrefixLinePart::NodeGlyph => panic!("node glyph in link line"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn custom_link_glyphs_distinguish_fork_and_merge_and_fall_back() {
+        let mut row = row();
+        assert_eq!(link_text::<Curved>(&row), "├─├─│ ────");
+        assert_eq!(link_text::<Custom>(&row), "m─f─│ ────");
+
+        row.style.crossing_priority = CrossingPriority::Vertical;
+        row.style.column_spacing = 2;
+        assert_eq!(link_text::<Custom>(&row), "m──f──│  v─────");
+        row.style.column_spacing = 0;
+        assert_eq!(link_text::<Custom>(&row), "mf│v─");
+    }
+
+    #[cfg(feature = "coloring")]
+    #[test]
+    fn custom_link_glyphs_preserve_junction_and_connector_ids() {
+        use crate::pipeline::coloring::GraphRowLineIds;
+        use crate::pipeline::coloring::LineIds;
+        use crate::pipeline::coloring::LinkLineIds;
+
+        let mut row = row();
+        row.style.crossing_priority = CrossingPriority::Vertical;
+        let mut cells = vec![LinkLineIds::default(); 5];
+        cells[0].vertical.insert(1);
+        cells[0].right_merge.insert(2);
+        cells[1].vertical.insert(1);
+        cells[1].right_fork.insert(3);
+        cells[3].vertical.insert(4);
+        cells[3].horizontal.insert(5);
+        row.line_ids = Some(Box::new(GraphRowLineIds {
+            before_link: vec![LineIds::empty(); 5],
+            link_line: Some(cells),
+            after_link: vec![LineIds::empty(); 5],
+        }));
+
+        let parts: Vec<_> = link::<Custom>(&row)
+            .parts
+            .into_iter()
+            .filter_map(|(part, id)| match part {
+                PrefixLinePart::Text(text) => id.map(|id| (text, id)),
+                PrefixLinePart::NodeGlyph => panic!("node glyph in link line"),
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("m".to_owned(), 1),
+                ("─".to_owned(), 2),
+                ("f".to_owned(), 1),
+                ("─".to_owned(), 3),
+                ("v".to_owned(), 4),
+                ("─".to_owned(), 5),
+            ]
+        );
     }
 }
