@@ -125,7 +125,10 @@ fn get_tw_job_handle() -> Option<String> {
 
 pub fn get_fb_client_info() -> FbClientInfo {
     let tw_task = var("TW_TASK_ID").ok();
-    let atlas_purpose = AtlasWhoAmI::get().ok().and_then(|whoami| whoami.purpose);
+    let atlas_purpose = AtlasWhoAmI::current()
+        .ok()
+        .flatten()
+        .and_then(|whoami| whoami.purpose);
     let (atlas_rl, atlas_purpose) = atlas_purpose_fields(atlas_purpose).unzip();
 
     FbClientInfo {
