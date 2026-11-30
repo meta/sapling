@@ -787,9 +787,17 @@ def _do_normal_copy(
         ui.status(_("(subtree copy changes awaiting commit)\n"))
         return
 
-    extra = branch_info
     summaryfooter = subtreeutil.gen_copy_commit_msg(from_ctx, from_paths, to_paths)
-    editform = cmdutil.mergeeditform(repo[None], "subtree.copy")
+    node = _commit_subtree_change(
+        ui, repo, "subtree.copy", summaryfooter, branch_info, opts
+    )
+    subtreeutil.clear_subtree_copy_state(repo)
+    return node
+
+
+def _commit_subtree_change(ui, repo, editformsuffix, summaryfooter, extra, opts):
+    """Commit the pending subtree change with `extra` and `summaryfooter`."""
+    editform = cmdutil.mergeeditform(repo[None], editformsuffix)
     editor = cmdutil.getcommiteditor(
         editform=editform, summaryfooter=summaryfooter, **opts
     )
@@ -804,9 +812,7 @@ def _do_normal_copy(
             extra=extra,
         )
 
-    node = cmdutil.commit(ui, repo, commitfunc, [], opts)
-    subtreeutil.clear_subtree_copy_state(repo)
-    return node
+    return cmdutil.commit(ui, repo, commitfunc, [], opts)
 
 
 @contextlib.contextmanager
@@ -873,23 +879,7 @@ def _do_import(ui, repo, *args, **opts):
     summaryfooter = subtreeutil.gen_import_commit_msg(
         url, from_commit, from_paths, to_paths
     )
-
-    editform = cmdutil.mergeeditform(repo[None], "subtree.import")
-    editor = cmdutil.getcommiteditor(
-        editform=editform, summaryfooter=summaryfooter, **opts
-    )
-
-    def commitfunc(ui, repo, message, match, opts):
-        return repo.commit(
-            message,
-            opts.get("user"),
-            opts.get("date"),
-            match,
-            editor=editor,
-            extra=extra,
-        )
-
-    cmdutil.commit(ui, repo, commitfunc, [], opts)
+    _commit_subtree_change(ui, repo, "subtree.import", summaryfooter, extra, opts)
 
 
 def copy_files(
