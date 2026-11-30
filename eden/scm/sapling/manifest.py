@@ -390,14 +390,6 @@ def _addlistdelta(addlist, x):
     return deltatext, newaddlist
 
 
-def _splittopdir(f):
-    if "/" in f:
-        dir, subpath = f.split("/", 1)
-        return dir + "/", subpath
-    else:
-        return "", f
-
-
 _noop = lambda s: None
 
 

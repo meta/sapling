@@ -68,13 +68,6 @@ slowstatuswarning: str = _(
 )
 
 
-class repocache(scmutil.filecache):
-    """filecache for files in .hg/"""
-
-    def join(self, obj: "dirstate", fname: str) -> str:
-        return obj._opener.join(fname)
-
-
 def _getfsnow(vfs: "vfs.abstractvfs") -> int:
     """Get "now" timestamp on filesystem"""
     tmpfd, tmpname = vfs.mkstemp()

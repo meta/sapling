@@ -656,23 +656,6 @@ class closewrapbase:
         raise NotImplementedError("attempted instantiating " + str(type(self)))
 
 
-class delayclosedfile(closewrapbase):
-    """Proxy for a file object whose close is delayed.
-
-    Do not instantiate outside of the vfs layer.
-    """
-
-    def __init__(self, fh, closer):
-        super(delayclosedfile, self).__init__(fh)
-        object.__setattr__(self, r"_closer", closer)
-
-    def __exit__(self, exc_type, exc_value, exc_tb):
-        self._closer.close(self._origfh)
-
-    def close(self):
-        self._closer.close(self._origfh)
-
-
 class backgroundfilecloser:
     """Coordinates background closing of file handles on multiple threads."""
 

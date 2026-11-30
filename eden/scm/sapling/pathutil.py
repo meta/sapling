@@ -13,12 +13,8 @@ import posixpath
 
 import bindings
 
-from . import encoding, error, util
+from . import error, util
 from .i18n import _
-
-
-def _lowerclean(s):
-    return encoding.hfsignoreclean(s.lower())
 
 
 class pathauditor:

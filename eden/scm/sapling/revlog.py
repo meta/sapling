@@ -104,14 +104,6 @@ def addflagprocessor(flag, processor):
     _flagprocessors[flag] = processor
 
 
-def getoffset(q):
-    return int(q >> 16)
-
-
-def gettype(q):
-    return int(q & 0xFFFF)
-
-
 def offset_type(offset, type):
     if (type & ~REVIDX_KNOWN_FLAGS) != 0:
         raise ValueError("unknown revlog index flags")
@@ -158,20 +150,6 @@ def textwithheader(text: bytes, p1: bytes, p2: bytes) -> bytes:
         a = p2
         b = p1
     return b"%s%s%s" % (a, b, text)
-
-
-def _trimchunk(revlog, revs, startidx, endidx=None):
-    """returns revs[startidx:endidx] without empty trailing revs"""
-    length = revlog.length
-
-    if endidx is None:
-        endidx = len(revs)
-
-    # Trim empty revs at the end, but never the very first revision of a chain
-    while endidx > 1 and endidx > startidx and length(revs[endidx - 1]) == 0:
-        endidx -= 1
-
-    return revs[startidx:endidx]
 
 
 # index ng:
