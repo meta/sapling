@@ -28,9 +28,12 @@
 #include <gtest/gtest.h>
 #include <thrift/lib/cpp2/protocol/CompactProtocol.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <latch>
 #include <limits>
 #include <optional>
@@ -1974,6 +1977,162 @@ TEST(OverlayWalLifecycleTest, writeFailureKeepsErrorLoggerAlive) {
   EXPECT_THROW(
       bundle.overlay->saveOverlayDir(parent, content), std::system_error);
   bundle.overlay->close();
+}
+
+TEST(OverlayWalLifecycleTest, walMutatorsFailCleanlyAfterClose) {
+  folly::test::TemporaryDirectory tmp("eden_wal_closed");
+  auto bundle = makeWalLifecycleOverlay(canonicalPath(tmp.path().string()));
+  const auto parent = bundle.overlay->allocateInodeNumber();
+  const auto childIno = bundle.overlay->allocateInodeNumber();
+  DirContents content(kPathMapDefaultCaseSensitive);
+  content.emplace("child"_pc, S_IFREG | 0644, childIno);
+  DirContents renamed(kPathMapDefaultCaseSensitive);
+  renamed.emplace("renamed"_pc, S_IFREG | 0644, childIno);
+  bundle.overlay->saveOverlayDir(parent, content);
+  bundle.overlay->close();
+
+  EXPECT_THROW_RE(
+      bundle.overlay->addChild(parent, *content.find("child"_pc), content),
+      std::system_error,
+      "cannot access overlay after it is closed");
+  EXPECT_THROW_RE(
+      bundle.overlay->removeChild(parent, "child"_pc, content),
+      std::system_error,
+      "cannot access overlay after it is closed");
+  EXPECT_THROW_RE(
+      bundle.overlay->renameChild(
+          parent, parent, "child"_pc, "renamed"_pc, renamed, renamed),
+      std::system_error,
+      "cannot access overlay after it is closed");
+  EXPECT_THROW_RE(
+      bundle.overlay->materializeChild(parent, "child"_pc, content),
+      std::system_error,
+      "cannot access overlay after it is closed");
+}
+
+TEST(OverlayWalLifecycleTest, closeWaitsForInFlightWalAppends) {
+  folly::test::TemporaryDirectory tmp("eden_wal_close_race");
+  // Without the WAL file cache, every append opens its WAL relative to the
+  // overlay directory descriptor that close() releases.
+  auto bundle = makeWalLifecycleOverlay(
+      canonicalPath(tmp.path().string()),
+      kPathMapDefaultCaseSensitive,
+      /*walMinCompactionThreshold=*/0,
+      /*cacheWalFiles=*/false);
+  const auto parent = bundle.overlay->allocateInodeNumber();
+  const std::pair<PathComponent, DirEntry> child{
+      PathComponent{"child"},
+      DirEntry{S_IFREG | 0644, bundle.overlay->allocateInodeNumber()}};
+  DirContents content(kPathMapDefaultCaseSensitive);
+  bundle.overlay->saveOverlayDir(parent, content);
+
+  // Bounds the test if close() stops refusing appends.
+  constexpr size_t kMaxIterations = 100'000;
+  std::atomic<bool> appending{false};
+  std::string writerError = "writer was never refused";
+  std::thread writer([&] {
+    try {
+      for (size_t i = 0; i < kMaxIterations; ++i) {
+        bundle.overlay->addChild(parent, child, content);
+        bundle.overlay->removeChild(parent, child.first, content);
+        if (i == 16) {
+          appending.store(true, std::memory_order_release);
+        }
+      }
+    } catch (const std::exception& ex) {
+      writerError = ex.what();
+    }
+    appending.store(true, std::memory_order_release);
+  });
+  while (!appending.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  bundle.overlay->close();
+  writer.join();
+
+  EXPECT_NE(
+      std::string::npos,
+      writerError.find("cannot access overlay after it is closed"))
+      << writerError;
+}
+
+namespace {
+// Blocks `mutate` inside its compaction roll, after its WAL append, and
+// checks that close() does not return until the mutation finishes.
+void expectCloseWaitsForMutation(
+    const std::function<void(Overlay&, InodeNumber, const DirContents&)>&
+        mutate) {
+  folly::test::TemporaryDirectory tmp("eden_wal_close_waits");
+  auto bundle = makeWalLifecycleOverlay(canonicalPath(tmp.path().string()));
+  const auto parent = bundle.overlay->allocateInodeNumber();
+  DirContents content(kPathMapDefaultCaseSensitive);
+  content.emplace(
+      "child"_pc, S_IFREG | 0644, bundle.overlay->allocateInodeNumber());
+  bundle.overlay->saveOverlayDir(parent, content);
+
+  std::atomic<bool> blocked{false};
+  folly::Baton<> inMutation;
+  folly::Baton<> release;
+  OverlayTestHelper::setWalCompactionRng(*bundle.overlay, [&] {
+    if (!blocked.exchange(true)) {
+      inMutation.post();
+      release.wait();
+    }
+    return 1u;
+  });
+
+  std::string mutateError;
+  std::thread mutator([&] {
+    try {
+      mutate(*bundle.overlay, parent, content);
+    } catch (const std::exception& ex) {
+      mutateError = ex.what();
+    }
+  });
+  inMutation.wait();
+
+  folly::Baton<> closeReturned;
+  std::thread closer([&] {
+    bundle.overlay->close();
+    closeReturned.post();
+  });
+  while (!bundle.overlay->isClosed()) {
+    std::this_thread::yield();
+  }
+  // close() must keep waiting while the mutation holds its IORequest.
+  EXPECT_FALSE(closeReturned.try_wait_for(std::chrono::milliseconds(50)));
+  release.post();
+  mutator.join();
+  closer.join();
+
+  EXPECT_EQ("", mutateError);
+}
+
+} // namespace
+
+TEST(OverlayWalLifecycleTest, closeWaitsForEachWalMutator) {
+  expectCloseWaitsForMutation(
+      [](Overlay& overlay, InodeNumber parent, const DirContents& content) {
+        overlay.addChild(parent, *content.find("child"_pc), content);
+      });
+  expectCloseWaitsForMutation(
+      [](Overlay& overlay, InodeNumber parent, const DirContents& content) {
+        overlay.removeChild(parent, "child"_pc, content);
+      });
+  expectCloseWaitsForMutation(
+      [](Overlay& overlay, InodeNumber parent, const DirContents& content) {
+        DirContents renamed(kPathMapDefaultCaseSensitive);
+        renamed.emplace(
+            "renamed"_pc,
+            S_IFREG | 0644,
+            content.find("child"_pc)->second.getInodeNumber());
+        overlay.renameChild(
+            parent, parent, "child"_pc, "renamed"_pc, renamed, renamed);
+      });
+  expectCloseWaitsForMutation(
+      [](Overlay& overlay, InodeNumber parent, const DirContents& content) {
+        overlay.materializeChild(parent, "child"_pc, content);
+      });
 }
 
 TEST(OverlayLoadTest, dropsEntryWithoutModeAndKeepsFollowingEntry) {

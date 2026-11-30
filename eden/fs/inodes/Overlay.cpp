@@ -2026,6 +2026,8 @@ void Overlay::addChild(
     const DirContents& content) {
   DurationScope<EdenStats> statScope{stats_, &OverlayStats::addChild};
   try {
+    IORequest req{this};
+
     if (supportsSemanticOperations_) {
       inodeCatalog_->addChild(
           parent, childEntry.first, serializeOverlayEntry(childEntry.second));
@@ -2050,6 +2052,8 @@ void Overlay::removeChild(
     const DirContents& content) {
   DurationScope<EdenStats> statScope{stats_, &OverlayStats::removeChild};
   try {
+    IORequest req{this};
+
     if (supportsSemanticOperations_) {
       if (inodeCatalog_->removeChild(parent, childName)) {
         stats_->increment(&OverlayStats::removeChildSuccessful);
@@ -2094,6 +2098,8 @@ void Overlay::renameChild(
     const DirContents& dstContent) {
   DurationScope<EdenStats> statScope{stats_, &OverlayStats::renameChild};
   try {
+    IORequest req{this};
+
     if (supportsSemanticOperations_) {
       inodeCatalog_->renameChild(src, dst, srcName, dstName);
     } else if (useWal()) {
@@ -2177,6 +2183,8 @@ void Overlay::materializeChild(
     const DirContents& content) {
   DurationScope<EdenStats> statScope{stats_, &OverlayStats::materializeChild};
   try {
+    IORequest req{this};
+
     if (useWal()) {
       appendWalEntryAndCompact(
           parent,
