@@ -76,18 +76,6 @@ def onetimesetup(ui):
     wrapfunction(context.basefilectx, "_adjustlinkrev", _adjustlinkrev)
 
 
-class trivialserializer:
-    """Trivial simple serializer for remotefilelog cache"""
-
-    @staticmethod
-    def serialize(value):
-        return value
-
-    @staticmethod
-    def deserialize(raw):
-        return raw
-
-
 def readvalue(repo, path, node):
     filectx = repo.filectx(path, fileid=node)
     if filectx.node() == nullid:
