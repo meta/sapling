@@ -64,7 +64,6 @@ off by default and manifests are resolved lazily.
 
 import hashlib
 import os
-import struct
 
 import bindings
 from bindings import manifest as rustmanifest
@@ -125,10 +124,6 @@ TREEGROUP_PARTTYPE = "b2x:treegroup"
 # Temporary part type while we migrate the arguments
 TREEGROUP_PARTTYPE2 = "b2x:treegroup2"
 RECEIVEDNODE_RECORD = "receivednodes"
-
-# When looking for a recent manifest to consider our base during tree
-# prefetches, this constant defines how far back we should search.
-BASENODESEARCHMAX = 25000
 
 
 def usehttpfetching(repo):
@@ -1433,63 +1428,6 @@ def _handlebundle2part(orig, self, bundle, part):
         mfl.historystore = unionmetadatastore(tempstore, mfl.historystore)
     else:
         orig(self, bundle, part)
-
-
-NODEINFOFORMAT = "!20s20s20sI"
-NODEINFOLEN = struct.calcsize(NODEINFOFORMAT)
-
-
-class nodeinfoserializer:
-    """Serializer for node info"""
-
-    @staticmethod
-    def serialize(value):
-        p1, p2, linknode, copyfrom = value
-        copyfrom = (copyfrom if copyfrom else "").encode()
-        return struct.pack(NODEINFOFORMAT, p1, p2, linknode, len(copyfrom)) + copyfrom
-
-    @staticmethod
-    def deserialize(raw):
-        p1, p2, linknode, copyfromlen = struct.unpack_from(NODEINFOFORMAT, raw, 0)
-        if len(raw) != NODEINFOLEN + copyfromlen:
-            raise IOError(
-                "invalid nodeinfo serialization: %s %s %s %s %s"
-                % (hex(p1), hex(p2), hex(linknode), str(copyfromlen), raw[NODEINFOLEN:])
-            )
-        return (
-            p1,
-            p2,
-            linknode,
-            raw[NODEINFOLEN : NODEINFOLEN + copyfromlen].decode(),
-        )
-
-
-class cachestoreserializer:
-    """Simple serializer that attaches key and sha1 to the content"""
-
-    def __init__(self, key):
-        self.key = key.encode()
-
-    def serialize(self, value):
-        sha = hashlib.sha1(value).digest()
-        return sha + struct.pack("!I", len(self.key)) + self.key + value
-
-    def deserialize(self, raw):
-        key = self.key
-        if not raw:
-            raise IOError("missing content for the key in the cache: %s" % key)
-        sha = raw[:20]
-        keylen = struct.unpack_from("!I", raw, 20)[0]
-        storedkey = raw[24 : 24 + keylen]
-        if storedkey != key:
-            raise IOError(
-                "cache value has key '%s' but '%s' expected" % (storedkey, key)
-            )
-        value = raw[24 + keylen :]
-        realsha = hashlib.sha1(value).digest()
-        if sha != realsha:
-            raise IOError("invalid content for the key in the cache: %s" % key)
-        return value
 
 
 def pullbundle2extraprepare(orig, pullop, kwargs):
