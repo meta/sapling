@@ -1876,21 +1876,6 @@ class workingctx(committablectx):
                or None to use the repository status.
     """
 
-    def __init__(
-        self,
-        repo,
-        text="",
-        user=None,
-        date=None,
-        extra=None,
-        changes=None,
-        loginfo=None,
-        mutinfo=None,
-    ):
-        super(workingctx, self).__init__(
-            repo, text, user, date, extra, changes, loginfo, mutinfo
-        )
-
     def __iter__(self):
         d = self._repo.dirstate
         for f in d:
