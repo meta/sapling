@@ -29,7 +29,6 @@
 
 #include <fmt/core.h>
 #include <folly/logging/xlog.h>
-#include <folly/small_vector.h>
 
 #if EDEN_HAVE_FUSE_IO_URING
 #ifndef IORING_SETUP_SQE128
@@ -866,52 +865,39 @@ void IoUringFuseTransport::queueCommitAndFetch(
     auto pendingCommits = queue.pendingCommits->wlock();
     pendingCommits->push_back(&entry);
   }
-  // The owner thread drains pendingCommits before its next
-  // io_uring_submit_and_wait, so a reply queued from the owner thread itself
-  // needs no eventfd nudge. Only cross-thread replies must wake the worker.
+  // The owner thread drains pendingCommits after its CQE loop and before
+  // the next io_uring_submit_and_wait, so a reply queued from the owner
+  // thread itself needs no eventfd nudge. Only cross-thread replies must
+  // wake the worker.
   if (!sameThread || !skipSelfWakeup_) {
     notifyWorker(queue);
   }
 }
 
-void IoUringFuseTransport::preparePendingCommits(RingQueue& queue) const {
-  // Copied out so that the SQEs are prepared without the lock. A queue has
-  // few entries, so the copy stays on the stack, and pendingCommits keeps
-  // its storage: a reply allocates nothing.
-  folly::small_vector<RingEntry*, 16> pendingEntries;
+void IoUringFuseTransport::processPendingCommits(RingQueue& queue) const {
+  std::vector<RingEntry*> pendingEntries;
   {
     auto pendingCommits = queue.pendingCommits->wlock();
-    pendingEntries.assign(pendingCommits->begin(), pendingCommits->end());
-    pendingCommits->clear();
+    pendingEntries.swap(*pendingCommits);
   }
 
-  // The SQEs are not submitted here. The worker's next
-  // io_uring_submit_and_wait() sends them and waits for the next request in
-  // one system call.
+  if (pendingEntries.empty()) {
+    return;
+  }
+
   for (auto* entry : pendingEntries) {
     prepareCommitAndFetchSqe(queue, *entry);
   }
-}
 
-void IoUringFuseTransport::submitPreparedSqes(RingQueue& queue) const {
-  while (const auto prepared = io_uring_sq_ready(&queue.ring)) {
-    auto rc = io_uring_submit(&queue.ring);
-    if (rc < 0) {
-      throw std::system_error(
-          -rc,
-          std::generic_category(),
-          fmt::format(
-              "failed to submit {} io_uring SQEs on queue {}",
-              prepared,
-              queue.queueId));
-    }
-    if (rc == 0) {
-      throw std::runtime_error(
-          fmt::format(
-              "io_uring_submit made no progress with {} SQEs ready on queue {}",
-              prepared,
-              queue.queueId));
-    }
+  auto rc = io_uring_submit(&queue.ring);
+  if (rc < 0) {
+    throw std::system_error(
+        -rc,
+        std::generic_category(),
+        fmt::format(
+            "failed to submit io_uring commit SQEs on queue {} while batching {} commits",
+            queue.queueId,
+            pendingEntries.size()));
   }
 }
 
@@ -1297,15 +1283,11 @@ void IoUringFuseTransport::processSession(FuseChannel& channel) {
   channel.notifyTransportWorkerReady(queue.queueId, workerCount);
 
   while (true) {
-    preparePendingCommits(queue);
+    processPendingCommits(queue);
     if (shouldExitWorkerLoop(channel, queue)) {
-      // Nothing below waits for another request, so the replies prepared
-      // above still have to be sent.
-      submitPreparedSqes(queue);
       break;
     }
 
-    // Sends the replies prepared above and waits for the next request.
     auto rc = io_uring_submit_and_wait(&queue.ring, 1);
     if (rc < 0) {
       const auto stopRequested = channel.isStopRequested();
@@ -1314,7 +1296,6 @@ void IoUringFuseTransport::processSession(FuseChannel& channel) {
       }
       if (shouldIgnoreSubmitAndWaitError(rc, stopRequested)) {
         if (shouldExitWorkerLoop(channel, queue)) {
-          submitPreparedSqes(queue);
           break;
         }
         continue;
@@ -1375,6 +1356,8 @@ void IoUringFuseTransport::processSession(FuseChannel& channel) {
     if (completed > 0) {
       io_uring_cq_advance(&queue.ring, completed);
     }
+
+    processPendingCommits(queue);
   }
 #else
   (void)channel;

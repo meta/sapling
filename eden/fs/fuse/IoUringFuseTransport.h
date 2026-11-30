@@ -110,12 +110,6 @@ class IoUringFuseTransport final : public FuseTransport {
   FOLLY_GTEST_FRIEND_TEST(
       FuseChannelTest,
       ioUringRequestStopWakeupBeforeRingPoolPublished);
-  FOLLY_GTEST_FRIEND_TEST(
-      FuseChannelTest,
-      ioUringPreparePendingCommitsStagesSqesAndKeepsStorage);
-  FOLLY_GTEST_FRIEND_TEST(
-      FuseChannelTest,
-      ioUringSubmitPreparedSqesFlushesPendingSqes);
 
   struct RingPool;
 
@@ -254,8 +248,7 @@ class IoUringFuseTransport final : public FuseTransport {
       bool stopRequested,
       void* userData) const;
   void queueCommitAndFetch(RingEntry& entry, const EdenStatsPtr& stats) const;
-  void preparePendingCommits(RingQueue& queue) const;
-  void submitPreparedSqes(RingQueue& queue) const;
+  void processPendingCommits(RingQueue& queue) const;
   bool hasPendingCommits(const RingQueue& queue) const;
   bool shouldExitWorkerLoop(const FuseChannel& channel, const RingQueue& queue)
       const;

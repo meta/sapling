@@ -10,7 +10,6 @@ cpp_library(
         "fbsource//third-party/re2:re2",
         "fbsource//xplat/folly:exception",
         "fbsource//xplat/folly:scope_guard",
-        "fbsource//xplat/folly:small_vector",
         "fbsource//xplat/folly/executors:global_executor",
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/portability:asm",

@@ -21,7 +21,6 @@ eden_add_library(eden_fs_fuse
     Folly::folly_logging_logging
     Folly::folly_portability_asm
     Folly::folly_scope_guard
-    Folly::folly_small_vector
     Folly::folly_system_thread_name
     eden_fs_notifications_notifier
     eden_fs_privhelper_interface
