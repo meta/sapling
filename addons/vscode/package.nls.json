@@ -1,5 +1,6 @@
 {
   "sapling.command-category": "Sapling SCM",
+  "sapling.toggle-inline-blame-command": "Toggle Inline Blame",
   "sapling.open-isl-command": "Open Interactive Smartlog (ISL)",
   "sapling.open-diff-uncommitted-command": "Open Diff View For Current File (Uncommitted Changes)",
   "sapling.open-diff-head-command": "Open Diff View For Current File (Head Changes)",
@@ -13,7 +14,7 @@
   "settings.isl.showInSidebar.description": "If true, Interactive Smartlog will appear in the sidebar as a view. If false, Interactive Smartlog will appear as a normal panel like an editor. Restart to take full effect.",
   "settings.isl.showOpenOrFocusButtonOnEditorTitle.description": "Show the Open or Focus Interactive Smartlog button on the active Editor's title/tab bar.",
   "settings.commandPath.description": "Controls which executable to use for running Sapling commands. Default: use `sl` on your PATH. Restart required to take effect.",
-  "settings.showInlineBlame.description": "Whether to show inline blame annotations next to your cursor when browsing files in Sapling repos.",
+  "settings.showInlineBlame.description": "Show blame at the end of the active cursor line in files from Sapling repositories. Hover over the annotation to see commit details.",
   "settings.showDiffComments.description": "Whether to show Phabricator Diff comments and inline code suggestions.",
   "settings.diffViewMode.description": "Whether to show code suggestion with unified or split diff view",
   "settings.markConflictingFilesResolvedOnSave.description": "Whether to mark files with merge conflicts as resolved after saving them with no remaining conflict markers.",

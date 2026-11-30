@@ -74,6 +74,18 @@ export async function openFolderInWindowOrTile(
  * VS Code Commands registered by the Sapling extension.
  */
 export const vscodeCommands = {
+  ['sapling.toggle-inline-blame']: () => {
+    const configuration = vscode.workspace.getConfiguration('sapling');
+    const target =
+      configuration.inspect<boolean>('showInlineBlame')?.workspaceValue === undefined
+        ? vscode.ConfigurationTarget.Global
+        : vscode.ConfigurationTarget.Workspace;
+    return configuration.update(
+      'showInlineBlame',
+      !configuration.get<boolean>('showInlineBlame', true),
+      target,
+    );
+  },
   ['sapling.open-file-diff-uncommitted']: commandWithUriOrResourceState((_, uri: vscode.Uri) =>
     openDiffView(uri, {type: ComparisonType.UncommittedChanges}),
   ),

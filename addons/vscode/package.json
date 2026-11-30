@@ -173,6 +173,13 @@
     },
     "commands": [
       {
+        "command": "sapling.toggle-inline-blame",
+        "title": "%sapling.toggle-inline-blame-command%",
+        "category": "%sapling.command-category%",
+        "enablement": "sapling:blameAvailable && sapling:hasRepo",
+        "toggled": "config.sapling.showInlineBlame"
+      },
+      {
         "command": "sapling.revert-file",
         "title": "%sapling.revert-file-command%",
         "category": "%sapling.command-category%",
@@ -314,6 +321,10 @@
     ],
     "menus": {
       "editor/context": [
+        {
+          "command": "sapling.toggle-inline-blame",
+          "when": "resourceScheme == file && sapling:blameAvailable && sapling:hasRepo"
+        },
         {
           "command": "sapling.open-remote-file-link",
           "when": "sapling:hasRemoteLinkRepo"

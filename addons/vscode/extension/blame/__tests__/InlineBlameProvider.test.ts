@@ -20,7 +20,7 @@ import type {VSCodeRepo, VSCodeReposList} from '../../VSCodeRepo';
 
 import {mockLogger} from 'shared/testUtils';
 import {defer} from 'shared/utils';
-import {Position, Range, Uri, window, workspace} from 'vscode';
+import {commands, Position, Range, Uri, window, workspace} from 'vscode';
 import {Internal} from '../../Internal';
 import {InlineBlameProvider} from '../blame';
 import {EditorBlameSession} from '../EditorBlameSession';
@@ -149,6 +149,7 @@ let ownedBlame: RepositoryBlame | undefined;
 beforeEach(() => {
   jest.useFakeTimers({now: new Date('2026-11-24T00:00:00Z')});
   jest.clearAllMocks();
+  jest.mocked(commands.executeCommand).mockClear();
   jest.mocked(Internal.shouldEnableBlame!).mockReturnValue(true);
   editor = editorForPath();
   setActiveEditor(editor);
@@ -235,6 +236,24 @@ function setEnabled(enabled: boolean): void {
 }
 
 describe('InlineBlameProvider', () => {
+  it('exports whether Sapling can provide blame for the toggle command', () => {
+    inlineEnabled = false;
+    provider = new InlineBlameProvider(reposList, ctx);
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      'setContext',
+      'sapling:blameAvailable',
+      true,
+    );
+
+    jest.mocked(Internal.shouldEnableBlame!).mockReturnValue(false);
+    setEnabled(true);
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      'setContext',
+      'sapling:blameAvailable',
+      false,
+    );
+  });
+
   it('loads the initial editor when its repository becomes available', async () => {
     currentRepo = undefined;
     provider = new InlineBlameProvider(reposList, ctx);

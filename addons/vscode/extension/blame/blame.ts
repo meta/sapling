@@ -12,6 +12,7 @@ import type {VSCodeRepo, VSCodeReposList} from '../VSCodeRepo';
 
 import {debounce} from 'shared/debounce';
 import {window, workspace} from 'vscode';
+import {executeVSCodeCommand} from '../commands';
 import {Internal} from '../Internal';
 import {EditorBlameSession} from './EditorBlameSession';
 import {RepositoryBlame} from './RepositoryBlame';
@@ -47,6 +48,7 @@ export class InlineBlameProvider implements Disposable {
       .getConfiguration()
       .get<boolean>('sapling.showInlineBlame', true);
     const providerAllowed = Internal.shouldEnableBlame?.() ?? true;
+    executeVSCodeCommand('setContext', 'sapling:blameAvailable', providerAllowed);
     this.ctx.logger.info('Inline blame configuration:', {settingEnabled, providerAllowed});
     settingEnabled && providerAllowed ? this.init() : this.deinit();
   }
