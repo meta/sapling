@@ -33,9 +33,6 @@ Configs:
     ``remotefilelog.prefetchchunksize`` specifies how many files to fetch from the
     server in one go.
 
-    ``remotefilelog.prefetchdelay`` specifies delay between background
-    prefetches in seconds after operations that change the working copy parent
-
     ``remotefilelog.data.gencountlimit`` constraints the minimum number of data
     pack files required to be considered part of a generation. In particular,
     minimum number of packs files > gencountlimit.
@@ -88,7 +85,6 @@ Configs:
 
 import os
 import sys
-import time
 from contextlib import contextmanager
 
 from sapling import (
@@ -114,7 +110,6 @@ from sapling import (
     smartset,
     store,
     templatekw,
-    util,
 )
 from sapling.commands import debug as hgdebugcommands
 from sapling.extensions import wrapfunction
@@ -722,25 +717,6 @@ def revdatelimit(ui, revset):
     if days > 0:
         revset = "(%s) & date(-%s)" % (revset, days)
     return revset
-
-
-def readytofetch(repo):
-    """Check that enough time has passed since the last background prefetch.
-    This only relates to prefetches after operations that change the working
-    copy parent. Default delay between background prefetches is 2 minutes.
-    """
-    timeout = repo.ui.configint("remotefilelog", "prefetchdelay", 120)
-    fname = repo.localvfs.join("lastprefetch")
-
-    ready = False
-    with util.posixfile(fname, "a"):
-        # the with construct above is used to avoid race conditions
-        modtime = os.path.getmtime(fname)
-        if (time.time() - modtime) > timeout:
-            os.utime(fname, None)
-            ready = True
-
-    return ready
 
 
 def pull(orig, ui, repo, *pats, **opts):
