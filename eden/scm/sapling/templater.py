@@ -849,10 +849,14 @@ def pad(context, mapping, args):
     fillwidth = width - encoding.colwidth(color.stripeffects(text))
     if fillwidth <= 0:
         return text
-    if left:
-        return fillchar * fillwidth + text
-    else:
-        return text + fillchar * fillwidth
+    try:
+        if left:
+            return fillchar * fillwidth + text
+        else:
+            return text + fillchar * fillwidth
+    except OverflowError:
+        # i18n: "pad" is a keyword
+        raise error.ParseError(_("pad() width is too large"))
 
 
 @templatefunc("indent(text, indentchars[, firstline])")
