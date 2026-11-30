@@ -139,51 +139,6 @@ def get_available_categories():
     return CATEGORIES.copy()
 
 
-def get_category_info(category_name):
-    """Get information for a specific category"""
-    return CATEGORIES.get(category_name)
-
-
-# Helper functions to eliminate code duplication
-def format_sections_display(sections, max_sections=5):
-    """Format sections for display with truncation if needed"""
-    if len(sections) <= max_sections:
-        return ", ".join(sections)
-    else:
-        return (
-            ", ".join(sections[:max_sections])
-            + f" (+{len(sections) - max_sections} more)"
-        )
-
-
-def display_category_for_list(ui, name, info):
-    """Display category info for --list-categories command"""
-    # Handle missing description gracefully
-    if "description" in info:
-        ui.write(f"  {name:<20} - {info['description']}\n")
-    else:
-        ui.write(f"  {name:<20}\n")
-
-    # Show sections (truncate if too many)
-    sections = info["sections"]
-    sections_str = format_sections_display(sections)
-    ui.write(f"{'':23} Sections: {sections_str}\n")
-
-    # timeout info
-    timeout = info.get("timeout", 60)
-    ui.write(f"{'':23} Timeout: {timeout}s\n\n")
-
-
-def display_category_summary(ui, category_info):
-    """Display category summary for --category command"""
-    ui.write(f" Using category: {category_info['display_name']}\n")
-    # Handle missing description gracefully
-    if "description" in category_info:
-        ui.write(f"   Description: {category_info['description']}\n")
-    ui.write(f"   Sections: {len(category_info['sections'])} diagnostic sections\n")
-    ui.write(f"   Estimated time: {category_info.get('timeout', 60)} seconds\n\n")
-
-
 def interactive_category_selection(ui):
     """Simple interactive category selection"""
     categories = get_available_categories()
