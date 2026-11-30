@@ -66,9 +66,6 @@ Configs:
     The default is true, but this may make some operations cause many tree
     fetches when used in conjunction with treemanifest in treeonly mode.
 
-    ``remotefilelog.getpackversion`` version of the "getpack" wire protocol.
-    Starting with 2, LFS blobs are supported.
-
     ``format.userustmutablestore`` switches to using the rust mutable stores.
 
     ``treemanifest.blocksendflat`` causes an exception to be thrown if the
