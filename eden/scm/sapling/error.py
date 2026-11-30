@@ -294,13 +294,6 @@ class BadResponseError(NetworkError, RepoError):
     """Exception raised on a network error."""
 
 
-class WorkingCopyRaced(Abort):
-    """Raised when status detects writes in the working copy"""
-
-    # EX_TEMPFAIL, /usr/include/sysexits.h
-    exitcode = 75
-
-
 class StdioError(IOError):
     """Raised if I/O to stdout or stderr fails"""
 
@@ -354,11 +347,6 @@ class LockHeld(LockError):
 
 class LockUnavailable(LockError):
     pass
-
-
-# LockError is for errors while acquiring the lock -- this is unrelated
-class LockInheritanceContractViolation(RuntimeError):
-    __bytes__ = _tobytes
 
 
 class ResponseError(Exception):
@@ -512,10 +500,6 @@ class CorruptedState(Exception):
     """error raised when a command is not able to read its state from file"""
 
     __bytes__ = _tobytes
-
-
-class PeerTransportError(Abort):
-    """Transport-level I/O error when communicating with a peer repo."""
 
 
 class InMemoryMergeConflictsError(Exception):
