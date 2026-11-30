@@ -9,14 +9,6 @@ import bindings
 from . import error, mutation, node as nodemod
 from .i18n import _, _n
 
-TOKEN_KEY = "token"
-INDEX_KEY = "index"
-
-
-def checkcapable(repo):
-    """Check that edenapi endpoint can be reached"""
-    repo.edenapi.capabilities()
-
 
 def _filtercommits(repo, nodes):
     """Returns list of missing commits"""

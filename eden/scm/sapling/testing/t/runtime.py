@@ -71,17 +71,6 @@ class Mismatch:
         return f"{repr(self.actual)} != {self(self.expected)} at {self.filename} line {self.outloc}"
 
 
-def _normalizetrailingspace(text: str) -> str:
-    """ensure ending with a single '\n'"""
-    if text.endswith("\n\n"):
-        text = text.rstrip("\n") + "\n"
-    elif text and not text.endswith("\n"):
-        text += "\n"
-    elif text == "\n":
-        text = ""
-    return text
-
-
 def checkoutput(
     a: str,
     b: str,

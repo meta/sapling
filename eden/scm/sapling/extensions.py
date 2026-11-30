@@ -278,28 +278,6 @@ def loaddefault(name, reportfunc=None):
     return mod
 
 
-_collectedimports = []  # [(name, path)]
-
-
-def _collectimport(orig, name, *args, **kwargs):
-    """collect imports to _collectedimports"""
-    mod = orig(name, *args, **kwargs)
-    fromlist = args[2] if len(args) >= 3 else None
-    try:
-        # If the fromlist argument is non-empty then __import__ returns the exact
-        # module requested.  Otherwise it returns the top-level module in the hierarchy
-        # and we need to resolve it with _resolvenestedmodules()
-        if fromlist:
-            nestedmod = mod
-        else:
-            nestedmod = _resolvenestedmodules(mod, name)
-        path = os.path.abspath(inspect.getfile(nestedmod))
-        _collectedimports.append((name, path))
-    except Exception:
-        pass
-    return mod
-
-
 def _importh(name):
     """import and return the <name> module"""
     mod = __import__(name)

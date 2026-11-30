@@ -184,19 +184,6 @@ def _export(repo, revs, max_bytes=None, extra_tracked=None):
     return result
 
 
-def _size_limiter(limit, error_message):
-    limit = limit or 0
-    current = 0
-
-    def increase(size):
-        nonlocal current
-        current += size
-        if limit > 0 and current > limit:
-            raise ValueError(error_message)
-
-    return increase
-
-
 def _file_obj(ctx, path, set_copy_from=None, max_bytes=None):
     if ctx.node() is None:
         # For the working copy, use wvfs directly.
