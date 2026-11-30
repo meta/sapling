@@ -689,60 +689,6 @@ def updatephases(repo, trgetter, headsbyphase) -> None:
             advanceboundary(repo, trgetter(), phase, heads)
 
 
-def analyzeremotephases(repo, subset, roots):
-    """Compute phases heads and root in a subset of node from root dict
-
-    * subset is heads of the subset
-    * roots is {<nodeid> => phase} mapping. key and value are string.
-
-    Accept unknown element input
-    """
-    # build list from dictionary
-    draftroots = []
-    nodemap = repo.changelog.nodemap  # to filter unknown nodes
-    for nhex, phase in roots.items():
-        if nhex == "publishing":  # ignore data related to publish option
-            continue
-        node = bin(nhex)
-        phase = int(phase)
-        if phase == public:
-            if node != nullid:
-                repo.ui.warn(
-                    _("ignoring inconsistent public root from remote: %s\n") % nhex
-                )
-        elif phase == draft:
-            if node in nodemap:
-                draftroots.append(node)
-        else:
-            repo.ui.warn(
-                _("ignoring unexpected root from remote: %i %s\n") % (phase, nhex)
-            )
-    # compute heads
-    publicheads = newheads(repo, subset, draftroots)
-    return publicheads, draftroots
-
-
-class remotephasessummary:
-    """summarize phase information on the remote side
-
-    :publishing: True is the remote is publishing
-    :publicheads: list of remote public phase heads (nodes)
-    :draftheads: list of remote draft phase heads (nodes)
-    :draftroots: list of remote draft phase root (nodes)
-    """
-
-    def __init__(self, repo, remotesubset, remoteroots):
-        self._allremoteroots = remoteroots
-
-        self.publishing = remoteroots.get("publishing", False)
-
-        ana = analyzeremotephases(repo, remotesubset, remoteroots)
-        self.publicheads, self.draftroots = ana
-        # Get the list of all "heads" revs draft on remote
-        dheads = repo.set("heads(%ln::%ln)", self.draftroots, remotesubset)
-        self.draftheads = [c.node() for c in dheads]
-
-
 def newheads(repo, heads, roots):
     """compute new head of a subset minus another
 
