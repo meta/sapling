@@ -24,3 +24,15 @@ TEST(FieldConverterTest, variableValueContainingItsOwnToken) {
       FieldConverter<RelativePath>{}.fromString("${HOME}/.edenrc", variables);
   EXPECT_EQ("home/${HOME}/.edenrc", result.value().asString());
 }
+
+TEST(FieldConverterTest, listRejectsValuesThatAreNotArrays) {
+  std::map<std::string, std::string> variables;
+  for (std::string_view value : {"true", "1", "\"a\"", "{a = \"b\"}"}) {
+    auto result =
+        FieldConverter<std::vector<std::string>>{}.fromString(value, variables);
+    ASSERT_TRUE(result.hasError()) << value;
+    EXPECT_EQ(
+        "Expected an array of strings, got '" + std::string{value} + "'",
+        result.error());
+  }
+}

@@ -115,10 +115,13 @@ class FieldConverter<std::vector<T>> {
       cpptoml::parser parser{valueStream};
       auto table = parser.parse();
       elements = table->get_array(kArrayKeyName);
-      assert(elements);
     } catch (cpptoml::parse_exception& err) {
       return folly::Unexpected(
           fmt::format("Error parsing an array of strings: {}", err.what()));
+    }
+    if (!elements) {
+      return folly::makeUnexpected(
+          fmt::format("Expected an array of strings, got '{}'", value));
     }
 
     // parse from toml type to eden type

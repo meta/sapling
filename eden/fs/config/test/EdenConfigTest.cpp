@@ -643,6 +643,30 @@ TEST_F(EdenConfigTest, minVersionGatedEntries) {
       32);
 }
 
+TEST_F(EdenConfigTest, listSettingGivenScalarIsIgnored) {
+  auto systemConfigDir = rootTestDir_ + "etc-eden-list-scalar"_pc;
+  ensureDirectoryExists(systemConfigDir);
+  auto dynamicConfigPath = systemConfigDir + "edenfs_dynamic.rc"_pc;
+  writeFile(
+      dynamicConfigPath,
+      folly::StringPiece{"[notify]\n"
+                         "vcs-directories = true\n"
+                         "[treecache]\n"
+                         "minimum-items = \"32\"\n"})
+      .value();
+
+  EdenConfig edenConfig{
+      getDefaultVariables(),
+      testHomeDir_,
+      systemConfigDir,
+      EdenConfig::SourceVector{std::make_shared<TomlFileConfigSource>(
+          dynamicConfigPath, ConfigSourceType::Dynamic)}};
+
+  EXPECT_EQ(
+      ConfigSourceType::Default, edenConfig.vcsDirectories.getSourceType());
+  EXPECT_EQ(32, edenConfig.inMemoryTreeCacheMinimumItems.getValue());
+}
+
 TEST_F(EdenConfigTest, missing_config_files_never_change) {
   auto userConfigDir = rootTestDir_ + "user-home"_pc;
   auto userConfigPath = userConfigDir + ".edenrc"_pc;
