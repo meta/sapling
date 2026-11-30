@@ -22,7 +22,6 @@ shelved change has a distinct name. For details, see the help for "hg
 shelve".
 """
 
-import collections
 import errno
 import itertools
 import os
@@ -314,14 +313,6 @@ def _restoreactivebookmark(repo, mark) -> None:
         bookmarks.activate(repo, mark)
 
 
-def _aborttransaction(repo) -> None:
-    """Abort current transaction for shelve/unshelve, but keep dirstate"""
-    tr = repo.currenttransaction()
-    repo.dirstate.savebackup(tr, "dirstate.shelve")
-    tr.abort()
-    repo.dirstate.restorebackup(None, "dirstate.shelve")
-
-
 def createcmd(ui, repo, pats, opts):
     """subcommand that creates a new shelve"""
     with repo.wlock():
@@ -364,24 +355,6 @@ def getshelvename(repo, parent, opts):
                 break
 
     return name
-
-
-def mutableancestors(ctx):
-    """return all mutable ancestors for ctx (included)
-
-    Much faster than the revset ancestors(ctx) & draft()"""
-    seen = {nodemod.nullrev}
-    visit = collections.deque()
-    visit.append(ctx)
-    while visit:
-        ctx = visit.popleft()
-        yield ctx.node()
-        for parent in ctx.parents():
-            rev = parent.rev()
-            if rev not in seen:
-                seen.add(rev)
-                if parent.mutable():
-                    visit.append(parent)
 
 
 def getcommitfunc(extra, interactive, editor: bool = False):

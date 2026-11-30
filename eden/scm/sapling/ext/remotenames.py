@@ -1585,12 +1585,6 @@ def shareawarecachevfs(repo):
         return repo.cachevfs
 
 
-def readbookmarknames(repo, remote):
-    for node, nametype, remotename, rname in readremotenames(repo):
-        if nametype == "bookmarks" and remotename == remote:
-            yield rname
-
-
 def calculatedistance(repo, fromrev, torev):
     """
     Return the (ahead, behind) distance between `fromrev` and `torev`.

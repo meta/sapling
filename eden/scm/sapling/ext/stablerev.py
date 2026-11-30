@@ -42,13 +42,6 @@ templatekeyword = registrar.templatekeyword()
 validrevspec = re.compile(r"([0-9a-z\-_]+)", re.IGNORECASE)
 
 
-def _getargumentornone(x):
-    try:
-        return getstring(x, _("must pass a target"))
-    except error.ParseError:
-        return None
-
-
 def _validatetarget(ui, target):
     # The "target" parameter can be used or not depending on the configuration.
     # Can be "required", "optional", or "forbidden"

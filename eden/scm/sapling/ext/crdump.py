@@ -274,22 +274,3 @@ def dumpbinaryfiles(ui, repo, ctx, outdir):
 def phabricatorrevision(ctx):
     match = DIFFERENTIAL_REGEX.search(ctx.description())
     return match.group(1) if match else ""
-
-
-def dumpmarkers(rawmarkers):
-    markers = []
-    for rm in rawmarkers:
-        marker = {
-            "date": rm.date(),
-            "flag": rm.flags(),
-            "metadata": rm.metadata(),
-            "prednode": hex(rm.prednode()),
-        }
-        if rm.succnodes():
-            marker["succnodes"] = list(map(hex, rm.succnodes()))
-        if rm.parentnodes():
-            marker["parents"] = list(map(hex, rm.parentnodes()))
-
-        markers.append(marker)
-
-    return markers
