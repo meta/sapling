@@ -10,7 +10,6 @@ cpp_unittest(
     name = "checkout",
     srcs = ["CheckoutTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
@@ -48,7 +47,6 @@ cpp_unittest(
     name = "checkout_cancellation",
     srcs = ["CheckoutCancellationTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:cancellation_token",
@@ -90,7 +88,6 @@ cpp_unittest(
     name = "dematerialize",
     srcs = ["DematerializeTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/executors:manual_executor",
@@ -134,7 +131,6 @@ cpp_unittest(
     name = "eden_dispatcher",
     srcs = ["EdenDispatcherTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gtest",
@@ -160,7 +156,6 @@ cpp_unittest(
         "ovr_config//os:linux",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:cancellation_token",
@@ -179,7 +174,6 @@ cpp_unittest(
     name = "nfs_gc",
     srcs = ["NfsGcTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:cancellation_token",
@@ -210,7 +204,6 @@ cpp_unittest(
         "ovr_config//os:windows",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:file",
@@ -242,7 +235,6 @@ cpp_unittest(
     name = "file_inode",
     srcs = ["FileInodeTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gtest",
@@ -317,7 +309,6 @@ cpp_unittest(
     name = "inode_base",
     srcs = ["InodeBaseTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/inodes:inodes",
@@ -331,7 +322,6 @@ cpp_unittest(
     name = "virtual_inode_loader",
     srcs = ["VirtualInodeLoaderTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/coro:gtest_helpers",
@@ -348,7 +338,6 @@ cpp_unittest(
     name = "inode_map",
     srcs = ["InodeMapTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:portability",
@@ -372,7 +361,6 @@ cpp_unittest(
     name = "inode_ptr",
     srcs = ["InodePtrTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/test:test_utils",
@@ -386,7 +374,6 @@ cpp_unittest(
     name = "inode_table",
     srcs = ["InodeTableTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/chrono:conv",
@@ -401,7 +388,6 @@ cpp_unittest(
     name = "inode_pressure_policy",
     srcs = ["InodePressurePolicyTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/inodes:inodes",
@@ -412,7 +398,6 @@ cpp_unittest(
     name = "inode_timestamps",
     srcs = ["InodeTimestampsTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:portability",
@@ -425,7 +410,6 @@ cpp_unittest(
     name = "inode_metadata",
     srcs = ["InodeMetadataTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/inodes:inode_metadata",
@@ -436,7 +420,6 @@ cpp_unittest(
     name = "journal_update",
     srcs = ["JournalUpdateTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/journal:journal",
@@ -508,7 +491,6 @@ cpp_unittest(
     name = "overlay_file",
     srcs = ["OverlayFileTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:exception",
@@ -530,7 +512,6 @@ cpp_unittest(
     name = "remove",
     srcs = ["RemoveTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/portability:unistd",
@@ -549,7 +530,6 @@ cpp_unittest(
     name = "rename",
     srcs = ["RenameTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:string",
@@ -567,7 +547,6 @@ cpp_unittest(
     name = "symlink",
     srcs = ["SymlinkTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:string",
@@ -604,7 +583,6 @@ cpp_unittest(
     name = "traverse",
     srcs = ["TraverseTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/inodes:inodes",
@@ -617,7 +595,6 @@ cpp_unittest(
     name = "tree_inode",
     srcs = ["TreeInodeTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gmock",
@@ -648,7 +625,6 @@ cpp_unittest(
     name = "virtual_inode",
     srcs = ["VirtualInodeTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
@@ -681,7 +657,6 @@ cpp_unittest(
     name = "unload",
     srcs = ["UnloadTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/test:test_utils",
@@ -698,7 +673,6 @@ cpp_unittest(
     name = "inode_access_logging",
     srcs = ["InodeAccessLoggingTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
@@ -808,7 +782,6 @@ cpp_unittest(
     name = "restricted_tree_inode",
     srcs = ["RestrictedTreeInodeTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:scope_guard",
@@ -832,7 +805,6 @@ cpp_unittest(
     name = "restricted_tree_caching",
     srcs = ["RestrictedTreeCachingTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/coro:gtest_helpers",

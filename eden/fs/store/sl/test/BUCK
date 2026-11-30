@@ -24,7 +24,6 @@ cpp_unittest(
         "HG_REAL_BIN": "$(location //eden/scm:hg)",
     },
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",

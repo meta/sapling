@@ -18,7 +18,6 @@ cpp_unittest(
     name = "test",
     srcs = glob(["*Test.cpp"]),
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gmock",

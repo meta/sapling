@@ -32,7 +32,6 @@ cpp_unittest(
     name = "startup_status_subscriber_test",
     srcs = ["StartupStatusSubscriberTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/service:startup_status_subscriber",
@@ -44,7 +43,6 @@ cpp_unittest(
     name = "thrift_stream_startup_status_subscriber_test",
     srcs = ["ThriftStreamStartupStatusSubscriberTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/service:thrift_startup_status_subscriber",
@@ -59,7 +57,6 @@ cpp_unittest(
         "ovr_config//os:windows",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
@@ -80,7 +77,6 @@ cpp_unittest(
         "ovr_config//os:windows",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:portability",
@@ -105,7 +101,6 @@ cpp_unittest(
     name = "glob_recurse_lifetime_test",
     srcs = ["GlobRecurseLifetimeTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gtest",
@@ -128,7 +123,6 @@ cpp_unittest(
     name = "pretty_printers_test",
     srcs = ["PrettyPrintersTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/common/utils:utils",
@@ -140,7 +134,6 @@ cpp_unittest(
     name = "eden_service_handler_cancellation_test",
     srcs = ["EdenServiceHandlerCancellationTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:cancellation_token",
@@ -153,7 +146,6 @@ cpp_unittest(
     name = "eden_service_handler_test",
     srcs = ["EdenServiceHandlerTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/service:server",
@@ -224,7 +216,6 @@ cpp_unittest(
         "ovr_config//os:windows",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:try",
@@ -241,7 +232,6 @@ cpp_unittest(
     name = "eden_state_dir_test",
     srcs = ["EdenStateDirTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:file_util",
@@ -255,7 +245,6 @@ cpp_unittest(
     name = "restart_armer_test",
     srcs = ["RestartArmerTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:file",

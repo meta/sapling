@@ -15,7 +15,6 @@ cpp_unittest(
         "ovr_config//os:macos",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:varint",

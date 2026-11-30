@@ -7,7 +7,6 @@ cpp_unittest(
     name = "fake_backing_store_test",
     srcs = ["FakeBackingStoreTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/executors:manual_executor",
@@ -25,7 +24,6 @@ cpp_unittest(
     name = "fake_object_store_test",
     srcs = ["FakeObjectStoreTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/futures:core",
@@ -41,7 +39,6 @@ cpp_unittest(
     name = "test_mount_test",
     srcs = ["TestMountTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:range",
@@ -57,7 +54,6 @@ cpp_unittest(
     name = "test_server_test",
     srcs = ["TestServerTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/io/async:async_base",
@@ -71,7 +67,6 @@ cpp_unittest(
     name = "test_util_test",
     srcs = ["TestUtilTest.cpp"],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/test:test_utils",

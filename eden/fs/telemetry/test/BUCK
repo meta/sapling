@@ -20,7 +20,6 @@ cpp_unittest(
         "TaskTraceTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/futures:core",
@@ -34,7 +33,6 @@ cpp_unittest(
         "ActivityBufferTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/telemetry:activity_buffer",
@@ -116,7 +114,6 @@ cpp_unittest(
         "ThrowTraceCaptureTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:c_portability",
@@ -131,7 +128,6 @@ cpp_unittest(
         "StackTraceUploaderTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/telemetry:stack_trace_uploader",
@@ -144,7 +140,6 @@ cpp_unittest(
         "EventRateLimiterTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/fs/telemetry:event_rate_limiter",
@@ -157,7 +152,6 @@ cpp_unittest(
         "EdenErrorInfoBuilderTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gtest",
@@ -180,7 +174,6 @@ cpp_unittest(
         "EdenStructuredLoggerTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
@@ -197,7 +190,6 @@ cpp_unittest(
         "EdenFsEventsLoggerTest.cpp",
     ],
     network_access = network_access_utils.none(),
-    supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
         "//eden/common/telemetry:log_info",
