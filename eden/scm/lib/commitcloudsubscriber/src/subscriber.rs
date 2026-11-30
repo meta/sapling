@@ -37,6 +37,8 @@ use crate::receiver::CommandName::CommitCloudCancelSubscriptions;
 use crate::receiver::CommandName::CommitCloudRestartSubscriptions;
 use crate::receiver::CommandName::CommitCloudStartSubscriptions;
 use crate::slapi::SlapiPoller;
+use crate::unauthorized::UnauthorizedBackoff;
+use crate::unauthorized::sleep_unless_interrupted;
 use crate::util;
 
 const POLLING_INTERVAL_SEC: u64 = 3;
@@ -483,6 +485,8 @@ impl WorkspaceSubscriberService {
             let mut interngraph: Option<LegacyClient> = None;
             let mut cursor = None;
             let mut access_token = None;
+            let mut token_is_fresh = false;
+            let mut unauthorized = UnauthorizedBackoff::default();
             let mut long_sleep_after_fail = false;
 
             while !interrupt.load(Ordering::Relaxed) {
@@ -526,6 +530,7 @@ impl WorkspaceSubscriberService {
                             }
                             Ok(token) => {
                                 access_token = Some(token);
+                                token_is_fresh = true;
                             }
                         }
                     }
@@ -565,6 +570,8 @@ impl WorkspaceSubscriberService {
                             sync_me(&slapi.take_sync_reason(reason, poll_slapi), version);
                         }
                         long_sleep_after_fail = false;
+                        token_is_fresh = false;
+                        unauthorized.on_success();
                         tokio::time::sleep(Duration::from_secs(POLLING_INTERVAL_SEC)).await;
                     }
                     Err(err)
@@ -573,12 +580,25 @@ impl WorkspaceSubscriberService {
                             Some(&ErrorKind::PollingUpdatesUnauthorizedError)
                         ) =>
                     {
-                        info!("{sid} Access token is probably expired, retrying...");
                         // clean up the token and try again
                         access_token = None;
                         // A 401 can also be an mTLS rejection: rebuild the
                         // client so it re-reads the client certificate.
                         interngraph = None;
+                        let backoff =
+                            token_is_fresh && slapi.legacy_settings().unauthorized_backoff;
+                        match unauthorized.on_unauthorized(backoff) {
+                            None => info!("{sid} Access token is probably expired, retrying..."),
+                            Some(delay) => {
+                                warn!(
+                                    "{sid} InternGraph rejected a newly obtained access token; \
+                                     the request may lack a valid client certificate. \
+                                     Retrying in {}s",
+                                    delay.as_secs()
+                                );
+                                sleep_unless_interrupted(delay, &interrupt).await;
+                            }
+                        }
                         continue;
                     }
                     Err(err) => {

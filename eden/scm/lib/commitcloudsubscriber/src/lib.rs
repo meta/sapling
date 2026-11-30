@@ -12,6 +12,7 @@ pub mod error;
 pub mod receiver;
 mod slapi;
 pub mod subscriber;
+mod unauthorized;
 pub(crate) mod util;
 
 pub use config::CommitCloudConfig;

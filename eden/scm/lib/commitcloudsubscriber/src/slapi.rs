@@ -196,18 +196,35 @@ pub(crate) fn slapi_enabled(config: &dyn Config) -> bool {
 /// repository configuration as the SLAPI decision, so dynamic config can ramp
 /// them up or turn them off fleet-wide without a release. Until a
 /// configuration has been read each takes its default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LegacyPollerSettings {
     /// `commitcloud.legacy-poller-client-cert` (default off, ramped through
     /// dynamic config): present the local client certificate (rustls backend
     /// and InternGraph user agent included).
     pub(crate) client_cert: bool,
+    /// `commitcloud.legacy-poller-unauthorized-backoff` (default on): back off
+    /// after a 401 for a freshly obtained token instead of retrying at once.
+    pub(crate) unauthorized_backoff: bool,
+}
+
+impl Default for LegacyPollerSettings {
+    fn default() -> Self {
+        Self {
+            client_cert: false,
+            unauthorized_backoff: true,
+        }
+    }
 }
 
 impl LegacyPollerSettings {
     pub(crate) fn from_config(config: &dyn Config) -> Self {
         Self {
             client_cert: commitcloud_flag(config, "legacy-poller-client-cert", false),
+            unauthorized_backoff: commitcloud_flag(
+                config,
+                "legacy-poller-unauthorized-backoff",
+                true,
+            ),
         }
     }
 }
@@ -428,11 +445,23 @@ mod tests {
             !LegacyPollerSettings::default().client_cert,
             "the client certificate ships off and is ramped through dynamic config"
         );
+        assert!(LegacyPollerSettings::default().unauthorized_backoff);
 
         let on: BTreeMap<&str, &str> = [("commitcloud.legacy-poller-client-cert", "true")]
             .into_iter()
             .collect();
         assert!(LegacyPollerSettings::from_config(&on).client_cert);
+        assert!(
+            LegacyPollerSettings::from_config(&on).unauthorized_backoff,
+            "each switch is independent"
+        );
+
+        let no_backoff: BTreeMap<&str, &str> =
+            [("commitcloud.legacy-poller-unauthorized-backoff", "false")]
+                .into_iter()
+                .collect();
+        assert!(!LegacyPollerSettings::from_config(&no_backoff).unauthorized_backoff);
+        assert!(!LegacyPollerSettings::from_config(&no_backoff).client_cert);
 
         let invalid: BTreeMap<&str, &str> = [("commitcloud.legacy-poller-client-cert", "maybe")]
             .into_iter()
@@ -445,7 +474,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_config_read_keeps_the_legacy_settings() {
-        let last_read = LegacyPollerSettings { client_cert: true };
+        let last_read = LegacyPollerSettings {
+            client_cert: true,
+            unauthorized_backoff: false,
+        };
         let mut poller = SlapiPoller {
             legacy: last_read,
             ..Default::default()
