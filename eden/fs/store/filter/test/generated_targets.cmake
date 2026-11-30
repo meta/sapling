@@ -11,7 +11,6 @@ eden_add_test(eden_fs_store_filter_test
   DEPS
     ${LIBGMOCK_LIBRARIES}
     Folly::folly_range
-    Folly::folly_varint
     eden_fs_model
     eden_fs_store_filter_filtered_object_id
     edencommon::edencommon_utils
