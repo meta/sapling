@@ -272,3 +272,26 @@ TEST_F(PeriodicTaskTest, slowTask) {
               "slow periodic task: test_task took .*ms; "
               "has run slowly 8 times")));
 }
+
+namespace {
+class CountingTask : public PeriodicTask {
+ public:
+  explicit CountingTask(EventBase* evb) : PeriodicTask{evb, "counting_task"} {}
+  void runTask() override {
+    ++runs;
+  }
+  size_t runs{0};
+};
+} // namespace
+
+// Destroying the EventBase while a task is scheduled must neither run the
+// task nor re-arm it on the timer being destroyed: the task keeps wheel_
+// pointing at the freed timer, and a later destruction then touches it
+// (heap-use-after-free in cancelTimeoutImpl).
+TEST(PeriodicTaskTeardownTest, eventBaseDestroyedWhileTaskScheduled) {
+  auto evb = std::make_unique<EventBase>();
+  CountingTask task{evb.get()};
+  task.updateInterval(1h, kSlowTaskLimit, /*splay=*/false);
+  evb.reset();
+  EXPECT_EQ(0, task.runs);
+}

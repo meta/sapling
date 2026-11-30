@@ -88,6 +88,16 @@ class PeriodicTask : private folly::HHWheelTimer::Callback {
    */
   void timeoutExpired() noexcept override final;
 
+  /**
+   * The timer is being torn down (EventBase destruction): never run the task
+   * from teardown, and do not re-arm on the dying timer. The default
+   * implementation runs timeoutExpired(), which would execute runTask() and
+   * then reschedule() onto the timer being destroyed, leaving wheel_
+   * pointing at freed memory for a later destruction to touch. Direct
+   * cancelTimeout() never invokes this, so no live-timer path changes.
+   */
+  void callbackCanceled() noexcept override final {}
+
   void reschedule();
 
   folly::EventBase* const evb_;
