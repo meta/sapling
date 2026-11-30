@@ -11,7 +11,7 @@ import errno
 import os
 import time
 
-from sapling import error, lock as lockmod, util, vfs as vfsmod
+from sapling import error, extensions, lock as lockmod, util, vfs as vfsmod
 
 
 def replaceclass(container, classname):
@@ -92,3 +92,12 @@ def flock(lockpath, description, timeout=-1):
     finally:
         fcntl.flock(lockfd, fcntl.LOCK_UN)
         os.close(lockfd)
+
+
+def marklanded(repo):
+    """Call debugmarklanded to mark landed commits before rebase."""
+    try:
+        fbcodereview = extensions.find("fbcodereview")
+        fbcodereview._cleanuplanded(repo)
+    except KeyError:
+        pass

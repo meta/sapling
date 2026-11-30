@@ -67,6 +67,7 @@ from sapling import (
     templater,
     util,
 )
+from sapling.ext import extutil
 from sapling.i18n import _
 from sapling.node import short
 
@@ -330,7 +331,7 @@ def pull(orig, ui, repo, *args, **opts):
         # The post-pull and pre-rebase hooks don't help here because
         # post-pull fires after the entire pull command (including
         # rebase), and pre-rebase only fires for dispatched commands.
-        _marklanded(ui, repo)
+        extutil.marklanded(repo)
         ret = ret or rebaseorfastforward(
             rebasemodule.rebase, ui, repo, dest=dest, tool=tool
         )
@@ -338,15 +339,6 @@ def pull(orig, ui, repo, *args, **opts):
         ret = ret or commands.update(ui, repo, node=dest)
 
     return ret
-
-
-def _marklanded(ui, repo):
-    """Call debugmarklanded to mark landed commits before rebase."""
-    try:
-        fbcodereview = extensions.find("fbcodereview")
-        fbcodereview._cleanuplanded(repo)
-    except KeyError:
-        pass
 
 
 def rebaseorfastforward(orig, ui, repo, dest, **args):
