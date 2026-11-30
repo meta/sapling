@@ -88,7 +88,6 @@ members = [
   "lib/config/union",
   "lib/constructors",
   "lib/context",
-  "lib/control-point",
   "lib/copytrace",
   "lib/cpython-async",
   "lib/cpython-ext",
