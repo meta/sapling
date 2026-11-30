@@ -12,9 +12,7 @@
 
 
 import ctypes
-import ctypes.wintypes as wintypes
 import errno
-import msvcrt
 import os
 import random
 
@@ -31,22 +29,16 @@ _BOOL = ctypes.c_long
 _WORD = ctypes.c_ushort
 _DWORD = ctypes.c_ulong
 _UINT = ctypes.c_uint
-_LONG = ctypes.c_long
-_LPCSTR = _LPSTR = ctypes.c_char_p
 _LPCWSTR = ctypes.c_wchar_p
 _HANDLE = ctypes.c_void_p
 _HWND = _HANDLE
 _PCCERT_CONTEXT = ctypes.c_void_p
 _PCCERT_CHAIN_CONTEXT = ctypes.c_void_p
-_MAX_PATH = wintypes.MAX_PATH
 
 _INVALID_HANDLE_VALUE = _HANDLE(-1).value
 
 # GetLastError
-_ERROR_SUCCESS = 0
-_ERROR_NO_MORE_FILES = 18
 _ERROR_INVALID_PARAMETER = 87
-_ERROR_BROKEN_PIPE = 109
 _ERROR_INSUFFICIENT_BUFFER = 122
 
 # WPARAM is defined as UINT_PTR (unsigned type)
@@ -102,39 +94,6 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
 
-class _STARTUPINFO(ctypes.Structure):
-    _fields_ = [
-        ("cb", _DWORD),
-        ("lpReserved", _LPSTR),
-        ("lpDesktop", _LPSTR),
-        ("lpTitle", _LPSTR),
-        ("dwX", _DWORD),
-        ("dwY", _DWORD),
-        ("dwXSize", _DWORD),
-        ("dwYSize", _DWORD),
-        ("dwXCountChars", _DWORD),
-        ("dwYCountChars", _DWORD),
-        ("dwFillAttribute", _DWORD),
-        ("dwFlags", _DWORD),
-        ("wShowWindow", _WORD),
-        ("cbReserved2", _WORD),
-        ("lpReserved2", ctypes.c_char_p),
-        ("hStdInput", _HANDLE),
-        ("hStdOutput", _HANDLE),
-        ("hStdError", _HANDLE),
-    ]
-
-
-class _PROCESS_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("hProcess", _HANDLE),
-        ("hThread", _HANDLE),
-        ("dwProcessId", _DWORD),
-        ("dwThreadId", _DWORD),
-    ]
-
-
-_CREATE_NO_WINDOW = 0x08000000
 _SW_HIDE = 0
 
 
@@ -161,7 +120,6 @@ class _CONSOLE_SCREEN_BUFFER_INFO(ctypes.Structure):
     ]
 
 
-_STD_OUTPUT_HANDLE = _DWORD(-11).value
 _STD_ERROR_HANDLE = _DWORD(-12).value
 
 # CERT_TRUST_STATUS dwErrorStatus
@@ -169,7 +127,6 @@ CERT_TRUST_IS_PARTIAL_CHAIN = 0x10000
 
 # CertCreateCertificateContext encodings
 X509_ASN_ENCODING = 0x00000001
-PKCS_7_ASN_ENCODING = 0x00010000
 
 
 # These structs are only complete enough to achieve what we need.
@@ -264,32 +221,6 @@ except AttributeError:
 _kernel32.SetFileAttributesW.argtypes = [_LPCWSTR, _DWORD]
 _kernel32.SetFileAttributesW.restype = _BOOL
 
-_DRIVE_UNKNOWN = 0
-_DRIVE_NO_ROOT_DIR = 1
-_DRIVE_REMOVABLE = 2
-_DRIVE_FIXED = 3
-_DRIVE_REMOTE = 4
-_DRIVE_CDROM = 5
-_DRIVE_RAMDISK = 6
-
-_kernel32.GetDriveTypeA.argtypes = [_LPCSTR]
-_kernel32.GetDriveTypeA.restype = _UINT
-
-_kernel32.GetVolumeInformationA.argtypes = [
-    _LPCSTR,
-    ctypes.c_void_p,
-    _DWORD,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    _DWORD,
-]
-_kernel32.GetVolumeInformationA.restype = _BOOL
-
-_kernel32.GetVolumePathNameA.argtypes = [_LPCSTR, ctypes.c_void_p, _DWORD]
-_kernel32.GetVolumePathNameA.restype = _BOOL
-
 
 _kernel32.OpenProcess.argtypes = [_DWORD, _BOOL, _DWORD]
 _kernel32.OpenProcess.restype = _HANDLE
@@ -303,19 +234,6 @@ _kernel32.GetLastError.restype = _DWORD
 _kernel32.GetModuleFileNameA.argtypes = [_HANDLE, ctypes.c_void_p, _DWORD]
 _kernel32.GetModuleFileNameA.restype = _DWORD
 
-_kernel32.CreateProcessA.argtypes = [
-    _LPCSTR,
-    _LPCSTR,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    _BOOL,
-    _DWORD,
-    ctypes.c_void_p,
-    _LPCSTR,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-]
-_kernel32.CreateProcessA.restype = _BOOL
 
 _kernel32.ExitProcess.argtypes = [_UINT]
 _kernel32.ExitProcess.restype = None
@@ -328,11 +246,6 @@ _SIGNAL_HANDLER = ctypes.WINFUNCTYPE(_BOOL, _DWORD)
 _kernel32.SetConsoleCtrlHandler.argtypes = [_SIGNAL_HANDLER, _BOOL]
 _kernel32.SetConsoleCtrlHandler.restype = _BOOL
 
-_kernel32.SetConsoleMode.argtypes = [_HANDLE, _DWORD]
-_kernel32.SetConsoleMode.restype = _BOOL
-
-_kernel32.GetConsoleMode.argtypes = [_HANDLE, ctypes.c_void_p]
-_kernel32.GetConsoleMode.restype = _BOOL
 
 _kernel32.GetProcessTimes.argtypes = [
     _HANDLE,
@@ -349,8 +262,6 @@ _kernel32.GetStdHandle.restype = _HANDLE
 _kernel32.GetConsoleScreenBufferInfo.argtypes = [_HANDLE, ctypes.c_void_p]
 _kernel32.GetConsoleScreenBufferInfo.restype = _BOOL
 
-_advapi32.GetUserNameA.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-_advapi32.GetUserNameA.restype = _BOOL
 
 _user32.GetWindowThreadProcessId.argtypes = [_HANDLE, ctypes.c_void_p]
 _user32.GetWindowThreadProcessId.restype = _DWORD
@@ -362,19 +273,6 @@ _user32.ShowWindow.restype = _BOOL
 _WNDENUMPROC = ctypes.WINFUNCTYPE(_BOOL, _HWND, _LPARAM)
 _user32.EnumWindows.argtypes = [_WNDENUMPROC, _LPARAM]
 _user32.EnumWindows.restype = _BOOL
-
-_kernel32.PeekNamedPipe.argtypes = [
-    _HANDLE,
-    ctypes.c_void_p,
-    _DWORD,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-]
-_kernel32.PeekNamedPipe.restype = _BOOL
-
-_kernel32.GetOEMCP.argtypes = []
-_kernel32.GetOEMCP.restype = _UINT
 
 
 def _raiseoserror(name):
@@ -525,19 +423,6 @@ def samedevice(path1, path2):
     return res1.dwVolumeSerialNumber == res2.dwVolumeSerialNumber
 
 
-def peekpipe(pipe):
-    handle = msvcrt.get_osfhandle(pipe.fileno())
-    avail = _DWORD()
-
-    if not _kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
-        err = _kernel32.GetLastError()
-        if err == _ERROR_BROKEN_PIPE:
-            return 0
-        raise ctypes.WinError(err)
-
-    return avail.value
-
-
 def testpid(pid):
     """return True if pid is still running or unable to
     determine, False otherwise"""
@@ -683,12 +568,6 @@ def getmaxmemoryusage():
     """
     # TODO(phillco): Implement via GetProcessMemoryInfo().
     raise NotImplementedError
-
-
-def getoemcp():
-    """Returns the OEM codepage, which is the codepage that should be used for
-    output to the console."""
-    return "cp%d" % _kernel32.GetOEMCP()
 
 
 def pathtowin32W(path):
