@@ -102,17 +102,6 @@ def getset(repo, subset, x, order=defineorder):
     return methods[x[0]](repo, subset, *x[1:], order=order)
 
 
-def _getrevsource(repo, r):
-    extra = repo[r].extra()
-    for label in ("source", "transplant_source", "rebase_source"):
-        if label in extra:
-            try:
-                return repo[extra[label]].rev()
-            except error.RepoLookupError:
-                pass
-    return None
-
-
 def _getdepthargs(name, args):
     startdepth = stopdepth = None
     if "startdepth" in args:
@@ -871,36 +860,6 @@ def checkstatus(repo, subset, pat, field):
     return subset.prefetch("text").filter(
         matches, condrepr=("<status[%r] %r>", field, pat)
     )
-
-
-def _children(repo, subset, parentset):
-    if not parentset:
-        return baseset(repo=repo)
-    cs = set()
-    pr = repo.changelog.parentrevs
-    minrev = parentset.min()
-    nullrev = node.nullrev
-    if repo.ui.configbool("experimental", "narrow-heads"):
-
-        def isvisible(rev, getphase=repo._phasecache.phase):
-            return getphase(repo, rev) != phases.secret
-
-    else:
-
-        def isvisible(rev):
-            return True
-
-    if minrev is not None:
-        for r in _makerangeset(repo, subset, minrev, smartset.maxrev, anyorder):
-            if r == nullrev:
-                continue
-
-            p1, p2 = pr(r)
-            if p1 in parentset and isvisible(r):
-                cs.add(r)
-            if p2 != nullrev and p2 in parentset and isvisible(r):
-                cs.add(r)
-    return baseset(cs, repo=repo)
 
 
 @predicate("children(set)", safe=True)

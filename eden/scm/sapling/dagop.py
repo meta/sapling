@@ -427,46 +427,6 @@ def blockancestors(fctx, fromline, toline, followfirst=False):
             yield c, linerange2
 
 
-def blockdescendants(fctx, fromline, toline):
-    """Yield descendants of `fctx` with respect to the block of lines within
-    `fromline`-`toline` range.
-    """
-    # First possibly yield 'fctx' if it has changes in range with respect to
-    # its parents.
-    try:
-        c, linerange1 = next(blockancestors(fctx, fromline, toline))
-    except StopIteration:
-        pass
-    else:
-        if c == fctx:
-            yield c, linerange1
-
-    diffopts = patch.diffopts(fctx._repo.ui)
-    fl = fctx.filelog()
-    seen = {fctx.filerev(): (fctx, (fromline, toline))}
-    for i in fl.descendants([fctx.filerev()]):
-        c = fctx.filectx(i)
-        inrange = False
-        for x in fl.parentrevs(i):
-            try:
-                p, linerange2 = seen[x]
-            except KeyError:
-                # nullrev or other branch
-                continue
-            inrangep, linerange1 = _changesrange(c, p, linerange2, diffopts)
-            inrange = inrange or inrangep
-            # If revision 'i' has been seen (it's a merge) and the line range
-            # previously computed differs from the one we just got, we take the
-            # surrounding interval. This is conservative but avoids losing
-            # information.
-            if i in seen and seen[i][1] != linerange1:
-                lbs, ubs = zip(linerange1, seen[i][1])
-                linerange1 = min(lbs), max(ubs)
-            seen[i] = c, linerange1
-        if inrange:
-            yield c, linerange1
-
-
 def toposort(revs, parentsfunc, firstbranch=()):
     """Yield revisions from heads to roots one (topo) branch at a time.
 
