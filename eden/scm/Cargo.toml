@@ -199,7 +199,6 @@ members = [
   "lib/third-party/streampager",
   "lib/third-party/webview-sys",
   "lib/thrift-types",
-  "lib/tracing-analyzer",
   "lib/tracing-backtrace",
   "lib/tracing-collector",
   "lib/tracing-dyn-layer",
