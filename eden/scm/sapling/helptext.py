@@ -4410,13 +4410,17 @@ Some sample command line templates:
 urls = r"""Valid URLs are of the form::
 
   local/filesystem/path
-  file://local/filesystem/path
+  file:///local/filesystem/path
   https://[user[:pass]@]host[:port]/[path]
   ssh://[user@]host[:port]/[path]
+  mononoke://host[:port]/repo
 
 Paths in the local filesystem can either point to @Product@
 repositories or to bundle files (as created by :prog:`bundle` or
 :prog:`incoming --bundle`). See also :prog:`help paths`.
+
+In ``mononoke://host[:port]/repo``, the host and port name the server and
+the path is the repo name.
 
 For non-Git servers, note that HTTPS URLs depend on proper configuration
 of ``web.cacerts``.
