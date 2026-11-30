@@ -1190,9 +1190,8 @@ fn remove_operations_reject_missing_paths() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
-fn remove_file_allows_recreate_while_old_file_is_open_on_windows() -> io::Result<()> {
+fn remove_file_allows_recreate_while_old_file_is_open() -> io::Result<()> {
     let dir = tempdir()?;
     fs::write(dir.path().join("file"), b"old")?;
     let mut held = fs::File::open(dir.path().join("file"))?;
@@ -1210,9 +1209,8 @@ fn remove_file_allows_recreate_while_old_file_is_open_on_windows() -> io::Result
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
-fn remove_file_allows_recreate_while_old_file_is_mapped_on_windows() -> io::Result<()> {
+fn remove_file_allows_recreate_while_old_file_is_mapped() -> io::Result<()> {
     let dir = tempdir()?;
     fs::write(dir.path().join("file"), b"old")?;
     let held = fs::File::open(dir.path().join("file"))?;
