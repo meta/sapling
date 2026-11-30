@@ -3435,6 +3435,18 @@
   sl: parse error: pad() expects an integer width
   [255]
 
+# FIXME(T297219670): pad() crashes when its fill is too long for a Python string
+
+  $ sl log -r 0 -T '{pad(rev, 99999999999999999999)}\n' 2>&1 | grep -E 'has crashed|Error:'
+  ** Sapling SCM (version *) has crashed: (glob)
+  OverflowError: cannot fit 'int' into an index-sized integer
+  $ sl log -r 0 -T '{pad(rev, 18446744073709551616, "-", True)}\n' 2>&1 | grep -E 'has crashed|Error:'
+  ** Sapling SCM (version *) has crashed: (glob)
+  OverflowError: cannot fit 'int' into an index-sized integer
+  $ sl log -r 0 --color=always -T '{pad(rev, 4611686018427387904, label(cyan, "-"))}\n' 2>&1 | grep -E 'has crashed|Error:'
+  ** Sapling SCM (version *) has crashed: (glob)
+  OverflowError: repeated string is too long
+
 # Test invalid fillchar passed to pad function
 
   $ sl log -r 0 -T '{pad(rev, 10, "")}\n'
