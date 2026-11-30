@@ -597,6 +597,20 @@ fn test_unload_if_idle_keeps_an_eager_repo() {
 }
 
 #[mononoke::test]
+async fn test_unload_if_idle_unloads_a_submodule_dependency() {
+    let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
+    // How the push redirector and cross-repo lookups read a submodule
+    // dependency.
+    let _ = repos.get_by_id(1);
+
+    // FIXME: a repo read as a dependency of another repo should stay built.
+    assert!(
+        repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "a repo read as a submodule dependency is unloaded like any lazy repo"
+    );
+}
+
+#[mononoke::test]
 fn test_unload_if_idle_never_unloads_without_a_loader() {
     let repos: MononokeRepos<i32> = MononokeRepos::new();
     repos.add("foo", 1, 100);
