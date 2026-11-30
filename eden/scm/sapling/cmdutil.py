@@ -2688,32 +2688,6 @@ def show_changeset(ui, repo, opts, buffered=False):
     return changeset_templater(ui, repo, spec, match, opts, buffered)
 
 
-def showmarker(fm, marker, index=None):
-    """utility function to display obsolescence marker in a readable way
-
-    To be used by debug function."""
-    if index is not None:
-        fm.write("index", "%i ", index)
-    fm.write("prednode", "%s ", hex(marker.prednode()))
-    succs = marker.succnodes()
-    fm.condwrite(
-        succs, "succnodes", "%s ", fm.formatlist(list(map(hex, succs)), name="node")
-    )
-    fm.write("flag", "%X ", marker.flags())
-    parents = marker.parentnodes()
-    if parents is not None:
-        fm.write(
-            "parentnodes",
-            "{%s} ",
-            fm.formatlist(list(map(hex, parents)), name="node", sep=", "),
-        )
-    fm.write("date", "(%s) ", fm.formatdate(marker.date()))
-    meta = marker.metadata().copy()
-    meta.pop("date", None)
-    fm.write("metadata", "{%s}", fm.formatdict(meta, fmt="%r: %r", sep=", "))
-    fm.plain("\n")
-
-
 def finddate(ui, repo, date):
     """Find the tipmost changeset that matches the given date spec"""
 
@@ -3890,14 +3864,6 @@ def xrepologinfo(curr_repo, curr_pats, curr_opts, lastctx):
     return from_repo, from_commit, from_path
 
 
-def checkunsupportedgraphflags(pats, opts):
-    for op in ["newest_first"]:
-        if op in opts and opts[op]:
-            raise error.Abort(
-                _("-G/--graph option is incompatible with --%s") % op.replace("_", "-")
-            )
-
-
 def add(ui, repo, match, prefix, explicitonly, **opts):
     bad = []
 
@@ -3986,11 +3952,6 @@ def add(ui, repo, match, prefix, explicitonly, **opts):
         rejected = wctx.add(names, prefix)
         bad.extend(f for f in rejected if f in match.files())
     return bad
-
-
-def addwebdirpath(repo, serverpath, webconf):
-    webconf[serverpath] = repo.root
-    repo.ui.debug("adding %s = %s\n" % (serverpath, repo.root))
 
 
 def forget(ui, repo, match, prefix, explicitonly):
