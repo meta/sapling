@@ -37,7 +37,6 @@ import random
 import re as remod
 import shutil
 import signal as signalmod
-import socket
 import socketserver  # noqa: F401
 import stat as statmod
 import string
@@ -2895,24 +2894,6 @@ def interpolate(prefix, mapping, s, fn=None, escape_prefix=False):
         mapping[prefix_char] = prefix_char
     r = remod.compile(r"%s(%s)" % (prefix, patterns))
     return r.sub(lambda x: fn(mapping[x.group()[1:]]), s)
-
-
-def getport(port):
-    """Return the port for a given network service.
-
-    If port is an integer, it's returned as is. If it's a string, it's
-    looked up using socket.getservbyname(). If there's no matching
-    service, error.Abort is raised.
-    """
-    try:
-        return int(port)
-    except ValueError:
-        pass
-
-    try:
-        return socket.getservbyname(port)
-    except socket.error:
-        raise Abort(_("no port number associated with service '%s'") % port)
 
 
 _booleans = {
