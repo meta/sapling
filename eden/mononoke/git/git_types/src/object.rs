@@ -92,7 +92,8 @@ impl ObjectContent {
                         let hash = hasher.finalize();
                         let num_bytes_to_show = raw.len().min(100);
                         let error_context = format!(
-                            "{hash:x}\n{}",
+                            "{}\n{}",
+                            base16ct::lower::encode_string(&hash),
                             String::from_utf8_lossy_owned(raw.slice(..num_bytes_to_show).into())
                         );
                         GitError::InvalidContent(

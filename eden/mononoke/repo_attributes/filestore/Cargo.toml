@@ -15,7 +15,7 @@ blobstore = { version = "0.1.0", path = "../../blobstore" }
 bytes = { version = "1.12.1", features = ["serde"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
-digest = { version = "0.10", features = ["rand_core"] }
+digest = "0.11.3"
 facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main", features = ["impl_never_type"] }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_watchdog = { version = "0.1.0", path = "../../common/futures_watchdog" }
@@ -24,8 +24,8 @@ mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 pin-project = "1.1.13"
 sapling-edenapi_types = { version = "0.1.0", path = "../../../scm/lib/edenapi/types" }
-sha1 = "0.10.7"
-sha2 = "0.10.6"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
 strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }

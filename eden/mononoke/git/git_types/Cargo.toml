@@ -14,6 +14,7 @@ path = "test/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
+base16ct = { version = "1.0.0", features = ["alloc"] }
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 bonsai_git_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_git_mapping" }
 bytes = { version = "1.12.1", features = ["serde"] }
@@ -22,7 +23,7 @@ context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context"
 derivation_queue_thrift = { version = "0.1.0", path = "../../repo_attributes/repo_derivation_queues/if" }
 derived_data_manager = { version = "0.1.0", path = "../../derived_data/manager" }
 derived_data_service_if = { version = "0.1.0", path = "../../derived_data/remote/if" }
-digest = { version = "0.10", features = ["rand_core"] }
+digest = "0.11.3"
 facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main", features = ["impl_never_type"] }
 fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 filestore = { version = "0.1.0", path = "../../repo_attributes/filestore" }
@@ -48,7 +49,7 @@ quickcheck = "1.1"
 regex = "1.13.1"
 reloader = { version = "0.1.0", path = "../../common/reloader" }
 repo_derived_data = { version = "0.1.0", path = "../../repo_attributes/repo_derived_data" }
-sha1 = "0.10.7"
+sha1 = "0.11.0"
 smallvec = { version = "1.16.5", features = ["const_generics", "impl_bincode", "serde", "specialization", "union", "write"] }
 sorted_vector_map = { version = "0.2.1", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 thiserror = "2.0.21"
