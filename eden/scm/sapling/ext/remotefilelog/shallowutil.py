@@ -64,18 +64,6 @@ def getcachepath(ui, allowempty=False):
     return util.expandpath(cachepath)
 
 
-def getcachepackpath(repo, category):
-    cachepath = getcachepath(repo.ui)
-    if category != constants.FILEPACK_CATEGORY:
-        return os.path.join(cachepath, repo.name, "packs", category)
-    else:
-        return os.path.join(cachepath, repo.name, "packs")
-
-
-def getlocalpackpath(base, category):
-    return os.path.join(base, "packs", category)
-
-
 def getallcachepaths(ui):
     cachepath = getcachepath(ui)
 
@@ -106,14 +94,6 @@ def parsemeta(text, flags=0):
         s = text.index(b"\1\n", 2)
         text = text[s + 2 :]
     return meta or {}, text
-
-
-def prefixkeys(dict, prefix):
-    """Returns ``dict`` with ``prefix`` prepended to all its keys."""
-    result = {}
-    for k, v in dict.items():
-        result[prefix + k] = v
-    return result
 
 
 def _parsepackmeta(metabuf: bytes) -> "Dict[str, bytes]":
