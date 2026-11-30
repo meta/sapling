@@ -1104,14 +1104,22 @@ def bisect(
             % (short(node), changesets, tests)
         )
 
-    def sparseskip(node, changesets, bgood, badnode, goodnode):
+    def sparseskip(node, changesets, badtogood, headnode, rootnode):
         """
         Skip testing next nodes if nothing was changed since last good or bad node
         in sparse profile.
         """
 
-        nodestate = hbisect.checksparsebisectskip(repo, node, badnode, goodnode)
-        while nodestate != "check":
+        while True:
+            # bisect() returns the head and root, regardless of search direction.
+            if badtogood:
+                badnode, goodnode = rootnode, headnode
+            else:
+                badnode, goodnode = headnode, rootnode
+            nodestate = hbisect.checksparsebisectskip(repo, node, badnode, goodnode)
+            if nodestate == "check":
+                return (node, changesets, badtogood)
+
             basenode = goodnode if nodestate == "good" else badnode
             skipsparsed = "Skipping changeset %s as there are no changes inside\n\
 the sparse profile from the known %s changeset %s\n"
@@ -1119,8 +1127,8 @@ the sparse profile from the known %s changeset %s\n"
 
             state[nodestate].append(node)
 
-            nodes, _untested, changesets, bgood, badnode, goodnode = hbisect.bisect(
-                repo, state
+            nodes, _untested, changesets, badtogood, headnode, rootnode = (
+                hbisect.bisect(repo, state)
             )
             node = nodes[0]
 
@@ -1129,10 +1137,7 @@ the sparse profile from the known %s changeset %s\n"
             hbisect.save_state(repo, state)
 
             if changesets == 0:
-                return (node, changesets, bgood)
-            nodestate = hbisect.checksparsebisectskip(repo, node, badnode, goodnode)
-
-        return (node, changesets, bgood)
+                return (node, changesets, badtogood)
 
     displayer = cmdutil.show_changeset(ui, repo, {})
 
@@ -1178,14 +1183,14 @@ the sparse profile from the known %s changeset %s\n"
                 ui.status(_("changeset %s: %s\n") % (ctx, transition))
                 hbisect.checkstate(state)
                 # bisect
-                nodes, untested, changesets, bgood, badnode, goodnode = hbisect.bisect(
+                nodes, untested, changesets, bgood, headnode, rootnode = hbisect.bisect(
                     repo, state
                 )
                 node = nodes[0]
 
                 if changesets != 0 and not nosparseskip:
                     node, changesets, bgood = sparseskip(
-                        node, changesets, bgood, badnode, goodnode
+                        node, changesets, bgood, headnode, rootnode
                     )
                     if changesets == 0:
                         nodes = [node]
@@ -1202,7 +1207,7 @@ the sparse profile from the known %s changeset %s\n"
     hbisect.checkstate(state)
 
     # actually bisect
-    nodes, untested, changesets, good, badnode, goodnode = hbisect.bisect(repo, state)
+    nodes, untested, changesets, good, headnode, rootnode = hbisect.bisect(repo, state)
 
     # update to next check
     if extend:
@@ -1216,7 +1221,7 @@ the sparse profile from the known %s changeset %s\n"
 
                 if not nosparseskip:
                     node, changesets, good = sparseskip(
-                        extnode, changesets, good, badnode, goodnode
+                        extnode, changesets, good, headnode, rootnode
                     )
                     if node != extnode:
                         if changesets == 0:
@@ -1241,7 +1246,7 @@ the sparse profile from the known %s changeset %s\n"
 
         if not nosparseskip:
             node, changesets, good = sparseskip(
-                node, changesets, good, badnode, goodnode
+                node, changesets, good, headnode, rootnode
             )
             if changesets == 0:
                 hbisect.printresult(ui, repo, state, displayer, [node], [], good)

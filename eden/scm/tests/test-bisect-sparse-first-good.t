@@ -33,12 +33,12 @@ C is the first commit where included.txt is fixed.
   $ sl bisect --bad "$A"
   $ sl bisect --good "$C"
   Skipping changeset c29f70148b24 as there are no changes inside
-  the sparse profile from the known good changeset 82f967ae76f2
+  the sparse profile from the known bad changeset 82f967ae76f2
   The first good revision is:
-  commit:      c29f70148b24
+  commit:      4e1e214f690f
   user:        test
   date:        Thu Jan 01 00:00:00 1970 +0000
-  summary:     B
+  summary:     C
 
 Disabling sparse skipping lets us test B manually.
 
