@@ -897,6 +897,88 @@ TEST_F(FuseChannelTest, ioUringStopWakeupBeforeEventFdPublished) {
   ASSERT_EQ(0, eventfd_read(queue.eventFd.load(), &value));
   EXPECT_EQ(1, value);
 }
+
+TEST_F(FuseChannelTest, ioUringPreparePendingCommitsStagesSqesAndKeepsStorage) {
+  folly::File devNull{"/dev/null", O_RDWR};
+  constexpr uint32_t kQueueDepth = 4;
+  if (IoUringFuseTransport::getMaybeSetupError(kQueueDepth, devNull.fd())) {
+    GTEST_SKIP() << "io_uring setup unavailable in this environment";
+  }
+
+  IoUringFuseTransport transport{kQueueDepth};
+  IoUringFuseTransport::RingQueue queue;
+  queue.entries.resize(kQueueDepth);
+  transport.createQueueRing(queue, devNull.fd());
+
+  queue.entries[0].queueId = 0;
+  queue.entries[0].requestCommitId = 101;
+  queue.entries[0].phase =
+      IoUringFuseTransport::RingEntry::Phase::RequestOutstanding;
+  queue.entries[1].queueId = 0;
+  queue.entries[1].requestCommitId = 102;
+  queue.entries[1].phase =
+      IoUringFuseTransport::RingEntry::Phase::RequestOutstanding;
+
+  size_t capacityBefore = 0;
+  {
+    auto pendingCommits = queue.pendingCommits->wlock();
+    pendingCommits->push_back(&queue.entries[0]);
+    pendingCommits->push_back(&queue.entries[1]);
+    capacityBefore = pendingCommits->capacity();
+  }
+  ASSERT_GE(capacityBefore, 2u);
+
+  transport.preparePendingCommits(queue);
+
+  EXPECT_EQ(2u, io_uring_sq_ready(&queue.ring));
+  EXPECT_EQ(
+      IoUringFuseTransport::RingEntry::Phase::CommitAndFetchInFlight,
+      queue.entries[0].phase);
+  EXPECT_EQ(
+      IoUringFuseTransport::RingEntry::Phase::CommitAndFetchInFlight,
+      queue.entries[1].phase);
+  {
+    auto pendingCommits = queue.pendingCommits->rlock();
+    EXPECT_TRUE(pendingCommits->empty());
+    EXPECT_EQ(capacityBefore, pendingCommits->capacity());
+  }
+
+  // Preparing again with an empty queue leaves the staged SQEs untouched.
+  transport.preparePendingCommits(queue);
+  EXPECT_EQ(2u, io_uring_sq_ready(&queue.ring));
+}
+
+TEST_F(FuseChannelTest, ioUringSubmitPreparedSqesFlushesPendingSqes) {
+  folly::File devNull{"/dev/null", O_RDWR};
+  constexpr uint32_t kQueueDepth = 4;
+  if (IoUringFuseTransport::getMaybeSetupError(kQueueDepth, devNull.fd())) {
+    GTEST_SKIP() << "io_uring setup unavailable in this environment";
+  }
+
+  IoUringFuseTransport transport{kQueueDepth};
+  IoUringFuseTransport::RingQueue queue;
+  transport.createQueueRing(queue, devNull.fd());
+
+  ASSERT_EQ(0u, io_uring_sq_ready(&queue.ring));
+  EXPECT_NO_THROW(transport.submitPreparedSqes(queue));
+
+  for (int i = 0; i < 2; ++i) {
+    auto* sqe = io_uring_get_sqe(&queue.ring);
+    ASSERT_NE(nullptr, sqe);
+    io_uring_prep_nop(sqe);
+  }
+  ASSERT_EQ(2u, io_uring_sq_ready(&queue.ring));
+
+  transport.submitPreparedSqes(queue);
+
+  EXPECT_EQ(0u, io_uring_sq_ready(&queue.ring));
+  for (int i = 0; i < 2; ++i) {
+    io_uring_cqe* cqe = nullptr;
+    ASSERT_EQ(0, io_uring_wait_cqe(&queue.ring, &cqe));
+    EXPECT_EQ(0, cqe->res);
+    io_uring_cqe_seen(&queue.ring, cqe);
+  }
+}
 #endif
 
 TEST_F(FuseChannelTest, testInitErrorClose) {
