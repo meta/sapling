@@ -59,7 +59,8 @@ impl<'a> CheckedRelPath<'a> {
         Self(path)
     }
 
-    pub(crate) fn as_path(&self) -> &Path {
+    /// Return the checked relative path.
+    pub fn as_path(&self) -> &Path {
         self.0
     }
 }
@@ -147,6 +148,7 @@ where
 }
 
 #[cfg(any(unix, windows))]
+#[doc(hidden)]
 pub fn normalize_not_directory(err: io::Error) -> io::Error {
     // Used by `symlink_metadata(path)`.
     // If `path` contains a directory that doesn't actually exist on disk, it surfaces as a
@@ -169,6 +171,7 @@ pub fn normalize_not_directory(err: io::Error) -> io::Error {
 }
 
 #[cfg(not(any(unix, windows)))]
+#[doc(hidden)]
 pub fn normalize_not_directory(err: io::Error) -> io::Error {
     err
 }
