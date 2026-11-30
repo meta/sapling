@@ -318,6 +318,21 @@ class gitignorematcher(basematcher):
         return "<gitignorematcher>"
 
 
+def _visitdirresult(matched):
+    """Convert a Rust matcher's tri-state directory match to a visitdir() result.
+
+    None (some files under the directory may match) becomes True, True (all
+    of them match) becomes "all", and False (none match) stays False.
+    """
+    if matched is None:
+        return True
+    elif matched is True:
+        return "all"
+    else:
+        assert matched is False, f"expected False, but got {matched}"
+        return False
+
+
 class treematcher(basematcher):
     """Match glob patterns with negative pattern support.
     Have a smarter 'visitdir' implementation.
@@ -353,14 +368,7 @@ class treematcher(basematcher):
         return self._matcher.matches(f)
 
     def visitdir(self, dir):
-        matched = self._matcher.match_recursive(dir)
-        if matched is None:
-            return True
-        elif matched is True:
-            return "all"
-        else:
-            assert matched is False
-            return False
+        return _visitdirresult(self._matcher.match_recursive(dir))
 
     def explain(self, f):
         matchingidxs = self._matcher.matching_rule_indexes(f)
@@ -393,14 +401,7 @@ class sparsematcher(basematcher):
         return self._matcher.matches(f)
 
     def visitdir(self, dir):
-        matched = self._matcher.match_recursive(dir)
-        if matched is None:
-            return True
-        elif matched is True:
-            return "all"
-        else:
-            assert matched is False
-            return False
+        return _visitdirresult(self._matcher.match_recursive(dir))
 
     def explain(self, f):
         return self._matcher.explain(f)
@@ -422,14 +423,7 @@ class graftmatcher(basematcher):
         return self._matcher.matches(f)
 
     def visitdir(self, dir):
-        matched = self._matcher.match_recursive(dir)
-        if matched is None:
-            return True
-        elif matched is True:
-            return "all"
-        else:
-            assert matched is False
-            return False
+        return _visitdirresult(self._matcher.match_recursive(dir))
 
     def __repr__(self):
         return "<graftmatcher>"
@@ -487,14 +481,7 @@ class hintedmatcher(basematcher):
         return self._matcher.matches_file(f)
 
     def visitdir(self, dir):
-        matched = self._matcher.matches_directory(dir)
-        if matched is None:
-            return True
-        elif matched is True:
-            return "all"
-        else:
-            assert matched is False, f"expected False, but got {matched}"
-            return False
+        return _visitdirresult(self._matcher.matches_directory(dir))
 
     def always(self):
         return self._matcher.always_matches()
