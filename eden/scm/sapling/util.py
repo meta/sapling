@@ -444,28 +444,6 @@ def mmapread(fp):
         raise
 
 
-def popen2(cmd, env=None, newlines=False):
-    # Setting bufsize to -1 lets the system decide the buffer size.
-    # The default for bufsize is 0, meaning unbuffered. This leads to
-    # poor performance on Mac OS X: http://bugs.python.org/issue4194
-    p = subprocess.Popen(
-        cmd,
-        shell=True,
-        bufsize=-1,
-        close_fds=closefds,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        universal_newlines=newlines,
-        env=env,
-    )
-    return p.stdin, p.stdout
-
-
-def popen3(cmd, env=None, newlines=False):
-    stdin, stdout, stderr, p = popen4(cmd, env, newlines)
-    return stdin, stdout, stderr
-
-
 def popen4(cmd, env=None, newlines=False, bufsize=-1, shell=True):
     p = subprocess.Popen(
         cmd,
@@ -496,76 +474,6 @@ def versionagedays() -> int:
         return (now - approxbuilddate).days
     except Exception:
         return 0
-
-
-def versiontuple(v=None, n=4):
-    """Parses a Mercurial version string into an N-tuple.
-
-    The version string to be parsed is specified with the ``v`` argument.
-    If it isn't defined, the current Mercurial version string will be parsed.
-
-    ``n`` can be 2, 3, or 4. Here is how some version strings map to
-    returned values:
-
-    >>> v = '3.6.1+190-df9b73d2d444'
-    >>> versiontuple(v, 2)
-    (3, 6)
-    >>> versiontuple(v, 3)
-    (3, 6, 1)
-    >>> versiontuple(v, 4)
-    (3, 6, 1, '190-df9b73d2d444')
-
-    >>> versiontuple('3.6.1+190-df9b73d2d444+20151118')
-    (3, 6, 1, '190-df9b73d2d444+20151118')
-
-    >>> v = '3.6'
-    >>> versiontuple(v, 2)
-    (3, 6)
-    >>> versiontuple(v, 3)
-    (3, 6, None)
-    >>> versiontuple(v, 4)
-    (3, 6, None, None)
-
-    >>> v = '3.9-rc'
-    >>> versiontuple(v, 2)
-    (3, 9)
-    >>> versiontuple(v, 3)
-    (3, 9, None)
-    >>> versiontuple(v, 4)
-    (3, 9, None, 'rc')
-
-    >>> v = '3.9-rc+2-02a8fea4289'
-    >>> versiontuple(v, 2)
-    (3, 9)
-    >>> versiontuple(v, 3)
-    (3, 9, None)
-    >>> versiontuple(v, 4)
-    (3, 9, None, 'rc+2-02a8fea4289')
-    """
-    if not v:
-        v = version()
-    parts = remod.split("[\\+-]", v, maxsplit=1)
-    if len(parts) == 1:
-        vparts, extra = parts[0], None
-    else:
-        vparts, extra = parts
-
-    vints = []
-    for i in vparts.split("."):
-        try:
-            vints.append(int(i))
-        except ValueError:
-            break
-    # (3, 6) -> (3, 6, None)
-    while len(vints) < 3:
-        vints.append(None)
-
-    if n == 2:
-        return (vints[0], vints[1])
-    if n == 3:
-        return (vints[0], vints[1], vints[2])
-    if n == 4:
-        return (vints[0], vints[1], vints[2], extra)
 
 
 def caller():
@@ -2110,11 +2018,6 @@ def writefile(path, text):
         fp.write(text)
 
 
-def appendfile(path, text):
-    with open(path, "ab") as fp:
-        fp.write(text)
-
-
 def replacefile(path, text):
     """Like writefile, but uses an atomic temp to ensure hardlinks are broken."""
     with atomictempfile(path, "wb", checkambig=True) as fp:
@@ -2929,11 +2832,6 @@ def parseint(s):
         return None
 
 
-_hextochr = dict(
-    (a + b, chr(int(a + b, 16))) for a in string.hexdigits for b in string.hexdigits
-)
-
-
 class url:
     r"""Reliable URL parser.
 
@@ -3294,13 +3192,6 @@ def hidepassword(u):
     return str(u)
 
 
-def removeauth(u):
-    """remove all authentication information from a url string"""
-    u = url(u)
-    u.user = u.passwd = None
-    return str(u)
-
-
 timecount = unitcountfn(
     (1, 1e3, _("%.0f s")),
     (100, 1, _("%.1f s")),
@@ -3317,7 +3208,6 @@ timecount = unitcountfn(
     (1, 0.000000001, _("%.3f ns")),
 )
 
-_timenesting = [0]
 
 _sizeunits = (
     ("b", 1),
@@ -4310,34 +4200,6 @@ def expanduserpath(path):
     return path.replace("%i", username).replace("${USER}", username)
 
 
-ansiregex = remod.compile(
-    (
-        r"\x1b("
-        r"(\[\??\d+[hl])|"
-        r"([=<>a-kzNM78])|"
-        r"([\(\)][a-b0-2])|"
-        r"(\[\d{0,2}[ma-dgkjqi])|"
-        r"(\[\d+;\d+[hfy]?)|"
-        r"(\[;?[hf])|"
-        r"(#[3-68])|"
-        r"([01356]n)|"
-        r"(O[mlnp-z]?)|"
-        r"(/Z)|"
-        r"(\d+)|"
-        r"(\[\?\d;\d0c)|"
-        r"(\d;\dR))"
-    ),
-    flags=remod.IGNORECASE,
-)
-
-
-def stripansiescapes(s):
-    """Removes ANSI escape sequences from a string.
-    Borrowed from https://stackoverflow.com/a/45448194/149111
-    """
-    return ansiregex.sub("", s)
-
-
 def removeduplicates(items, key=None):
     """Returns a list containing everything in items, with duplicates removed.
 
@@ -4374,45 +4236,6 @@ def removesortedduplicates(items):
             uniqueitems.append(item)
             prev = item
     return uniqueitems
-
-
-def mergelists(a, b):
-    """Merge two sorted lists, removing duplicates
-
-    >>> mergelists([1, 2, 3], [1, 4, 5])
-    [1, 2, 3, 4, 5]
-    >>> mergelists([1, 2, 2, 3, 3], [2, 2, 4, 5, 5])
-    [1, 2, 3, 4, 5]
-    >>> mergelists([1, 2, 3], [97, 98, 99])
-    [1, 2, 3, 97, 98, 99]
-    >>> mergelists([97, 98, 99], [1, 2, 3])
-    [1, 2, 3, 97, 98, 99]
-    >>> mergelists([1, 2, 3], [])
-    [1, 2, 3]
-    >>> mergelists([], [1, 2, 3])
-    [1, 2, 3]
-    >>> mergelists([], [])
-    []
-    >>> mergelists([[1, 2], [3, 4]], [[2, 3], [4, 5]])
-    [[1, 2], [2, 3], [3, 4], [4, 5]]
-    """
-    i = j = 0
-    na = len(a)
-    nb = len(b)
-    result = []
-    while i < na or j < nb:
-        if i < na and j < nb:
-            item = min(a[i], b[j])
-        elif i < na:
-            item = a[i]
-        else:
-            item = b[j]
-        result.append(item)
-        while i < na and a[i] == item:
-            i += 1
-        while j < nb and b[j] == item:
-            j += 1
-    return result
 
 
 def makerandomidentifier(length=16):
@@ -4804,11 +4627,6 @@ class wrapped_stat_result:
 
     def __getattr__(self, name):
         return getattr(self._stat, name)
-
-
-def _fixup_time(st):
-    st.st_mtime = st[statmod.ST_MTIME]
-    st.st_ctime = st[statmod.ST_CTIME]
 
 
 def stat(path: str) -> "wrapped_stat_result":
