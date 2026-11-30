@@ -51,17 +51,6 @@ def dump(data, fp):
     return _sysjson.dump(data, fp)
 
 
-def _rapply(f, xs):
-    if xs is None:
-        # assume None means non-value of optional data
-        return xs
-    if isinstance(xs, (list, set, tuple)):
-        return type(xs)(_rapply(f, x) for x in xs)
-    if isinstance(xs, dict):
-        return type(xs)((_rapply(f, k), _rapply(f, v)) for k, v in xs.items())
-    return f(xs)
-
-
 def load(fp):
     return _sysjson.load(fp)
 

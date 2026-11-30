@@ -105,17 +105,6 @@ setfromenviron()
 fallbackencoding = "ISO-8859-1"
 
 
-def _setascii():
-    """Set encoding to ascii. Used by some doctests."""
-    global encoding
-    encoding = "ascii"
-
-
-def _colwidth(s):
-    "Find the column width of a string for display in the local encoding"
-    return ucolwidth(s.decode(encoding, "replace"))
-
-
 def ucolwidth(d):
     "Find the column width of a Unicode string for display"
     eaw = getattr(unicodedata, "east_asian_width", None)

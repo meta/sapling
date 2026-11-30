@@ -841,11 +841,6 @@ def parse(text, indent=0, keep=None, admonitions=None, style="plain"):
     return blocks, pruned
 
 
-def formatblocks(blocks, width):
-    text = "".join(formatblock(b, width) for b in blocks)
-    return text
-
-
 def format(text, width=80, indent=0, keep=None, style="plain", section=None):
     """Parse and format the text according to width."""
     blocks, pruned = parse(text, indent, keep or [], style=style)
@@ -977,16 +972,6 @@ def getsections(blocks):
                     secs.append(("", blevel, []))
             secs[-1][2].append(b)
     return secs
-
-
-def decorateblocks(blocks, width):
-    """generate a list of (section name, line text) pairs for search"""
-    lines = []
-    for s in getsections(blocks):
-        section = s[0]
-        text = formatblocks(s[2], width)
-        lines.append([(section, l) for l in text.splitlines(True)])
-    return lines
 
 
 def maketable(data, indent=0, header=False):
