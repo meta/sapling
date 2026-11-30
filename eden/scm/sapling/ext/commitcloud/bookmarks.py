@@ -99,11 +99,6 @@ def _showbookmarks(ui, remotebookmarks, **opts) -> None:
     fm.end()
 
 
-def _http_bookmark_fetch(repo, names) -> sortdict:
-    bookmarks = repo.edenapi.bookmarks(names)
-    return util.sortdict(((bm, n) for (bm, n) in bookmarks.items() if n is not None))
-
-
 def _http_bookmark_patterns_fetch(repo, patterns) -> sortdict:
     """Fetch bookmarks matching patterns via SaplingRemoteAPI.
 

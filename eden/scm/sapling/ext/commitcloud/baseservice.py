@@ -117,17 +117,6 @@ def topological(graph):
     return order
 
 
-class SingletonDecorator:
-    def __init__(self, klass):
-        self.klass = klass
-        self.instance = None
-
-    def __call__(self, *args, **kwds):
-        if not self.instance:
-            self.instance = self.klass(*args, **kwds)
-        return self.instance
-
-
 class BaseService(abc.ABC):
     @staticmethod
     def _makeemptyreferences(version):

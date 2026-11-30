@@ -6,13 +6,12 @@
 
 import os
 
-from sapling import commands, encoding, error, util
+from sapling import encoding, error, util
 from sapling.i18n import _
 
 from . import error as ccerror
 
 SERVICE = "commitcloud"
-ACCOUNT = "commitcloud"
 
 
 def getuserconfigpath(ui, overrideconfig):
@@ -93,12 +92,6 @@ def is_supported(repo):
         if not supported_re.match(path):
             return False
     return True
-
-
-def getcommandandoptions(command):
-    cmd = commands.table[command][0]
-    opts = dict(opt[1:3] for opt in commands.table[command][1])
-    return cmd, opts
 
 
 class scratchbranchmatcher:

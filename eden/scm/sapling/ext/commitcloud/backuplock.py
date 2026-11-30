@@ -34,15 +34,6 @@ def progress(repo, step, **kwargs):
         f.write(json.dumps(data).encode())
 
 
-def progressbackingup(repo, nodes):
-    if len(nodes) == 1:
-        msg = "backing up %s" % nodemod.short(nodes[0])
-    else:
-        msg = "backing up %d commits" % len(nodes)
-    hexnodes = [nodemod.hex(node) for node in nodes]
-    progress(repo, msg, backingup=hexnodes)
-
-
 def progresspulling(repo, heads):
     if len(heads) == 1:
         msg = "pulling %s" % nodemod.short(heads[0])

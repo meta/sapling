@@ -65,43 +65,10 @@ class ConfigurationError(error.Abort):
         )
 
 
-class TLSConfigurationError(error.Abort):
-    def __init__(self, ui, message, *args):
-        # internal config: help.tlsauthhelp
-        helptext = ui.config("help", "tlsauthhelp")
-        message = "TLS config error: %s" % (message,)
-        if helptext:
-            message += "\n" + helptext
-        ui.log("commitcloud_error", commitcloud_sync_error="TLS config error")
-        super(TLSConfigurationError, self).__init__(
-            message, *args, component="commitcloud"
-        )
-
-
 class BadRequestError(error.Abort):
     def __init__(self, ui, message, *args):
         ui.log("commitcloud_error", commitcloud_sync_error="bad request error")
         super(BadRequestError, self).__init__(message, *args, component="commitcloud")
-
-
-class ServiceError(error.Abort):
-    def __init__(self, ui, message, *args):
-        helptext = _(
-            "(retry might help, please contact %s if this error persists)"
-        ) % getsupportcontact(ui)
-        message = "service error: %s\n%s" % (message, helptext)
-        ui.log("commitcloud_error", commitcloud_sync_error="service error")
-        super(ServiceError, self).__init__(message, *args, component="commitcloud")
-
-
-class InvalidWorkspaceDataError(error.Abort):
-    def __init__(self, ui, message, *args):
-        details = _("(please run '@prog@ cloud recover')")
-        message = "invalid workspace data: '%s'\n%s" % (message, details)
-        ui.log("commitcloud_error", commitcloud_sync_error="invalid workspace data")
-        super(InvalidWorkspaceDataError, self).__init__(
-            message, *args, component="commitcloud"
-        )
 
 
 class SynchronizationError(error.Abort):
@@ -119,21 +86,6 @@ class SynchronizationError(error.Abort):
         super(SynchronizationError, self).__init__(
             message, *args, component="commitcloud"
         )
-
-
-class TLSAccessError(error.Abort):
-    def __init__(self, ui, reason, *args):
-        # internal config: help.tlshelp
-        helptext = ui.config("help", "tlshelp")
-        contact = _("(please contact %s if this error persists)") % getsupportcontact(
-            ui
-        )
-        message = "TLS error: '%s'\n" % reason
-        if helptext:
-            message += "\n" + helptext
-        message += "\n" + contact
-        ui.log("commitcloud_error", commitcloud_sync_error="TLS access error")
-        super(TLSAccessError, self).__init__(message, *args, component="commitcloud")
 
 
 class GitUnsupportedError(error.Abort):
