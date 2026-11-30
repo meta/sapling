@@ -123,6 +123,17 @@ TEST(Chrono, stringToDurationParseErrors) {
       ChronoParseError::NonDigitChar, stringToDurationError("1m \0 30s"_sp));
 }
 
+TEST(Chrono, stringToDurationLargeFineUnits) {
+  EXPECT_EQ(20s, stringToDuration("20000000000ns").value());
+  EXPECT_EQ(3000000s, stringToDuration("3000000000000us").value());
+  EXPECT_EQ(
+      std::chrono::nanoseconds::max(),
+      stringToDuration("9223372036854775807ns").value());
+  EXPECT_EQ(
+      ChronoParseError::Overflow,
+      stringToDurationError("9223372036854775808ns"));
+}
+
 TEST(Chrono, stringToDurationOverflow) {
   EXPECT_EQ(ChronoParseError::Overflow, stringToDurationError("438000days"));
   EXPECT_EQ(ChronoParseError::Overflow, stringToDurationError("110000days"));

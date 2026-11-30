@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <numeric>
 #include <string>
 #include <type_traits>
 
@@ -224,15 +225,17 @@ Expected<std::chrono::nanoseconds, ChronoParseError> stringToDuration(
     }
     prevUnit = unitInfo;
 
-    // Update result, checking for overflow.
-    auto newResult =
-        checkedMultiply(
-            num, static_cast<UnsignedRep>(unitInfo->num * desiredUnits.den))
-            .then([&](UnsignedRep value) {
-              auto valueInDesiredUnits =
-                  value / (unitInfo->den * desiredUnits.num);
-              return checkedAdd(result, valueInDesiredUnits);
-            });
+    // Update result, checking for overflow. Reducing the unit ratio first
+    // keeps the multiplication from overflowing when the result fits.
+    auto scaleNum = unitInfo->num * desiredUnits.den;
+    auto scaleDen = unitInfo->den * desiredUnits.num;
+    auto divisor = std::gcd(scaleNum, scaleDen);
+    scaleNum /= divisor;
+    scaleDen /= divisor;
+    auto newResult = checkedMultiply(num, static_cast<UnsignedRep>(scaleNum))
+                         .then([&](UnsignedRep value) {
+                           return checkedAdd(result, value / scaleDen);
+                         });
     if (newResult.hasError()) {
       return makeUnexpected(newResult.error());
     }
