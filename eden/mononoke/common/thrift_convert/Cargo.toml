@@ -16,6 +16,7 @@ anyhow = "1.0.104"
 bufsize = "1.0.10"
 bytes = { version = "1.12.1", features = ["serde"] }
 fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
+thiserror = "2.0.21"
 thrift_convert_proc_macros = { version = "0.1.0", path = "proc_macros" }
 
 [dev-dependencies]

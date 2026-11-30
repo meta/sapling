@@ -44,6 +44,7 @@ smallvec = { version = "1.16.5", features = ["const_generics", "impl_bincode", "
 sorted_vector_map = { version = "0.2.1", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 thiserror = "2.0.21"
+thrift_convert = { version = "0.1.0", path = "../../common/thrift_convert" }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

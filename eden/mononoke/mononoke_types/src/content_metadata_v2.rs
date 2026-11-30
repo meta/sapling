@@ -24,6 +24,7 @@ use futures_watchdog::WatchdogExt;
 use quickcheck::Arbitrary;
 use quickcheck::Gen;
 use strum::EnumIter;
+use thrift_convert::DeserializeError;
 
 use crate::blob::Blob;
 use crate::blob::BlobstoreValue;
@@ -165,7 +166,7 @@ impl ContentMetadataV2 {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let thrift_tc = compact_protocol::deserialize(bytes)
             .with_context(|| MononokeTypeError::BlobDeserializeError("ContentMetadataV2".into()))?;
-        Self::from_thrift(thrift_tc)
+        Self::from_thrift(thrift_tc).context(DeserializeError("ContentMetadataV2"))
     }
 
     pub fn from_thrift(metadata: thrift::content::ContentMetadataV2) -> Result<Self> {
@@ -269,7 +270,7 @@ impl BlobstoreValue for ContentMetadataV2 {
     fn from_blob(blob: ContentMetadataV2Blob) -> Result<Self> {
         let thrift_tc = compact_protocol::deserialize(blob.data().as_ref())
             .with_context(|| MononokeTypeError::BlobDeserializeError("ContentMetadataV2".into()))?;
-        Self::from_thrift(thrift_tc)
+        Self::from_thrift(thrift_tc).context(DeserializeError("ContentMetadataV2"))
     }
 }
 
@@ -545,6 +546,7 @@ pub async fn is_partially_generated(bytes_stream: impl Stream<Item = Bytes>) -> 
 mod test {
     use futures::future;
     use futures::stream;
+    use mononoke_macros::mononoke;
     use quickcheck::quickcheck;
     use rand::RngExt as _;
     use rand::distr::Alphanumeric;
@@ -569,6 +571,52 @@ mod test {
                 .expect("blob roundtrips should always be valid");
             metadata == metadata_from_blob
         }
+    }
+
+    fn blob_of(thrift: thrift::content::ContentMetadataV2) -> ContentMetadataV2Blob {
+        let id = ContentMetadataV2Id::from(
+            ContentId::from_thrift(thrift.content_id.clone().unwrap()).unwrap(),
+        );
+        Blob::new(id, compact_protocol::serialize(&thrift))
+    }
+
+    #[mononoke::test]
+    fn test_metadata_that_does_not_convert_is_typed() {
+        // Given: stored metadata that decodes but holds an impossible size.
+        let metadata = ContentMetadataV2::arbitrary(&mut Gen::new(10));
+        let mut thrift = metadata.into_thrift();
+        thrift.total_size = Some(-1);
+
+        // When: loading it.
+        let err = ContentMetadataV2::from_blob(blob_of(thrift)).unwrap_err();
+
+        // Then: it is typed as bytes that do not decode, not left untyped
+        // like a storage error.
+        assert!(
+            err.downcast_ref::<DeserializeError>().is_some(),
+            "an impossible size is a record that does not decode: {err:#}"
+        );
+    }
+
+    #[mononoke::test]
+    fn test_metadata_missing_a_field_stays_invalid_thrift() {
+        // Given: stored metadata from before a field was added.
+        let metadata = ContentMetadataV2::arbitrary(&mut Gen::new(10));
+        let mut thrift = metadata.into_thrift();
+        thrift.seeded_blake3 = None;
+
+        // When: loading it.
+        let err = ContentMetadataV2::from_blob(blob_of(thrift)).unwrap_err();
+
+        // Then: the filestore still sees invalid Thrift, which makes it
+        // rebuild the metadata.
+        assert!(
+            matches!(
+                err.downcast_ref::<MononokeTypeError>(),
+                Some(MononokeTypeError::InvalidThrift(..))
+            ),
+            "a missing field is still invalid Thrift: {err:#}"
+        );
     }
 
     // is_ascii tests

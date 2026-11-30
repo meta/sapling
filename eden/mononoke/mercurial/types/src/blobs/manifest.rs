@@ -12,6 +12,7 @@ use std::str;
 use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
+use anyhow::anyhow;
 use anyhow::bail;
 use anyhow::ensure;
 use async_trait::async_trait;
@@ -164,11 +165,14 @@ pub async fn fetch_manifest_envelope_opt<B: KeyedBlobstore>(
                     MononokeHgBlobError::ManifestDeserializeFailed(blobstore_key.clone())
                 })?;
             if node_id.into_nodehash() != envelope.node_id() {
-                bail!(
+                return Err(anyhow!(
                     "Manifest ID mismatch (requested: {}, got: {})",
                     node_id,
                     envelope.node_id()
-                );
+                ))
+                .context(MononokeHgBlobError::ManifestDeserializeFailed(
+                    blobstore_key,
+                ));
             }
             Ok(Some(envelope))
         }
@@ -206,15 +210,19 @@ impl HgBlobManifest {
                     .watched()
                     .with_max_poll(blobstore::BLOBSTORE_MAX_POLL_TIME_MS)
                     .await?;
+                let parse = move |envelope| {
+                    Self::parse(envelope).with_context(|| {
+                        MononokeHgBlobError::ManifestDeserializeFailed(manifestid.blobstore_key())
+                    })
+                };
                 match envelope {
                     Some(envelope) => {
                         if envelope.contents().len() > MAX_SYNC_PARSE_SIZE {
                             // This manifest is large, so parsing may block
                             // the executor.  Parse it on a blocking thread.
-                            mononoke::spawn_blocking(move || Ok(Some(Self::parse(envelope)?)))
-                                .await?
+                            mononoke::spawn_blocking(move || Ok(Some(parse(envelope)?))).await?
                         } else {
-                            Ok(Some(Self::parse(envelope)?))
+                            Ok(Some(parse(envelope)?))
                         }
                     }
                     None => anyhow::Ok(None),

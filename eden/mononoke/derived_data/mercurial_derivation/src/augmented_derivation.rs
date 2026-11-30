@@ -20,6 +20,7 @@ use context::CoreContext;
 use derived_data::prefetch_content_metadata;
 use derived_data_manager::DerivationContext;
 use futures::StreamExt;
+use futures::TryFutureExt;
 use futures::TryStreamExt;
 use futures::future;
 use futures::stream;
@@ -30,7 +31,6 @@ use mercurial_types::HgChangesetId;
 use mercurial_types::HgManifestId;
 use mercurial_types::HgNodeHash;
 use mercurial_types::NULL_HASH;
-use mercurial_types::blobs::MononokeHgBlobError;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::typed_hash::AclManifestId;
@@ -41,9 +41,13 @@ use thiserror::Error;
 use tracing::warn;
 
 use crate::access_labels;
+use crate::derive_hg_augmented_manifest::OwnRecordError;
 use crate::derive_hg_augmented_manifest::compute_hg_node_id;
 use crate::derive_hg_augmented_manifest::find_restricted_path_entries;
+use crate::derive_hg_augmented_manifest::is_corrupt;
+use crate::derive_hg_augmented_manifest::is_missing;
 use crate::derive_hg_augmented_manifest::normalize_acl_root;
+use crate::derive_hg_augmented_manifest::own_record_error;
 use crate::derive_hg_augmented_manifest::store_restricted_path_entries;
 use crate::mapping::RootHgAugmentedManifestId;
 
@@ -154,7 +158,7 @@ async fn derive_from_hg_manifest(
         .filter_map(|(_path, change)| change.simplify().map(|change| change.content_id()))
         .collect::<HashSet<_>>();
     let (content_metadata, acl_root_overlay) = future::try_join(
-        prefetch_content_metadata(ctx, blobstore, content_ids),
+        prefetch_content_metadata(ctx, blobstore, content_ids).map_err(own_record_error),
         acl_root_overlay,
     )
     .await?;
@@ -213,9 +217,10 @@ enum StoredTree {
 enum Problem {
     /// Records it adds over its first parent, records of that parent, or a
     /// shard of its own record are missing, as a failed tree upload can leave
-    /// them. Building from Hg stores them. A missing shard of its own leaves
+    /// them. Building from Hg stores its own; a parent's missing record fails
+    /// the build. A missing shard of its own leaves
     /// its Hg id unchecked, so that root is repaired and stays alarmed: as
-    /// unverified once repaired, as incomplete if the repair fails.
+    /// unverified once repaired, as incomplete if the repair cannot be done.
     #[error("records are missing: {0:#}")]
     MissingRecords(anyhow::Error),
     /// It, or a directory record below it or its first parent, does not
@@ -258,13 +263,13 @@ enum Next {
     /// Map the stored record.
     Map,
     /// Build from Hg to store the records the stored root lacks, then map the
-    /// stored record whatever the build gives.
+    /// stored record, unless the repair failed.
     Repair,
     /// Build from Hg, as nothing is known to be stored.
     BuildFromHg,
 }
 
-/// Why a mapped record is counted in `stored_root_rejected`.
+/// Why a stored record is counted in `stored_root_rejected`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Check {
     HgId,
@@ -274,13 +279,38 @@ enum Check {
     Incomplete,
 }
 
+/// How a repair from Hg ended.
+#[derive(Debug)]
+enum Repair {
+    Done,
+    /// A record of the commit's own is missing or does not decode, which a
+    /// retry would not fix, so the stored root is mapped without it.
+    Unrepairable(Problem),
+    /// A storage error, or a parent's record, shard or Hg tree that is
+    /// missing or does not decode, fails derivation.
+    Failed(anyhow::Error),
+}
+
+impl Repair {
+    fn from_result<T>(result: Result<T>) -> Self {
+        match result {
+            Ok(_) => Self::Done,
+            Err(err) => match err.downcast_ref::<OwnRecordError>() {
+                Some(OwnRecordError::Missing) => Self::Unrepairable(Problem::MissingRecords(err)),
+                Some(OwnRecordError::Corrupt) => Self::Unrepairable(Problem::Corrupt(err)),
+                None => Self::Failed(err),
+            },
+        }
+    }
+}
+
 /// The counters derivation adds to.
 #[derive(Debug, PartialEq, Eq)]
 enum Count {
     SuppliedId,
     Incomplete,
+    RepairFailed,
     Rejected(Check),
-    CheckFailed,
 }
 
 impl Count {
@@ -290,7 +320,7 @@ impl Count {
         match self {
             Self::SuppliedId => "stored_root_supplied_id",
             Self::Incomplete => "stored_root_incomplete",
-            Self::CheckFailed => "stored_root_check_failed",
+            Self::RepairFailed => "stored_root_repair_failed",
             Self::Rejected(Check::HgId) => "stored_root_rejected.hg_id",
             Self::Rejected(Check::Acl) => "stored_root_rejected.acl",
             Self::Rejected(Check::Corrupt) => "stored_root_rejected.corrupt",
@@ -304,8 +334,7 @@ impl StoredRoot {
     /// What derivation does with this result, and what it counts first.
     fn plan(&self) -> (Next, Vec<Count>) {
         let (tree, problem) = match self {
-            Self::Missing => return (Next::BuildFromHg, vec![]),
-            Self::ReadFailed(_) => return (Next::BuildFromHg, vec![Count::CheckFailed]),
+            Self::Missing | Self::ReadFailed(_) => return (Next::BuildFromHg, vec![]),
             Self::Found { tree, problem } => (tree, problem),
         };
         let tree_count = match tree {
@@ -315,10 +344,9 @@ impl StoredRoot {
         };
         // A rejected root is not repaired: the build would put its own root
         // under the key, which the caches keep while storage keeps this one.
-        // An unchecked root with missing records is repaired, as it may be
-        // the commit's own tree, and stays alarmed after the repair.
+        // An unchecked root with missing or unreadable records is repaired, as
+        // it may be the commit's own tree, and stays alarmed after the repair.
         let rejected = matches!(tree, StoredTree::Rejected(_));
-        let checked = matches!(tree, StoredTree::Content | StoredTree::ClientId);
         let (next, problem_count) = match problem {
             None => (Next::Map, None),
             Some(Problem::MissingRecords(_)) if rejected => {
@@ -326,36 +354,58 @@ impl StoredRoot {
             }
             Some(Problem::MissingRecords(_)) => (Next::Repair, Some(Count::Incomplete)),
             Some(Problem::Corrupt(_)) => (Next::Map, Some(Count::Rejected(Check::Corrupt))),
+            Some(Problem::Unverified(_)) if rejected => {
+                (Next::Map, Some(Count::Rejected(Check::Unverified)))
+            }
             // Counted even when the repair succeeds: a shard that does not
             // decode is also unverified, and the repair cannot overwrite it.
-            Some(Problem::Unverified(_)) if checked => {
+            Some(Problem::Unverified(_)) => {
                 (Next::Repair, Some(Count::Rejected(Check::Unverified)))
             }
-            Some(Problem::Unverified(_)) => (Next::Map, Some(Count::Rejected(Check::Unverified))),
         };
         (next, tree_count.into_iter().chain(problem_count).collect())
     }
 
-    /// What derivation counts after a repair. A failed repair maps the record
-    /// without the records it lacks. A record whose Hg id could not be checked
-    /// is still alarmed after a repair, as nothing checks it again. An
-    /// unverified record was counted before the repair.
-    fn repair_counts(&self, repaired: bool) -> Vec<Count> {
-        match self {
-            Self::Found {
-                problem: Some(Problem::Unverified(_)),
-                ..
-            } => vec![],
-            _ if !repaired => vec![Count::Rejected(Check::Incomplete)],
-            Self::Found {
-                tree: StoredTree::Unchecked,
-                ..
-            } => vec![Count::Rejected(Check::Unverified)],
-            _ => vec![],
+    /// What derivation counts after a repair. A failed repair fails
+    /// derivation, and only it is counted. Otherwise these go beside the
+    /// plan's counts: an unrepairable record is mapped without the records it
+    /// lacks, and a record whose Hg id could not be checked is still alarmed
+    /// after a repair, as nothing checks it again. An unverified record is
+    /// counted by the plan.
+    fn repair_counts(&self, repair: &Repair) -> Vec<Count> {
+        match (self, repair) {
+            (_, Repair::Failed(_)) => vec![Count::RepairFailed],
+            (_, Repair::Unrepairable(_)) => vec![Count::Rejected(Check::Incomplete)],
+            (
+                Self::Found {
+                    problem: Some(Problem::Unverified(_)),
+                    ..
+                },
+                Repair::Done,
+            ) => vec![],
+            (
+                Self::Found {
+                    tree: StoredTree::Unchecked,
+                    ..
+                },
+                Repair::Done,
+            ) => vec![Count::Rejected(Check::Unverified)],
+            (_, Repair::Done) => vec![],
         }
     }
 
-    fn log(&self, csid: ChangesetId, root: HgAugmentedManifestId) {
+    /// What derivation counts after building from Hg succeeded. A root whose
+    /// read failed may hold another record than the one the build put in the
+    /// caches, so it is alarmed; a failed build fails derivation and is
+    /// retried, so it is not counted.
+    fn build_counts(&self) -> Vec<Count> {
+        match self {
+            Self::ReadFailed(_) => vec![Count::Rejected(Check::Unverified)],
+            Self::Missing | Self::Found { .. } => vec![],
+        }
+    }
+
+    fn log(&self, csid: ChangesetId, root: HgAugmentedManifestId, next: &Next) {
         match self {
             Self::Found { tree, problem } => {
                 if let StoredTree::Rejected(rejection) = tree {
@@ -364,9 +414,14 @@ impl StoredRoot {
                     );
                 }
                 if let Some(problem) = problem {
-                    warn!(
-                        "The record stored under root tree {root} of {csid} is mapped, but {problem}"
-                    );
+                    match next {
+                        Next::Repair => warn!(
+                            "Repairing the record stored under root tree {root} of {csid} by building from Hg, because {problem}"
+                        ),
+                        Next::Map | Next::BuildFromHg => warn!(
+                            "The record stored under root tree {root} of {csid} is mapped, but {problem}"
+                        ),
+                    }
                 }
             }
             Self::ReadFailed(err) => warn!(
@@ -381,27 +436,6 @@ fn add_counts(repo: &str, counts: &[Count]) {
     for count in counts {
         STATS::stored_root.add_value(1, (repo.to_string(), count.name()));
     }
-}
-
-fn is_missing(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<LoadableError>(),
-            Some(LoadableError::Missing(_))
-        )
-    })
-}
-
-/// Whether the error is from a manifest record that does not decode, or that
-/// holds another tree's record.
-fn is_corrupt(err: &anyhow::Error) -> bool {
-    matches!(
-        err.downcast_ref::<MononokeHgBlobError>(),
-        Some(MononokeHgBlobError::ManifestDeserializeFailed(_))
-    ) || matches!(
-        err.downcast_ref::<LoadableError>(),
-        Some(LoadableError::Error(inner)) if is_corrupt(inner)
-    )
 }
 
 /// Checks the record stored under `root`: that it points to the commit's ACL
@@ -488,10 +522,12 @@ async fn check_stored_root(
 /// would stall the warm bookmark cache and the derived data pipeline for the
 /// whole repo. Such records are counted in `stored_root_rejected` and logged,
 /// to be repaired by hand. Derivation builds from Hg to repair directory
-/// records a root lacks, or when no record can be read. That build also puts
-/// the root, which the cache layers keep even though storage keeps the old
-/// record, so an alarmed record that derivation repaired, like any record
-/// repaired by hand, needs its cache entries invalidated.
+/// records a root lacks, or when no record can be read, and fails on a storage
+/// error during that build, so that it is retried, or on a parent's record
+/// that does not decode, until it is repaired by hand. That build also puts the
+/// root, which the cache layers keep even though storage keeps the old record,
+/// so an alarmed record that derivation repaired, like any record repaired by
+/// hand, needs its cache entries invalidated.
 async fn derive_from_mapped_hg_root(
     ctx: &CoreContext,
     derivation_ctx: &DerivationContext,
@@ -549,8 +585,12 @@ async fn derive_from_mapped_hg_root(
     )
     .await;
     let (next, counts) = stored.plan();
-    add_counts(repo, &counts);
-    stored.log(csid, root);
+    // A repair can fail derivation, which is retried, so its counts wait for
+    // its outcome.
+    if next != Next::Repair {
+        add_counts(repo, &counts);
+    }
+    stored.log(csid, root, &next);
 
     let hg_ctx = ctx.with_access_label(access_labels::AUGMENTED_DERIVATION_FROM_HG);
     let derive_from_hg = || {
@@ -566,23 +606,40 @@ async fn derive_from_mapped_hg_root(
     match next {
         Next::Map => {}
         Next::BuildFromHg => {
-            return derive_from_hg().await.with_context(|| match &stored {
+            let built = derive_from_hg().await.with_context(|| match &stored {
                 StoredRoot::ReadFailed(err) => format!(
                     "cannot derive the augmented manifest of {csid}: reading root tree {root} failed ({err:#}), and building from Hg failed"
                 ),
                 _ => format!(
                     "cannot derive the augmented manifest of {csid}: no augmented manifest is stored under root tree {root}, and building from Hg failed"
                 ),
-            });
+            })?;
+            add_counts(repo, &stored.build_counts());
+            return Ok(built);
         }
         Next::Repair => {
-            let repaired = derive_from_hg().await;
-            add_counts(repo, &stored.repair_counts(repaired.is_ok()));
-            if let Err(err) = &repaired {
-                warn!(
-                    "Mapping {csid} to the record stored under root tree {root} without the records it lacks, because building from Hg failed: {err:#}"
-                );
+            // A storage error fails derivation, so that it is retried, as
+            // other derived data types do, and so does a parent's record that
+            // is missing or does not decode, until it is repaired by hand. A
+            // record of the commit's own that the repair cannot rebuild stays
+            // missing, and the stored root is mapped without it. When several
+            // errors happen in one repair, the first to finish decides.
+            let repair = Repair::from_result(derive_from_hg().await);
+            let repair_counts = stored.repair_counts(&repair);
+            match repair {
+                Repair::Failed(err) => {
+                    add_counts(repo, &repair_counts);
+                    return Err(err.context(format!(
+                        "cannot derive the augmented manifest of {csid}: repairing the records root tree {root} lacks failed"
+                    )));
+                }
+                Repair::Unrepairable(problem) => warn!(
+                    "Mapping {csid} to the record stored under root tree {root} without the records it lacks, because building from Hg failed: {problem}"
+                ),
+                Repair::Done => {}
             }
+            add_counts(repo, &counts);
+            add_counts(repo, &repair_counts);
         }
     }
     track_restricted_paths().await?;
@@ -1024,7 +1081,7 @@ mod test {
             (
                 StoredRoot::ReadFailed(anyhow!("failed")),
                 Next::BuildFromHg,
-                vec!["stored_root_check_failed"],
+                vec![],
             ),
             (found(StoredTree::Content, None), Next::Map, vec![]),
             (
@@ -1097,7 +1154,7 @@ mod test {
             ),
             (
                 found(StoredTree::Unchecked, unverified()),
-                Next::Map,
+                Next::Repair,
                 vec!["stored_root_rejected.unverified"],
             ),
             (
@@ -1119,32 +1176,152 @@ mod test {
         }
 
         // After a repair.
+        let done = || Repair::Done;
+        let unrepairable = || Repair::Unrepairable(Problem::MissingRecords(anyhow!("missing")));
+        let failed = || Repair::Failed(anyhow!("failed"));
         let repair_cases = [
-            (found(StoredTree::Content, missing()), true, vec![]),
+            (found(StoredTree::Content, missing()), done(), vec![]),
             (
                 found(StoredTree::Content, missing()),
-                false,
+                unrepairable(),
                 vec!["stored_root_rejected.incomplete"],
             ),
             (
+                found(StoredTree::Content, missing()),
+                failed(),
+                vec!["stored_root_repair_failed"],
+            ),
+            (
                 found(StoredTree::Unchecked, missing()),
-                true,
+                done(),
                 vec!["stored_root_rejected.unverified"],
             ),
             (
                 found(StoredTree::Unchecked, missing()),
-                false,
+                unrepairable(),
                 vec!["stored_root_rejected.incomplete"],
             ),
-            (found(StoredTree::Content, unverified()), true, vec![]),
-            (found(StoredTree::Content, unverified()), false, vec![]),
+            (
+                found(StoredTree::Unchecked, missing()),
+                failed(),
+                vec!["stored_root_repair_failed"],
+            ),
+            (found(StoredTree::Content, unverified()), done(), vec![]),
+            (
+                found(StoredTree::Content, unverified()),
+                unrepairable(),
+                vec!["stored_root_rejected.incomplete"],
+            ),
+            (
+                found(StoredTree::Content, unverified()),
+                failed(),
+                vec!["stored_root_repair_failed"],
+            ),
+            (found(StoredTree::Unchecked, unverified()), done(), vec![]),
+            (
+                found(StoredTree::Unchecked, unverified()),
+                unrepairable(),
+                vec!["stored_root_rejected.incomplete"],
+            ),
+            (
+                found(StoredTree::Unchecked, unverified()),
+                failed(),
+                vec!["stored_root_repair_failed"],
+            ),
         ];
-        for (stored, repaired, counts) in repair_cases {
+        for (stored, repair, counts) in repair_cases {
             assert_eq!(
-                names(stored.repair_counts(repaired)),
+                names(stored.repair_counts(&repair)),
                 counts,
-                "{stored:?}, repaired {repaired}"
+                "{stored:?}, {repair:?}"
             );
         }
+
+        // After a build from Hg that succeeded: a root that could not be read
+        // may hold another record than the one the build put in the caches.
+        assert_eq!(
+            names(StoredRoot::ReadFailed(anyhow!("failed")).build_counts()),
+            vec!["stored_root_rejected.unverified"]
+        );
+        assert_eq!(
+            names(StoredRoot::Missing.build_counts()),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[mononoke::test]
+    fn test_repair_from_result() {
+        let undecodable = || -> anyhow::Error {
+            LoadableError::Error(
+                mononoke_types::errors::MononokeTypeError::BlobDeserializeError("shard".into())
+                    .into(),
+            )
+            .into()
+        };
+        // A storage error, and a parent's shard that does not decode, which
+        // is left untyped, fail derivation.
+        assert!(matches!(
+            Repair::from_result::<()>(Err(anyhow!("blobstore get failed"))),
+            Repair::Failed(_)
+        ));
+        assert!(matches!(
+            Repair::from_result::<()>(Err(undecodable())),
+            Repair::Failed(_)
+        ));
+        // So does a parent's whole record or Hg tree that does not decode.
+        let undecodable_manifest = || -> anyhow::Error {
+            LoadableError::Error(anyhow!("garbage").context(
+                mercurial_types::blobs::MononokeHgBlobError::ManifestDeserializeFailed(
+                    "hgmanifest".into(),
+                ),
+            ))
+            .into()
+        };
+        assert!(matches!(
+            Repair::from_result::<()>(Err(undecodable_manifest())),
+            Repair::Failed(_)
+        ));
+        // So does a parent's missing record, which is left untyped too.
+        let missing = || -> anyhow::Error { LoadableError::Missing("dir".to_string()).into() };
+        assert!(matches!(
+            Repair::from_result::<()>(Err(missing())),
+            Repair::Failed(_)
+        ));
+        // A record or Hg tree of the commit's own that does not decode or is
+        // missing maps the stored root.
+        assert!(matches!(
+            Repair::from_result::<()>(Err(own_record_error(undecodable()))),
+            Repair::Unrepairable(Problem::Corrupt(_))
+        ));
+        assert!(matches!(
+            Repair::from_result::<()>(Err(own_record_error(undecodable_manifest()))),
+            Repair::Unrepairable(Problem::Corrupt(_))
+        ));
+        assert!(matches!(
+            Repair::from_result::<()>(Err(own_record_error(missing()))),
+            Repair::Unrepairable(Problem::MissingRecords(_))
+        ));
+        assert!(matches!(Repair::from_result(Ok(())), Repair::Done));
+        // The tag survives later context.
+        let corrupt = own_record_error(undecodable()).context("reading dir");
+        assert!(matches!(
+            corrupt.downcast_ref::<OwnRecordError>(),
+            Some(OwnRecordError::Corrupt)
+        ));
+        assert!(is_corrupt(&corrupt));
+        assert!(matches!(
+            Repair::from_result::<()>(Err(corrupt)),
+            Repair::Unrepairable(Problem::Corrupt(_))
+        ));
+        let missing = own_record_error(missing()).context("reading dir");
+        assert!(matches!(
+            missing.downcast_ref::<OwnRecordError>(),
+            Some(OwnRecordError::Missing)
+        ));
+        assert!(!is_corrupt(&missing));
+        assert!(matches!(
+            Repair::from_result::<()>(Err(missing)),
+            Repair::Unrepairable(Problem::MissingRecords(_))
+        ));
     }
 }

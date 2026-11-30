@@ -38,6 +38,7 @@ rust_library(
         "//eden/mononoke/blobstore:blobstore",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",
+        "//eden/mononoke/common/thrift_convert:thrift_convert",
         "//eden/mononoke/derived_data:acl_manifest",
         "//eden/mononoke/derived_data:derived_data",
         "//eden/mononoke/derived_data:derived_data_manager",
@@ -110,5 +111,6 @@ rust_unittest(
         "//eden/mononoke/servers/slapi/slapi_server/context:context",
         "//eden/mononoke/tests/fixtures:fixtures",
         "//eden/mononoke/tests/utils:tests_utils",
+        "//thrift/lib/rust:fbthrift",
     ],
 )

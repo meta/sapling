@@ -16,6 +16,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use blobstore::KeyedBlobstore;
+use blobstore::LoadableError;
 use blobstore::Storable;
 use blobstore::StoreLoadable;
 use cloned::cloned;
@@ -27,8 +28,11 @@ use derived_data_manager::PipelineDerivable;
 use derived_data_manager::StageId;
 use either::Either;
 use filestore::FetchKey;
+use filestore::FilestoreFetchError;
+use filestore::RebuildBackmappingError;
 use futures::future;
 use futures::future::FutureExt;
+use futures::future::TryFutureExt;
 use futures::stream;
 use futures::stream::FuturesUnordered;
 use futures::stream::StreamExt;
@@ -52,11 +56,13 @@ use mercurial_types::HgNodeHash;
 use mercurial_types::HgParents;
 use mercurial_types::ShardedHgAugmentedManifest;
 use mercurial_types::blobs::ContentBlobMeta;
+use mercurial_types::blobs::MononokeHgBlobError;
 use mercurial_types::blobs::UploadHgFileContents;
 use mercurial_types::blobs::UploadHgFileEntry;
 use mercurial_types::blobs::UploadHgNodeHash;
 use mercurial_types::calculate_hg_node_id_stream;
 use mercurial_types::calculate_hg_node_ids_multi;
+use mercurial_types::errors::MononokeHgError;
 use mercurial_types::preloaded_augmented_manifest::serialize_manifest_entry;
 use mercurial_types::sharded_augmented_manifest::HgAugmentedDirectoryNode;
 use mercurial_types::sharded_augmented_manifest::HgAugmentedFileLeafNode;
@@ -74,17 +80,21 @@ use mononoke_types::TrackedFileChange;
 use mononoke_types::TrieMap;
 use mononoke_types::acl_manifest::AclManifest;
 use mononoke_types::acl_manifest::AclManifestEntry;
+use mononoke_types::errors::MononokeTypeError;
 use mononoke_types::hash::Blake3;
 use mononoke_types::sharded_map_v2::LoadableShardedMapV2Node;
 use mononoke_types::sharded_map_v2::LookupKind;
 use mononoke_types::sharded_map_v2::ShardedMapV2Node;
 use mononoke_types::typed_hash::AclManifestId;
+use mononoke_types::typed_hash::BlobstoreKey;
 use restricted_paths_common::ArcRestrictedPathsConfigBased;
 use restricted_paths_common::ManifestIdStoreWriteCallsite;
 use restricted_paths_common::ManifestType;
 use restricted_paths_common::RestrictedPathManifestIdEntry;
 use restricted_paths_common::RestrictedPathsConfigBased;
 use restricted_paths_common::maybe_propagate_manifest_id_store_write_error;
+use thiserror::Error;
+use thrift_convert::DeserializeError;
 use tracing::error;
 
 use crate::derive_hg_manifest::ParentIndex;
@@ -221,7 +231,9 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                     return anyhow::Ok((Either::Left((name, dir.clone())), children));
                 }
                 let (hg_manifest, parents) = future::try_join(
-                    hg_manifest_id.load(ctx, blobstore),
+                    hg_manifest_id
+                        .load(ctx, blobstore)
+                        .map_err(|err| own_record_error(err.into())),
                     future::try_join_all(parents.iter().map(|p| async move {
                         match p {
                             Some(p) => {
@@ -568,6 +580,86 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
     )))
 }
 
+/// A record that a build from Hg reads for the commit's own tree, and that no
+/// retry can fix, unlike a storage error. Parents' records, their shards and
+/// their Hg trees are not tagged: one that does not decode, or is missing,
+/// fails derivation until it is repaired by hand.
+#[derive(Debug, Error)]
+pub(crate) enum OwnRecordError {
+    /// The record does not decode, or is not the record its key names.
+    #[error("a stored record does not decode, or is not the record its key names")]
+    Corrupt,
+    /// The record is missing.
+    #[error("a stored record of the commit's own is missing")]
+    Missing,
+}
+
+/// `err` from reading a record of the commit's own, typed as
+/// [`OwnRecordError::Corrupt`] when the record did not decode and as
+/// [`OwnRecordError::Missing`] when it is missing.
+pub(crate) fn own_record_error(err: anyhow::Error) -> anyhow::Error {
+    if is_undecodable(&err) {
+        err.context(OwnRecordError::Corrupt)
+    } else if is_missing(&err) {
+        err.context(OwnRecordError::Missing)
+    } else {
+        err
+    }
+}
+
+fn is_undecodable(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<DeserializeError>().is_some()
+        || matches!(
+            err.downcast_ref::<MononokeHgBlobError>(),
+            Some(MononokeHgBlobError::ManifestDeserializeFailed(_))
+        )
+        || matches!(
+            err.downcast_ref::<MononokeTypeError>(),
+            Some(MononokeTypeError::BlobDeserializeError(_) | MononokeTypeError::InvalidThrift(..))
+        )
+        || matches!(
+            err.downcast_ref::<MononokeHgError>(),
+            Some(MononokeHgError::BlobDeserializeError(_) | MononokeHgError::InvalidThrift(..))
+        )
+        || matches!(
+            err.downcast_ref::<LoadableError>(),
+            Some(LoadableError::Error(inner)) if is_undecodable(inner)
+        )
+        // Rebuilding missing content metadata wraps the error from reading
+        // the content or its chunks.
+        || matches!(
+            err.downcast_ref::<RebuildBackmappingError>(),
+            Some(RebuildBackmappingError::InternalError(_, inner)) if is_undecodable(inner)
+        )
+}
+
+pub(crate) fn is_missing(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<LoadableError>(),
+            Some(LoadableError::Missing(_))
+        ) || matches!(
+            cause.downcast_ref::<FilestoreFetchError>(),
+            Some(FilestoreFetchError::ChunkNotFound(_))
+        )
+    })
+}
+
+/// Whether the error is from a record that does not decode, or that holds
+/// another tree's record.
+pub(crate) fn is_corrupt(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<OwnRecordError>(),
+        Some(OwnRecordError::Corrupt)
+    ) || matches!(
+        err.downcast_ref::<MononokeHgBlobError>(),
+        Some(MononokeHgBlobError::ManifestDeserializeFailed(_))
+    ) || matches!(
+        err.downcast_ref::<LoadableError>(),
+        Some(LoadableError::Error(inner)) if is_corrupt(inner)
+    )
+}
+
 /// Build the augmented file leaf for a single filenode, attaching content
 /// blake3, sha1, and size from metadata (the prefetched cache, falling back to
 /// the filestore).
@@ -578,7 +670,10 @@ async fn build_augmented_file_leaf(
     file_type: FileType,
     filenode_id: HgFileNodeId,
 ) -> Result<HgAugmentedFileLeafNode> {
-    let filenode = filenode_id.load(ctx, blobstore).await?;
+    let filenode = filenode_id
+        .load(ctx, blobstore)
+        .await
+        .map_err(|err| own_record_error(err.into()))?;
     let metadata = get_metadata(
         ctx,
         blobstore,
@@ -609,10 +704,17 @@ async fn get_metadata<'a>(
     Ok(match content_metadata_cache.get(&content_id) {
         Some(metadata) => Cow::Borrowed(metadata),
         None => {
+            // No metadata means the content is not stored either.
             let metadata =
                 filestore::get_metadata(blobstore, ctx, &FetchKey::Canonical(content_id))
-                    .await?
-                    .ok_or_else(|| anyhow!("Missing metadata for {content_id}"))?;
+                    .await
+                    .and_then(|metadata| {
+                        metadata.ok_or_else(|| {
+                            anyhow::Error::from(LoadableError::Missing(content_id.blobstore_key()))
+                                .context(format!("Missing metadata for {content_id}"))
+                        })
+                    })
+                    .map_err(own_record_error)?;
             Cow::Owned(metadata)
         }
     })
@@ -1710,17 +1812,21 @@ async fn load_acl_child_directory_map(
     blobstore: &(impl KeyedBlobstore + 'static),
     acl_id: &AclManifestId,
 ) -> Result<HashMap<MPathElement, AclManifestId>> {
-    let acl_manifest: AclManifest = blobstore::Loadable::load(acl_id, ctx, blobstore).await?;
-    acl_manifest
-        .into_subentries(ctx, blobstore)
-        .try_filter_map(|(name, entry)| async move {
-            match entry {
-                AclManifestEntry::Directory(dir) => Ok(Some((name, dir.id))),
-                AclManifestEntry::AclFile(_) => Ok(None),
-            }
-        })
-        .try_collect()
-        .await
+    async {
+        let acl_manifest: AclManifest = blobstore::Loadable::load(acl_id, ctx, blobstore).await?;
+        acl_manifest
+            .into_subentries(ctx, blobstore)
+            .try_filter_map(|(name, entry)| async move {
+                match entry {
+                    AclManifestEntry::Directory(dir) => Ok(Some((name, dir.id))),
+                    AclManifestEntry::AclFile(_) => Ok(None),
+                }
+            })
+            .try_collect()
+            .await
+    }
+    .await
+    .map_err(own_record_error)
 }
 
 /// The set of directories `derive_manifest` rebuilds for a single-parent (or

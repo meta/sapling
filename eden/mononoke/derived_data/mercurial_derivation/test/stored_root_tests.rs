@@ -28,6 +28,9 @@ use context::CoreContext;
 use derivation_queue_thrift::DerivationPriority;
 use derived_data_manager::BonsaiDerivable;
 use fbinit::FacebookInit;
+use fbthrift::compact_protocol;
+use futures::future;
+use futures::stream::TryStreamExt;
 use justknobs::test_helpers::JustKnobsInMemory;
 use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::override_just_knobs;
@@ -37,20 +40,29 @@ use memblob::Memblob;
 use mercurial_derivation::RootHgAugmentedManifestId;
 use mercurial_derivation::derive_hg_augmented_manifest;
 use mercurial_types::HgAugmentedManifestId;
+use mercurial_types::HgManifestEnvelope;
 use mercurial_types::HgManifestId;
 use mercurial_types::HgNodeHash;
 use mercurial_types::ShardedHgAugmentedManifest;
 use metaconfig_types::PathRestrictionMetadata;
 use metaconfig_types::RestrictedPathsConfig;
 use mononoke_macros::mononoke;
+use mononoke_types::BlobstoreValue;
 use mononoke_types::ChangesetId;
+use mononoke_types::ChunkedFileContents;
+use mononoke_types::ContentChunk;
+use mononoke_types::ContentChunkPointer;
+use mononoke_types::ContentMetadataV2Id;
+use mononoke_types::FileContents;
 use mononoke_types::MPath;
 use mononoke_types::NonRootMPath;
 use mononoke_types::RepoPath;
 use mononoke_types::RepositoryId;
 use mononoke_types::hash::Blake2;
 use mononoke_types::sha1_hash::Sha1;
+use mononoke_types::thrift;
 use mononoke_types::typed_hash::AclManifestId;
+use mononoke_types::typed_hash::BlobstoreKey;
 use permission_checker::MononokeIdentity;
 use permission_checker::dummy::DummyAclProvider;
 use repo_blobstore::RepoBlobstoreRef;
@@ -145,10 +157,18 @@ impl MappedCommit {
     async fn with_files(
         ctx: &CoreContext,
         repo: &Repo,
-        parent_files: &[(&str, &str)],
-        child_files: &[(&str, &str)],
+        parent_files: &[(impl AsRef<str>, impl AsRef<str>)],
+        child_files: &[(impl AsRef<str>, impl AsRef<str>)],
     ) -> Result<Self> {
-        Self::with_changes(ctx, repo, parent_files, &[], child_files).await
+        let parent_files: Vec<_> = parent_files
+            .iter()
+            .map(|(path, content)| (path.as_ref(), content.as_ref()))
+            .collect();
+        let child_files: Vec<_> = child_files
+            .iter()
+            .map(|(path, content)| (path.as_ref(), content.as_ref()))
+            .collect();
+        Self::with_changes(ctx, repo, &parent_files, &[], &child_files).await
     }
 
     /// Like `with_files`, and the child also deletes `child_deletions`.
@@ -204,6 +224,38 @@ impl MappedCommit {
         })
     }
 
+    /// A child of this commit that adds `files`, stored as `with_changes`
+    /// stores its child.
+    async fn child_with_files(
+        &self,
+        ctx: &CoreContext,
+        repo: &Repo,
+        files: &[(&str, &str)],
+    ) -> Result<Self> {
+        let child = CreateCommitContext::new(ctx, repo, vec![self.child])
+            .add_files(files.iter().copied())
+            .commit()
+            .await?;
+        fixtures::store_hg_changesets_as_uploaded(ctx, repo, vec![child]).await?;
+        repo.repo_derived_data()
+            .manager()
+            .derive_exactly_batch::<RootAclManifestId>(ctx, vec![child], None)
+            .await?;
+        let hg_root = repo
+            .bonsai_hg_mapping()
+            .get_hg_from_bonsai(ctx, child)
+            .await?
+            .context("missing child Hg changeset")?
+            .load(ctx, repo.repo_blobstore())
+            .await?
+            .manifestid();
+        Ok(Self {
+            parent_root: self.root_id(),
+            child,
+            hg_root,
+        })
+    }
+
     fn root_id(&self) -> HgAugmentedManifestId {
         HgAugmentedManifestId::from(self.hg_root)
     }
@@ -219,6 +271,10 @@ impl MappedCommit {
     /// Store the child's augmented manifest under its root tree id without
     /// mapping the commit to it, as tree upload does.
     async fn store_root(&self, ctx: &CoreContext, repo: &Repo) -> Result<()> {
+        let acl_root = repo
+            .repo_derived_data()
+            .derive::<RootAclManifestId>(ctx, self.child, DerivationPriority::LOW)
+            .await?;
         let root = derive_hg_augmented_manifest::derive_from_hg_manifest_and_parents(
             ctx,
             repo.repo_blobstore(),
@@ -226,7 +282,7 @@ impl MappedCommit {
             vec![self.parent_root],
             &Default::default(),
             repo.restricted_paths().config_based(),
-            None,
+            derive_hg_augmented_manifest::normalize_acl_root(&acl_root)?,
         )
         .await?;
         assert_eq!(root, self.root_id(), "the stored root is the child's tree");
@@ -242,20 +298,7 @@ impl MappedCommit {
         repo: &Repo,
         tamper: impl FnOnce(&mut ShardedHgAugmentedManifest),
     ) -> Result<ShardedHgAugmentedManifest> {
-        let mut envelope = self.root_id().load(ctx, repo.repo_blobstore()).await?;
-        tamper(&mut envelope.augmented_manifest);
-        let changed = envelope.augmented_manifest.clone();
-        repo.repo_blobstore()
-            .unlink(ctx, &self.root_id().blobstore_key())
-            .await?;
-        let key = envelope.store(ctx, repo.repo_blobstore()).await?;
-        assert_eq!(key, self.root_id(), "the changed record keeps its key");
-        assert_eq!(
-            self.stored_root(ctx, repo).await?,
-            changed,
-            "the changed record replaced the stored one"
-        );
-        Ok(changed)
+        tamper_record(ctx, repo, self.root_id(), tamper).await
     }
 
     /// The record stored under the child's root tree id.
@@ -344,6 +387,87 @@ impl MappedCommit {
             .and_then(Entry::into_tree)
             .context("the child's root has dir")
     }
+}
+
+/// Replace the record stored under `id` with a changed copy under the same
+/// key, and return the changed record. Puts do not overwrite, so the record is
+/// removed first.
+async fn tamper_record(
+    ctx: &CoreContext,
+    repo: &Repo,
+    id: HgAugmentedManifestId,
+    tamper: impl FnOnce(&mut ShardedHgAugmentedManifest),
+) -> Result<ShardedHgAugmentedManifest> {
+    let mut envelope = id.load(ctx, repo.repo_blobstore()).await?;
+    tamper(&mut envelope.augmented_manifest);
+    let changed = envelope.augmented_manifest.clone();
+    repo.repo_blobstore()
+        .unlink(ctx, &id.blobstore_key())
+        .await?;
+    let key = envelope.store(ctx, repo.repo_blobstore()).await?;
+    assert_eq!(key, id, "the changed record keeps its key");
+    assert_eq!(
+        id.load(ctx, repo.repo_blobstore())
+            .await?
+            .augmented_manifest,
+        changed,
+        "the changed record replaced the stored one"
+    );
+    Ok(changed)
+}
+
+/// Replace the blob under `key` with bytes that do not decode.
+async fn garble(ctx: &CoreContext, repo: &Repo, key: &str) -> Result<()> {
+    repo.repo_blobstore().unlink(ctx, key).await?;
+    repo.repo_blobstore()
+        .put(ctx, key.to_string(), BlobstoreBytes::from_bytes("garbage"))
+        .await
+}
+
+/// The keys of the stored shards of the record under `id`, without the repo
+/// prefix.
+async fn stored_shards(
+    ctx: &CoreContext,
+    repo: &Repo,
+    tracing: &TracingBlobstore<Memblob>,
+    id: HgAugmentedManifestId,
+) -> Result<Vec<String>> {
+    let envelope = id.load(ctx, repo.repo_blobstore()).await?;
+    tracing.tracing_gets();
+    envelope
+        .augmented_manifest
+        .subentries
+        .into_entries(ctx, repo.repo_blobstore())
+        .try_for_each(|_| future::ok(()))
+        .await?;
+    let shards: Vec<String> = tracing
+        .tracing_gets()
+        .into_iter()
+        .filter(|key| key.contains("map2node"))
+        .filter_map(|key| key.split_once('.').map(|(_repo, key)| key.to_string()))
+        .collect();
+    anyhow::ensure!(
+        !shards.is_empty(),
+        "the record under {id} has no stored shard"
+    );
+    Ok(shards)
+}
+
+/// The child's record at `path`.
+async fn record_at(
+    ctx: &CoreContext,
+    repo: &Repo,
+    root: HgAugmentedManifestId,
+    path: &str,
+) -> Result<HgAugmentedManifestId> {
+    root.find_entry(
+        ctx.clone(),
+        repo.repo_blobstore().clone(),
+        MPath::new(path)?,
+    )
+    .await?
+    .and_then(Entry::into_tree)
+    .with_context(|| format!("{root} has a directory at {path}"))
 }
 
 /// The Hg manifest blobs read beneath the repo blobstore since the last call.
@@ -480,7 +604,6 @@ async fn test_mapped_commit_stored_root_missing_a_new_directory(fb: FacebookInit
             ("no Hg root missing", vec![]),
             ("the commit's Hg root missing", vec!["child"]),
             ("the parent's Hg root missing", vec!["parent"]),
-            ("both Hg roots missing", vec!["child", "parent"]),
         ] {
             // Given: a stored root whose record of `dir`, which the commit
             // changes, was never stored, as a failed tree upload can leave it.
@@ -504,13 +627,17 @@ async fn test_mapped_commit_stored_root_missing_a_new_directory(fb: FacebookInit
             let (root, read) = commit
                 .derive_without(&ctx, &repo, &hg_reads, derive, removed)
                 .await?;
-            let root = root?;
 
             // Then: derivation builds from Hg, which stores the missing record
-            // when every Hg manifest it needs exists. Otherwise the incomplete
-            // record wins as it is.
-            assert_eq!(root, commit.root_id(), "{derive:?}, {case}");
+            // when every Hg manifest it needs exists. Without the commit's own
+            // Hg root the incomplete record wins as it is; without its
+            // parent's, derivation fails until the parent is repaired by hand.
             assert!(!read.is_empty(), "{derive:?}, {case}: builds from Hg");
+            if removed_hg_roots == ["parent"] {
+                assert!(root.is_err(), "{derive:?}, {case}: derivation fails");
+            } else {
+                assert_eq!(root?, commit.root_id(), "{derive:?}, {case}");
+            }
             let dir_stored = dir.load(&ctx, repo.repo_blobstore()).await.is_ok();
             assert_eq!(
                 dir_stored,
@@ -602,6 +729,111 @@ async fn test_read_error_in_a_new_directory_is_repaired(fb: FacebookInit) -> Res
         assert!(
             sub.load(&ctx, repo.repo_blobstore()).await.is_ok(),
             "{derive:?}: dir/sub's record should be stored"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_read_error_checking_the_stored_root_is_repaired(fb: FacebookInit) -> Result<()> {
+    let parent_files: Vec<(String, String)> = (0..3000)
+        .map(|i| (format!("f{i}"), format!("{i}")))
+        .chain([("dir/a".to_string(), "a".to_string())])
+        .collect();
+    for derive in DERIVE_MODES {
+        // Given: a stored root that lacks the record of `dir`, which the
+        // commit changes, and one of whose own shards fails to read once, so
+        // the check of the stored root fails before it finds out what is
+        // missing.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit =
+            MappedCommit::with_files(&ctx, &repo, &parent_files, &[("dir/b", "b")]).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let dir = commit.changed_dir(&ctx, &repo).await?;
+        let shard = stored_shards(&ctx, &repo, &hg_reads, commit.root_id())
+            .await?
+            .into_iter()
+            .next()
+            .context("the child's root has a stored shard")?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        hg_reads.fail_next_get(shard);
+
+        // When: deriving the commit.
+        let (root, _) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+
+        // Then: the failed check sends the stored root to the repair, which
+        // stores the record of `dir`, and the commit maps to the stored root.
+        assert_eq!(root?, commit.root_id(), "{derive:?}");
+        assert!(
+            dir.load(&ctx, repo.repo_blobstore()).await.is_ok(),
+            "{derive:?}: the repair should store dir's record"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_transient_repair_failure_fails_derivation(fb: FacebookInit) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a stored root that lacks the record of `dir`, whose Hg tree
+        // fails to read once, as a storage error does.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit = MappedCommit::new(&ctx, &repo).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let dir = commit.changed_dir(&ctx, &repo).await?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        hg_reads.fail_next_get(HgManifestId::new(dir.into_nodehash()).blobstore_key());
+
+        // When: deriving the commit, then deriving it again.
+        let (first, _) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+        let (second, _) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+
+        // Then: the repair's storage error fails the first derivation, as
+        // other derived data types fail on one, rather than mapping the root
+        // without its record for good; the retry repairs and maps it.
+        assert!(first.is_err(), "{derive:?}: {first:?}");
+        assert_eq!(second?, commit.root_id(), "{derive:?}");
+        assert!(
+            dir.load(&ctx, repo.repo_blobstore()).await.is_ok(),
+            "{derive:?}: dir's record should be stored"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_unrepairable_missing_record_maps_stored_root(fb: FacebookInit) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a stored root that lacks the record of `dir`, whose Hg tree
+        // is not stored either.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit = MappedCommit::new(&ctx, &repo).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let dir = commit.changed_dir(&ctx, &repo).await?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        let dir_hg_key = HgManifestId::new(dir.into_nodehash()).blobstore_key();
+
+        // When: deriving the commit.
+        let derived = commit
+            .derive_without(&ctx, &repo, &hg_reads, derive, vec![dir_hg_key])
+            .await;
+        let (root, _) = derived?;
+
+        // Then: the repair cannot succeed on any retry, so the stored root is
+        // mapped without the record.
+        assert_eq!(root?, commit.root_id(), "{derive:?}");
+        assert!(
+            dir.load(&ctx, repo.repo_blobstore()).await.is_err(),
+            "{derive:?}: dir's record is still missing"
         );
     }
     Ok(())
@@ -736,34 +968,99 @@ async fn test_mapped_commit_stored_root_with_a_corrupt_directory(fb: FacebookIni
 
 #[mononoke::fbinit_test]
 async fn test_mapped_commit_whose_parent_lacks_a_directory(fb: FacebookInit) -> Result<()> {
-    for derive in DERIVE_MODES {
+    for (derive, missing) in DERIVE_MODES
+        .into_iter()
+        .flat_map(|derive| [(derive, "dir record"), (derive, "root record")])
+    {
         // Given: a usable stored root whose parent's record of `dir`, which
-        // the commit changes, is missing, and every Hg manifest.
+        // the commit changes, or whose parent's whole root record, is
+        // missing, and every Hg manifest.
         let ctx = CoreContext::test_mock(fb);
         let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
         let commit = MappedCommit::new(&ctx, &repo).await?;
         commit.store_root(&ctx, &repo).await?;
-        let parent_dir = commit
-            .parent_root
-            .find_entry(
-                ctx.clone(),
-                repo.repo_blobstore().clone(),
-                MPath::new("dir")?,
-            )
-            .await?
-            .and_then(Entry::into_tree)
-            .context("the parent's root has dir")?;
+        let missing_key = match missing {
+            "dir record" => record_at(&ctx, &repo, commit.parent_root, "dir")
+                .await?
+                .blobstore_key(),
+            _ => commit.parent_root.blobstore_key(),
+        };
+        repo.repo_blobstore().unlink(&ctx, &missing_key).await?;
+
+        // When: deriving the commit, then deriving it again.
+        let (first, read) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+        let (second, _) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+
+        // Then: the repair cannot build the commit without its parent's
+        // record, so, as other derived data types do on a missing parent
+        // record, derivation fails until the parent is repaired by hand.
+        assert!(
+            !read.is_empty(),
+            "{derive:?}, parent's {missing}: tries to build from Hg"
+        );
+        for (attempt, result) in [("first", first), ("second", second)] {
+            let Err(err) = result else {
+                bail!("{derive:?}, parent's {missing}: the {attempt} derivation should fail");
+            };
+            assert!(
+                format!("{err:#}").contains("repairing the records root tree"),
+                "{derive:?}, parent's {missing}: the {attempt} derivation should fail in the repair: {err:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_children_of_a_commit_mapped_without_a_record(fb: FacebookInit) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a commit whose stored root lacks the record of `dir`, which
+        // it changes, and whose Hg tree of `dir` is missing too, so no repair
+        // can rebuild the record; a child that changes `dir` again; and a
+        // child that leaves `dir` unchanged, so its root shares that record.
+        // Both children's stored roots are complete.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let parent = MappedCommit::new(&ctx, &repo).await?;
+        let changes_dir = parent
+            .child_with_files(&ctx, &repo, &[("dir/c", "c")])
+            .await?;
+        let keeps_dir = parent.child_with_files(&ctx, &repo, &[("e", "e")]).await?;
+        for commit in [&parent, &changes_dir, &keeps_dir] {
+            commit.store_root(&ctx, &repo).await?;
+        }
+        let dir = parent.changed_dir(&ctx, &repo).await?;
         repo.repo_blobstore()
-            .unlink(&ctx, &parent_dir.blobstore_key())
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        let dir_hg_key = HgManifestId::new(dir.into_nodehash()).blobstore_key();
+
+        // When: deriving the commit without that Hg tree, through the
+        // manager so that it is mapped, then its children.
+        let (parent_root, _) = parent
+            .derive_without(&ctx, &repo, &hg_reads, Derive::Batch, vec![dir_hg_key])
+            .await?;
+        let (changes_dir_root, _) = changes_dir
+            .derive(&ctx, &repo, &hg_reads, derive, true)
+            .await?;
+        let (keeps_dir_root, _) = keeps_dir
+            .derive(&ctx, &repo, &hg_reads, derive, true)
             .await?;
 
-        // When: deriving the commit.
-        let (root, read) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
-
-        // Then: the build from Hg cannot restore the parent's record, and the
-        // commit maps to its stored root anyway.
-        assert_eq!(root?, commit.root_id(), "{derive:?}");
-        assert!(!read.is_empty(), "{derive:?}: tries to build from Hg");
+        // Then: the commit maps to its stored root without its own record.
+        assert_eq!(parent_root?, parent.root_id(), "{derive:?}");
+        // The child that changes `dir` reads that record as its parent's, so
+        // derivation fails.
+        let Err(err) = changes_dir_root else {
+            bail!("{derive:?}: the child that changes dir should fail derivation");
+        };
+        assert!(
+            format!("{err:#}").contains("repairing the records root tree"),
+            "{derive:?}: the child that changes dir should fail in the repair: {err:#}"
+        );
+        // The child that shares the record never reads it, so it maps to its
+        // stored root.
+        assert_eq!(keeps_dir_root?, keeps_dir.root_id(), "{derive:?}");
     }
     Ok(())
 }
@@ -1400,6 +1697,381 @@ async fn test_unmapped_commit_derives_from_bonsai(fb: FacebookInit) -> Result<()
             root, expected,
             "{derive:?}: an unmapped commit is built from its Bonsai changes"
         );
+    }
+    Ok(())
+}
+
+/// Records a build from Hg reads, damaged so that no retry can rebuild them.
+#[derive(Clone, Copy, Debug)]
+enum Unrebuildable {
+    /// The Hg filenode of a file in the record the root lacks does not decode.
+    UndecodableFilenode,
+    /// That file's content is not stored.
+    MissingFileContent,
+    /// That file's content is stored in chunks, one of which is missing, and
+    /// its content metadata is not stored.
+    MissingContentChunk,
+    /// That file's content metadata does not decode.
+    UndecodableContentMetadata,
+    /// That file's content metadata decodes but holds an impossible size.
+    ImpossibleContentMetadata,
+    /// That file's content does not decode, and its content metadata is not
+    /// stored.
+    UndecodableContentWithoutMetadata,
+    /// That file's content is stored in chunks, one of which does not decode,
+    /// and its content metadata is not stored.
+    UndecodableContentChunkWithoutMetadata,
+    /// That file's content is stored in chunks, one of whose pointers decodes
+    /// but holds an impossible size, and its content metadata is not stored.
+    ImpossibleChunkSize,
+    /// The Hg tree of the record the root lacks holds another tree.
+    HgTreeUnderAnotherId,
+    /// That Hg tree's contents do not parse.
+    UnparsableHgTree,
+}
+
+#[mononoke::fbinit_test]
+async fn test_unrebuildable_file_or_hg_tree_maps_stored_root(fb: FacebookInit) -> Result<()> {
+    for damage in [
+        Unrebuildable::UndecodableFilenode,
+        Unrebuildable::MissingFileContent,
+        Unrebuildable::MissingContentChunk,
+        Unrebuildable::UndecodableContentMetadata,
+        Unrebuildable::ImpossibleContentMetadata,
+        Unrebuildable::UndecodableContentWithoutMetadata,
+        Unrebuildable::UndecodableContentChunkWithoutMetadata,
+        Unrebuildable::ImpossibleChunkSize,
+        Unrebuildable::HgTreeUnderAnotherId,
+        Unrebuildable::UnparsableHgTree,
+    ] {
+        for derive in DERIVE_MODES {
+            // Given: a stored root that lacks the record of `dir`, which the
+            // commit changes, and a record its repair reads that is damaged.
+            let ctx = CoreContext::test_mock(fb);
+            let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+            let commit = MappedCommit::new(&ctx, &repo).await?;
+            commit.store_root(&ctx, &repo).await?;
+            let dir = commit.changed_dir(&ctx, &repo).await?;
+            repo.repo_blobstore()
+                .unlink(&ctx, &dir.blobstore_key())
+                .await?;
+            let content = FileContents::content_id_for_bytes(&Bytes::from_static(b"b"));
+            match damage {
+                Unrebuildable::UndecodableFilenode => {
+                    let (_, filenode) = commit
+                        .hg_root
+                        .find_entry(
+                            ctx.clone(),
+                            repo.repo_blobstore().clone(),
+                            MPath::new("dir/b")?,
+                        )
+                        .await?
+                        .and_then(Entry::into_leaf)
+                        .context("the child's Hg manifest has dir/b")?;
+                    garble(&ctx, &repo, &filenode.blobstore_key()).await?;
+                }
+                Unrebuildable::MissingFileContent => {
+                    commit
+                        .remove(
+                            &ctx,
+                            &repo,
+                            vec![
+                                content.blobstore_key(),
+                                ContentMetadataV2Id::from(content).blobstore_key(),
+                            ],
+                        )
+                        .await?;
+                }
+                Unrebuildable::MissingContentChunk => {
+                    commit
+                        .remove(
+                            &ctx,
+                            &repo,
+                            vec![
+                                content.blobstore_key(),
+                                ContentMetadataV2Id::from(content).blobstore_key(),
+                            ],
+                        )
+                        .await?;
+                    let unstored_chunk = *ContentChunk::new_bytes(Bytes::from_static(b"b"))
+                        .into_blob()
+                        .id();
+                    FileContents::Chunked(ChunkedFileContents::new(
+                        content,
+                        vec![ContentChunkPointer::new(unstored_chunk, 1)],
+                    ))
+                    .into_blob()
+                    .store(&ctx, repo.repo_blobstore())
+                    .await?;
+                }
+                Unrebuildable::UndecodableContentMetadata => {
+                    garble(
+                        &ctx,
+                        &repo,
+                        &ContentMetadataV2Id::from(content).blobstore_key(),
+                    )
+                    .await?;
+                }
+                Unrebuildable::ImpossibleContentMetadata => {
+                    let metadata_key = ContentMetadataV2Id::from(content).blobstore_key();
+                    let mut metadata = ContentMetadataV2Id::from(content)
+                        .load(&ctx, repo.repo_blobstore())
+                        .await?;
+                    // Stored as a Thrift i64, so this size is stored as -1.
+                    metadata.total_size = u64::MAX;
+                    repo.repo_blobstore().unlink(&ctx, &metadata_key).await?;
+                    metadata
+                        .into_blob()
+                        .store(&ctx, repo.repo_blobstore())
+                        .await?;
+                }
+                Unrebuildable::UndecodableContentWithoutMetadata => {
+                    commit
+                        .remove(
+                            &ctx,
+                            &repo,
+                            vec![ContentMetadataV2Id::from(content).blobstore_key()],
+                        )
+                        .await?;
+                    garble(&ctx, &repo, &content.blobstore_key()).await?;
+                }
+                Unrebuildable::UndecodableContentChunkWithoutMetadata => {
+                    commit
+                        .remove(
+                            &ctx,
+                            &repo,
+                            vec![
+                                content.blobstore_key(),
+                                ContentMetadataV2Id::from(content).blobstore_key(),
+                            ],
+                        )
+                        .await?;
+                    let chunk = *ContentChunk::new_bytes(Bytes::from_static(b"b"))
+                        .into_blob()
+                        .id();
+                    repo.repo_blobstore()
+                        .put(
+                            &ctx,
+                            chunk.blobstore_key(),
+                            BlobstoreBytes::from_bytes("garbage"),
+                        )
+                        .await?;
+                    FileContents::Chunked(ChunkedFileContents::new(
+                        content,
+                        vec![ContentChunkPointer::new(chunk, 1)],
+                    ))
+                    .into_blob()
+                    .store(&ctx, repo.repo_blobstore())
+                    .await?;
+                }
+                Unrebuildable::ImpossibleChunkSize => {
+                    commit
+                        .remove(
+                            &ctx,
+                            &repo,
+                            vec![
+                                content.blobstore_key(),
+                                ContentMetadataV2Id::from(content).blobstore_key(),
+                            ],
+                        )
+                        .await?;
+                    let chunk = *ContentChunk::new_bytes(Bytes::from_static(b"b"))
+                        .into_blob()
+                        .id();
+                    let mut chunked =
+                        ChunkedFileContents::new(content, vec![ContentChunkPointer::new(chunk, 1)])
+                            .into_thrift();
+                    chunked.chunks[0].size = -1;
+                    repo.repo_blobstore()
+                        .put(
+                            &ctx,
+                            content.blobstore_key(),
+                            BlobstoreBytes::from_bytes(compact_protocol::serialize(
+                                thrift::content::FileContents::Chunked(chunked),
+                            )),
+                        )
+                        .await?;
+                }
+                Unrebuildable::HgTreeUnderAnotherId => {
+                    let parent_dir = record_at(&ctx, &repo, commit.parent_root, "dir").await?;
+                    let other_tree = repo
+                        .repo_blobstore()
+                        .get(
+                            &ctx,
+                            &HgManifestId::new(parent_dir.into_nodehash()).blobstore_key(),
+                        )
+                        .await?
+                        .context("the parent's dir has an Hg tree")?
+                        .into_bytes();
+                    let dir_hg_key = HgManifestId::new(dir.into_nodehash()).blobstore_key();
+                    repo.repo_blobstore().unlink(&ctx, &dir_hg_key).await?;
+                    repo.repo_blobstore()
+                        .put(&ctx, dir_hg_key, other_tree)
+                        .await?;
+                }
+                Unrebuildable::UnparsableHgTree => {
+                    let dir_hg_key = HgManifestId::new(dir.into_nodehash()).blobstore_key();
+                    let [(_, bytes)] = commit
+                        .remove(&ctx, &repo, vec![dir_hg_key.clone()])
+                        .await?
+                        .try_into()
+                        .map_err(|_| anyhow::anyhow!("one blob removed"))?;
+                    let mut envelope = HgManifestEnvelope::from_blob(bytes.into())?.into_mut();
+                    envelope.contents = Bytes::from_static(b"no separator\n");
+                    repo.repo_blobstore()
+                        .put(&ctx, dir_hg_key, envelope.freeze().into_blob().into())
+                        .await?;
+                }
+            }
+
+            // When: deriving the commit.
+            let derived = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
+            let (root, _) = derived?;
+
+            // Then: retrying cannot rebuild the record, so the stored root is
+            // mapped without it, rather than failing derivation for good.
+            assert_eq!(
+                root.with_context(|| format!("{damage:?}, {derive:?}"))?,
+                commit.root_id(),
+                "{damage:?}, {derive:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_undecodable_acl_node_maps_stored_root(fb: FacebookInit) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a stored root that lacks the record of `dir`, and whose
+        // commit's root ACL manifest node does not decode.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit = MappedCommit::with_files(
+            &ctx,
+            &repo,
+            &[("dir/a", "a")],
+            &[
+                ("dir/b", "b"),
+                (
+                    "dir/.slacl",
+                    "repo_region_acl = \"REPO_REGION:repos/hg/fbsource/=project1\"\n",
+                ),
+            ],
+        )
+        .await?;
+        commit.store_root(&ctx, &repo).await?;
+        let dir = commit.changed_dir(&ctx, &repo).await?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        let acl_root = repo
+            .repo_derived_data()
+            .manager()
+            .fetch_derived::<RootAclManifestId>(&ctx, commit.child, None)
+            .await?
+            .context("missing child ACL manifest")?;
+        garble(&ctx, &repo, &acl_root.inner_id().blobstore_key()).await?;
+
+        // When: deriving the commit.
+        let derived = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
+        let (root, _) = derived?;
+
+        // Then: the stored root is mapped without `dir`.
+        assert_eq!(
+            root.with_context(|| format!("{derive:?}"))?,
+            commit.root_id(),
+            "{derive:?}"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_undecodable_parent_shard_fails_derivation(fb: FacebookInit) -> Result<()> {
+    let parent_files: Vec<(String, String)> = (0..3000)
+        .map(|i| (format!("dir/f{i}"), format!("{i}")))
+        .collect();
+    for derive in DERIVE_MODES {
+        // Given: a stored root that lacks the record of `dir`, which the
+        // commit changes, and a shard of the parent's `dir` that does not
+        // decode.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit =
+            MappedCommit::with_files(&ctx, &repo, &parent_files, &[("dir/new", "new")]).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let dir = commit.changed_dir(&ctx, &repo).await?;
+        let parent_dir = record_at(&ctx, &repo, commit.parent_root, "dir").await?;
+        let shard = stored_shards(&ctx, &repo, &hg_reads, parent_dir)
+            .await?
+            .into_iter()
+            .next()
+            .context("the parent's dir has a stored shard")?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        garble(&ctx, &repo, &shard).await?;
+
+        // When: deriving the commit, then deriving it again.
+        let first = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
+        let second = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
+
+        // Then: a parent's shard that does not decode cannot be told from a
+        // storage error, so derivation fails until it is repaired by hand.
+        assert!(first?.0.is_err(), "{derive:?}");
+        assert!(second?.0.is_err(), "{derive:?}");
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_undecodable_parent_record_or_hg_tree_fails_derivation(
+    fb: FacebookInit,
+) -> Result<()> {
+    let parent_files: Vec<(String, String)> = (0..3000)
+        .map(|i| (format!("f{i}"), format!("{i}")))
+        .collect();
+    for (derive, damaged) in DERIVE_MODES
+        .into_iter()
+        .flat_map(|derive| [(derive, "record"), (derive, "Hg tree")])
+    {
+        // Given: a stored root that lacks one of its own shards, as a failed
+        // tree upload can leave it, so it goes to the repair, and a parent
+        // whose whole root record or root Hg tree does not decode.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit =
+            MappedCommit::with_files(&ctx, &repo, &parent_files, &[("dir/b", "b")]).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let shard = stored_shards(&ctx, &repo, &hg_reads, commit.root_id())
+            .await?
+            .into_iter()
+            .next()
+            .context("the child's root has a stored shard")?;
+        repo.repo_blobstore().unlink(&ctx, &shard).await?;
+        let damaged_key = match damaged {
+            "record" => commit.parent_root.blobstore_key(),
+            _ => commit.parent_hg_root_key(),
+        };
+        garble(&ctx, &repo, &damaged_key).await?;
+
+        // When: deriving the commit, then deriving it again.
+        let first = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
+        let second = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
+
+        // Then: like a parent's shard that does not decode, the repair fails
+        // derivation until the parent is repaired by hand, rather than
+        // mapping the commit to a root that lacks its shard.
+        for (attempt, result) in [("first", first?.0), ("second", second?.0)] {
+            let Err(err) = result else {
+                bail!("{derive:?}, parent's {damaged}: the {attempt} derivation should fail");
+            };
+            assert!(
+                format!("{err:#}").contains("repairing the records root tree"),
+                "{derive:?}, parent's {damaged}: the {attempt} derivation should fail in the repair: {err:#}"
+            );
+        }
     }
     Ok(())
 }

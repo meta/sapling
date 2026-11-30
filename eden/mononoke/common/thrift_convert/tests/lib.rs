@@ -6,6 +6,7 @@
  */
 
 use mononoke_macros::mononoke;
+use thrift_convert::DeserializeError;
 use thrift_convert::ThriftConvert;
 use thrift_convert_test as thrift;
 
@@ -79,4 +80,22 @@ fn test_derive_thrift_convert() {
     round_trips(test_enum_third);
 
     round_trips(test);
+}
+
+#[mononoke::test]
+fn test_bytes_that_do_not_decode_are_typed() {
+    let not_thrift = bytes::Bytes::from_static(b"garbage");
+    let err = TestStruct::from_bytes(&not_thrift).expect_err("garbage does not decode");
+    assert!(
+        err.downcast_ref::<DeserializeError>().is_some(),
+        "a compact protocol error is typed: {err:#}"
+    );
+
+    // Valid Thrift that names no variant of the union.
+    let no_variant = fbthrift::compact_protocol::serialize(thrift::ThriftUnion::default());
+    let err = TestEnum::from_bytes(&no_variant).expect_err("no variant does not convert");
+    assert!(
+        err.downcast_ref::<DeserializeError>().is_some(),
+        "a conversion error is typed: {err:#}"
+    );
 }

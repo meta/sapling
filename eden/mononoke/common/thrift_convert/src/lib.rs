@@ -7,7 +7,6 @@
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use bufsize::SizeCounter;
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -17,9 +16,16 @@ use fbthrift::Serialize;
 use fbthrift::compact_protocol;
 use fbthrift::compact_protocol::CompactProtocolDeserializer;
 use fbthrift::compact_protocol::CompactProtocolSerializer;
+use thiserror::Error;
 pub use thrift_convert_proc_macros::ThriftConvert;
 
 mod impls;
+
+/// Bytes that do not decode as the Thrift type named, as a blob that is stored
+/// damaged gives, unlike an error reading it.
+#[derive(Debug, Error)]
+#[error("error while deserializing blob for '{0}'")]
+pub struct DeserializeError(pub &'static str);
 
 /// A trait for types that can be converted to and from Thrift.
 ///
@@ -43,9 +49,9 @@ pub trait ThriftConvert: Sized {
     fn from_thrift(t: Self::Thrift) -> Result<Self>;
     fn into_thrift(self) -> Self::Thrift;
     fn from_bytes(bytes: &Bytes) -> Result<Self> {
-        let thrift = compact_protocol::deserialize(bytes)
-            .with_context(|| anyhow!("error while deserializing blob for '{}'", Self::NAME))?;
-        Self::from_thrift(thrift)
+        compact_protocol::deserialize(bytes)
+            .and_then(Self::from_thrift)
+            .with_context(|| DeserializeError(Self::NAME))
     }
     fn into_bytes(self) -> Bytes {
         compact_protocol::serialize(self.into_thrift())

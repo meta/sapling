@@ -5,7 +5,6 @@
  * GNU General Public License version 2.
  */
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -24,7 +23,7 @@ use mononoke_types::BlobstoreBytes;
 pub struct TracingBlobstore<T> {
     inner: T,
     gets: Arc<Mutex<Vec<String>>>,
-    failing: Arc<Mutex<HashSet<String>>>,
+    failing: Arc<Mutex<Vec<String>>>,
 }
 
 impl<T: std::fmt::Display> std::fmt::Display for TracingBlobstore<T> {
@@ -51,9 +50,10 @@ impl<T> TracingBlobstore<T> {
     }
 
     /// Makes the next read of a key ending in `key` (the repo blobstore adds
-    /// a prefix) fail with a storage error, not a missing blob.
+    /// a prefix) fail with a storage error, not a missing blob. Each call
+    /// fails one more read.
     pub fn fail_next_get(&self, key: String) {
-        self.failing.lock().expect("poisoned lock").insert(key);
+        self.failing.lock().expect("poisoned lock").push(key);
     }
 }
 
@@ -70,12 +70,8 @@ impl<T: Blobstore> Blobstore for TracingBlobstore<T> {
             .push(key.to_owned());
         {
             let mut failing = self.failing.lock().expect("poisoned lock");
-            if let Some(suffix) = failing
-                .iter()
-                .find(|suffix| key.ends_with(*suffix))
-                .cloned()
-            {
-                failing.remove(&suffix);
+            if let Some(index) = failing.iter().position(|suffix| key.ends_with(suffix)) {
+                let suffix = failing.remove(index);
                 bail!("reading {suffix} failed");
             }
         }

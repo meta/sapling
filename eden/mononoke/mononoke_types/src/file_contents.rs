@@ -17,6 +17,7 @@ use quickcheck::Arbitrary;
 use quickcheck::Gen;
 use quickcheck::empty_shrinker;
 use quickcheck::single_shrinker;
+use thrift_convert::DeserializeError;
 
 use crate::blob::Blob;
 use crate::blob::BlobstoreValue;
@@ -256,7 +257,10 @@ impl ContentChunkPointer {
 
     pub fn from_thrift(thrift_chunk: thrift::content::ContentChunkPointer) -> Result<Self> {
         let chunk_id = ContentChunkId::from_thrift(thrift_chunk.chunk_id)?;
-        let size: u64 = thrift_chunk.size.try_into()?;
+        let size: u64 = thrift_chunk
+            .size
+            .try_into()
+            .context(DeserializeError("ContentChunkPointer"))?;
         Ok(Self::new(chunk_id, size))
     }
 
@@ -314,5 +318,22 @@ mod test {
     fn bad_thrift() {
         let thrift_fc = thrift::content::FileContents::UnknownField(-1);
         FileContents::from_thrift(thrift_fc).expect_err("unexpected OK - unknown field");
+    }
+
+    #[mononoke::test]
+    fn chunk_pointer_that_does_not_convert_is_typed() {
+        // Given: a stored chunk pointer that decodes but holds a negative size.
+        let mut thrift_chunk = ContentChunkPointer::arbitrary(&mut Gen::new(10)).into_thrift();
+        thrift_chunk.size = -1;
+
+        // When: converting it.
+        let err = ContentChunkPointer::from_thrift(thrift_chunk).unwrap_err();
+
+        // Then: it is typed as bytes that do not decode, not left untyped
+        // like a storage error.
+        assert!(
+            err.downcast_ref::<DeserializeError>().is_some(),
+            "a negative size is a record that does not decode: {err:#}"
+        );
     }
 }

@@ -10,6 +10,7 @@ rust_library(
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:bufsize",
         "fbsource//third-party/rust:bytes",
+        "fbsource//third-party/rust:thiserror",
         ":thrift_convert_proc_macros",
         "//thrift/lib/rust:fbthrift",
     ],
@@ -35,8 +36,10 @@ rust_unittest(
     srcs = glob(["tests/**/*.rs"]),
     deps = [
         "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:bytes",
         ":thrift_convert",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/common/thrift_convert/tests/if:thrift-convert-test-rust",
+        "//thrift/lib/rust:fbthrift",
     ],
 )
