@@ -52,6 +52,10 @@ mod defaults {
     pub fn tcp_receiver_port() -> u16 {
         15432
     }
+
+    pub fn polling_client_cert() -> bool {
+        true
+    }
 }
 
 /// Struct for decoding Commit Cloud configuration from TOML.
@@ -63,6 +67,12 @@ pub struct CommitCloudConfig {
     /// subscribed repository's config does not enable SLAPI polling.
     #[serde(default)]
     pub polling_update_url: Option<String>,
+
+    /// Per-host opt-out for the legacy poller's client certificate. The
+    /// certificate is presented only when this is true (the default) and the
+    /// repository config `commitcloud.legacy-poller-client-cert` turns it on.
+    #[serde(default = "defaults::polling_client_cert")]
+    pub polling_client_cert: bool,
 
     /// Path to the directory containing current connected subscribers
     /// This is an optional override, see logic for the default location
@@ -112,6 +122,18 @@ mod tests {
             WorkspaceSubscriberService::new(&config)?.polling_update_url,
             config.polling_update_url,
         );
+        Ok(())
+    }
+
+    #[test]
+    fn polling_client_cert_defaults_on_and_can_be_turned_off() -> anyhow::Result<()> {
+        let config: CommitCloudConfig = toml::from_str("")?;
+        assert!(
+            config.polling_client_cert,
+            "on unless the TOML turns it off"
+        );
+        let config: CommitCloudConfig = toml::from_str("polling_client_cert = false")?;
+        assert!(!config.polling_client_cert);
         Ok(())
     }
 }

@@ -38,6 +38,7 @@ pub(crate) struct SlapiPoller {
     // The rollout check and client construction consume the same loaded Repo.
     repo: Option<Repo>,
     decision: SlapiDecision,
+    legacy: LegacyPollerSettings,
     version: Option<u64>,
     next_root: usize,
     repo_load_attempts: u64,
@@ -66,10 +67,11 @@ impl SlapiPoller {
                 self.repo_load_attempts = self.repo_load_attempts.saturating_add(loaded.attempts);
                 self.repo_load_failures = self.repo_load_failures.saturating_add(loaded.failures);
                 match loaded.result {
-                    Ok((root, repo)) => {
+                    Ok((root, repo, legacy)) => {
                         self.next_root = root;
                         self.decision.refreshed(repo.is_some(), now);
                         self.repo = repo;
+                        self.legacy = legacy;
                     }
                     Err(err) => {
                         warn!(
@@ -87,6 +89,13 @@ impl SlapiPoller {
             }
         }
         self.decision.enabled()
+    }
+
+    /// The legacy poller's switches from the most recently read repository
+    /// configuration, refreshed by [`Self::is_enabled`]. A failed read keeps the
+    /// previous values, so a switch turned off stays off.
+    pub(crate) fn legacy_settings(&self) -> LegacyPollerSettings {
+        self.legacy
     }
 
     pub(crate) fn take_sync_reason(&mut self, reason: &str, using_slapi: bool) -> String {
@@ -183,6 +192,35 @@ pub(crate) fn slapi_enabled(config: &dyn Config) -> bool {
         })
 }
 
+/// Switches for the legacy InternGraph poller. They are read from the same
+/// repository configuration as the SLAPI decision, so dynamic config can ramp
+/// them up or turn them off fleet-wide without a release. Until a
+/// configuration has been read each takes its default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LegacyPollerSettings {
+    /// `commitcloud.legacy-poller-client-cert` (default off, ramped through
+    /// dynamic config): present the local client certificate (rustls backend
+    /// and InternGraph user agent included).
+    pub(crate) client_cert: bool,
+}
+
+impl LegacyPollerSettings {
+    pub(crate) fn from_config(config: &dyn Config) -> Self {
+        Self {
+            client_cert: commitcloud_flag(config, "legacy-poller-client-cert", false),
+        }
+    }
+}
+
+fn commitcloud_flag(config: &dyn Config, name: &str, default: bool) -> bool {
+    config
+        .get_or("commitcloud", name, || default)
+        .unwrap_or_else(|err| {
+            warn!("invalid 'commitcloud.{name}' config: {err:#}; using {default}");
+            default
+        })
+}
+
 // Bound staleness of successful reads, but retry unavailable configuration sooner.
 const DECISION_REFRESH_INTERVAL: Duration = Duration::from_secs(900);
 const DECISION_RETRY_INTERVAL: Duration = Duration::from_secs(10);
@@ -218,7 +256,7 @@ impl SlapiDecision {
 }
 
 struct RepositoryLoad {
-    result: Result<(usize, Option<Repo>)>,
+    result: Result<(usize, Option<Repo>, LegacyPollerSettings)>,
     attempts: u64,
     failures: u64,
 }
@@ -256,7 +294,8 @@ fn load_repository(repo_roots: &[PathBuf], next_root: usize, timeout: Duration) 
             .with_context(|| format!("loading the repository for {}", root.display()));
         match result {
             Ok(repo) => {
-                loaded.result = Ok((index, slapi_enabled(repo.config()).then_some(repo)));
+                let legacy = LegacyPollerSettings::from_config(repo.config());
+                loaded.result = Ok((index, slapi_enabled(repo.config()).then_some(repo), legacy));
                 return loaded;
             }
             Err(err) => {
@@ -376,6 +415,50 @@ mod tests {
             .into_iter()
             .collect();
         assert!(!slapi_enabled(&invalid));
+    }
+
+    #[test]
+    fn legacy_poller_settings_defaults_and_overrides() {
+        let unset: BTreeMap<&str, &str> = BTreeMap::new();
+        assert_eq!(
+            LegacyPollerSettings::from_config(&unset),
+            LegacyPollerSettings::default()
+        );
+        assert!(
+            !LegacyPollerSettings::default().client_cert,
+            "the client certificate ships off and is ramped through dynamic config"
+        );
+
+        let on: BTreeMap<&str, &str> = [("commitcloud.legacy-poller-client-cert", "true")]
+            .into_iter()
+            .collect();
+        assert!(LegacyPollerSettings::from_config(&on).client_cert);
+
+        let invalid: BTreeMap<&str, &str> = [("commitcloud.legacy-poller-client-cert", "maybe")]
+            .into_iter()
+            .collect();
+        assert!(
+            !LegacyPollerSettings::from_config(&invalid).client_cert,
+            "an invalid value keeps the default"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_config_read_keeps_the_legacy_settings() {
+        let last_read = LegacyPollerSettings { client_cert: true };
+        let mut poller = SlapiPoller {
+            legacy: last_read,
+            ..Default::default()
+        };
+        assert!(
+            !poller.is_enabled(&[]).await,
+            "no repository: legacy polling"
+        );
+        assert_eq!(
+            poller.legacy_settings(),
+            last_read,
+            "a failed read does not fall back to the defaults"
+        );
     }
 
     #[test]

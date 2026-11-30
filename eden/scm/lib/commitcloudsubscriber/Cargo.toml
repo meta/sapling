@@ -35,6 +35,7 @@ mime = "0.3.18"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", features = ["blocking", "brotli", "charset", "cookies", "deflate", "gzip", "http2", "json", "multipart", "native-tls", "rustls", "socks", "stream", "system-proxy", "zstd"], default-features = false }
+sapling-config-remote-loader = { version = "0.1.0", path = "../config/remote-loader" }
 sapling-configloader = { version = "0.1.0", path = "../config/loader" }
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-configset = { version = "0.1.0", path = "../config/set" }
@@ -45,8 +46,16 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
+x509-parser = "0.18.1"
 
 [dev-dependencies]
 async-trait = "0.1.92"
+rcgen = { version = "0.14.10", features = ["x509-parser"] }
 tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["formatting", "macros", "parsing", "serde-human-readable"] }
 toml = { version = "1.2.1", features = ["preserve_order"] }
+
+[features]
+default = []
+fb = ["sapling-config-remote-loader/fb"]
+sl_oss = []

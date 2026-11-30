@@ -7,15 +7,23 @@ sl_rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {
         "cargo_toml_config": {
+            "features": {
+                "default": [],
+                "fb": ["sapling-config-remote-loader/fb"],
+                "sl_oss": [],
+            },
             "package": {
                 "description": "    Cross platform client for subscribing to Commit Cloud eventsource (http server-sent events)\n    The workflow is the following:\n    * define 'subscription' as a unique [repo_name, workspace] pair\n    * read set of 'subscribers', defined as [repo_name, workspace, repo_root]\n    * runs a Commit Cloud eventsource listener in a separate thread for every 'subscription'\n        (and a set of 'subscribers' (repo_roots))\n    * triggers `hg cloud sync` command on notifications in all 'subscribers' (repo_roots)\n        for a given 'subscription'\n    * the library also contains a module to find OAuth token,\n        this logic should be in sync with `hg cloud auth` command.\n",
             },
         },
     },
     crate_root = "src/lib.rs",
+    features = ["fb"],
     test_deps = [
         "fbsource//third-party/rust:async-trait",
+        "fbsource//third-party/rust:rcgen",
         "fbsource//third-party/rust:tempfile",
+        "fbsource//third-party/rust:time",
         "fbsource//third-party/rust:toml",
     ],
     deps = [
@@ -31,9 +39,12 @@ sl_rust_library(
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:thiserror",
         "fbsource//third-party/rust:tokio",
+        "fbsource//third-party/rust:x509-parser",
+        "//common/rust/interngraph:interngraph_user_agent",
         "//common/rust/shed/hostcaps:hostcaps",
         "//eden/scm/lib/config/loader:configloader",
         "//eden/scm/lib/config/model:configmodel",
+        "//eden/scm/lib/config/remote-loader:remote-loader",
         "//eden/scm/lib/config/set:configset",
         "//eden/scm/lib/edenapi:edenapi",
         "//eden/scm/lib/identity:identity",

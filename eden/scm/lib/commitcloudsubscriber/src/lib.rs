@@ -6,6 +6,7 @@
  */
 
 pub(crate) mod action;
+mod client_identity;
 pub mod config;
 pub mod error;
 pub mod receiver;

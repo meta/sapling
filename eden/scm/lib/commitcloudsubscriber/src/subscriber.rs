@@ -18,6 +18,7 @@ use anyhow::bail;
 use log::debug;
 use log::error;
 use log::info;
+use log::warn;
 use parking_lot::Mutex;
 use reqwest::Client;
 use reqwest::Response;
@@ -28,6 +29,7 @@ use serde_json::Value;
 
 use crate::ActionsMap;
 use crate::action::CloudSyncTrigger;
+use crate::client_identity;
 use crate::config::CommitCloudConfig;
 use crate::error::*;
 use crate::receiver::CommandName;
@@ -44,6 +46,17 @@ const POLLING_ERROR_DELAY_SEC: u64 = 10;
 #[derive(Deserialize)]
 pub struct Notification {
     pub(crate) version: u64,
+}
+
+/// The legacy InternGraph polling client and when to rebuild it.
+struct LegacyClient {
+    url: String,
+    client: Client,
+    /// Rebuilt at this time so a rotated client certificate is picked up and
+    /// an expiring one is never presented on a reconnect.
+    rebuild_at: tokio::time::Instant,
+    /// Whether the client was built to present a client certificate.
+    client_cert: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -80,6 +93,9 @@ pub struct WorkspaceSubscriberService {
     /// do not enable SLAPI polling in their config.
     pub(crate) polling_update_url: Option<String>,
 
+    /// Whether the legacy poller presents the local client certificate
+    pub(crate) polling_client_cert: bool,
+
     /// OAuth token path (optional) for access to Commit Cloud SSE endpoint
     pub(crate) user_token_path: Option<PathBuf>,
 
@@ -100,6 +116,7 @@ impl WorkspaceSubscriberService {
     pub fn new(config: &CommitCloudConfig) -> Result<WorkspaceSubscriberService> {
         Ok(WorkspaceSubscriberService {
             polling_update_url: config.polling_update_url.clone(),
+            polling_client_cert: config.polling_client_cert,
             user_token_path: config.user_token_path.clone(),
             connected_subscribers_path: config.connected_subscribers_path.clone().ok_or(
                 ErrorKind::CommitCloudConfigError("undefined 'connected_subscribers_path'"),
@@ -212,17 +229,41 @@ impl WorkspaceSubscriberService {
     /// Build the legacy polling client, or None when there is no legacy
     /// endpoint or the client cannot be built. The caller retries on the
     /// next backend decision refresh.
-    fn build_legacy_client(
+    async fn build_legacy_client(
         polling_update_url: &Option<String>,
+        polling_client_cert: bool,
         sid: &str,
-    ) -> Option<(String, Client)> {
+    ) -> Option<LegacyClient> {
         let url = polling_update_url.clone()?;
-        match Client::builder()
-            .http2_keep_alive_while_idle(true)
-            .http2_keep_alive_interval(Duration::from_secs(POLLING_CONNECTION_KEEP_ALIVE_SEC))
-            .build()
-        {
-            Ok(client) => Some((url, client)),
+        let builder = || {
+            Client::builder()
+                .http2_keep_alive_while_idle(true)
+                .http2_keep_alive_interval(Duration::from_secs(POLLING_CONNECTION_KEEP_ALIVE_SEC))
+        };
+        let (built, rebuild_after) =
+            if client_identity::wants_client_cert(polling_client_cert, hostcaps::is_corp()) {
+                let (with_identity, rebuild_after) =
+                    client_identity::with_client_identity(builder(), sid).await;
+                match with_identity.build() {
+                    Ok(client) => (Ok(client), rebuild_after),
+                    Err(err) => {
+                        warn!(
+                            "{sid} Cannot build polling client with a client certificate, \
+                         building one without: {err}"
+                        );
+                        (builder().build(), client_identity::MAX_CLIENT_AGE)
+                    }
+                }
+            } else {
+                (builder().build(), client_identity::MAX_CLIENT_AGE)
+            };
+        match built {
+            Ok(client) => Some(LegacyClient {
+                url,
+                client,
+                rebuild_at: tokio::time::Instant::now() + rebuild_after,
+                client_cert: polling_client_cert,
+            }),
             Err(err) => {
                 error!("{sid} Cannot build polling client: {err}");
                 None
@@ -401,6 +442,7 @@ impl WorkspaceSubscriberService {
         let cloudsync_retries = self.cloudsync_retries;
         let user_token_path = self.user_token_path.clone();
         let polling_update_url = self.polling_update_url.clone();
+        let polling_client_cert = self.polling_client_cert;
         let interrupt = self.interrupt.clone();
 
         Ok(tokio::spawn(async move {
@@ -438,17 +480,33 @@ impl WorkspaceSubscriberService {
             info!("{sid} Start polling updates...");
 
             let mut slapi = SlapiPoller::default();
-            let mut interngraph: Option<(String, Client)> = None;
+            let mut interngraph: Option<LegacyClient> = None;
             let mut cursor = None;
             let mut access_token = None;
             let mut long_sleep_after_fail = false;
 
             while !interrupt.load(Ordering::Relaxed) {
                 let poll_slapi = slapi.is_enabled(&repo_roots).await;
+                let client_cert = polling_client_cert && slapi.legacy_settings().client_cert;
+                if let Some(legacy) = &interngraph {
+                    if legacy.client_cert != client_cert {
+                        info!(
+                            "{sid} Client certificate {} by config; rebuilding the polling client",
+                            if client_cert { "enabled" } else { "disabled" }
+                        );
+                        interngraph = None;
+                    } else if tokio::time::Instant::now() >= legacy.rebuild_at {
+                        info!(
+                            "{sid} Rebuilding the polling client to reload its client certificate"
+                        );
+                        interngraph = None;
+                    }
+                }
                 if poll_slapi {
                     interngraph = None;
                 } else if interngraph.is_none() {
-                    interngraph = Self::build_legacy_client(&polling_update_url, &sid);
+                    interngraph =
+                        Self::build_legacy_client(&polling_update_url, client_cert, &sid).await;
                 }
 
                 let result = if poll_slapi {
@@ -456,7 +514,7 @@ impl WorkspaceSubscriberService {
                         .poll(&subscription, &repo_roots)
                         .await
                         .map(|update| (update, None))
-                } else if let Some((url, client)) = &interngraph {
+                } else if let Some(LegacyClient { url, client, .. }) = &interngraph {
                     if access_token.as_ref().is_none() {
                         match util::read_or_generate_access_token(&user_token_path) {
                             Err(err) => {
@@ -518,11 +576,17 @@ impl WorkspaceSubscriberService {
                         info!("{sid} Access token is probably expired, retrying...");
                         // clean up the token and try again
                         access_token = None;
+                        // A 401 can also be an mTLS rejection: rebuild the
+                        // client so it re-reads the client certificate.
+                        interngraph = None;
                         continue;
                     }
                     Err(err) => {
                         error!("{sid} Polling updates failed with {err:#}");
                         long_sleep_after_fail = true;
+                        // Rebuild the client so a rotated or newly issued
+                        // client certificate is picked up.
+                        interngraph = None;
                         // sleep longer before trying again
                         tokio::time::sleep(Duration::from_secs(POLLING_ERROR_DELAY_SEC)).await;
                     }
