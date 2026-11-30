@@ -21,6 +21,8 @@
 
 #include "eden/common/utils/FaultInjector.h"
 #include "eden/common/utils/StatTimes.h"
+#include "eden/fs/inodes/EdenMount.h"
+#include "eden/fs/inodes/InodeMap.h"
 #include "eden/fs/inodes/Overlay.h"
 #include "eden/fs/inodes/OverlayFileAccess.h"
 #include "eden/fs/inodes/RequestContext.h"
@@ -840,6 +842,45 @@ TEST_F(FileInodeDuringLoadTest, droppedReadDuringLoad) {
   // this hangs instead.
   EXPECT_EQ(
       contents, inode->readAll(ObjectFetchContext::getNullContext()).get(0ms));
+}
+
+TEST(FileInode, ensureMaterializedSymlinkUnlinkedDuringLoad) {
+  FakeTreeBuilder builder;
+  builder.setSymlink("dir/link", "target");
+  TestMount mount{builder, /*startReady=*/false};
+  builder.setReady("dir");
+
+  auto dir = mount.getTreeInode("dir");
+  auto link = mount.getFileInode("dir/link");
+  auto linkIno = link->getNodeId();
+  auto storedBlob =
+      mount.getBackingStore()->getStoredBlob(*link->getObjectId());
+
+  auto future =
+      link->ensureMaterialized(
+              ObjectFetchContext::getNullContext(), /*followSymlink=*/true)
+          .semi()
+          .via(mount.getServerExecutor().get());
+  mount.drainServerExecutor();
+  EXPECT_FALSE(future.isReady());
+
+  // Unlink the symlink and drop the caller's reference while readlink() is
+  // still loading, so nothing outside ensureMaterialized() keeps it alive.
+  auto unlinkFuture = dir->unlink(
+                             "link"_pc,
+                             InvalidationRequired::No,
+                             ObjectFetchContext::getNullContext())
+                          .semi()
+                          .via(mount.getServerExecutor().get());
+  mount.drainServerExecutor();
+  std::move(unlinkFuture).get(0ms);
+  link.reset();
+
+  storedBlob->setReady();
+  mount.drainServerExecutor();
+  EXPECT_NO_THROW(std::move(future).get(0ms));
+  EXPECT_FALSE(
+      mount.getEdenMount()->getInodeMap()->isInodeLoadedOrRemembered(linkIno));
 }
 
 TEST(FileInode, readDuringLoad) {

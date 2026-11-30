@@ -1443,16 +1443,20 @@ ImmediateFuture<folly::Unit> FileInode::ensureMaterialized(
       return folly::unit;
     }
 
+    // Unlinking the symlink while its contents load can drop every other
+    // reference to it, so the continuation must keep the inode alive.
     return readlink(fetchContext, CacheHint::LikelyNeededAgain)
         .thenValue(
-            [this, followSymlink, fetchContext = fetchContext.copy()](
+            [self = inodePtrFromThis(),
+             followSymlink,
+             fetchContext = fetchContext.copy()](
                 auto target) -> ImmediateFuture<folly::Unit> {
-              auto filePath = getPath();
+              auto filePath = self->getPath();
               if (!filePath) {
                 XLOGF(
                     DBG4,
                     "Skip materialization of the symlink {}: file is unlinked",
-                    getLogPath());
+                    self->getLogPath());
                 return folly::unit;
               }
 
@@ -1467,7 +1471,7 @@ ImmediateFuture<folly::Unit> FileInode::ensureMaterialized(
                 XLOGF(
                     DBG4,
                     "Skip materialization of the symlink {}: {}",
-                    getLogPath(),
+                    self->getLogPath(),
                     targetPath.error());
                 return folly::unit;
               }
@@ -1475,9 +1479,9 @@ ImmediateFuture<folly::Unit> FileInode::ensureMaterialized(
               XLOGF(
                   DBG4,
                   "Materialize symlink {}, whose target is {}",
-                  getLogPath(),
+                  self->getLogPath(),
                   targetPath.value());
-              return getMount()
+              return self->getMount()
                   ->getInodeSlow(targetPath.value(), fetchContext)
                   .thenValue(
                       [followSymlink,
