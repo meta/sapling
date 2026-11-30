@@ -48,6 +48,7 @@ export class EditorBlameSession implements Disposable {
   private currentBlame: BlameLines | undefined;
   private position: Position;
   private loading = false;
+  private refreshGeneration = 0;
   private disposed = false;
   private decorationType: TextEditorDecorationType | undefined;
   private readonly subscription: Disposable;
@@ -55,10 +56,7 @@ export class EditorBlameSession implements Disposable {
     (event: TextEditorSelectionChangeEvent) => this.selectLine(event),
     50,
   );
-  private readonly updateDocument = debounce(
-    (event: TextDocumentChangeEvent) => this.realignDocument(event),
-    500,
-  );
+  private readonly updateDocument = debounce(() => this.realignDocument(), 500);
 
   constructor(
     public readonly editor: TextEditor,
@@ -73,13 +71,16 @@ export class EditorBlameSession implements Disposable {
     if (this.disposed) {
       return;
     }
+    const generation = ++this.refreshGeneration;
+    this.clear();
     this.loading = true;
     this.currentBlame = undefined;
     const lines = await this.blame.get(this.editor.document.uri.fsPath);
-    if (this.disposed) {
+    if (this.disposed || generation !== this.refreshGeneration) {
       return;
     }
     this.loading = false;
+    this.position = this.editor.selection.active;
     if (lines != null) {
       // Update blame before showing in case keystrokes were pressed on load.
       this.realign(lines);
@@ -88,16 +89,17 @@ export class EditorBlameSession implements Disposable {
   }
 
   selectionChanged(event: TextEditorSelectionChangeEvent): void {
+    // Keyboard, mouse, API and jump moves (such as Go to Definition) all report a kind.
     if (!this.disposed && event.textEditor === this.editor && event.kind != null) {
       this.updateSelection(event);
     }
   }
 
   documentChanged(event: TextDocumentChangeEvent): void {
-    if (!this.disposed && event.document.uri.scheme === 'file') {
+    if (!this.disposed && event.document === this.editor.document) {
       // Dispose decorations on any change without waiting for debouncing.
       this.clear();
-      this.updateDocument(event);
+      this.updateDocument();
     }
   }
 
@@ -125,14 +127,13 @@ export class EditorBlameSession implements Disposable {
     }
   }
 
-  private realignDocument(event: TextDocumentChangeEvent): void {
-    if (event.document !== this.editor.document) {
-      return;
-    }
+  private realignDocument(): void {
     const lines = this.blame.getCached(this.editor.document.uri.fsPath);
     if (this.loading || lines == null) {
       return;
     }
+    // Undo, redo and reloads move the cursor without a selection kind, so re-read it here.
+    this.position = this.editor.selection.active;
     this.realign(lines);
     this.render();
   }

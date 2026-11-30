@@ -7,8 +7,8 @@
 
 import type {Repository} from 'isl-server/src/Repository';
 import type {RepositoryContext} from 'isl-server/src/serverTypes';
-import type {TextEditor} from 'vscode';
-import type {VSCodeReposList} from '../../VSCodeRepo';
+import type {Disposable, TextEditor} from 'vscode';
+import type {VSCodeRepo, VSCodeReposList} from '../../VSCodeRepo';
 
 import {mockLogger} from 'shared/testUtils';
 import {Uri, window, workspace} from 'vscode';
@@ -18,20 +18,28 @@ import {InlineBlameProvider} from '../blame';
 
 jest.mock('../../Internal', () => ({Internal: {}}));
 jest.mock('../EditorBlameSession', () => ({
-  EditorBlameSession: jest.fn().mockImplementation(() => ({
+  EditorBlameSession: jest.fn().mockImplementation((editor, blame) => ({
+    editor,
+    blame,
     refresh: jest.fn(),
     dispose: jest.fn(),
   })),
 }));
 jest.mock('../RepositoryBlame', () => ({
-  RepositoryBlame: jest.fn().mockImplementation(() => ({dispose: jest.fn()})),
+  RepositoryBlame: jest.fn().mockImplementation(repo => ({repo, dispose: jest.fn()})),
 }));
 
 const repo = {} as Repository;
 const otherRepo = {} as Repository;
 const ctx = {logger: mockLogger} as unknown as RepositoryContext;
 const repoForPath = jest.fn();
-const reposList = {repoForPath} as unknown as VSCodeReposList;
+const reposList = {
+  repoForPath,
+  subscribeWithinAllRepos: jest.fn((bind: (repo: VSCodeRepo) => Disposable) => {
+    const bindings = [repo, otherRepo].map(repo => bind({repo} as VSCodeRepo));
+    return {dispose: () => bindings.forEach(binding => binding.dispose())};
+  }),
+} as unknown as VSCodeReposList;
 let provider: InlineBlameProvider | undefined;
 
 function editor(path: string, scheme = 'file'): TextEditor {
@@ -43,6 +51,7 @@ function session(index: number): EditorBlameSession {
 }
 
 function changeFocus(next: TextEditor | undefined): void {
+  window.activeTextEditor = next;
   const listener = jest.mocked(window.onDidChangeActiveTextEditor).mock.calls[0][0];
   listener(next);
 }
@@ -74,8 +83,9 @@ it('creates and refreshes a session for the active file in its repository', () =
   provider = new InlineBlameProvider(reposList, ctx);
 
   expect(repoForPath).toHaveBeenCalledWith('/repo/file.ts');
-  expect(RepositoryBlame).toHaveBeenCalledTimes(1);
-  expect(RepositoryBlame).toHaveBeenCalledWith(repo, ctx);
+  expect(RepositoryBlame).toHaveBeenCalledTimes(2);
+  expect(RepositoryBlame).toHaveBeenNthCalledWith(1, repo, ctx);
+  expect(RepositoryBlame).toHaveBeenNthCalledWith(2, otherRepo, ctx);
   expect(EditorBlameSession).toHaveBeenCalledTimes(1);
   const blame = jest.mocked(RepositoryBlame).mock.results[0].value;
   expect(EditorBlameSession).toHaveBeenCalledWith(active, blame, ctx);
@@ -89,13 +99,13 @@ const excludedEditors: Array<[string, TextEditor | undefined]> = [
   ['file without a repository', editor('/untracked/file.ts')],
 ];
 
-it.each(excludedEditors)('does not create blame owners for %s', (_label, active) => {
+it.each(excludedEditors)('does not create an editor session for %s', (_label, active) => {
   window.activeTextEditor = active;
   provider = new InlineBlameProvider(reposList, ctx);
 
-  expect(RepositoryBlame).not.toHaveBeenCalled();
+  expect(RepositoryBlame).toHaveBeenCalledTimes(2);
   expect(EditorBlameSession).not.toHaveBeenCalled();
-  if (active == null || active.document.uri.scheme !== 'file') {
+  if (active == null) {
     expect(repoForPath).not.toHaveBeenCalled();
   } else {
     expect(repoForPath).toHaveBeenCalledWith(active.document.uri.fsPath);
@@ -114,7 +124,7 @@ it('replaces the editor session after the focus debounce while reusing its repos
   expect(EditorBlameSession).toHaveBeenCalledTimes(1);
   jest.advanceTimersByTime(1);
 
-  expect(RepositoryBlame).toHaveBeenCalledTimes(1);
+  expect(RepositoryBlame).toHaveBeenCalledTimes(2);
   expect(EditorBlameSession).toHaveBeenCalledTimes(2);
   expect(session(1)).not.toBe(session(0));
   const blame = jest.mocked(RepositoryBlame).mock.results[0].value;
@@ -147,7 +157,7 @@ it.each(excludedEditors)('disposes the old session without replacing it for %s',
   expect(session(0).dispose).toHaveBeenCalledTimes(1);
   jest.advanceTimersByTime(1500);
 
-  expect(RepositoryBlame).toHaveBeenCalledTimes(1);
+  expect(RepositoryBlame).toHaveBeenCalledTimes(2);
   expect(EditorBlameSession).toHaveBeenCalledTimes(1);
   expect(session(0).refresh).toHaveBeenCalledTimes(1);
 });

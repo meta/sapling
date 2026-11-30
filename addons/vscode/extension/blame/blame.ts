@@ -8,7 +8,7 @@
 import type {Repository} from 'isl-server/src/Repository';
 import type {RepositoryContext} from 'isl-server/src/serverTypes';
 import type {Disposable, TextEditor} from 'vscode';
-import type {VSCodeReposList} from '../VSCodeRepo';
+import type {VSCodeRepo, VSCodeReposList} from '../VSCodeRepo';
 
 import {debounce} from 'shared/debounce';
 import {window, workspace} from 'vscode';
@@ -24,7 +24,9 @@ import {RepositoryBlame} from './RepositoryBlame';
  * events between them.
  */
 export class InlineBlameProvider implements Disposable {
-  private disposables: Array<Disposable> = [];
+  private enabled = false;
+  private subscriptions: Array<Disposable> = [];
+  private readonly configurationSubscription: Disposable;
   private repositories = new Map<Repository, RepositoryBlame>();
   private session: EditorBlameSession | undefined;
 
@@ -32,91 +34,102 @@ export class InlineBlameProvider implements Disposable {
     private reposList: VSCodeReposList,
     private ctx: RepositoryContext,
   ) {
-    this.configure();
+    this.configurationSubscription = workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('sapling.showInlineBlame')) {
+        this.applyConfiguration();
+      }
+    });
+    this.applyConfiguration();
   }
 
-  private configure(): void {
-    const config = 'sapling.showInlineBlame';
-    const apply = () => {
-      const allowed = Internal.shouldEnableBlame?.() ?? true;
-      workspace.getConfiguration().get<boolean>(config, true) && allowed
-        ? this.init()
-        : this.deinit();
-    };
-    apply();
-    this.disposables.push(
-      workspace.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration(config)) {
-          apply();
-        }
-      }),
-    );
+  private applyConfiguration(): void {
+    const settingEnabled = workspace
+      .getConfiguration()
+      .get<boolean>('sapling.showInlineBlame', true);
+    const providerAllowed = Internal.shouldEnableBlame?.() ?? true;
+    this.ctx.logger.info('Inline blame configuration:', {settingEnabled, providerAllowed});
+    settingEnabled && providerAllowed ? this.init() : this.deinit();
   }
 
   private init(): void {
-    // Since VS Code sometimes opens on a file, we need to ensure that file's blame is loaded.
-    this.focus(window.activeTextEditor);
+    if (this.enabled) {
+      return;
+    }
+    this.enabled = true;
     // TODO: we could use a longer debounce for new files which aren't cached & shorter debounce if cached.
     const focus = debounce((editor: TextEditor | undefined) => this.focus(editor), 1500);
-    this.disposables.push(
+    this.subscriptions.push(
+      this.reposList.subscribeWithinAllRepos(repo => this.bindRepository(repo)),
       window.onDidChangeActiveTextEditor(editor => {
-        this.session?.dispose();
-        this.session = undefined;
+        this.dropSession();
         focus(editor);
       }),
-      window.onDidChangeTextEditorSelection(event => {
-        if (event.kind != null) {
-          this.session?.selectionChanged(event);
-        }
-      }),
-      workspace.onDidChangeTextDocument(event => {
-        if (event.document.uri.scheme === 'file') {
-          this.session?.documentChanged(event);
-        }
-      }),
+      window.onDidChangeTextEditorSelection(event => this.session?.selectionChanged(event)),
+      workspace.onDidChangeTextDocument(event => this.session?.documentChanged(event)),
+      focus,
     );
-    this.ctx.logger.info('Initialized inline blame');
+    // Since VS Code sometimes opens on a file, we need to ensure that file's blame is loaded.
+    if (this.session == null) {
+      this.focus(window.activeTextEditor);
+    }
+  }
+
+  private bindRepository({repo}: VSCodeRepo): Disposable {
+    const blame = new RepositoryBlame(repo, this.ctx);
+    this.repositories.set(repo, blame);
+    const editor = window.activeTextEditor;
+    if (editor != null && this.reposList.repoForPath(editor.document.uri.fsPath)?.repo === repo) {
+      this.focus(editor);
+    }
+    return {dispose: () => this.unbindRepository(blame)};
+  }
+
+  private unbindRepository(blame: RepositoryBlame): void {
+    if (this.session?.blame === blame) {
+      this.dropSession();
+    }
+    this.repositories.delete(blame.repo);
+    blame.dispose();
   }
 
   private focus(editor: TextEditor | undefined): void {
-    this.session?.dispose();
-    this.session = undefined;
+    if (!this.enabled) {
+      return;
+    }
+    this.dropSession();
     if (editor == null || editor.document.uri.scheme !== 'file') {
       return;
     }
     const file = editor.document.uri.fsPath;
-    const repo = this.reposList.repoForPath(file)?.repo;
-    if (repo == null) {
-      this.ctx.logger.warn(`Could not fetch Blame: No repository found for path ${file}.`);
-      return;
-    }
     if (file.endsWith('.code-workspace')) {
       // workspace files are unrecognized.
       return;
     }
-    let blame = this.repositories.get(repo);
+    const repo = this.reposList.repoForPath(file)?.repo;
+    const blame = repo == null ? undefined : this.repositories.get(repo);
     if (blame == null) {
-      blame = new RepositoryBlame(repo, this.ctx);
-      this.repositories.set(repo, blame);
+      return;
     }
     this.session = new EditorBlameSession(editor, blame, this.ctx);
     this.session.refresh();
   }
 
-  private deinit(): void {
+  private dropSession(): void {
     this.session?.dispose();
     this.session = undefined;
-    for (const disposable of this.disposables) {
-      disposable.dispose();
+  }
+
+  private deinit(): void {
+    this.enabled = false;
+    this.dropSession();
+    for (const subscription of this.subscriptions) {
+      subscription.dispose();
     }
-    this.disposables = [];
-    for (const blame of this.repositories.values()) {
-      blame.dispose();
-    }
-    this.repositories.clear();
+    this.subscriptions = [];
   }
 
   dispose(): void {
+    this.configurationSubscription.dispose();
     this.deinit();
   }
 }
