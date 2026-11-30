@@ -16,6 +16,7 @@ base_app::subcommands! {
     mod common_base;
     mod check_rebase_conflicts;
     mod create_git_bundle;
+    mod create_org_storage_config if "SCSC_ADMIN_ENABLED";
     mod create_repos if "SCSC_ADMIN_ENABLED";
     mod create_bookmark if "SCSC_WRITES_ENABLED";
     mod delete_bookmark if "SCSC_WRITES_ENABLED";
@@ -34,6 +35,7 @@ base_app::subcommands! {
     mod lookup;
     mod ls;
     mod move_bookmark if "SCSC_WRITES_ENABLED";
+    mod org_storage_config if "SCSC_ADMIN_ENABLED";
     mod path_first_commit;
     mod prepare_commits if "SCSC_WRITES_ENABLED";
     mod rebase_stack if "SCSC_WRITES_ENABLED";
