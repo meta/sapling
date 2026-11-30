@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#![deny(missing_docs)]
+
 //! File operations that do not follow symlinks below a root directory.
 //!
 //! The root path itself is opened normally and may traverse symlinks. All
@@ -153,6 +155,7 @@ where
 
 #[cfg(any(unix, windows))]
 #[doc(hidden)]
+/// Convert platform-specific "not a directory" errors to `NotFound`.
 pub fn normalize_not_directory(err: io::Error) -> io::Error {
     // Used by `symlink_metadata(path)`.
     // If `path` contains a directory that doesn't actually exist on disk, it surfaces as a
@@ -176,6 +179,7 @@ pub fn normalize_not_directory(err: io::Error) -> io::Error {
 
 #[cfg(not(any(unix, windows)))]
 #[doc(hidden)]
+/// Return the error unchanged on unsupported platforms.
 pub fn normalize_not_directory(err: io::Error) -> io::Error {
     err
 }

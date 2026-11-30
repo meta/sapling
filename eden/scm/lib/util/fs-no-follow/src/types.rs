@@ -20,6 +20,7 @@ const S_IFREG: u32 = 0o100000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFLNK: u32 = 0o120000;
 
+/// Metadata returned by no-follow metadata queries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LiteMetadata {
     pub(super) mode: u32,
@@ -38,11 +39,17 @@ bitflags::bitflags! {
     /// Cross-platform open flags for [`NoFollowRoot`](crate::NoFollowRoot).
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct OpenFlags: u32 {
+        /// Open for reading.
         const READ = 1 << 0;
+        /// Open for writing.
         const WRITE = 1 << 1;
+        /// Create the file if it does not exist.
         const CREATE = 1 << 2;
+        /// Create a new file and fail if it already exists.
         const CREATE_NEW = 1 << 3;
+        /// Truncate an existing file when opening it.
         const TRUNCATE = 1 << 4;
+        /// Append writes to the end of the file.
         const APPEND = 1 << 5;
     }
 }
@@ -94,74 +101,92 @@ impl OpenFlags {
 }
 
 impl LiteMetadata {
+    /// Return the platform mode bits.
     pub fn mode(&self) -> u32 {
         self.mode
     }
 
+    /// Return the file length in bytes.
     pub fn len(&self) -> u64 {
         self.size
     }
 
+    /// Return true if the file length is zero.
     pub fn is_empty(&self) -> bool {
         self.size == 0
     }
 
+    /// Return the file size in bytes.
     pub fn size(&self) -> u64 {
         self.size
     }
 
+    /// Return the last access time.
     pub fn accessed(&self) -> SystemTime {
         self.accessed
     }
 
+    /// Return the last access time.
     pub fn atime(&self) -> SystemTime {
         self.accessed()
     }
 
+    /// Return the last modification time.
     pub fn modified(&self) -> SystemTime {
         self.modified
     }
 
+    /// Return the last modification time.
     pub fn mtime(&self) -> SystemTime {
         self.modified()
     }
 
+    /// Return the metadata change time.
     pub fn ctime(&self) -> SystemTime {
         self.ctime
     }
 
+    /// Return the device identifier.
     pub fn dev(&self) -> u64 {
         self.dev
     }
 
+    /// Return the inode or file identifier.
     pub fn ino(&self) -> u64 {
         self.ino
     }
 
+    /// Return the hard link count.
     pub fn nlink(&self) -> u64 {
         self.nlink
     }
 
+    /// Return the owner user id.
     pub fn uid(&self) -> u32 {
         self.uid
     }
 
+    /// Return the owner group id.
     pub fn gid(&self) -> u32 {
         self.gid
     }
 
+    /// Return true if this metadata describes a regular file.
     pub fn is_file(&self) -> bool {
         self.mode & S_IFMT == S_IFREG
     }
 
+    /// Return true if this metadata describes a directory.
     pub fn is_dir(&self) -> bool {
         self.mode & S_IFMT == S_IFDIR
     }
 
+    /// Return true if this metadata describes a symlink-like entry.
     pub fn is_symlink(&self) -> bool {
         self.mode & S_IFMT == S_IFLNK
     }
 
+    /// Return true if any owner execute bit is set.
     pub fn is_executable(&self) -> bool {
         self.mode & 0o100 != 0
     }

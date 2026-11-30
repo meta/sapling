@@ -493,6 +493,11 @@ impl ParentFd<'_> {
     }
 }
 
+/// A temporary file that atomically replaces a target path when persisted.
+///
+/// Write through the file methods on this value, then call [`persist`](Self::persist).
+/// Dropping without a successful persist removes the temporary file on a
+/// best-effort basis.
 pub struct AtomicReplaceFile {
     file: File,
     parent: OwnedFd,

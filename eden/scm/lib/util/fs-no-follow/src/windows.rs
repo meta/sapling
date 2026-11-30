@@ -659,6 +659,11 @@ impl ParentHandle<'_> {
     }
 }
 
+/// A temporary file that atomically replaces a target path when persisted.
+///
+/// Write through the file methods on this value, then call [`persist`](Self::persist).
+/// Dropping without a successful persist marks the temporary file for deletion
+/// on a best-effort basis.
 pub struct AtomicReplaceFile {
     file: File,
     parent: OwnedHandle,
