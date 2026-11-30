@@ -1085,8 +1085,6 @@ fn openat_no_follow_rejects_symlink_parent_component() -> io::Result<()> {
     use std::ffi::CString;
     use std::fs::File;
     use std::os::fd::AsFd;
-    use std::os::fd::FromRawFd;
-    use std::os::fd::OwnedFd;
 
     let dir = tempdir()?;
     fs::create_dir(dir.path().join("a"))?;
@@ -1100,8 +1098,7 @@ fn openat_no_follow_rejects_symlink_parent_component() -> io::Result<()> {
 
     let fd =
         super::unix::openat_no_follow(root.as_fd(), &path, libc::O_RDONLY | libc::O_CLOEXEC, 0);
-    if fd >= 0 {
-        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+    if fd.is_ok() {
         panic!("openat_no_follow unexpectedly traversed a parent symlink");
     }
 
@@ -1114,8 +1111,6 @@ fn openat_no_follow_rejects_invalid_components() -> io::Result<()> {
     use std::ffi::CString;
     use std::fs::File;
     use std::os::fd::AsFd;
-    use std::os::fd::FromRawFd;
-    use std::os::fd::OwnedFd;
 
     let dir = tempdir()?;
     fs::create_dir(dir.path().join("a"))?;
@@ -1125,8 +1120,7 @@ fn openat_no_follow_rejects_invalid_components() -> io::Result<()> {
         let path = CString::new(path).unwrap();
         let fd =
             super::unix::openat_no_follow(root.as_fd(), &path, libc::O_RDONLY | libc::O_CLOEXEC, 0);
-        if fd >= 0 {
-            drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        if fd.is_ok() {
             panic!("openat_no_follow unexpectedly accepted {path:?}");
         }
     }

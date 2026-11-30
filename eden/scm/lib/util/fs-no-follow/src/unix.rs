@@ -39,8 +39,6 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use std::vec::IntoIter;
 
-use nix::errno::Errno;
-
 use super::CheckedRelPath;
 use super::Config;
 use super::LiteMetadata;
@@ -846,15 +844,7 @@ fn open_path(
     flags: libc::c_int,
     mode: libc::mode_t,
 ) -> io::Result<OwnedFd> {
-    let fd = open_path_at(dir, path, flags, mode);
-
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    // SAFETY: `open`/`openat` returned a fresh owned file descriptor on
-    // success, and this path transfers that ownership into `OwnedFd`.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    open_path_at(dir, path, flags, mode)
 }
 
 #[cfg(target_os = "linux")]
@@ -863,7 +853,7 @@ fn open_path_at(
     path: &CString,
     flags: libc::c_int,
     mode: libc::mode_t,
-) -> libc::c_int {
+) -> io::Result<OwnedFd> {
     if OPENAT2_UNAVAILABLE.load(Ordering::Relaxed) {
         return openat_no_follow(dir, path, flags, mode);
     }
@@ -890,7 +880,7 @@ fn open_path_at(
         ) as libc::c_int
     };
     if fd >= 0 {
-        return fd;
+        return owned_fd_from_raw(fd);
     }
 
     let err = io::Error::last_os_error();
@@ -899,7 +889,7 @@ fn open_path_at(
         return openat_no_follow(dir, path, flags, mode);
     }
 
-    fd
+    Err(err)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -908,7 +898,7 @@ fn open_path_at(
     path: &CString,
     flags: libc::c_int,
     mode: libc::mode_t,
-) -> libc::c_int {
+) -> io::Result<OwnedFd> {
     openat_no_follow(dir, path, flags, mode)
 }
 
@@ -918,7 +908,7 @@ pub(super) fn openat_no_follow(
     path: &CString,
     flags: libc::c_int,
     mode: libc::mode_t,
-) -> libc::c_int {
+) -> io::Result<OwnedFd> {
     // Linux and other non-Darwin Unix platforms do not have `O_NOFOLLOW_ANY`:
     // `O_NOFOLLOW` only applies to the final path component. Walk parent
     // directories one component at a time so every intermediate component is
@@ -927,7 +917,12 @@ pub(super) fn openat_no_follow(
         return invalid_openat_path();
     }
     if !path.as_bytes().contains(&b'/') {
-        return raw_openat(dir.as_raw_fd(), path, flags | libc::O_NOFOLLOW, mode);
+        return owned_fd_from_raw(raw_openat(
+            dir.as_raw_fd(),
+            path,
+            flags | libc::O_NOFOLLOW,
+            mode,
+        ));
     }
 
     let mut current_dir = None;
@@ -953,8 +948,11 @@ pub(super) fn openat_no_follow(
                 0,
             )
         };
-        if fd < 0 || is_leaf {
-            return fd;
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if is_leaf {
+            return owned_fd_from_raw(fd);
         }
 
         let next_dir = unsafe {
@@ -975,10 +973,10 @@ pub(super) fn openat_no_follow(
     path: &CString,
     flags: libc::c_int,
     mode: libc::mode_t,
-) -> libc::c_int {
+) -> io::Result<OwnedFd> {
     // macOS uses `O_NOFOLLOW_ANY`, which applies to the whole relative path.
     let flags = flags | libc::O_NOFOLLOW_ANY;
-    raw_openat(dir.as_raw_fd(), path, flags, mode)
+    owned_fd_from_raw(raw_openat(dir.as_raw_fd(), path, flags, mode))
 }
 
 fn raw_openat(
@@ -991,6 +989,16 @@ fn raw_openat(
     // the duration of the call. `openat` does not retain either pointer or fd
     // after returning.
     unsafe { libc::openat(dir_fd, path.as_ptr(), flags, mode as libc::c_uint) }
+}
+
+fn owned_fd_from_raw(fd: libc::c_int) -> io::Result<OwnedFd> {
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: `open`/`openat` returned a fresh owned file descriptor on
+    // success, and this path transfers that ownership into `OwnedFd`.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 struct Dir(*mut libc::DIR);
@@ -1028,15 +1036,14 @@ where
 
     loop {
         let entry = super::retry_io(&config, || {
-            Errno::clear();
+            clear_errno();
             let entry = unsafe {
                 // SAFETY: `dir` is a live DIR pointer. The returned pointer, when
                 // non-null, is valid until the next readdir call on the same DIR.
                 libc::readdir(dir.0)
             };
             if entry.is_null() {
-                let errno = Errno::last();
-                if errno == Errno::from_raw(0) {
+                if errno() == 0 {
                     return Ok(None);
                 }
                 return Err(io::Error::last_os_error());
@@ -1060,9 +1067,33 @@ where
     }
 }
 
-fn invalid_openat_path() -> libc::c_int {
-    Errno::EINVAL.set();
-    -1
+#[cfg(not(target_os = "macos"))]
+fn invalid_openat_path() -> io::Result<OwnedFd> {
+    Err(io::Error::from_raw_os_error(libc::EINVAL))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn errno_location() -> *mut libc::c_int {
+    // SAFETY: libc exposes a thread-local errno pointer for the current thread.
+    unsafe { libc::__errno_location() }
+}
+
+#[cfg(target_os = "macos")]
+fn errno_location() -> *mut libc::c_int {
+    // SAFETY: libc exposes a thread-local errno pointer for the current thread.
+    unsafe { libc::__error() }
+}
+
+fn errno() -> libc::c_int {
+    // SAFETY: `errno_location` returns the current thread's errno storage.
+    unsafe { *errno_location() }
+}
+
+fn clear_errno() {
+    // SAFETY: `errno_location` returns the current thread's errno storage.
+    unsafe {
+        *errno_location() = 0;
+    }
 }
 
 fn mkdirat(dir: BorrowedFd<'_>, path: &CString, mode: libc::mode_t) -> io::Result<()> {

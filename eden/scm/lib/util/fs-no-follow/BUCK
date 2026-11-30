@@ -14,24 +14,6 @@ rust_library(
                         "features": ["std"],
                     },
                 },
-                "target": {
-                    "'cfg(target_os = \"linux\")'": {
-                        "dependencies": {
-                            "nix": {
-                                "default-features": False,
-                                "features": [],
-                            },
-                        },
-                    },
-                    "'cfg(target_os = \"macos\")'": {
-                        "dependencies": {
-                            "nix": {
-                                "default-features": False,
-                                "features": [],
-                            },
-                        },
-                    },
-                },
             },
             "lib": {"name": "fs_no_follow"},
             "package": {
@@ -57,11 +39,9 @@ rust_library(
         "DEFAULT": [],
         "ovr_config//os:linux": [
             "fbsource//third-party/rust:libc",
-            "fbsource//third-party/rust:nix",
         ],
         "ovr_config//os:macos": [
             "fbsource//third-party/rust:libc",
-            "fbsource//third-party/rust:nix",
         ],
         "ovr_config//os:windows": [
             "fbsource//third-party/rust:ntapi",

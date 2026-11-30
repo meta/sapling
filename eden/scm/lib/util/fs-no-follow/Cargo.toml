@@ -24,11 +24,9 @@ tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.186"
-nix = { version = "0.31.3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.186"
-nix = { version = "0.31.3", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ntapi = "0.4.3"
