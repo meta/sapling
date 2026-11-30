@@ -38,6 +38,7 @@ pub use sqlite::open_sqlite_path;
 use thiserror::Error;
 use vec1::Vec1;
 
+pub use crate::mononoke_queries::is_lock_wait_timeout;
 pub use crate::mononoke_queries::should_retry_mysql_query as should_retry_query;
 
 /// Most elements a `>union_list` read query accepts in one call; split longer lists.

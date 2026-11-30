@@ -62,6 +62,7 @@ use sql_construct::SqlConstructFromMetadataDatabaseConfig;
 use sql_ext::Connection;
 use sql_ext::SqlConnections;
 use sql_ext::SqlQueryTelemetry;
+use sql_ext::is_lock_wait_timeout;
 use sql_ext::mononoke_queries;
 use sql_ext::should_retry_query;
 use vec1::Vec1;
@@ -88,6 +89,10 @@ const MAX_PREFETCH_KEYS_PER_QUERY: usize = 50;
 
 /// Maximum number of prefetching queries a batch runs concurrently.
 const MAX_CONCURRENT_PREFETCH_QUERIES: usize = 16;
+
+/// Attempts at a write that hits a lock-wait timeout: one retry, by which
+/// time the writer holding the lock has usually committed.
+const LOCK_WAIT_TIMEOUT_ATTEMPTS: usize = 2;
 
 pub struct SqlCommitGraphStorageBuilder {
     connections: SqlConnections,
@@ -1934,6 +1939,69 @@ impl SqlCommitGraphStorage {
         Ok(result.first().map_or(0, |(count,)| *count))
     }
 
+    /// The SQL ids of the changesets that the primary has.
+    async fn ids_on_primary(
+        &self,
+        ctx: &CoreContext,
+        cs_ids: &[ChangesetId],
+    ) -> Result<HashMap<ChangesetId, u64>> {
+        ctx.perf_counters()
+            .increment_counter(PerfCounterType::SqlReadsMaster);
+        self.fetch_many_ids(ctx, cs_ids, true).await
+    }
+
+    /// One attempt of `add_many`. A retry first drops the changesets the
+    /// primary already has: a lock-wait timeout usually means a concurrent
+    /// writer was adding the same changesets.
+    async fn add_many_attempt(
+        &self,
+        ctx: &CoreContext,
+        many_edges: &Vec1<ChangesetEdges>,
+        attempt: usize,
+    ) -> Result<usize> {
+        let unstored;
+        let many_edges = if attempt > 1 {
+            let cs_ids = many_edges
+                .iter()
+                .map(|edges| edges.node().cs_id)
+                .collect::<Vec<_>>();
+            let stored = self.ids_on_primary(ctx, &cs_ids).await?;
+            let Ok(rest) = Vec1::try_from_vec(
+                many_edges
+                    .iter()
+                    .filter(|edges| !stored.contains_key(&edges.node().cs_id))
+                    .cloned()
+                    .collect(),
+            ) else {
+                return Ok(0);
+            };
+            unstored = rest;
+            &unstored
+        } else {
+            many_edges
+        };
+        self._add_many(ctx, many_edges).await
+    }
+
+    /// One attempt of `add`. A retry first checks whether the primary
+    /// already has the changeset, as for `add_many_attempt`.
+    async fn add_attempt(
+        &self,
+        ctx: &CoreContext,
+        edges: &ChangesetEdges,
+        attempt: usize,
+    ) -> Result<bool> {
+        if attempt > 1
+            && !self
+                .ids_on_primary(ctx, &[edges.node().cs_id])
+                .await?
+                .is_empty()
+        {
+            return Ok(false);
+        }
+        self._add(ctx, edges).await
+    }
+
     async fn _add_many(
         &self,
         ctx: &CoreContext,
@@ -1941,7 +2009,7 @@ impl SqlCommitGraphStorage {
     ) -> Result<usize> {
         // If we're inserting a single changeset, use the faster single insertion method.
         if many_edges.len() == 1 {
-            return Ok(self.add(ctx, many_edges.first().clone()).await? as usize);
+            return Ok(self._add(ctx, many_edges.first()).await? as usize);
         }
 
         // We need to be careful because there might be dependencies among the edges
@@ -2120,29 +2188,8 @@ impl SqlCommitGraphStorage {
 
         Ok(modified.try_into()?)
     }
-}
 
-#[async_trait]
-impl CommitGraphStorage for SqlCommitGraphStorage {
-    fn repo_identity(&self) -> &ArcRepoIdentity {
-        &self.repo_identity
-    }
-
-    async fn add_many(&self, ctx: &CoreContext, many_edges: Vec1<ChangesetEdges>) -> Result<usize> {
-        let max_retry_attempts =
-            justknobs::get_as::<usize>("scm/mononoke:commit_graph_storage_sql_retries_num", None);
-        Ok(
-            retry(|_| self._add_many(ctx, &many_edges), Duration::from_secs(1))
-                .exponential_backoff(1.2)
-                .jitter(Duration::from_secs(2))
-                .retry_if(|_attempt, err| should_retry_query(err))
-                .max_attempts(max_retry_attempts)
-                .await?
-                .0,
-        )
-    }
-
-    async fn add(&self, ctx: &CoreContext, edges: ChangesetEdges) -> Result<bool> {
+    async fn _add(&self, ctx: &CoreContext, edges: &ChangesetEdges) -> Result<bool> {
         let merge_parent_cs_id_to_id: HashMap<ChangesetId, u64> = if edges.parent_count() >= 2 {
             ctx.perf_counters()
                 .increment_counter(PerfCounterType::SqlReadsReplica);
@@ -2292,6 +2339,58 @@ impl CommitGraphStorage for SqlCommitGraphStorage {
                 Ok(false)
             }
         }
+    }
+}
+
+#[async_trait]
+impl CommitGraphStorage for SqlCommitGraphStorage {
+    fn repo_identity(&self) -> &ArcRepoIdentity {
+        &self.repo_identity
+    }
+
+    async fn add_many(&self, ctx: &CoreContext, many_edges: Vec1<ChangesetEdges>) -> Result<usize> {
+        let max_retry_attempts =
+            justknobs::get_as::<usize>("scm/mononoke:commit_graph_storage_sql_retries_num", None);
+        let lock_wait_attempts = if justknobs::eval(
+            "scm/mononoke:commit_graph_retry_lock_wait_timeouts",
+            None,
+            None,
+        ) {
+            LOCK_WAIT_TIMEOUT_ATTEMPTS
+        } else {
+            1
+        };
+        Ok(retry(
+            |attempt| self.add_many_attempt(ctx, &many_edges, attempt),
+            Duration::from_secs(1),
+        )
+        .exponential_backoff(1.2)
+        .jitter(Duration::from_secs(2))
+        .retry_if(|attempt, err| {
+            (attempt < max_retry_attempts && should_retry_query(err))
+                || (attempt < lock_wait_attempts && is_lock_wait_timeout(err))
+        })
+        .max_attempts(max_retry_attempts.max(lock_wait_attempts))
+        .await?
+        .0)
+    }
+
+    async fn add(&self, ctx: &CoreContext, edges: ChangesetEdges) -> Result<bool> {
+        let retry_lock_waits = justknobs::eval(
+            "scm/mononoke:commit_graph_retry_lock_wait_timeouts",
+            None,
+            None,
+        );
+        Ok(retry(
+            |attempt| self.add_attempt(ctx, &edges, attempt),
+            Duration::from_secs(1),
+        )
+        .exponential_backoff(1.2)
+        .jitter(Duration::from_secs(2))
+        .retry_if(|_attempt, err| retry_lock_waits && is_lock_wait_timeout(err))
+        .max_attempts(LOCK_WAIT_TIMEOUT_ATTEMPTS)
+        .await?
+        .0)
     }
 
     async fn fetch_edges(&self, ctx: &CoreContext, cs_id: ChangesetId) -> Result<ChangesetEdges> {

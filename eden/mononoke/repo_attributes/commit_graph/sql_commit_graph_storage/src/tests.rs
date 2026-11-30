@@ -25,10 +25,12 @@ use commit_graph_testlib::utils::from_dag;
 use commit_graph_testlib::utils::name_cs_id;
 use commit_graph_testlib::utils::test_repo_identity;
 use commit_graph_testlib::*;
+use commit_graph_types::edges::ChangesetEdges;
 use commit_graph_types::storage::CommitGraphStorage;
 use commit_graph_types::storage::Prefetch;
 use commit_graph_types::storage::PrefetchTarget;
 use context::CoreContext;
+use context::PerfCounterType;
 use fbinit::FacebookInit;
 use futures::FutureExt;
 use justknobs::test_helpers::JustKnobsInMemory;
@@ -460,5 +462,112 @@ pub async fn test_batched_prefetches_keep_their_targets(fb: FacebookInit) -> Res
     assert_eq!(from_h, ["F", "G", "H"]);
     assert_eq!(from_d, ["A", "B", "C", "D"]);
 
+    Ok(())
+}
+
+fn sqlite_storage() -> Arc<SqlCommitGraphStorage> {
+    Arc::new(
+        SqlCommitGraphStorageBuilder::with_sqlite_in_memory()
+            .unwrap()
+            .build(RendezVousOptions::for_test(), test_repo_identity()),
+    )
+}
+
+/// The edges of the named changesets of `dag`, built in a scratch storage.
+async fn dag_edges(ctx: &CoreContext, dag: &str, names: &[&str]) -> Result<Vec<ChangesetEdges>> {
+    let scratch = sqlite_storage();
+    from_dag(ctx, dag, scratch.clone()).await?;
+    let cs_ids = names
+        .iter()
+        .map(|name| name_cs_id(name))
+        .collect::<Vec<_>>();
+    let mut fetched = scratch
+        .fetch_many_edges(ctx, &cs_ids, Prefetch::None)
+        .await?;
+    Ok(cs_ids
+        .iter()
+        .map(|cs_id| fetched.remove(cs_id).expect("fetched every name").into())
+        .collect())
+}
+
+fn reads_master(ctx: &CoreContext) -> i64 {
+    ctx.perf_counters()
+        .get_counter(PerfCounterType::SqlReadsMaster)
+}
+
+#[mononoke::fbinit_test]
+async fn test_add_many_retry_skips_changesets_on_primary(fb: FacebookInit) -> Result<()> {
+    let ctx = CoreContext::test_mock(fb);
+    let storage = sqlite_storage();
+    let edges = dag_edges(&ctx, "A-B-C", &["A", "B", "C"]).await?;
+    let (a, b, c) = (edges[0].clone(), edges[1].clone(), edges[2].clone());
+    assert_eq!(
+        storage.add_many(&ctx, vec1![a.clone(), b.clone()]).await?,
+        2
+    );
+
+    let before = reads_master(&ctx);
+    assert_eq!(
+        storage
+            .add_many_attempt(&ctx, &vec1![a.clone(), b.clone()], 1)
+            .await?,
+        0
+    );
+    assert_eq!(
+        reads_master(&ctx),
+        before,
+        "the first attempt does not check the primary"
+    );
+
+    assert_eq!(
+        storage
+            .add_many_attempt(&ctx, &vec1![a, b.clone()], 2)
+            .await?,
+        0,
+        "a retry finds A and B on the primary"
+    );
+    assert_eq!(reads_master(&ctx), before + 1, "a retry checks the primary");
+
+    assert_eq!(
+        storage.add_many_attempt(&ctx, &vec1![b, c], 2).await?,
+        1,
+        "a retry writes only C, which the primary lacks"
+    );
+    assert_eq!(
+        storage
+            .fetch_edges(&ctx, name_cs_id("C"))
+            .await?
+            .parents::<commit_graph_types::edges::Parents>()
+            .map(|node| node.cs_id)
+            .collect::<Vec<_>>(),
+        vec![name_cs_id("B")],
+        "C is built on the stored B"
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_add_retry_skips_changeset_on_primary(fb: FacebookInit) -> Result<()> {
+    let ctx = CoreContext::test_mock(fb);
+    let storage = sqlite_storage();
+    let edges = dag_edges(&ctx, "A-B", &["A", "B"]).await?;
+    let (a, b) = (edges[0].clone(), edges[1].clone());
+    assert!(storage.add(&ctx, a.clone()).await?);
+
+    assert!(
+        !storage.add_attempt(&ctx, &a, 2).await?,
+        "a retry finds A on the primary"
+    );
+    assert!(
+        storage.add_attempt(&ctx, &b, 2).await?,
+        "a retry writes B, which the primary lacks"
+    );
+    assert!(
+        storage
+            .maybe_fetch_edges(&ctx, name_cs_id("B"))
+            .await?
+            .is_some(),
+        "B is stored"
+    );
     Ok(())
 }

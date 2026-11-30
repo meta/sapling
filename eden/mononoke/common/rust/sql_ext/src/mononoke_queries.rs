@@ -1568,6 +1568,29 @@ pub fn should_retry_mysql_query(_err: &anyhow::Error) -> bool {
     false
 }
 
+#[cfg(fbcode_build)]
+/// Whether MySQL gave up waiting for a row lock (errno 1205). Not generally
+/// retryable: only retry a transaction that is safe to repeat.
+pub fn is_lock_wait_timeout(err: &anyhow::Error) -> bool {
+    use MysqlError::*;
+    use mysql_client::MysqlError;
+    matches!(
+        err.downcast_ref::<MysqlError>(),
+        Some(ConnectionOperationError {
+            mysql_errno: 1205,
+            ..
+        }) | Some(QueryResultError {
+            mysql_errno: 1205,
+            ..
+        })
+    )
+}
+
+#[cfg(not(fbcode_build))]
+pub fn is_lock_wait_timeout(_err: &anyhow::Error) -> bool {
+    false
+}
+
 type Key = u128;
 
 pub struct CacheData<'a> {

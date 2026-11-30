@@ -1192,6 +1192,27 @@ mod facebook {
         Ok(())
     }
 
+    #[mononoke::test]
+    fn test_is_lock_wait_timeout() {
+        let mysql_error = |mysql_errno| -> anyhow::Error {
+            mysql_client::MysqlError::QueryResultError {
+                err_type: mysql_client::OperationResult::Failed,
+                detail: "error".to_owned(),
+                mysql_errno,
+            }
+            .into()
+        };
+        assert!(crate::is_lock_wait_timeout(&mysql_error(1205)));
+        assert!(
+            !crate::is_lock_wait_timeout(&mysql_error(1213)),
+            "a deadlock is not a lock-wait timeout"
+        );
+        assert!(
+            !crate::is_lock_wait_timeout(&anyhow!("Lock wait timeout exceeded")),
+            "only a MySQL error with errno 1205 counts"
+        );
+    }
+
     async fn setup_scuba_logging_test(fb: FacebookInit) -> Result<TelemetryTestData> {
         // Create mock transport
         let mock_transport = MockLoggerScubaTransport::new(false);
