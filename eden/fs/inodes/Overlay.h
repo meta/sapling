@@ -635,7 +635,7 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
   /**
    * Inode reservation state, like `(nextInodeNumber / N + 1) * N`.
    *
-   * Persists (+fsync-ed) on disk in all cases.
+   * Persists (+fsync-ed) on disk for the Legacy catalog.
    * The on-disk state is designed to be always >= `nextInodeNumber`.
    */
   std::atomic<uint64_t> inodeReservation_{0};

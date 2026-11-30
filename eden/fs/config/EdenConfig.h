@@ -2450,25 +2450,6 @@ class EdenConfig : private ConfigSettingManager {
   ConfigSetting<bool> overlayWalWriteV2{"overlay:wal-write-v2", false, this};
 
   /**
-   * Persist an upper bound on allocated inode numbers so an unclean startup
-   * can skip startup fsck when online-fsck is enabled and the reservation is
-   * available. Reservation applies to the Legacy catalog type.
-   */
-  ConfigSetting<bool> overlayInodeReservation{
-      "overlay:inode-reservation",
-      true,
-      this};
-
-  /**
-   * Whether mmap accesses to the inode metadata table should recover from
-   * synchronous SIGBUS faults. Snapshot at Overlay initialization.
-   */
-  ConfigSetting<bool> overlayUseSigbusProtection{
-      "overlay:use-sigbus-protection",
-      false,
-      this};
-
-  /**
    * Validate and recover overlay data on access instead of running startup
    * fsck. Requires inode reservation and the Legacy catalog. Unvisited
    * orphan subtrees are left for offline fsck. Disabled by default.

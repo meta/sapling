@@ -97,11 +97,10 @@ class InodeTable {
   template <typename... OldRecords>
   static std::unique_ptr<InodeTable> open(
       folly::StringPiece path,
-      EdenStatsPtr stats,
-      MappedDiskVectorOptions options = {}) {
+      EdenStatsPtr stats) {
     return std::unique_ptr<InodeTable>{new InodeTable{
         MappedDiskVector<Entry>::template open<
-            detail::InodeTableEntry<OldRecords>...>(path, options),
+            detail::InodeTableEntry<OldRecords>...>(path),
         std::move(stats)}};
   }
 

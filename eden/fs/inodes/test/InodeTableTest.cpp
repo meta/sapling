@@ -207,10 +207,7 @@ TEST_F(InodeTableTest, modifyOrThrowHandlesUnavailableBackingPage) {
       (targetInodeNumber - 1) * sizeof(InodeTable<Int>::Entry), truncatedSize);
   const auto targetInode = InodeNumber{targetInodeNumber};
 
-  MappedDiskVectorOptions options;
-  options.useSigbusProtection = true;
-  auto inodeTable =
-      InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>(), options);
+  auto inodeTable = InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>());
   for (uint64_t ino = 1; ino <= targetInodeNumber; ++ino) {
     inodeTable->set(InodeNumber{ino}, static_cast<int>(ino));
   }
@@ -250,10 +247,7 @@ TEST_F(InodeTableTest, freeInodeHandlesUnavailableBackingPage) {
   ASSERT_GT(
       (targetInodeNumber - 1) * sizeof(InodeTable<Int>::Entry), truncatedSize);
 
-  MappedDiskVectorOptions options;
-  options.useSigbusProtection = true;
-  auto inodeTable =
-      InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>(), options);
+  auto inodeTable = InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>());
   for (uint64_t ino = 1; ino <= targetInodeNumber; ++ino) {
     inodeTable->set(InodeNumber{ino}, static_cast<int>(ino));
   }

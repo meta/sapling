@@ -31,7 +31,6 @@
 #include <folly/logging/xlog.h>
 #include <folly/stop_watch.h>
 #include <folly/system/ThreadName.h>
-#include <sigbus_memops.h>
 #include <thrift/lib/cpp2/protocol/Serializer.h>
 
 #include "eden/common/telemetry/DurationScope.h"
@@ -241,13 +240,10 @@ Overlay::Overlay(
       errorLogger_(errorLogger),
       stats_{std::move(stats)},
       useInodeReservation_{
-          !folly::kIsWindows && config.overlayInodeReservation.getValue() &&
-          inodeCatalogType == InodeCatalogType::Legacy},
+          !folly::kIsWindows && inodeCatalogType == InodeCatalogType::Legacy},
       // Only `Legacy` supports the online fsck config.
       useOnlineFsck_{
-          useInodeReservation_ &&
-          inodeCatalogType == InodeCatalogType::Legacy &&
-          config.overlayOnlineFsck.getValue()},
+          useInodeReservation_ && config.overlayOnlineFsck.getValue()},
       useWal_{config.overlayUseWal.getValue() && inodeCatalog_->supportsWal()},
       backgroundInodeRemoval_{config.overlayBackgroundInodeRemoval.getValue()},
       walCompactionMultiplier_{
@@ -498,12 +494,6 @@ void Overlay::initOverlay(
 #endif
   }
 
-#ifndef _WIN32
-  const bool useSigbusProtection =
-      config->getEdenConfig()->overlayUseSigbusProtection.getValue() &&
-      sigbus_is_protected();
-#endif
-
   // On Windows, we need to scan the state of the repository every time at
   // start up to find any potential changes happened when EdenFS is not
   // running.
@@ -532,23 +522,12 @@ void Overlay::initOverlay(
   nextInodeNumber_.store(nextInodeNumber, std::memory_order_relaxed);
 
 #ifndef _WIN32
-  if (useSigbusProtection) {
-    if (auto error = sigbus_install_handler()) {
-      folly::throwSystemErrorExplicit(
-          error, "failed to install sigbus-memops SIGBUS handler");
-    }
-    XLOG(DBG2, "Enabled SIGBUS protection for the inode metadata table");
-  }
-
   // Open after infoFile_'s lock is acquired because the InodeTable acquires
   // its own lock, which should be released prior to infoFile_.
   inodeMetadataTable_ = InodeMetadataTable::open(
       (localDir_ + PathComponentPiece{FsFileContentStore::kMetadataFile})
           .c_str(),
-      stats_.copy(),
-      MappedDiskVectorOptions{
-          .useSigbusProtection = useSigbusProtection,
-      });
+      stats_.copy());
   if (!hadCleanStartup_) {
     // The next inode number came from either scanning the overlay or the end
     // of the durable reservation. Numbers at or above it may be handed out

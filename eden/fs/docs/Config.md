@@ -44,7 +44,6 @@ source code.
 ```
 [overlay]
 use-wal = true
-inode-reservation = true
 
 [experimental]
 enable-nfs-server = false
@@ -68,7 +67,6 @@ In the given example, EdenFS would get the config values from the following
 locations
 
 - `overlay:use-wal = true # /etc/eden/edenfs.rc`
-- `overlay:inode-reservation = true # /etc/eden/edenfs.rc`
 - `experimental:enable-nfs-server = true # /etc/eden/edenfs_dynamic.rc, overrides /etc/eden/edenfs.rc`
 - `fuse:request-timeout = "10m" # ~/.edenrc, doesn't exist in any /etc/eden files`
 
