@@ -22,11 +22,3 @@ def get_local_encoding():
     # On the Python 3 versions we support, sys.getfilesystemencoding never
     # returns None.
     return sys.getfilesystemencoding()
-
-
-def encode_local(s):
-    return s.encode(get_local_encoding(), default_local_errors)
-
-
-def decode_local(bs):
-    return bs.decode(get_local_encoding(), default_local_errors)
