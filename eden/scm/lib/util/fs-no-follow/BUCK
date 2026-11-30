@@ -1,0 +1,72 @@
+load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
+
+oncall("sapling")
+
+rust_library(
+    name = "fs-no-follow",
+    srcs = glob(["src/**/*.rs"]),
+    autocargo = {
+        "cargo_toml_config": {
+            "dependencies_override": {
+                "dependencies": {
+                    "bitflags": {
+                        "default-features": False,
+                        "features": ["std"],
+                    },
+                },
+                "target": {
+                    "'cfg(target_os = \"linux\")'": {
+                        "dependencies": {
+                            "nix": {
+                                "default-features": False,
+                                "features": [],
+                            },
+                        },
+                    },
+                    "'cfg(target_os = \"macos\")'": {
+                        "dependencies": {
+                            "nix": {
+                                "default-features": False,
+                                "features": [],
+                            },
+                        },
+                    },
+                },
+            },
+            "lib": {"name": "fs_no_follow"},
+            "package": {
+                "authors": ["Meta Source Control Team <sourcecontrol-dev@meta.com>"],
+                "description": "File operations that do not follow symlinks below a root directory.",
+                "homepage": "https://sapling-scm.com/",
+                "license": "MIT",
+                "name": "sapling-fs-no-follow",
+                "repository": "https://github.com/facebook/sapling",
+            },
+        },
+    },
+    crate_root = "src/lib.rs",
+    test_deps = [
+        "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:memmap2",
+        "fbsource//third-party/rust:tempfile",
+    ],
+    deps = [
+        "fbsource//third-party/rust:bitflags",
+        "fbsource//third-party/rust:rand",
+    ] + select({
+        "DEFAULT": [],
+        "ovr_config//os:linux": [
+            "fbsource//third-party/rust:libc",
+            "fbsource//third-party/rust:nix",
+        ],
+        "ovr_config//os:macos": [
+            "fbsource//third-party/rust:libc",
+            "fbsource//third-party/rust:nix",
+        ],
+        "ovr_config//os:windows": [
+            "fbsource//third-party/rust:ntapi",
+            "fbsource//third-party/rust:tracing",
+            "fbsource//third-party/rust:winapi",
+        ],
+    }),
+)

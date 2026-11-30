@@ -7,6 +7,26 @@ sl_rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {
         "cargo_toml_config": {
+            "dependencies_override": {
+                "target": {
+                    "'cfg(target_os = \"linux\")'": {
+                        "dependencies": {
+                            "nix": {
+                                "default-features": False,
+                                "features": ["user"],
+                            },
+                        },
+                    },
+                    "'cfg(target_os = \"macos\")'": {
+                        "dependencies": {
+                            "nix": {
+                                "default-features": False,
+                                "features": ["user"],
+                            },
+                        },
+                    },
+                },
+            },
             "package": {
                 "description": "Misc utilities used by Sapling.",
             },
@@ -24,7 +44,6 @@ sl_rust_library(
     }),
     deps = [
         "fbsource//third-party/rust:anyhow",
-        "fbsource//third-party/rust:bitflags",
         "fbsource//third-party/rust:dirs",
         "fbsource//third-party/rust:fn-error-context",
         "fbsource//third-party/rust:fs-err",
@@ -35,6 +54,7 @@ sl_rust_library(
         "//eden/scm/lib/atomicfile:atomicfile",
         "//eden/scm/lib/lazystr:lazystr",
         "//eden/scm/lib/metrics:metrics",
+        "//eden/scm/lib/util/fs-no-follow:fs-no-follow",
         "//eden/scm/lib/util/rewrite-macros:rewrite-macros",
     ] + select({
         "DEFAULT": [],
@@ -49,7 +69,6 @@ sl_rust_library(
             "fbsource//third-party/rust:tempfile",
         ],
         "ovr_config//os:windows": [
-            "fbsource//third-party/rust:ntapi",
             "fbsource//third-party/rust:widestring",
             "fbsource//third-party/rust:winapi",
         ],

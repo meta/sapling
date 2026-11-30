@@ -35,7 +35,7 @@ pub struct LiteMetadata {
 }
 
 bitflags::bitflags! {
-    /// Cross-platform open flags for [`NoFollowRoot`](crate::no_follow::NoFollowRoot).
+    /// Cross-platform open flags for [`NoFollowRoot`](crate::NoFollowRoot).
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct OpenFlags: u32 {
         const READ = 1 << 0;

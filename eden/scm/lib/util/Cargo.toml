@@ -16,12 +16,12 @@ name = "util"
 
 [dependencies]
 anyhow = "1.0.104"
-bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
 dirs = "7.0"
 fn-error-context = "0.2"
 fs-err = "3.3.2"
 rand = "0.10.3"
 sapling-atomicfile = { version = "0.2.0", path = "../atomicfile" }
+sapling-fs-no-follow = { version = "0.1.0", path = "fs-no-follow" }
 sapling-lazystr = { version = "0.2.0", path = "../lazystr" }
 sapling-metrics = { version = "0.1.0", path = "../metrics" }
 sapling-rewrite-macros = { version = "0.2.0", path = "rewrite-macros" }
@@ -35,16 +35,15 @@ tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.186"
-nix = { version = "0.31.3", features = ["dir", "event", "hostname", "inotify", "ioctl", "mman", "mount", "net", "poll", "ptrace", "reboot", "resource", "sched", "signal", "term", "time", "user", "zerocopy"] }
+nix = { version = "0.31.3", features = ["user"], default-features = false }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.186"
-nix = { version = "0.31.3", features = ["dir", "event", "hostname", "inotify", "ioctl", "mman", "mount", "net", "poll", "ptrace", "reboot", "resource", "sched", "signal", "term", "time", "user", "zerocopy"] }
+nix = { version = "0.31.3", features = ["user"], default-features = false }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-ntapi = "0.4.3"
 widestring = "1.2.1"
 winapi = { version = "0.3", features = ["everything", "std"] }
 

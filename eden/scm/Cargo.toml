@@ -217,6 +217,7 @@ members = [
   "lib/util/bytescan/benches",
   "lib/util/factory",
   "lib/util/format-util",
+  "lib/util/fs-no-follow",
   "lib/util/hgplain",
   "lib/util/nodeipc",
   "lib/util/nodeipc/derive",

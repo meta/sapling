@@ -20,13 +20,12 @@ pub mod lock;
 #[cfg(any(unix, windows))]
 pub mod no_follow;
 pub mod path;
-mod path_error;
 pub mod utf8;
 
 pub use fs_err;
-pub use path_error::PathErrorDetails;
-pub use path_error::is_symlink_traversal_error;
-pub use path_error::path_error_details;
+pub use fs_no_follow::PathErrorDetails;
+pub use fs_no_follow::is_symlink_traversal_error;
+pub use fs_no_follow::path_error_details;
 
 pub fn init() {
     #[cfg(any(unix, windows))]
