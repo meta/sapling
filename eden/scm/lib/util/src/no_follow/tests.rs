@@ -28,6 +28,22 @@ use super::LiteMetadata;
 use super::NoFollowRoot;
 use super::OpenFlags;
 
+#[cfg(unix)]
+fn apply_umask(mode: u32) -> u32 {
+    static UMASK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+        // SAFETY: `umask` takes an integer mask and has no memory-safety
+        // preconditions. Restore the previous process-wide mask immediately.
+        let umask = unsafe {
+            let umask = libc::umask(0);
+            libc::umask(umask);
+            umask
+        };
+        #[allow(clippy::useless_conversion)] // mode_t is u16 on mac and u32 on linux
+        umask.into()
+    });
+
+    mode & !*UMASK
+}
 #[test]
 fn checked_rel_path_accepts_relative_paths() -> io::Result<()> {
     assert_eq!(
@@ -111,7 +127,7 @@ fn create_dir_creates_leaf_without_creating_parents() -> io::Result<()> {
     #[cfg(unix)]
     assert_eq!(
         fs::symlink_metadata(dir.path().join("dir"))?.mode() & 0o777,
-        crate::file::apply_umask(0o700)
+        apply_umask(0o700)
     );
     assert!(root.create_dir(Path::new("missing/child"), None).is_err());
     assert!(!dir.path().join("missing").exists());
@@ -159,7 +175,7 @@ fn create_dir_all_creates_missing_directories() -> io::Result<()> {
     #[cfg(unix)]
     assert_eq!(
         fs::symlink_metadata(dir.path().join("a"))?.mode() & 0o777,
-        crate::file::apply_umask(0o700)
+        apply_umask(0o700)
     );
     Ok(())
 }
