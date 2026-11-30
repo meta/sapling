@@ -429,7 +429,7 @@ async fn maybe_push_redirector<'a, R: MononokeRepo>(
             Box::pin({
                 async move {
                     let repo = repos
-                        .get_by_id(repo_id.id())
+                        .get_sticky_by_id(repo_id.id())
                         .ok_or_else(|| anyhow!("Submodule dependency repo with id {repo_id} not available through RepoContext"))?;
                     Ok(repo)
                 }
@@ -2070,7 +2070,7 @@ impl<R: MononokeRepo> RepoContext<R> {
 
                 async move {
                     let repo = repos
-                        .get_by_id(repo_id.id())
+                        .get_sticky_by_id(repo_id.id())
                         .ok_or_else(|| anyhow!("Submodule dependency repo with id {repo_id} not available through RepoContext"))?;
                     Ok(repo)
                 }

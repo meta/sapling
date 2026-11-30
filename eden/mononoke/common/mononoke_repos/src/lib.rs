@@ -382,6 +382,20 @@ impl<R> MononokeRepos<R> {
         repo_slot.get_or_build(loader).await.map(Some)
     }
 
+    /// Like [`Self::get_by_id`], for a repo that another repo depends on, such
+    /// as a git submodule dependency: the repo is never unloaded from then on,
+    /// as its dependents read it without building it.
+    pub fn get_sticky_by_id(&self, repo_id: i32) -> Option<Arc<R>> {
+        let id_to_name_map = self.id_to_name_map.load();
+        let repo_slot = self
+            .name_to_repo_map
+            .load()
+            .get(id_to_name_map.get(&repo_id)?)?
+            .clone();
+        repo_slot.make_sticky();
+        repo_slot.loaded()
+    }
+
     /// Resets a built repo to unbuilt if nothing has read it for `window`
     /// before `now` and nothing outside this collection holds it. The next
     /// `get` builds it again; until then `get_by_name` and `get_by_id` return

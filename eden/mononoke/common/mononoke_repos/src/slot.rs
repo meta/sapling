@@ -8,6 +8,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -76,10 +77,12 @@ pub struct RepoSlot<R> {
     last_used_nanos: AtomicU64,
     /// Whether the repo stays built however long it is idle. Every eager repo
     /// is sticky for now; a lazy one is not, as its readers build it on
-    /// demand. A deep-sharded rebuild (`reload_if_present`) keeps the flag;
-    /// `reload` makes the repo eager, as reconcile uses it for shallow repos,
-    /// which it keeps built.
-    sticky: bool,
+    /// demand, until another repo reads it as a dependency
+    /// ([`Self::make_sticky`]). A deep-sharded rebuild (`reload_if_present`)
+    /// keeps the flag; `reload` makes the repo eager, as reconcile uses it for
+    /// shallow repos, which it keeps built. Shared with the slots built from
+    /// this one, so making either sticky makes both sticky.
+    sticky: Arc<AtomicBool>,
 }
 
 enum SlotState<R> {
@@ -115,20 +118,28 @@ impl<R> RepoSlot<R> {
     /// A slot for a lazy repo: assigned to this service, but not built until
     /// its first `get`. Not sticky.
     pub(crate) fn lazy(name: String) -> Self {
-        Self::in_state(name, SlotState::Empty, false)
+        Self::in_state(name, SlotState::Empty, Arc::new(AtomicBool::new(false)))
     }
 
     /// A slot for an eager repo, built before it is added. Sticky.
     pub(crate) fn eager(name: String, repo: Arc<R>) -> Self {
-        Self::in_state(name, SlotState::Ready(repo), true)
+        Self::in_state(
+            name,
+            SlotState::Ready(repo),
+            Arc::new(AtomicBool::new(true)),
+        )
     }
 
-    /// A slot for a new build of this slot's repo, as sticky as this one.
+    /// A slot for a new build of this slot's repo, sharing its stickiness.
     pub(crate) fn rebuilt(&self, repo: Arc<R>) -> Self {
-        Self::in_state(self.name.clone(), SlotState::Ready(repo), self.sticky)
+        Self::in_state(
+            self.name.clone(),
+            SlotState::Ready(repo),
+            Arc::clone(&self.sticky),
+        )
     }
 
-    fn in_state(name: String, state: SlotState<R>, sticky: bool) -> Self {
+    fn in_state(name: String, state: SlotState<R>, sticky: Arc<AtomicBool>) -> Self {
         let repo_slot = Self {
             name,
             state: ArcSwap::from_pointee(state),
@@ -164,6 +175,11 @@ impl<R> RepoSlot<R> {
         }
     }
 
+    /// Keeps the repo built however long it is idle, from now on.
+    pub(crate) fn make_sticky(&self) {
+        self.sticky.store(true, Ordering::Relaxed);
+    }
+
     /// Records that the repo was just used, so it does not count as idle.
     pub(crate) fn record_use(&self) {
         let elapsed_nanos = BASE.elapsed().as_nanos() as u64;
@@ -173,10 +189,12 @@ impl<R> RepoSlot<R> {
     /// Resets a built repo to unbuilt if nobody has used it for `window` and
     /// the slot holds the only reference to it. Returns whether it did.
     pub(crate) fn unload_if_idle(&self, window: Duration, now: Instant) -> bool {
-        if self.sticky {
+        let _transition = self.transition.write();
+        // Read under the lock, so a dependent that made the repo sticky and
+        // then read it is never left with an unloaded repo.
+        if self.sticky.load(Ordering::Relaxed) {
             return false;
         }
-        let _transition = self.transition.write();
         let state = self.state.load();
         let SlotState::Ready(repo) = &**state else {
             return false;

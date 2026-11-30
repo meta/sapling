@@ -597,16 +597,35 @@ fn test_unload_if_idle_keeps_an_eager_repo() {
 }
 
 #[mononoke::test]
-async fn test_unload_if_idle_unloads_a_submodule_dependency() {
+async fn test_unload_if_idle_keeps_a_submodule_dependency() {
     let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
     // How the push redirector and cross-repo lookups read a submodule
     // dependency.
-    let _ = repos.get_by_id(1);
+    let _ = repos.get_sticky_by_id(1);
 
-    // FIXME: a repo read as a dependency of another repo should stay built.
     assert!(
-        repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
-        "a repo read as a submodule dependency is unloaded like any lazy repo"
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "a repo read as a submodule dependency stays built"
+    );
+    assert!(repos.reload_if_present(1, "foo".to_string(), 7));
+    assert!(
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "and stays built across a config rebuild"
+    );
+}
+
+#[mononoke::test]
+async fn test_a_rebuild_keeps_a_dependency_made_sticky_during_it() {
+    let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
+    // A dependent that looked the repo up just before a config rebuild swapped
+    // its slot out makes the old slot sticky.
+    let old_slot = repos.name_to_repo_map.load().get("foo").cloned().unwrap();
+    assert!(repos.reload_if_present(1, "foo".to_string(), 7));
+    old_slot.make_sticky();
+
+    assert!(
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "the rebuilt repo is sticky too"
     );
 }
 
