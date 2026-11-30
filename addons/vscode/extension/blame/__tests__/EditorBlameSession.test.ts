@@ -51,6 +51,47 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+it('shows nothing for a file without blame at the head commit', async () => {
+  jest.useFakeTimers();
+  jest.spyOn(window, 'createTextEditorDecorationType');
+  const head = {hash: 'H1'} as CommitInfo;
+  const repo = {
+    info: {repoRoot: '/repo'},
+    getHeadCommit: () => head,
+    subscribeToHeadCommit: () => ({dispose: jest.fn()}),
+    // `Repository.blame` returns no lines for an untracked or ignored file.
+    blame: jest.fn(() => Promise.resolve([])),
+  } as unknown as Repository;
+  const ctx = {
+    cmd: 'sl',
+    cwd: '/repo',
+    logger: mockLogger,
+    tracker: {track: jest.fn(), error: jest.fn()},
+  } as unknown as RepositoryContext;
+  const editor = {
+    document: {
+      uri: Uri.file('/repo/untracked.ts'),
+      getText: () => 'scratch\nmore\n',
+      lineAt: () => ({range: {end: new Position(0, 7)}}),
+    },
+    selection: {active: new Position(0, 0)},
+    setDecorations: jest.fn(),
+  } as unknown as TextEditor;
+  blame = new RepositoryBlame(repo, ctx);
+  first = new EditorBlameSession(editor, blame, ctx);
+
+  await first.refresh();
+  const nextLine = {active: new Position(1, 0), isEmpty: true} as Selection;
+  first.selectionChanged({textEditor: editor, selections: [nextLine], kind: 1});
+  await jest.advanceTimersByTimeAsync(50);
+  first.documentChanged({document: editor.document, contentChanges: [], reason: undefined});
+  await jest.advanceTimersByTimeAsync(500);
+
+  expect(repo.blame).toHaveBeenCalledTimes(1);
+  expect(editor.setDecorations).not.toHaveBeenCalled();
+  expect(window.createTextEditorDecorationType).not.toHaveBeenCalled();
+});
+
 it('realigns cached blame when replacing an editor during an in-flight fetch', async () => {
   jest.useFakeTimers({now: new Date('2026-11-24T00:00:00Z')});
   jest.spyOn(window, 'createTextEditorDecorationType').mockImplementation(() => ({

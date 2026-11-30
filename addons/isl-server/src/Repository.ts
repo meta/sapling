@@ -1396,8 +1396,22 @@ export class Repository {
     hash: string,
   ): Promise<Array<[line: string, info: CommitInfo | undefined]>> {
     const t1 = Date.now();
+    const relativePath = repoRelativePathForAbsolutePath(filePath, this).split(path.sep).join('/');
+    // Select exactly this file: `rootfilesin:` matches only files directly in its directory, and
+    // `--include path:` narrows that to this path. A plain path argument would abort for a file
+    // missing at `hash` (untracked, ignored or newly added) and would recurse into a directory;
+    // this form returns no blame for both.
     const output = await this.runCommand(
-      ['blame', filePath, '-Tjson', '--change', '--rev', hash],
+      [
+        'blame',
+        `rootfilesin:${path.posix.dirname(relativePath)}`,
+        '--include',
+        `path:${relativePath}`,
+        '-Tjson',
+        '--change',
+        '--rev',
+        hash,
+      ],
       'BlameCommand',
       ctx,
       undefined,

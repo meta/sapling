@@ -139,7 +139,11 @@ export class EditorBlameSession implements Disposable {
   }
 
   private realign(lines: BlameLines): void {
-    this.currentBlame = getRealignedBlameInfo(lines, this.editor.document.getText());
+    // Empty blame means the file is absent at the head commit (untracked, ignored or newly
+    // added) or committed empty. Either way there is nothing to attribute, so no line is
+    // shown as a local change.
+    this.currentBlame =
+      lines.length === 0 ? [] : getRealignedBlameInfo(lines, this.editor.document.getText());
   }
 
   private render(): void {
