@@ -68,6 +68,10 @@ pub trait TrieMapOps<Store, Value>: Sized {
         Value: Clone + Send;
 
     fn is_empty(&self) -> bool;
+
+    fn is_identical_to(&self, _other: &Self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -203,6 +207,10 @@ impl<Store: KeyedBlobstore> TrieMapOps<Store, Entry<TestShardedManifestDirectory
     fn is_empty(&self) -> bool {
         self.size() == 0
     }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
+    }
 }
 
 #[async_trait]
@@ -249,6 +257,10 @@ impl<Store: KeyedBlobstore> TrieMapOps<Store, Entry<BssmV3Directory, ()>>
 
     fn is_empty(&self) -> bool {
         self.size() == 0
+    }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -299,6 +311,10 @@ impl<Store: KeyedBlobstore> TrieMapOps<Store, Entry<SkeletonManifestV2, ()>>
 
     fn is_empty(&self) -> bool {
         self.size() == 0
+    }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -353,6 +369,10 @@ impl<Store: KeyedBlobstore> TrieMapOps<Store, Entry<CaseConflictSkeletonManifest
 
     fn is_empty(&self) -> bool {
         self.size() == 0
+    }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -416,6 +436,10 @@ impl<Store: KeyedBlobstore> TrieMapOps<Store, Entry<ContentManifestId, ContentMa
     fn is_empty(&self) -> bool {
         self.size() == 0
     }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
+    }
 }
 
 #[async_trait]
@@ -478,6 +502,10 @@ impl<Store: KeyedBlobstore>
 
     fn is_empty(&self) -> bool {
         self.size() == 0
+    }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -548,6 +576,10 @@ impl<Store: KeyedBlobstore>
         // requires loading it, so only prune shards known to be empty here.
         self.size() == 0
     }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
+    }
 }
 
 #[async_trait]
@@ -609,6 +641,10 @@ impl<Store: KeyedBlobstore> TrieMapOps<Store, Entry<AclManifestId, AclManifestRe
 
     fn is_empty(&self) -> bool {
         self.size() == 0
+    }
+
+    fn is_identical_to(&self, other: &Self) -> bool {
+        self == other
     }
 }
 

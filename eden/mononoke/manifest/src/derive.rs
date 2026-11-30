@@ -803,10 +803,16 @@ where
                   known_entries,
               }| {
             async move {
-                // If there are no changes and only one parent then we can reuse the parent's map.
-                // TODO(youssefsalama): In case of multiple identical parent maps, reuse one of their maps. This
-                // will only become possible once sharded map nodes are extended with aggregate information.
-                if changes.is_empty() && parents.len() <= 1 {
+                let reuse_first_parent_map = changes.is_empty()
+                    && (parents.len() <= 1
+                        || (justknobs::eval(
+                            "scm/mononoke:manifest_merge_reuse_identical_parent_maps",
+                            None,
+                            None,
+                        ) && parents.split_first().is_some_and(|(first, rest)| {
+                            rest.iter().all(|parent| first.is_identical_to(parent))
+                        })));
+                if reuse_first_parent_map {
                     return Ok((
                         MergeSubentriesResult {
                             reused_maps: parents

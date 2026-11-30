@@ -5,13 +5,16 @@
  * GNU General Public License version 2.
  */
 
+use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use async_recursion::async_recursion;
+use blobstore::Blobstore;
 use blobstore::KeyedBlobstore;
 use blobstore::Loadable;
 use bonsai_hg_mapping::BonsaiHgMapping;
@@ -20,13 +23,19 @@ use commit_graph::CommitGraph;
 use commit_graph::CommitGraphRef;
 use commit_graph::CommitGraphWriter;
 use context::CoreContext;
+use counting_blob::BlobstoreCounters;
+use counting_blob::CountingBlobstore;
 use derivation_queue_thrift::DerivationPriority;
 use fbinit::FacebookInit;
 use filestore::FilestoreConfig;
 use fixtures::TestRepoFixture;
 use futures::TryStreamExt;
 use itertools::Itertools;
+use justknobs::test_helpers::JustKnobsInMemory;
+use justknobs::test_helpers::KnobVal;
+use justknobs::test_helpers::override_just_knobs;
 use manifest::ManifestOps;
+use memblob::Memblob;
 use mononoke_macros::mononoke;
 use mononoke_types::ChangesetIdPrefix;
 use mononoke_types::ChangesetIdsResolvedFromPrefix;
@@ -39,6 +48,8 @@ use repo_derived_data::RepoDerivedData;
 use repo_derived_data::RepoDerivedDataRef;
 use repo_identity::RepoIdentity;
 use skeleton_manifest::RootSkeletonManifestId;
+use test_repo_factory::TestRepoFactory;
+use tests_utils::CreateCommitContext;
 
 use crate::RootBssmV3DirectoryId;
 use crate::derive_from_predecessor::inner_derive_from_predecessor;
@@ -128,6 +139,10 @@ async fn validate(
 async fn test_for_fixture<F: TestRepoFixture + Send>(fb: FacebookInit) -> Result<()> {
     let ctx = &CoreContext::test_mock(fb);
     let repo: TestRepo = F::get_repo(fb).await;
+    validate_all_commits(ctx, &repo).await
+}
+
+async fn validate_all_commits(ctx: &CoreContext, repo: &TestRepo) -> Result<()> {
     let derived_data = repo.repo_derived_data();
     let blobstore = repo.repo_blobstore();
     let all_commits = repo
@@ -200,4 +215,137 @@ async fn test_bssm_v3_repo_fixtures(fb: FacebookInit) {
         test_for_fixture::<fixtures::ManyDiamonds>(fb),
     )
     .unwrap();
+}
+
+fn set_reuse_identical_parent_maps(enabled: bool) {
+    override_just_knobs(JustKnobsInMemory::new(HashMap::from([(
+        "scm/mononoke:manifest_merge_reuse_identical_parent_maps".to_string(),
+        KnobVal::Bool(enabled),
+    )])));
+}
+
+#[mononoke::fbinit_test]
+async fn test_bssm_v3_merge_fixtures_reusing_identical_parent_maps(fb: FacebookInit) -> Result<()> {
+    set_reuse_identical_parent_maps(true);
+    futures::try_join!(
+        test_for_fixture::<fixtures::MergeEven>(fb),
+        test_for_fixture::<fixtures::MergeUneven>(fb),
+        test_for_fixture::<fixtures::UnsharedMergeEven>(fb),
+        test_for_fixture::<fixtures::UnsharedMergeUneven>(fb),
+        test_for_fixture::<fixtures::ManyDiamonds>(fb),
+    )?;
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_bssm_v3_merges_with_removals_and_file_dir_replacements(
+    fb: FacebookInit,
+) -> Result<()> {
+    set_reuse_identical_parent_maps(true);
+    let ctx = &CoreContext::test_mock(fb);
+    let repo: TestRepo = TestRepoFactory::new(fb)?.build().await?;
+
+    let base = CreateCommitContext::new_root(ctx, &repo)
+        .add_file("dir/kept", "kept")
+        .add_file("dir/removed_in_p1", "removed")
+        .add_file("file_becomes_dir", "file")
+        .add_file("dir_becomes_file/inner", "inner")
+        .add_file("removed_by_merge", "removed")
+        .commit()
+        .await?;
+    let p0 = CreateCommitContext::new(ctx, &repo, vec![base])
+        .add_file("dir/kept", "modified in p0")
+        .add_file("p0_only/added", "p0")
+        .commit()
+        .await?;
+    let p1 = CreateCommitContext::new(ctx, &repo, vec![base])
+        .delete_file("dir/removed_in_p1")
+        .delete_file("file_becomes_dir")
+        .add_file("file_becomes_dir/inner", "now a dir")
+        .add_file("dir_becomes_file", "now a file")
+        .add_file("p1_only/added", "p1")
+        .commit()
+        .await?;
+
+    for parents in [vec![p0, p1], vec![p1, p0]] {
+        CreateCommitContext::new(ctx, &repo, parents)
+            .delete_file("dir/removed_in_p1")
+            .delete_file("file_becomes_dir")
+            .add_file("file_becomes_dir/inner", "now a dir")
+            .add_file("dir_becomes_file", "now a file")
+            .delete_file("removed_by_merge")
+            .add_file("added_by_merge", "merge")
+            .commit()
+            .await?;
+    }
+
+    validate_all_commits(ctx, &repo).await
+}
+
+async fn derive_merge_over_wide_root(
+    fb: FacebookInit,
+    reuse_identical_parent_maps: bool,
+) -> Result<(RootBssmV3DirectoryId, u64)> {
+    let ctx = &CoreContext::test_mock(fb);
+    let counters = Arc::new(BlobstoreCounters::new());
+    let blobstore: Arc<dyn Blobstore> =
+        Arc::new(CountingBlobstore::new(Memblob::default(), counters.clone()));
+    let repo: TestRepo = TestRepoFactory::new(fb)?
+        .with_blobstore(blobstore)
+        .build()
+        .await?;
+
+    let base = (0..20_000)
+        .fold(CreateCommitContext::new_root(ctx, &repo), |commit, i| {
+            commit.add_file(format!("files/file_{i}").as_str(), "")
+        })
+        .commit()
+        .await?;
+    let p0 = CreateCommitContext::new(ctx, &repo, vec![base])
+        .add_file("p0_only", "")
+        .commit()
+        .await?;
+    let p1 = CreateCommitContext::new(ctx, &repo, vec![base])
+        .add_file("p1_only", "")
+        .commit()
+        .await?;
+    let merge = CreateCommitContext::new(ctx, &repo, vec![p0, p1])
+        .commit()
+        .await?;
+
+    let derived_data = repo.repo_derived_data();
+    for parent in [p0, p1] {
+        derived_data
+            .derive::<RootBssmV3DirectoryId>(ctx, parent, DerivationPriority::LOW)
+            .await?;
+    }
+    derived_data
+        .derive::<RootSkeletonManifestId>(ctx, merge, DerivationPriority::LOW)
+        .await?;
+
+    set_reuse_identical_parent_maps(reuse_identical_parent_maps);
+    counters.reset();
+    let root = derived_data
+        .derive::<RootBssmV3DirectoryId>(ctx, merge, DerivationPriority::LOW)
+        .await?;
+    Ok((root, counters.snapshot().gets))
+}
+
+#[mononoke::fbinit_test]
+async fn test_bssm_v3_merge_reusing_identical_parent_maps_reads_only_changed_paths(
+    fb: FacebookInit,
+) -> Result<()> {
+    let (root_merging_parents, gets_merging_parents) =
+        derive_merge_over_wide_root(fb, false).await?;
+    let (root_reusing_maps, gets_reusing_maps) = derive_merge_over_wide_root(fb, true).await?;
+
+    assert_eq!(
+        root_reusing_maps, root_merging_parents,
+        "Both ways of deriving the merge must produce the same BSSM"
+    );
+    assert!(
+        gets_reusing_maps * 4 < gets_merging_parents,
+        "Reusing identical parent maps should read far fewer blobs: {gets_reusing_maps} reads, against {gets_merging_parents} without reuse"
+    );
+    Ok(())
 }
