@@ -597,7 +597,7 @@ def _fetch(repo, remotepath, lastsyncstate, cloudrefs, maxage):
     if visibility.tracking(repo) and _mergevisibleenabled(repo):
         omittedparents = _fetchomittedparents(
             repo,
-            [h for h in lastsyncstate.heads if h not in lastsyncstate.omittedheads],
+            lastsyncstate,
             [h for h in cloudrefs.heads if h not in omittedheads],
             omittedheads,
         )
@@ -706,6 +706,7 @@ def _applycloudchanges(repo, lastsyncstate, cloudrefs, maxage, state, tr, fetche
         )
         newremotebookmarks = cloudrefs.remotebookmarks
 
+    omittedcovered = []
     if localheads is not None:
         newvisibleheads = _newvisibleheads(
             repo,
@@ -717,6 +718,9 @@ def _applycloudchanges(repo, lastsyncstate, cloudrefs, maxage, state, tr, fetche
         )
         if newvisibleheads is not None:
             visibility.setvisibleheads(repo, [nodemod.bin(n) for n in newvisibleheads])
+        else:
+            newvisibleheads = localheads
+        omittedcovered = _omittedcovered(repo, newvisibleheads, fetched.omittedparents)
 
     # We have now synced the repo to the cloud version.  Store this.
     logsyncop(
@@ -758,6 +762,7 @@ def _applycloudchanges(repo, lastsyncstate, cloudrefs, maxage, state, tr, fetche
         newomittedheads=list(omittedheads),
         newomittedbookmarks=omittedbookmarks,
         newomittedremotebookmarks=omittedremotebookmarks,
+        newomittedcovered=omittedcovered,
     )
 
 
@@ -775,13 +780,17 @@ def _newvisibleheads(
     cloudheads = [head for head in cloudrefs.heads if head not in omittedheads]
     if set(localheads) == set(cloudheads):
         return None
+    if _mergevisibleenabled(repo):
+        return _mergevisibleheads(
+            repo,
+            _lastvisibleheads(lastsyncstate),
+            localheads,
+            cloudheads,
+            omittedparents,
+        )
     oldvisibleheads = [
         head for head in lastsyncstate.heads if head not in lastsyncstate.omittedheads
     ]
-    if _mergevisibleenabled(repo):
-        return _mergevisibleheads(
-            repo, oldvisibleheads, localheads, cloudheads, omittedparents
-        )
     newvisibleheads = util.removeduplicates(oldvisibleheads + cloudheads + localheads)
     localheadsset = set(localheads)
     cloudheadsset = set(cloudheads)
@@ -800,23 +809,35 @@ def _drafts(repo, heads, publicheads):
     return cl.dag.only(nodes, publicheads)
 
 
-def _fetchomittedparents(repo, baseheads, cloudheads, omittedheads):
+def _lastvisibleheads(lastsyncstate):
+    """Return heads of the draft commits that were visible at the last sync"""
+    omittedheads = set(lastsyncstate.omittedheads)
+    return [
+        head for head in lastsyncstate.heads if head not in omittedheads
+    ] + lastsyncstate.omittedcovered
+
+
+def _fetchomittedparents(repo, lastsyncstate, cloudheads, omittedheads):
     """Return the local commits that omitted cloud heads are based on
 
     Omitted heads are older than `commitcloud.max_sync_age` and are not pulled,
     so this fetches only their commit graph.  The merge needs it only for
     commits that were visible at the last sync and are no longer visible
-    through the cloud's other heads.
+    through the cloud's other heads.  While the omitted heads are unchanged,
+    the commits they covered at the last sync still count.
     """
     if not omittedheads:
         return []
     cl = repo.changelog
     publicheads = repo.heads(includepublic=True, includedraft=False)
-    dropped = _drafts(repo, baseheads, publicheads) - _drafts(
-        repo, cloudheads, publicheads
+    covered = []
+    if set(omittedheads) == set(lastsyncstate.omittedheads):
+        covered = lastsyncstate.omittedcovered
+    dropped = _drafts(repo, _lastvisibleheads(lastsyncstate), publicheads) - _drafts(
+        repo, cloudheads + covered, publicheads
     )
     if not dropped:
-        return []
+        return cl.filternodes([nodemod.bin(head) for head in covered], local=True)
     common = list(publicheads) + list(cl.dag.heads(dropped))
     entries = repo.edenapi.commitgraph(
         [nodemod.bin(head) for head in omittedheads], common
@@ -846,6 +867,18 @@ def _mergevisibleheads(repo, baseheads, localheads, cloudheads, omittedparents):
         cloud = cloud | (cl.dag.only(omittedparents, publicheads) & base)
     merged = (local & cloud) | (local - base) | (cloud - base)
     return [nodemod.hex(node) for node in cl.dag.headsancestors(merged)]
+
+
+def _omittedcovered(repo, visibleheads, omittedparents):
+    """Return heads of the visible commits that omitted cloud heads are based on"""
+    if not omittedparents:
+        return []
+    cl = repo.changelog
+    publicheads = repo.heads(includepublic=True, includedraft=False)
+    covered = _drafts(repo, visibleheads, publicheads) & cl.dag.only(
+        omittedparents, publicheads
+    )
+    return [nodemod.hex(node) for node in cl.dag.heads(covered)]
 
 
 def pullheadgroups(repo, remotepath, headgroups):
@@ -1327,6 +1360,17 @@ def _submitlocalchanges(repo, reponame, workspacename, lastsyncstate, failed, se
                     localbookmarks[name] = lastsyncstate.bookmarks[name]
                 else:
                     del localbookmarks[name]
+
+    # The omitted heads already keep these commits in the workspace.
+    if lastsyncstate.omittedcovered:
+        publicheads = repo.heads(includepublic=True, includedraft=False)
+        covered = _drafts(repo, lastsyncstate.omittedcovered, publicheads)
+        lastheads = set(lastsyncstate.heads)
+        localheads = [
+            head
+            for head in localheads
+            if head in lastheads or nodemod.bin(head) not in covered
+        ]
 
     # Work out what we should have synced locally (and haven't deliberately
     # omitted)

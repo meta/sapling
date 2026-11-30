@@ -71,6 +71,7 @@ class SyncState:
             self.omittedheads = data.get("omittedheads", [])
             self.omittedbookmarks = data.get("omittedbookmarks", [])
             self.omittedremotebookmarks = data.get("omittedremotebookmarks", [])
+            self.omittedcovered = data.get("omittedcovered", [])
             self.lastupdatetime = data.get("lastupdatetime", None)
         else:
             self.version = 0
@@ -81,6 +82,7 @@ class SyncState:
             self.omittedheads = []
             self.omittedbookmarks = []
             self.omittedremotebookmarks = []
+            self.omittedcovered = []
             self.lastupdatetime = None
 
     def update(
@@ -94,6 +96,7 @@ class SyncState:
         newomittedheads=NOTSET,
         newomittedbookmarks=NOTSET,
         newomittedremotebookmarks=NOTSET,
+        newomittedcovered=NOTSET,
     ):
         def update(value, orig):
             return orig if value is NOTSET else value
@@ -108,6 +111,11 @@ class SyncState:
         omittedremotebookmarks = update(
             newomittedremotebookmarks, self.omittedremotebookmarks
         )
+        # The heads of the local commits that the omitted heads keep visible.
+        # They only hold for the omitted heads they were found for.
+        if newomittedcovered is NOTSET and set(omittedheads) != set(self.omittedheads):
+            newomittedcovered = []
+        omittedcovered = update(newomittedcovered, self.omittedcovered)
         data = {
             "version": version,
             "heads": heads,
@@ -117,6 +125,7 @@ class SyncState:
             "omittedheads": omittedheads,
             "omittedbookmarks": omittedbookmarks,
             "omittedremotebookmarks": omittedremotebookmarks,
+            "omittedcovered": omittedcovered,
             "lastupdatetime": time.time(),
         }
         svfs = tr._vfsmap[""]
@@ -135,6 +144,7 @@ class SyncState:
         self.omittedheads = omittedheads
         self.omittedbookmarks = omittedbookmarks
         self.omittedremotebookmarks = omittedremotebookmarks
+        self.omittedcovered = omittedcovered
         self.maxage = maxage
         self.repo.ui.log(
             "commitcloud_sync",
