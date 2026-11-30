@@ -321,6 +321,41 @@ fn run_non_eden(
     Ok(())
 }
 
+/// Refuses `mononoke://NAME`, which puts a repo name where the server goes. A clone from it
+/// fails, or with `remotefilelog.reponame` set, keeps a `paths.default` that names no repo.
+fn abort_if_repo_name_as_server(config: &dyn Config, source: &RepoUrl) -> Result<()> {
+    if !config.get_or("clone", "refuse-repo-name-as-server", || true)? {
+        return Ok(());
+    }
+    let url = source.url();
+    let Some(name) = url.host_str() else {
+        return Ok(());
+    };
+    if source.scheme() != "mononoke"
+        || source.repo_name().is_some()
+        || url.port().is_some()
+        || name.contains(['.', ':'])
+    {
+        return Ok(());
+    }
+
+    // Suggest only a scheme that names this repo on a real server.
+    let suggestion = config
+        .keys("schemes")
+        .into_iter()
+        .map(|scheme| format!("{scheme}:{name}"))
+        .find(|candidate| {
+            RepoUrl::from_str(config, candidate).is_ok_and(|resolved| {
+                resolved.slapi_server_url().is_some() && resolved.repo_name() == Some(name)
+            })
+        })
+        .unwrap_or_else(|| format!("mononoke://SERVER/{name}"));
+    abort!(
+        "{} names a server called '{name}', not a repo\n(mononoke:// URLs have the form mononoke://SERVER/REPO; to clone the repo '{name}', use {suggestion})",
+        source.clean_str()
+    );
+}
+
 pub fn run(mut ctx: ReqCtx<CloneOpts>) -> Result<u8> {
     let logger = ctx.logger();
 
@@ -346,6 +381,10 @@ pub fn run(mut ctx: ReqCtx<CloneOpts>) -> Result<u8> {
                 format!("the {option_name} option has been deprecated"),
             )?;
         }
+    }
+
+    if let Ok(source) = ctx.opts.source(config) {
+        abort_if_repo_name_as_server(config, &source)?;
     }
 
     let use_eden = ctx.opts.eden(config)?;

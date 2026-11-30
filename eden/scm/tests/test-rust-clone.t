@@ -183,6 +183,20 @@ Test various --eden errors:
   abort: --eden requires --config clone.use-rust=True
   [255]
 
+Refuse a mononoke:// URL that puts the repo name where the server goes, even with a
+configured repo name, or with -u (Python clone). The hint only suggests a scheme
+that reaches the repo:
+  $ sl clone --config 'schemes.mono=mononoke://{1}' mononoke://fbsource repo-as-server
+  abort: mononoke://fbsource names a server called 'fbsource', not a repo
+  (mononoke:// URLs have the form mononoke://SERVER/REPO; to clone the repo 'fbsource', use mononoke://SERVER/fbsource)
+  [255]
+  $ sl clone -u foo --config 'schemes.fb=mononoke://example.com/{1}' mononoke://fbsource/ repo-as-server
+  abort: mononoke://fbsource/ names a server called 'fbsource', not a repo
+  (mononoke:// URLs have the form mononoke://SERVER/REPO; to clone the repo 'fbsource', use fb:fbsource)
+  [255]
+  $ test -e repo-as-server
+  [1]
+
 Don't delete repo on error if --debug:
   $ FAILPOINTS=run::clone=return sl clone -Uq test:e1 $TESTTMP/debug-failure --debug 2>/dev/null
   [255]
