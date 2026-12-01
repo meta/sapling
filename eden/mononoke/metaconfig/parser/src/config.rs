@@ -854,7 +854,6 @@ mod test {
     use maplit::hashmap;
     use maplit::hashset;
     use metaconfig_types::Address;
-    use metaconfig_types::BlameVersion;
     use metaconfig_types::BlobConfig;
     use metaconfig_types::BlobstoreId;
     use metaconfig_types::BookmarkParams;
@@ -911,7 +910,6 @@ mod test {
     use metaconfig_types::SourceControlServiceMonitoring;
     use metaconfig_types::SourceControlServiceParams;
     use metaconfig_types::SparseProfilesConfig;
-    use metaconfig_types::UnodeVersion;
     use metaconfig_types::UpdateLoggingConfig;
     use metaconfig_types::WalkerConfig;
     use metaconfig_types::XRepoSyncSourceConfig;
@@ -1797,11 +1795,9 @@ mod test {
                         },
                         ephemeral_bubbles_disabled_types: Default::default(),
                         mapping_key_prefixes: hashmap! {},
-                        unode_version: UnodeVersion::V2,
-                        blame_filesize_limit: Some(101),
+                            blame_filesize_limit: Some(101),
                         hg_set_committer_extra: false,
-                        blame_version: BlameVersion::V2,
-                        git_delta_manifest_version: Default::default(),
+                            git_delta_manifest_version: Default::default(),
                         git_delta_manifest_v2_config: Default::default(),
                         git_delta_manifest_v3_config: Default::default(),
                         derivation_batch_sizes: hashmap! {

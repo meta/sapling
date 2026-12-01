@@ -35,7 +35,6 @@ use manifest::ManifestOps;
 pub use mapping_v2::RootBlameV2;
 pub use mapping_v2::format_key;
 pub use mapping_v3::RootBlameV3;
-use metaconfig_types::BlameVersion;
 use mononoke_types::ChangesetId;
 use mononoke_types::FileUnodeId;
 use mononoke_types::MPath;
@@ -50,21 +49,6 @@ use repo_derived_data::RepoDerivedDataRef;
 use thiserror::Error;
 
 pub const DEFAULT_BLAME_FILESIZE_LIMIT: u64 = 10 * 1024 * 1024;
-
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct BlameDeriveOptions {
-    filesize_limit: u64,
-    blame_version: BlameVersion,
-}
-
-impl Default for BlameDeriveOptions {
-    fn default() -> Self {
-        BlameDeriveOptions {
-            filesize_limit: DEFAULT_BLAME_FILESIZE_LIMIT,
-            blame_version: BlameVersion::default(),
-        }
-    }
-}
 
 #[derive(Debug, Error)]
 pub enum BlameError {

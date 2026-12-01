@@ -25,7 +25,6 @@ use history_manifest::RootHistoryManifestDirectoryId;
 use manifest::ManifestOps;
 use maplit::btreemap;
 use maplit::hashmap;
-use metaconfig_types::BlameVersion;
 use mononoke_macros::mononoke;
 use mononoke_types::ChangesetId;
 use mononoke_types::NonRootMPath;
@@ -178,6 +177,13 @@ c3: 4 0
 c0: 1 1
 "#;
 
+/// Which blame type a test derives and fetches.
+#[derive(Clone, Copy)]
+enum BlameVersion {
+    V2,
+    V3,
+}
+
 #[mononoke::fbinit_test]
 async fn test_blame_v2(fb: FacebookInit) -> Result<(), Error> {
     test_blame_version(fb, BlameVersion::V2).await
@@ -213,16 +219,7 @@ async fn test_blame_version(fb: FacebookInit, version: BlameVersion) -> Result<(
     //   4
     //
     let ctx = CoreContext::test_mock(fb);
-    let repo: TestRepo = TestRepoFactory::new(fb)?
-        .with_config_override(|config| {
-            config
-                .derived_data_config
-                .get_active_config_mut()
-                .expect("No enabled derived data types config")
-                .blame_version = version
-        })
-        .build()
-        .await?;
+    let repo: TestRepo = TestRepoFactory::new(fb)?.build().await?;
     borrowed!(ctx, repo);
 
     let c0 = create_commit(
@@ -345,11 +342,6 @@ async fn test_blame_size_rejected_version(
                 .derived_data_config
                 .get_active_config_mut()
                 .expect("No enabled derived data types config")
-                .blame_version = version;
-            config
-                .derived_data_config
-                .get_active_config_mut()
-                .expect("No enabled derived data types config")
                 .blame_filesize_limit = Some(4);
         })
         .build()
@@ -389,16 +381,7 @@ async fn test_blame_copy_source_version(
     version: BlameVersion,
 ) -> Result<(), Error> {
     let ctx = CoreContext::test_mock(fb);
-    let repo: TestRepo = TestRepoFactory::new(fb)?
-        .with_config_override(|config| {
-            config
-                .derived_data_config
-                .get_active_config_mut()
-                .expect("No enabled derived data types config")
-                .blame_version = version
-        })
-        .build()
-        .await?;
+    let repo: TestRepo = TestRepoFactory::new(fb)?.build().await?;
     borrowed!(ctx, repo);
 
     let c1 = CreateCommitContext::new_root(ctx, &repo)
@@ -440,17 +423,7 @@ async fn test_blame_copy_source_version(
 #[mononoke::fbinit_test]
 async fn test_blame_v2_v3_produce_identical_results(fb: FacebookInit) -> Result<(), Error> {
     let ctx = CoreContext::test_mock(fb);
-    // Build repo with V2 config (V3 can always be derived independently).
-    let repo: TestRepo = TestRepoFactory::new(fb)?
-        .with_config_override(|config| {
-            config
-                .derived_data_config
-                .get_active_config_mut()
-                .expect("No enabled derived data types config")
-                .blame_version = BlameVersion::V2
-        })
-        .build()
-        .await?;
+    let repo: TestRepo = TestRepoFactory::new(fb)?.build().await?;
     borrowed!(ctx, repo);
 
     // Build a commit graph that exercises many blame scenarios:

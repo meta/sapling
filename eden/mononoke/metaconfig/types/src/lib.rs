@@ -763,9 +763,6 @@ pub struct DerivedDataTypesConfig {
     /// `derived_root_fsnode.HASH` becomes `derived_root_fsnode.PREFIXHASH`.
     pub mapping_key_prefixes: HashMap<DerivableType, String>,
 
-    /// What unode version should be used.
-    pub unode_version: UnodeVersion,
-
     /// Override the file size limit for blame. Blame won't be derived for files which
     /// size is above the limit. Default: `blame::DEFAULT_BLAME_FILESIZE_LIMIT`.
     pub blame_filesize_limit: Option<u64>,
@@ -773,9 +770,6 @@ pub struct DerivedDataTypesConfig {
     /// Whether to save committer field in commit extras when generating
     /// hg changesets.
     pub hg_set_committer_extra: bool,
-
-    /// What blame version should be used.
-    pub blame_version: BlameVersion,
 
     /// What `GitDeltaManifest` version should be used.
     pub git_delta_manifest_version: GitDeltaManifestVersion,
@@ -795,24 +789,6 @@ pub struct DerivedDataTypesConfig {
     /// Maps DerivableType to XDB shard ID. Types in this map store their
     /// mapping in XDB rather than the blobstore.
     pub xdb_mapping_shard_ids: HashMap<DerivableType, usize>,
-}
-
-/// What type of unode derived data to generate
-#[derive(Eq, Clone, Copy, Debug, Default, PartialEq)]
-pub enum UnodeVersion {
-    /// Unodes v2
-    #[default]
-    V2,
-}
-
-/// What type of blame derived data to generate
-#[derive(Eq, Clone, Copy, Debug, Default, PartialEq)]
-pub enum BlameVersion {
-    /// Blame v2
-    #[default]
-    V2,
-    /// Blame v3 (history manifest based)
-    V3,
 }
 
 /// What `GitDeltaManifest` version should be used.

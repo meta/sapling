@@ -94,7 +94,6 @@ use metaconfig_parser::StorageConfigs;
 use metaconfig_types::ArcCommonConfig;
 use metaconfig_types::ArcRepoConfig;
 use metaconfig_types::ArcRepoConfigSource;
-use metaconfig_types::BlameVersion;
 use metaconfig_types::BubbleDeletionMode;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::ComparableRegex;
@@ -109,7 +108,6 @@ use metaconfig_types::InfinitepushParams;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use metaconfig_types::SourceControlServiceParams;
-use metaconfig_types::UnodeVersion;
 #[cfg(fbcode_build)]
 use mononoke_configs::MononokeConfigs;
 use mononoke_types::DerivableType;
@@ -228,8 +226,6 @@ pub struct TestRepoFactory {
 pub fn default_test_repo_derived_data_types_config() -> DerivedDataTypesConfig {
     DerivedDataTypesConfig {
         types: DerivableType::iter().collect(),
-        unode_version: UnodeVersion::V2,
-        blame_version: BlameVersion::V2,
         git_delta_manifest_v2_config: Some(GitDeltaManifestV2Config {
             max_inlined_object_size: 100,
             max_inlined_delta_size: 100,

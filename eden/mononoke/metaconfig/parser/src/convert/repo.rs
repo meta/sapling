@@ -20,7 +20,6 @@ use anyhow::ensure;
 use bookmarks_types::BookmarkKey;
 use metaconfig_types::AclManifestMode;
 use metaconfig_types::Address;
-use metaconfig_types::BlameVersion;
 use metaconfig_types::BookmarkOrRegex;
 use metaconfig_types::BookmarkParams;
 use metaconfig_types::CacheWarmupParams;
@@ -86,7 +85,6 @@ use metaconfig_types::SoftRestrictedPathConfig;
 use metaconfig_types::SourceControlServiceMonitoring;
 use metaconfig_types::SourceControlServiceParams;
 use metaconfig_types::SparseProfilesConfig;
-use metaconfig_types::UnodeVersion;
 use metaconfig_types::UpdateLoggingConfig;
 use metaconfig_types::UriGeneratorType;
 use metaconfig_types::WalkerConfig;
@@ -692,20 +690,18 @@ impl Convert for RawDerivedDataTypesConfig {
             .into_iter()
             .map(|(k, _v)| Ok((DerivableType::from_name(&k)?, _v)))
             .collect::<Result<_>>()?;
-        let unode_version = match self.unode_version {
-            None => UnodeVersion::default(),
+        // These select nothing now (blame v3 is its own type); old values are still refused.
+        match self.unode_version {
+            None | Some(2) => {}
             Some(1) => return Err(anyhow!("unode version 1 has been deprecated")),
-            Some(2) => UnodeVersion::V2,
             Some(version) => return Err(anyhow!("unknown unode version {version}")),
-        };
+        }
         let blame_filesize_limit = self.blame_filesize_limit.map(|limit| limit as u64);
-        let blame_version = match self.blame_version {
-            None => BlameVersion::default(),
+        match self.blame_version {
+            None | Some(2) | Some(3) => {}
             Some(1) => return Err(anyhow!("blame version 1 has been deprecated")),
-            Some(2) => BlameVersion::V2,
-            Some(3) => BlameVersion::V3,
             Some(version) => return Err(anyhow!("unknown blame version {version}")),
-        };
+        }
         let git_delta_manifest_version = match self.git_delta_manifest_version {
             None => GitDeltaManifestVersion::default(),
             Some(2) => GitDeltaManifestVersion::V2,
@@ -759,10 +755,8 @@ impl Convert for RawDerivedDataTypesConfig {
             types,
             ephemeral_bubbles_disabled_types,
             mapping_key_prefixes,
-            unode_version,
             blame_filesize_limit,
             hg_set_committer_extra: self.hg_set_committer_extra.unwrap_or(false),
-            blame_version,
             git_delta_manifest_version,
             git_delta_manifest_v2_config,
             git_delta_manifest_v3_config,

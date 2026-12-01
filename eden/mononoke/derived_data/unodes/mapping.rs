@@ -24,7 +24,6 @@ use derived_data_manager::dependencies;
 use derived_data_service_if as thrift;
 use futures::TryFutureExt;
 use futures::future::try_join_all;
-use metaconfig_types::UnodeVersion;
 use mononoke_types::BlobstoreBytes;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
@@ -75,11 +74,8 @@ impl From<RootUnodeManifestId> for BlobstoreBytes {
 }
 
 pub fn format_key(derivation_ctx: &DerivationContext, changeset_id: ChangesetId) -> String {
-    let root_prefix = match derivation_ctx.config().unode_version {
-        UnodeVersion::V2 => "derived_root_unode_v2.",
-    };
     let key_prefix = derivation_ctx.mapping_key_prefix::<RootUnodeManifestId>();
-    format!("{root_prefix}{key_prefix}{changeset_id}")
+    format!("derived_root_unode_v2.{key_prefix}{changeset_id}")
 }
 
 #[async_trait]
