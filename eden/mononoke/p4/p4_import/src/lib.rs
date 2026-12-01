@@ -778,6 +778,14 @@ async fn build_changeset(
 #[error("building changelist {0}")]
 struct BuildingChangelist(u64);
 
+/// `ctx` for the work of changelist `change`: its rows carry `p4_change`.
+fn for_change(ctx: &CoreContext, change: u64) -> CoreContext {
+    ctx.with_mutated_scuba(|mut scuba| {
+        scuba.add("p4_change", change);
+        scuba
+    })
+}
+
 /// The changesets for `changes`, in order, each on top of the one before and the first on
 /// top of `base`, each recording the source's commit server's id (see `commit_server_id`).
 /// Their contents are stored; the changesets themselves are not. Changelists are fetched ahead while earlier ones are
@@ -823,6 +831,9 @@ async fn build_changesets_until_failure(
     let (mut sender, mut receiver) = mpsc::channel(0);
     let fetch = async move {
         let fetch_one = |change: u64| async move {
+            let ctx = &for_change(ctx, change);
+            let tagged = source.for_change(change);
+            let source = tagged.as_ref().unwrap_or(source);
             fetch_changelist(ctx, repo, source, depot_root, change, options)
                 .await
                 .with_context(|| BuildingChangelist(change))
@@ -855,6 +866,9 @@ async fn build_changesets_until_failure(
             let next = async {
                 let mut fetched: FetchedChangelist = fetched?;
                 let change = fetched.changelist.number;
+                let ctx = &for_change(ctx, change);
+                let tagged = source.for_change(change);
+                let source = tagged.as_ref().unwrap_or(source);
                 // Every earlier changelist has been fetched by now.
                 if options.content_reuse == ContentReuse::On {
                     let stored = content_reuse::reuse_mismatched(

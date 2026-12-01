@@ -65,6 +65,7 @@ mod content_reuse;
 mod copy_sources_with_uploads;
 mod fetch_during_build;
 mod listing_window;
+mod log_changelist;
 mod skip_mismatched;
 mod skip_unreadable;
 mod unreadable_revisions;

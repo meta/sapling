@@ -383,6 +383,7 @@ async fn test_a_record_of_other_content_is_a_collision(fb: FacebookInit) -> Resu
         assert_eq!(row["size"], 4, "{case}");
         assert_eq!(row["recorded_content_id"], other.to_string(), "{case}");
         assert_eq!(row["printed_content_id"], printed.to_string(), "{case}");
+        assert_eq!(row["p4_change"], 7, "{case}");
     }
     Ok(())
 }

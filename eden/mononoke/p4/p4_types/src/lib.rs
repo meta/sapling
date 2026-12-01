@@ -504,6 +504,15 @@ pub trait ChangeSource: Send + Sync {
         &self,
         files: &[&FileRevision],
     ) -> Result<HashMap<String, Vec<Integration>>>;
+
+    /// The same source for calls made on behalf of changelist `change`, which it may label
+    /// its logs with; `None` means use this one.
+    fn for_change(&self, _change: u64) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 #[cfg(test)]
