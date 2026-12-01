@@ -40,19 +40,22 @@ use mononoke_types::ChangesetId;
 use mononoke_types::ContentId;
 use mononoke_types::NonRootMPath;
 use mononoke_types::hash::GitSha1;
-use permission_checker::MononokeIdentitySet;
 use scuba::ScubaValue;
 use scuba_ext::MononokeScubaSampleBuilder;
-use strum::IntoStaticStr;
 
 pub use crate::errors::HookManagerError;
 pub use crate::manager::BypassCheckers;
 pub use crate::manager::HookManager;
 use crate::manager::HooksOutcome;
-use crate::manager::annotate_agent_bypass_rejection;
-use crate::manager::annotate_human_bypass_rejection;
-use crate::manager::annotate_identity_bypass_rejection;
-use crate::manager::annotate_unauthorized_rejection;
+pub use crate::manager::bypass::BypassDecision;
+pub use crate::manager::bypass::BypassIdentitySource;
+pub use crate::manager::bypass::CheckedBypassIdentities;
+use crate::manager::bypass::add_bypass_decision_columns;
+use crate::manager::bypass::add_log_only_bypass_columns;
+use crate::manager::bypass::annotate_agent_bypass_rejection;
+use crate::manager::bypass::annotate_human_bypass_rejection;
+use crate::manager::bypass::annotate_identity_bypass_rejection;
+use crate::manager::bypass::annotate_unauthorized_rejection;
 pub use crate::repo::HookRepo;
 
 /// Pushvars the client supplied on this push (`hg push --pushvar KEY=VALUE`).
@@ -179,130 +182,6 @@ pub enum TagType {
     AnnotatedTag(GitSha1),
 }
 
-/// Where the identity set tested against a hook's bypass permission group came
-/// from. A denied bypass is otherwise ambiguous: the group name alone does not
-/// say whose membership was actually checked, and the commit-author path can
-/// silently fall back to the pusher.
-///
-/// Up to two checks can run for one decision (client identities, then the commit
-/// author). This records the one that *decided*, so a client-identity miss that
-/// falls through reports the author check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BypassIdentitySource {
-    /// The pusher's own request identities.
-    ClientIdentities,
-    /// An identity derived from the commit author.
-    CommitAuthor,
-    /// The commit author was absent or unparsable, so the pusher's request
-    /// identities were tested instead. These are usually *not* the author's.
-    CommitAuthorFallbackToClient,
-    /// The author's canonical unixname, resolved via the EmployeeService after
-    /// the author's own identity missed.
-    CommitAuthorResolvedUnixname,
-    /// The hook has no membership checker for the group, so nobody's
-    /// membership was checked and the bypass was refused.
-    NoChecker,
-}
-
-impl BypassIdentitySource {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::ClientIdentities => "client_identities",
-            Self::CommitAuthor => "commit_author",
-            Self::CommitAuthorFallbackToClient => "commit_author_fallback_to_client",
-            Self::CommitAuthorResolvedUnixname => "commit_author_resolved_unixname",
-            Self::NoChecker => "no_checker",
-        }
-    }
-}
-
-/// The identity set a bypass permission-group check ran against, and where it
-/// came from. Logged to Scuba for debugging; deliberately not surfaced in the
-/// pusher-facing rejection message.
-///
-/// `identities` holds `TYPE:data` strings only, never typed/CAT-bearing
-/// renderings.
-#[derive(Clone, Debug)]
-pub struct CheckedBypassIdentities {
-    pub source: BypassIdentitySource,
-    pub identities: Vec<String>,
-}
-
-impl CheckedBypassIdentities {
-    pub fn new(source: BypassIdentitySource, identities: &MononokeIdentitySet) -> Self {
-        Self {
-            source,
-            identities: identities.iter().map(|id| id.to_string()).collect(),
-        }
-    }
-}
-
-/// A bypass decision computed eagerly (before the hook runs) for a single
-/// `(hook, changeset)` pair, and carried into the hook-run path.
-///
-/// Every variant other than `NoBypass` names a bypass condition by its index
-/// in the hook's config, the reason it fired and its permission group, because
-/// the trait side (`run_hook`) cannot see the `Hook` enum that holds the
-/// config. The variants other than `Authorized` describe the first condition
-/// whose markers were present, and the requirement it failed.
-#[derive(Clone, Debug, Default, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum BypassDecision {
-    /// No bypass was attempted (or none applies) — the hook's own result stands.
-    #[default]
-    #[strum(serialize = "none")]
-    NoBypass,
-    /// A bypass condition matched — the rejection is folded into a single
-    /// `accepted_via_bypass` row.
-    Authorized {
-        condition: usize,
-        reason: String,
-        permission_group: Option<String>,
-        check: Option<CheckedBypassIdentities>,
-    },
-    /// The pusher is not in the condition's permission group — the rejection
-    /// stands, annotated with a "not a member" note.
-    UnauthorizedUser {
-        condition: usize,
-        reason: String,
-        group: String,
-        check: CheckedBypassIdentities,
-    },
-    /// None of the pusher's identities is one the condition allows — the
-    /// rejection stands, annotated with a note saying so.
-    UnauthorizedIdentity {
-        condition: usize,
-        reason: String,
-        permission_group: Option<String>,
-        check: Option<CheckedBypassIdentities>,
-    },
-    /// The condition is restricted to humans and the pusher is an agent — the
-    /// rejection stands, annotated with a note handing the decision back to a
-    /// human.
-    UnauthorizedAgent {
-        condition: usize,
-        reason: String,
-        permission_group: Option<String>,
-        check: Option<CheckedBypassIdentities>,
-    },
-    /// The condition is restricted to agents and the pusher is not an agent —
-    /// the rejection stands, annotated with a note saying so.
-    UnauthorizedHuman {
-        condition: usize,
-        reason: String,
-        permission_group: Option<String>,
-        check: Option<CheckedBypassIdentities>,
-    },
-}
-
-impl BypassDecision {
-    /// The decision's name as logged in the `log_only_bypass_decision` column.
-    /// Backed by the `IntoStaticStr` derive.
-    pub fn as_str(&self) -> &'static str {
-        self.into()
-    }
-}
-
 /// Add the mechanical execution-stats columns to `scuba`: common server data,
 /// request metadata, perf counters, any `extra_logs` the hook produced, and the
 /// elapsed timing. This does not interpret the hook's verdict and does not log;
@@ -327,101 +206,6 @@ fn log_execution_stats(
 
     let elapsed = stats.completion_time.as_millis() as i64;
     scuba.add("elapsed", elapsed).add("total_time", elapsed);
-}
-
-/// Add the `bypass_*` columns describing `bypass` to `scuba`; `NoBypass` adds
-/// none. Shared by the enforcing and log-only paths of
-/// `record_outcome_and_apply_bypass` so the columns mean the same thing in both.
-///
-/// Denials record the columns too, so a denied bypass is distinguishable from a
-/// rejection where none was attempted: `bypass_reason IS NOT NULL` selects
-/// exactly the attempts. `bypass_condition` is the index of the condition in the
-/// hook's config. `bypass_blocked_for_agent`, `bypass_blocked_for_human` and
-/// `bypass_identity_not_allowed` separate those denials from a plain "not a
-/// member" one.
-fn add_bypass_decision_columns(scuba: &mut MononokeScubaSampleBuilder, bypass: &BypassDecision) {
-    let (condition, reason, permission_group, check) = match bypass {
-        BypassDecision::NoBypass => return,
-        BypassDecision::Authorized {
-            condition,
-            reason,
-            permission_group,
-            check,
-        } => (
-            condition,
-            reason,
-            permission_group.as_deref(),
-            check.as_ref(),
-        ),
-        BypassDecision::UnauthorizedUser {
-            condition,
-            reason,
-            group,
-            check,
-        } => (condition, reason, Some(group.as_str()), Some(check)),
-        BypassDecision::UnauthorizedIdentity {
-            condition,
-            reason,
-            permission_group,
-            check,
-        } => {
-            scuba.add("bypass_identity_not_allowed", true);
-            (
-                condition,
-                reason,
-                permission_group.as_deref(),
-                check.as_ref(),
-            )
-        }
-        BypassDecision::UnauthorizedAgent {
-            condition,
-            reason,
-            permission_group,
-            check,
-        } => {
-            scuba.add("bypass_blocked_for_agent", true);
-            (
-                condition,
-                reason,
-                permission_group.as_deref(),
-                check.as_ref(),
-            )
-        }
-        BypassDecision::UnauthorizedHuman {
-            condition,
-            reason,
-            permission_group,
-            check,
-        } => {
-            scuba.add("bypass_blocked_for_human", true);
-            (
-                condition,
-                reason,
-                permission_group.as_deref(),
-                check.as_ref(),
-            )
-        }
-    };
-    scuba
-        .add("bypass_condition", *condition as i64)
-        .add("bypass_reason", reason.clone());
-    if let Some(group) = permission_group {
-        scuba.add("bypass_permission_group", group);
-    }
-    if let Some(check) = check {
-        scuba
-            .add("bypass_identity_source", check.source.as_str())
-            .add("bypass_identities_checked", check.identities.clone());
-    }
-}
-
-/// Record, without applying it, the bypass decision that would have applied to
-/// a log-only rejection: `log_only_bypass_decision` names the decision and the
-/// usual `bypass_*` columns carry its details, so a log-only rollout shows
-/// whether a pusher's bypass would be honored once the hook enforces.
-fn add_log_only_bypass_columns(scuba: &mut MononokeScubaSampleBuilder, bypass: &BypassDecision) {
-    scuba.add("log_only_bypass_decision", bypass.as_str());
-    add_bypass_decision_columns(scuba, bypass);
 }
 
 /// Set the outcome columns (`outcome`, `errorcode`, `failed_hooks`, `stderr`, and
