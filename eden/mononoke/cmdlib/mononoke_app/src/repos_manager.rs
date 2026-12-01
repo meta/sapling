@@ -367,8 +367,7 @@ impl<Repo> MononokeReposManager<Repo> {
             .register_for_update(Arc::new(update_receiver) as Arc<dyn ConfigUpdateReceiver>);
 
         // Split-loaded services drive reconcile from a background loop, woken by
-        // a receiver on every config change plus a periodic backstop. The loop
-        // is unconditional; the killswitch is checked per-pass.
+        // a receiver on every config change plus a periodic backstop.
         if mgr.configs.manifest().is_some() {
             let trigger = Arc::new(Notify::new());
             mgr.configs.register_for_update(Arc::new(ReconcileTrigger {
@@ -517,8 +516,7 @@ impl<Repo> MononokeReposManager<Repo> {
         .await
     }
 
-    /// Run one reconciliation pass now. Delegates to the driver. No-op unless the
-    /// `use_config_reconcile` killswitch is on (read every call).
+    /// Run one reconciliation pass now. Delegates to the driver.
     pub async fn reconcile(&self) -> Result<()>
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
@@ -864,11 +862,8 @@ where
         + 'static,
 {
     /// One reconciliation pass, shared by the background loop and `reconcile`.
-    /// No-op when `use_config_reconcile` is off or there is no tier/manifest.
+    /// No-op when there is no tier/manifest.
     async fn pass(&self) -> Result<()> {
-        if !justknobs::eval("scm/mononoke:use_config_reconcile", None, None) {
-            return Ok(());
-        }
         // Needs a tier + manifest to parse specs and know membership.
         let Some(tier) = self.configs.tier_name().map(str::to_owned) else {
             return Ok(());
@@ -1055,22 +1050,18 @@ fn next_wake(backstop: Duration, until_next_due: Option<Duration>) -> Duration {
     })
 }
 
-/// Interval policy (pure): fixed 60s backstop when off; the tunable value floored
-/// at 1s when on, so a 0 can't spin the loop.
-fn tick_interval_secs(reconcile_on: bool, knob_secs: u64) -> u64 {
-    if reconcile_on { knob_secs.max(1) } else { 60 }
+/// Interval policy (pure): the tunable value floored at 1s, so a 0 can't spin
+/// the loop.
+fn tick_interval_secs(knob_secs: u64) -> u64 {
+    knob_secs.max(1)
 }
 
-/// Backstop interval. Only reads the tunable knob when reconcile is on (it may be
-/// unregistered otherwise, and missing-knob reads are expensive).
+/// Backstop interval.
 fn reconcile_tick_interval() -> Duration {
-    let on = justknobs::eval("scm/mononoke:use_config_reconcile", None, None);
-    let knob_secs = if on {
-        justknobs::get_as::<u64>("scm/mononoke:config_reconcile_tick_interval_secs", None)
-    } else {
-        0
-    };
-    Duration::from_secs(tick_interval_secs(on, knob_secs))
+    Duration::from_secs(tick_interval_secs(justknobs::get_as::<u64>(
+        "scm/mononoke:config_reconcile_tick_interval_secs",
+        None,
+    )))
 }
 
 /// Loop mechanics for the reconcile background task: run `pass` immediately, then

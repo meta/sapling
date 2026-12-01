@@ -12,9 +12,6 @@
   $ setup_common_config
   $ setup_configerator_configs
   $ REPOID=1 setup_mononoke_repo_config "unloaded_repo"
-  $ merge_just_knobs <<EOF
-  > {"bools": {"scm/mononoke:use_config_reconcile": true}}
-  > EOF
   $ start_and_wait_for_mononoke_server --filter-repos "^repo$"
 
 The first reconcile pass checks the repo startup loaded, and finds it unchanged:

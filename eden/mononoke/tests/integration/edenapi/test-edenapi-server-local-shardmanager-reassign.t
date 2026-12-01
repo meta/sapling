@@ -16,9 +16,6 @@
   > A
   > # bookmark: A master_bookmark
   > EOF
-  $ merge_just_knobs <<EOF
-  > {"bools": {"scm/mononoke:use_config_reconcile": true}}
-  > EOF
 
 An ACL that lets no one read:
   $ jq '.repos.closed = {"actions": {"read": [], "write": []}}' "$ACL_FILE" > "$TESTTMP/closed_acls.json"

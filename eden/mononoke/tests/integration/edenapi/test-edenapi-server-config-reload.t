@@ -14,9 +14,6 @@
   $ setup_common_config
   $ setup_configerator_configs
   $ REPOID=1 setup_mononoke_repo_config "other_repo"
-  $ merge_just_knobs <<EOF
-  > {"bools": {"scm/mononoke:use_config_reconcile": true}}
-  > EOF
 
   $ capabilities() {
   >   sslcurlas client0 -s -o /dev/null -w 'HTTP %{http_code}\n' "https://localhost:$MONONOKE_SOCKET/edenapi/$1/capabilities"

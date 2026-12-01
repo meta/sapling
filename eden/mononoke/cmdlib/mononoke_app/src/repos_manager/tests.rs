@@ -81,18 +81,11 @@ use super::scheme_from_config_path;
 use super::tick_interval_secs;
 
 #[mononoke::test]
-fn test_tick_interval_off_uses_fixed_backstop() {
-    // Off: fixed 60s, tunable value ignored (knob may be unregistered).
-    assert_eq!(tick_interval_secs(false, 5), 60);
-    assert_eq!(tick_interval_secs(false, 0), 60);
-}
-
-#[mononoke::test]
-fn test_tick_interval_on_honors_knob_and_floors_zero() {
-    assert_eq!(tick_interval_secs(true, 30), 30);
-    assert_eq!(tick_interval_secs(true, 1), 1);
+fn test_tick_interval_honors_knob_and_floors_zero() {
+    assert_eq!(tick_interval_secs(30), 30);
+    assert_eq!(tick_interval_secs(1), 1);
     // 0 must floor to 1s, never a busy loop.
-    assert_eq!(tick_interval_secs(true, 0), 1);
+    assert_eq!(tick_interval_secs(0), 1);
 }
 
 #[mononoke::test]
