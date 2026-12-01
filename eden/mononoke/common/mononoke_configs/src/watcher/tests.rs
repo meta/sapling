@@ -18,6 +18,8 @@ use repos::TierRepoEntry;
 
 use super::*;
 
+mod model;
+
 fn tier_entry(name: &str, is_deep_sharded: bool) -> TierRepoEntry {
     TierRepoEntry {
         repo_name: name.to_owned(),

@@ -6,6 +6,7 @@ rust_library(
     name = "mononoke_configs",
     srcs = glob(["src/**/*.rs"]),
     test_deps = [
+        "fbsource//third-party/rust:proptest",
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:tempfile",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
