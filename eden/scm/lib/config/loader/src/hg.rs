@@ -96,14 +96,6 @@ pub fn load(info: RepoInfo, pinned: &[PinnedConfig]) -> Result<ConfigSet> {
     load_with_options(info, pinned, Options::default())
 }
 
-/// Like `load`, but only use local configs (i.e. don't request remote config).
-/// Errors out if the remote config is required but not populated in local cache.
-pub fn local_load(info: RepoInfo, pinned: &[PinnedConfig]) -> Result<ConfigSet> {
-    let mut opts: Options = Default::default();
-    opts.local_only = true;
-    load_with_options(info, pinned, opts)
-}
-
 fn load_with_options(info: RepoInfo, pinned: &[PinnedConfig], opts: Options) -> Result<ConfigSet> {
     let mut cfg = ConfigSet::new().named("root");
     let mut errors = Vec::new();
