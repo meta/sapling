@@ -7,11 +7,14 @@
 
 use blake2::Blake2bMac;
 use blake2::digest::FixedOutput;
+use blake2::digest::KeyInit;
 use blake2::digest::Mac;
+use blake2::digest::consts::U32;
 use edenapi_types::ContentId;
 
 pub fn calc_contentid(data: &[u8]) -> ContentId {
-    let mut hash = Blake2bMac::new_from_slice(b"content").expect("key to be less than 32 bytes");
+    let mut hash =
+        Blake2bMac::<U32>::new_from_slice(b"content").expect("key to be less than 32 bytes");
     hash.update(data);
     let mut ret = [0; ContentId::len()];
     hash.finalize_into((&mut ret).into());
