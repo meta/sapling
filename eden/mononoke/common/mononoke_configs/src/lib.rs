@@ -485,23 +485,11 @@ impl MononokeConfigs {
 
     /// The live per-repo `RepoSpec` read straight from its subscribed config
     /// handle (bypassing the bulk config cache), so the reconcile controller sees
-    /// current desired state for drift detection. Returns `None` when the repo
-    /// has no subscribed handle (not split-loaded, or not yet subscribed) —
-    /// callers must treat that as "unknown", never "drop".
-    pub fn live_repo_spec(&self, repo_name: &str) -> Option<Arc<RepoSpec>> {
-        self.repo_handles
-            .read()
-            .ok()?
-            .get(repo_name)
-            .map(|subscription| subscription.handle.get())
-    }
-
-    /// [`Self::live_repo_spec`] with where that spec came from, for a repo built
-    /// from it.
-    pub fn live_repo_spec_with_source(
-        &self,
-        repo_name: &str,
-    ) -> Option<(Arc<RepoSpec>, RepoConfigSource)> {
+    /// current desired state for drift detection, with where that spec came
+    /// from, for a repo built from it. Returns `None` when the repo has no
+    /// subscribed handle (not split-loaded, or not yet subscribed) — callers
+    /// must treat that as "unknown", never "drop".
+    pub fn live_repo_spec(&self, repo_name: &str) -> Option<(Arc<RepoSpec>, RepoConfigSource)> {
         self.repo_handles
             .read()
             .ok()?

@@ -703,7 +703,7 @@ impl ConfigSource for ReconcileConfigSource {
     }
 
     fn desired(&self, name: &str) -> Option<DesiredRepo> {
-        let spec = self.configs.live_repo_spec(name)?;
+        let (spec, _) = self.configs.live_repo_spec(name)?;
 
         // Reuse the cached hash when the live RepoSpec Arc is pointer-identical to
         // the one we hashed last time (ConfigHandle::get() is pointer-stable while
@@ -749,7 +749,7 @@ where
     async fn build_and_apply(&self, name: &str, deep: bool) -> Result<Option<RepoGeneration>> {
         let (spec, source) = self
             .configs
-            .live_repo_spec_with_source(name)
+            .live_repo_spec(name)
             .context("reconcile: no live RepoSpec (unsubscribed or unreadable)")?;
         let spec_hash = spec_hash(&spec)?;
         let shared_gen = self.shared.of_repo(&spec, &self.tier);

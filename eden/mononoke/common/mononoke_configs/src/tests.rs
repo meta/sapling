@@ -502,7 +502,7 @@ fn test_get_or_load_repo_config_records_config_source() {
 
     // Reconcile builds from the live spec, which reports the same source.
     let (_, live) = cfg
-        .live_repo_spec_with_source("good/repo")
+        .live_repo_spec("good/repo")
         .expect("a subscribed repo has a live spec");
     assert_eq!(live, source);
 }
