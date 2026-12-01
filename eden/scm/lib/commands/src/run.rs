@@ -1147,6 +1147,20 @@ fn setup_atexit(start_time: StartTime) {
 
             tracing::debug!(target: "measuredtimes", command_duration=duration_ms);
 
+            // Block device I/O the command caused, to tell a command slowed
+            // down by the disk from one slowed down by the network or CPU.
+            // Logged at exit so that an interrupted command reports it too.
+            // Absent on platforms that do not expose it.
+            if !is_inside_test()
+                && let Some(block_io) = procinfo::block_io_bytes()
+            {
+                tracing::info!(
+                    target: "command_info",
+                    io_read_bytes=block_io.read,
+                    io_write_bytes=block_io.write,
+                );
+            }
+
             // Make extra sure our metrics are written out.
             sampling::flush();
         }),

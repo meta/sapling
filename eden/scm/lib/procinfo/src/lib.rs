@@ -264,6 +264,53 @@ pub fn max_rss_bytes() -> u64 {
     0
 }
 
+/// Bytes the kernel read from and wrote to block devices on behalf of this
+/// process. Reads count what the page cache did not serve, including page
+/// faults on mapped files and the readahead they trigger; writes count when
+/// pages are dirtied, not when they are written back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockIoBytes {
+    pub read: u64,
+    pub write: u64,
+}
+
+/// Block device I/O of the current process. `None` where the platform does
+/// not expose it (only Linux does, through `/proc/self/io`).
+pub fn block_io_bytes() -> Option<BlockIoBytes> {
+    #[cfg(target_os = "linux")]
+    {
+        let io = std::fs::read_to_string("/proc/self/io").ok()?;
+        parse_proc_io(&io)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_io(io: &str) -> Option<BlockIoBytes> {
+    let mut read = None;
+    let mut write = None;
+    for line in io.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<u64>() else {
+            continue;
+        };
+        match key {
+            "read_bytes" => read = Some(value),
+            "write_bytes" => write = Some(value),
+            _ => {}
+        }
+    }
+    Some(BlockIoBytes {
+        read: read?,
+        write: write?,
+    })
+}
+
 // Get current process id.
 pub fn current_pid() -> u32 {
     unsafe { libc::getpid() as u32 }
@@ -412,6 +459,25 @@ pub fn ancestors(mut pid: u32) -> String {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn test_parse_proc_io() {
+        let io = "rchar: 100\nwchar: 200\nsyscr: 3\nsyscw: 4\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n";
+        assert_eq!(
+            super::parse_proc_io(io),
+            Some(super::BlockIoBytes {
+                read: 4096,
+                write: 8192
+            })
+        );
+        assert_eq!(super::parse_proc_io("rchar: 100\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_block_io_bytes() {
+        assert!(super::block_io_bytes().is_some());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn test_file_name_to_pid() {
