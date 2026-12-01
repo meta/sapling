@@ -50,6 +50,7 @@ use repos::TierRepoEntry;
 use crate::Presets;
 use crate::ServiceManifest;
 use crate::convert::Convert;
+use crate::convert::hooks::convert_bookmark_rules;
 use crate::errors::ConfigurationError;
 use crate::layering::ConfigSource;
 use crate::layering::Layer;
@@ -400,6 +401,8 @@ fn build_repo_config(
 ) -> Result<RepoConfig> {
     let RawRepoConfig {
         bookmarks,
+        bookmark_rules,
+        hook_definitions,
         hook_manager_params,
         hooks,
         redaction,
@@ -449,7 +452,12 @@ fn build_repo_config(
         ..
     } = resolved.config;
 
-    let hooks: Vec<_> = hooks.unwrap_or_default().convert()?;
+    let old_hooks: Vec<_> = hooks.unwrap_or_default().convert()?;
+    let old_bookmarks: Vec<_> = bookmarks.unwrap_or_default().convert()?;
+    // Rule entries go first; see `convert_bookmark_rule`.
+    let (bookmarks, mut hooks) =
+        convert_bookmark_rules(bookmark_rules, hook_definitions, &old_hooks, old_bookmarks)?;
+    hooks.extend(old_hooks);
 
     let storage_config: StorageConfig = resolved.storage.convert()?;
 
@@ -458,8 +466,6 @@ fn build_repo_config(
     let cache_warmup = cache_warmup.convert()?;
 
     let hook_manager_params = hook_manager_params.convert()?;
-
-    let bookmarks = bookmarks.unwrap_or_default().convert()?;
 
     let push = push.convert()?.unwrap_or_default();
 
