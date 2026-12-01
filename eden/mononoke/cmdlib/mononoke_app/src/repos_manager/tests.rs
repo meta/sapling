@@ -1345,6 +1345,26 @@ async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Re
     Ok(())
 }
 
+// Reconcile doesn't rebuild a repo from a spec edited to another repo id: the
+// repo it serves stays.
+#[mononoke::fbinit_test]
+async fn test_reconcile_keeps_a_repo_whose_spec_takes_another_id(fb: FacebookInit) -> Result<()> {
+    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
+        Arc::new(inner)
+    })?;
+    fx.repos.add_lazy_repo("a", 1);
+    let first = fx.repos.get("a").await?.expect("the repo is served");
+    fx.pass().await?;
+
+    fx.update(&git_path("a"), &spec_json(2, "a", true), 1);
+    fx.pass().await?;
+
+    let serving = fx.repos.get_by_name("a").expect("still served");
+    assert!(Arc::ptr_eq(&serving, &first), "not rebuilt");
+    assert_eq!(serving.repo_config().repoid.id(), 1);
+    Ok(())
+}
+
 // Reconcile builds only the repos a manager serves: those of the manifest,
 // which lists none that `--filter-repos` excludes, or those it was opened for.
 #[mononoke::test]

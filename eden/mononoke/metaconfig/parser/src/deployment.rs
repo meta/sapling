@@ -22,18 +22,23 @@ use anyhow::ensure;
 use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
 use metaconfig_types::CommonConfig;
+use metaconfig_types::RepoConfig;
 use repos::Deployment;
 use repos::DeploymentRepo;
 use repos::MononokeService;
 use repos::RawCommonConfig;
 use repos::RawP4ServerConfig;
 use repos::RawStorageConfig;
+use repos::RepoSpec;
 use repos::TierManifest;
 use repos::TierRepoEntry;
 
 use crate::Presets;
 use crate::config::StorageConfigs;
+use crate::config::check_manifest_repo_id;
 use crate::config::parse_common_and_storage;
+use crate::config::parse_repo_spec;
+use crate::errors::ConfigurationError;
 
 /// The repos one service loads and the common and storage config they share:
 /// a tier manifest, or one service's view of a deployment.
@@ -86,6 +91,18 @@ impl ServiceManifest {
     /// The entry of the repo named `repo_name`.
     pub fn repo(&self, repo_name: &str) -> Option<&TierRepoEntry> {
         self.by_name.get(repo_name).map(|index| &self.repos[*index])
+    }
+
+    /// `repo_name`'s config from `spec`, resolved for `tier` with this
+    /// manifest's storage configs and presets. Fails if the manifest doesn't
+    /// list the repo, or lists it under another repo id.
+    pub fn repo_config(&self, repo_name: &str, spec: RepoSpec, tier: &str) -> Result<RepoConfig> {
+        let entry = self
+            .repo(repo_name)
+            .ok_or_else(|| ConfigurationError::RepoNotInManifest(repo_name.to_owned()))?;
+        let config = parse_repo_spec(spec, tier, &self.storage, self.presets.as_ref())?;
+        check_manifest_repo_id(entry, &config)?;
+        Ok(config)
     }
 
     /// The manifest with only the repos `keep` accepts.

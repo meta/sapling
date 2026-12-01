@@ -48,7 +48,6 @@ use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::SharedGenerations;
 use metaconfig_parser::StorageConfigs;
-use metaconfig_parser::parse_repo_spec;
 use metaconfig_parser::spec_hash;
 use metaconfig_types::CommitIdentityScheme;
 use metaconfig_types::CommonConfig;
@@ -789,12 +788,7 @@ where
         let spec_hash = spec_hash(&spec)?;
         let shared_gen = self.shared.of_repo(&spec, &self.tier);
         let manifest = self.configs.manifest().context("reconcile: no manifest")?;
-        let mut repo_config = parse_repo_spec(
-            Arc::unwrap_or_clone(spec),
-            &self.tier,
-            &manifest.storage,
-            manifest.presets.as_ref(),
-        )?;
+        let mut repo_config = manifest.repo_config(name, Arc::unwrap_or_clone(spec), &self.tier)?;
         if self.redaction_disabled {
             repo_config.redaction = Redaction::Disabled;
         }

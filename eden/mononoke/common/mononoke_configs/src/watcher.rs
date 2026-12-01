@@ -41,11 +41,11 @@ use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::SharedGenerations;
 use metaconfig_parser::StorageConfigs;
 use metaconfig_parser::configerator_repo_spec_handle;
-use metaconfig_parser::parse_repo_spec;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use repos::RepoSpec;
+use repos::TierRepoEntry;
 use stats::prelude::*;
 use tokio::sync::mpsc;
 use tracing::debug;
@@ -366,6 +366,8 @@ struct ReloadState {
 #[derive(Clone)]
 struct ParsedSpec {
     spec: Arc<RepoSpec>,
+    /// The manifest entry the spec was parsed for.
+    manifest_entry: TierRepoEntry,
     entry: Arc<RepoConfigEntry>,
 }
 
@@ -527,6 +529,7 @@ async fn run_manifest_reload_pass(
                 // loads replace served configs without going through this cache.
                 let reusable = previous.filter(|parsed| {
                     (Arc::ptr_eq(&parsed.spec, &spec) || *parsed.spec == *spec)
+                        && parsed.manifest_entry == *entry
                         && served
                             .repos
                             .get(&entry.repo_name)
@@ -540,18 +543,14 @@ async fn run_manifest_reload_pass(
                         entry.repo_name.clone(),
                         ParsedSpec {
                             spec,
+                            manifest_entry: entry.clone(),
                             entry: parsed.entry.clone(),
                         },
                     );
                     continue;
                 }
                 STATS::bulk_reload_spec_parsed.add_value(1);
-                match parse_repo_spec(
-                    RepoSpec::clone(&spec),
-                    tier,
-                    &current_manifest.storage,
-                    current_manifest.presets.as_ref(),
-                ) {
+                match current_manifest.repo_config(&entry.repo_name, RepoSpec::clone(&spec), tier) {
                     Ok(config) => {
                         let parsed_entry = Arc::new(RepoConfigEntry {
                             config,
@@ -562,6 +561,7 @@ async fn run_manifest_reload_pass(
                             entry.repo_name.clone(),
                             ParsedSpec {
                                 spec,
+                                manifest_entry: entry.clone(),
                                 entry: parsed_entry,
                             },
                         );
@@ -726,15 +726,21 @@ async fn handle_per_repo_fire(
         per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
         return;
     };
+    if manifest_for_storage.repo(&name).is_none() {
+        // Subscribed from a newer manifest whose bulk pass hasn't committed, so
+        // there is no entry to check the spec's repo id against. The bulk pass
+        // that commits it reloads the spec.
+        debug!(
+            "Per-repo watcher fired for {name}, which the applied manifest lacks; deferring to bulk reload"
+        );
+        per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
+        return;
+    }
 
-    // Cheap Arc clone; parse_repo_spec consumes the original below.
+    // Cheap Arc clone; repo_config consumes the original below.
     let applied_spec = spec.clone();
-    let new_config = match parse_repo_spec(
-        Arc::unwrap_or_clone(spec),
-        tier,
-        &manifest_for_storage.storage,
-        manifest_for_storage.presets.as_ref(),
-    ) {
+    let new_config = match manifest_for_storage.repo_config(&name, Arc::unwrap_or_clone(spec), tier)
+    {
         Ok(c) => c,
         Err(e) => {
             error!("Failed to parse RepoSpec for {name}: {e:?}");

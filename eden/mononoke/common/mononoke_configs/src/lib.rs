@@ -46,7 +46,6 @@ use metaconfig_parser::StorageConfigs;
 use metaconfig_parser::configerator_manifest_handle;
 use metaconfig_parser::configerator_repo_spec_handle;
 use metaconfig_parser::deployment_config_handle;
-use metaconfig_parser::parse_repo_spec;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use mononoke_types::RepositoryId;
@@ -819,12 +818,18 @@ impl MononokeConfigs {
             .context("handle not found after load")?
             .handle
             .clone();
-        self.parse_repo_spec_handle(&handle)
+        let manifest = self
+            .manifest()
+            .context("manifest handle required for split-loading")?;
+        self.parse_repo_spec_handle(&manifest, repo_name, &handle)
     }
 
-    /// Parses the spec `handle` holds now, with where it came from.
+    /// Parses the spec `handle` holds now for `repo_name` as `manifest` lists
+    /// the repo, with where it came from.
     fn parse_repo_spec_handle(
         &self,
+        manifest: &ServiceManifest,
+        repo_name: &str,
         handle: &ConfigHandle<RepoSpec>,
     ) -> Result<(RepoConfig, RepoConfigSource)> {
         let (repo_spec, version_info) = handle.get_with_version();
@@ -832,17 +837,7 @@ impl MononokeConfigs {
             .tier_name
             .as_deref()
             .context("tier_name required for split-loading")?;
-        let manifest = self
-            .manifest_source
-            .as_ref()
-            .context("manifest handle required for split-loading")?
-            .get();
-        let repo_config = parse_repo_spec(
-            Arc::unwrap_or_clone(repo_spec),
-            tier,
-            &manifest.storage,
-            manifest.presets.as_ref(),
-        )?;
+        let repo_config = manifest.repo_config(repo_name, Arc::unwrap_or_clone(repo_spec), tier)?;
         // Provenance comes only from the ConfigHandle accessor, never from thrift RepoSpec fields.
         Ok((repo_config, source_of(version_info)))
     }
@@ -852,12 +847,17 @@ impl MononokeConfigs {
     /// that is subscribed is read from the cache, or else through its
     /// subscription; a static config comes from the cache.
     pub fn read_repo_config(&self, repo_name: &str) -> Result<RepoConfig> {
-        self.read_repo_config_in_stages(repo_name)?
+        self.read_repo_config_in_stages(self.manifest().as_deref(), repo_name)?
     }
 
-    /// [`Self::read_repo_config`], failing in the outer `Result` when the spec
-    /// can't be fetched and in the inner one when it doesn't parse.
-    fn read_repo_config_in_stages(&self, repo_name: &str) -> Result<Result<RepoConfig>> {
+    /// [`Self::read_repo_config`] as `manifest` lists the repo, failing in the
+    /// outer `Result` when the spec can't be fetched and in the inner one when
+    /// it doesn't parse.
+    fn read_repo_config_in_stages(
+        &self,
+        manifest: Option<&ServiceManifest>,
+        repo_name: &str,
+    ) -> Result<Result<RepoConfig>> {
         let subscribed = self
             .repo_handles
             .read()
@@ -868,14 +868,13 @@ impl MononokeConfigs {
             if let Some(config) = self.repo_configs.load().get(repo_name) {
                 return Ok(Ok(config.clone()));
             }
+            let manifest = manifest.context("manifest handle required for split-loading")?;
             return Ok(self
-                .parse_repo_spec_handle(&handle)
+                .parse_repo_spec_handle(manifest, repo_name, &handle)
                 .map(|(config, _)| config));
         }
-        let entry = self
-            .manifest()
-            .and_then(|manifest| manifest.repo(repo_name).cloned());
-        let Some(entry) = entry else {
+        let listed = manifest.and_then(|manifest| Some((manifest, manifest.repo(repo_name)?)));
+        let Some((manifest, entry)) = listed else {
             return self
                 .repo_configs
                 .load()
@@ -890,7 +889,7 @@ impl MononokeConfigs {
             .context("No config store available")?;
         let handle = configerator_repo_spec_handle(&entry.config_path, config_store)?;
         Ok(self
-            .parse_repo_spec_handle(&handle)
+            .parse_repo_spec_handle(manifest, repo_name, &handle)
             .map(|(config, _)| config))
     }
 
@@ -913,7 +912,12 @@ impl MononokeConfigs {
     /// Every configured repo: those in the manifest, or the static configs
     /// when there is no manifest.
     pub fn configured_repo_names(&self) -> Vec<String> {
-        match self.manifest() {
+        self.configured_repo_names_in(self.manifest().as_deref())
+    }
+
+    /// [`Self::configured_repo_names`], as `manifest` lists them.
+    fn configured_repo_names_in(&self, manifest: Option<&ServiceManifest>) -> Vec<String> {
+        match manifest {
             Some(manifest) => manifest
                 .repos()
                 .iter()
@@ -947,10 +951,13 @@ impl MononokeConfigs {
     /// hold, as [`Self::read_repo_config`] does. Fails if a spec can't be
     /// fetched; repos whose spec fails to parse are logged and left out.
     pub fn read_all_repo_configs(&self) -> Result<Vec<(String, RepoConfig)>> {
+        // The repos are listed and read from one manifest, so one it drops
+        // meanwhile isn't a failure.
+        let manifest = self.manifest();
         let mut configs = Vec::new();
-        for name in self.configured_repo_names() {
+        for name in self.configured_repo_names_in(manifest.as_deref()) {
             let read = self
-                .read_repo_config_in_stages(&name)
+                .read_repo_config_in_stages(manifest.as_deref(), &name)
                 .with_context(|| format!("Failed to fetch the spec of repo {name}"))?;
             match read {
                 Ok(config) => configs.push((name, config)),

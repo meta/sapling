@@ -25,6 +25,9 @@ pub enum ConfigurationError {
     /// Duplicated repo ids
     #[error("repoid {0} used more than once")]
     DuplicatedRepoId(RepositoryId),
+    /// A repo's config was asked of a manifest that doesn't list the repo
+    #[error("repo {0} is not in the manifest")]
+    RepoNotInManifest(String),
     /// A tier manifest entry's repo_id disagrees with the RepoSpec its
     /// config_path points at
     #[error(

@@ -45,8 +45,10 @@ use repos::RawRestrictedPathsConfig;
 use repos::RawStorageConfig;
 use repos::RepoSpec;
 use repos::TierManifest;
+use repos::TierRepoEntry;
 
 use crate::Presets;
+use crate::ServiceManifest;
 use crate::convert::Convert;
 use crate::errors::ConfigurationError;
 use crate::layering::ConfigSource;
@@ -138,6 +140,7 @@ pub fn load_repo_configs_from_manifest(
     // repo_id dedup runs before the RepoSpec fetch/parse, so duplicates
     // short-circuit without any I/O.
     let mut seen_repo_ids: HashSet<RepositoryId> = HashSet::new();
+    let service_manifest = ServiceManifest::from((*manifest).clone());
     let repos = manifest
         .repos
         .iter()
@@ -154,19 +157,11 @@ pub fn load_repo_configs_from_manifest(
                     )
                 })?
                 .get();
-            // Tier manifests have no presets.
-            let repo_config = parse_repo_spec((*repo_spec).clone(), tier, &manifest.storage, None)
+            let repo_config = service_manifest
+                .repo_config(&entry.repo_name, (*repo_spec).clone(), tier)
                 .with_context(|| {
                     format!("Failed to parse RepoSpec for repo {}", entry.repo_name)
                 })?;
-            if repo_config.repoid != manifest_repo_id {
-                return Err(ConfigurationError::RepoIdMismatch {
-                    repo_name: entry.repo_name.clone(),
-                    manifest_repo_id,
-                    spec_repo_id: repo_config.repoid,
-                }
-                .into());
-            }
             Ok((entry.repo_name.clone(), repo_config))
         })
         .collect::<Result<HashMap<String, RepoConfig>>>()?;
@@ -174,6 +169,23 @@ pub fn load_repo_configs_from_manifest(
     let (common, _storage) = parse_manifest_common_and_storage(&manifest)?;
 
     Ok(RepoConfigs::new(repos, common))
+}
+
+/// Fails when `repo_config`, parsed from the spec `entry` names, has a repo id
+/// other than `entry`'s.
+pub(crate) fn check_manifest_repo_id(
+    entry: &TierRepoEntry,
+    repo_config: &RepoConfig,
+) -> Result<(), ConfigurationError> {
+    let manifest_repo_id = RepositoryId::new(entry.repo_id);
+    if repo_config.repoid == manifest_repo_id {
+        return Ok(());
+    }
+    Err(ConfigurationError::RepoIdMismatch {
+        repo_name: entry.repo_name.clone(),
+        manifest_repo_id,
+        spec_repo_id: repo_config.repoid,
+    })
 }
 
 /// A `TierManifest`'s `common`/`storage`, equivalent to the blob's same two sections.
@@ -3158,6 +3170,59 @@ mod test {
             }),
             ..Default::default()
         }
+    }
+
+    // A manifest gives a repo's config only for a repo it lists, under the id
+    // its spec carries.
+    #[mononoke::test]
+    fn test_repo_config_needs_the_repo_listed_under_its_id() {
+        let manifest = ServiceManifest::new(
+            vec![repos::TierRepoEntry {
+                repo_name: "a".to_string(),
+                repo_id: 1,
+                config_path: "a".to_string(),
+                ..Default::default()
+            }],
+            repos::RawCommonConfig::default(),
+            hashmap! {
+                "test_storage".to_string() => test_raw_storage_config(),
+            },
+            None,
+        );
+        let spec = |repo_id| repos::RepoSpec {
+            repo_id,
+            default_commit_identity_scheme: repos::RawCommitIdentityScheme::GIT,
+            repo_config: Some(RawRepoConfig {
+                storage_config: Some("test_storage".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let config = manifest
+            .repo_config("a", spec(1), "scs")
+            .expect("a repo listed under its spec's id has a config");
+        assert_eq!(config.repoid.id(), 1);
+        let unlisted = manifest
+            .repo_config("b", spec(1), "scs")
+            .expect_err("a repo the manifest doesn't list has none");
+        assert!(
+            matches!(
+                unlisted.downcast_ref::<ConfigurationError>(),
+                Some(ConfigurationError::RepoNotInManifest(name)) if name == "b"
+            ),
+            "{unlisted:#}"
+        );
+        let mismatched = manifest
+            .repo_config("a", spec(2), "scs")
+            .expect_err("a repo listed under another id has none");
+        assert!(
+            matches!(
+                mismatched.downcast_ref::<ConfigurationError>(),
+                Some(ConfigurationError::RepoIdMismatch { .. })
+            ),
+            "{mismatched:#}"
+        );
     }
 
     #[mononoke::test]

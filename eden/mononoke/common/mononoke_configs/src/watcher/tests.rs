@@ -531,6 +531,44 @@ async fn test_handle_per_repo_fire_repushes_when_manifest_missing() {
     );
 }
 
+// A repo the applied manifest lacks has no entry to check its spec's repo id
+// against, so its update waits for the bulk pass rather than being served.
+#[mononoke::test]
+async fn test_handle_per_repo_fire_defers_repo_missing_from_manifest() {
+    // The fire reads the spec from the repo's handle.
+    let handles: Arc<RepoHandles> = Arc::new(RwLock::new(HashMap::from([(
+        "foo".to_string(),
+        RepoSpecHandle {
+            config_path: String::new(),
+            handle: ConfigHandle::from_json(&valid_repo_spec_json(7, "foo")).expect("spec parses"),
+        },
+    )])));
+    let configs = empty_repo_configs();
+    let receivers = empty_receivers();
+    let mut futs: FuturesUnordered<PerRepoFuture> = FuturesUnordered::new();
+    let mut prev_specs: HashMap<String, Arc<RepoSpec>> = HashMap::new();
+
+    handle_per_repo_fire(
+        "foo".to_string(),
+        Ok(Arc::new(RepoSpec::default())),
+        fresh_watcher(),
+        &handles,
+        Some("test_tier"),
+        Some(&ServiceManifest::from(good_manifest("tier", vec![]))),
+        &configs,
+        &receivers,
+        &mut futs,
+        &mut prev_specs,
+    )
+    .await;
+
+    assert_eq!(futs.len(), 1, "the watcher is re-pushed");
+    assert!(
+        !configs.load().repos.contains_key("foo"),
+        "the spec isn't served without a manifest entry to check it against"
+    );
+}
+
 // None -> changed (first fire applies); identical -> unchanged; differing -> changed.
 #[mononoke::test]
 fn test_spec_content_changed() {
@@ -662,6 +700,7 @@ use regex::Regex;
 
 use crate::RepoScope;
 use crate::tests::TEST_STORAGE;
+use crate::tests::marked_repo_spec_json;
 use crate::tests::test_raw_common_config;
 use crate::tests::test_storage_map;
 use crate::tests::valid_repo_spec_json;
@@ -999,6 +1038,69 @@ async fn test_manifest_reload_preserves_concurrently_loaded_repo() {
     );
 }
 
+// Bulk merge: a spec whose repo id moves away from the manifest's is refused
+// like one that does not parse, keeping the served entry.
+#[mononoke::test]
+async fn test_manifest_reload_refuses_spec_with_another_repo_id() {
+    const X_PATH: &str = "test/repos/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, X_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(X_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.run().await;
+
+    fx.put_spec(X_PATH, &valid_repo_spec_json(2, "repo/x"), 1);
+    fx.swap_manifest(
+        &good_manifest("tier_v1", vec![spec_entry("repo/x", 1, X_PATH)]),
+        2,
+    );
+    fx.run().await;
+
+    assert_eq!(
+        fx.repo_configs
+            .load()
+            .repos
+            .get("repo/x")
+            .expect("repo/x stays served")
+            .config
+            .repoid
+            .id(),
+        1,
+        "repo/x keeps the config whose repo id matches the manifest"
+    );
+}
+
+// Bulk merge: a manifest change that alone moves a repo's id away from its
+// spec's is not covered by the cached parse, so the spec is parsed again and
+// refused, keeping the served entry and the last good parse.
+#[mononoke::test]
+async fn test_manifest_reload_refuses_a_cached_spec_under_another_repo_id() {
+    const X_PATH: &str = "test/repos/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, X_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(X_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.run().await;
+
+    fx.swap_manifest(
+        &good_manifest("tier_v0", vec![spec_entry("repo/x", 2, X_PATH)]),
+        1,
+    );
+    fx.run().await;
+
+    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+    assert_eq!(
+        fx.state
+            .parsed_specs
+            .get("repo/x")
+            .expect("the last good parse is kept")
+            .manifest_entry
+            .repo_id,
+        1,
+        "the cached parse was not reused for the new entry"
+    );
+}
+
 // Bulk merge: a transiently bad RepoSpec keeps the served entry (the merge starts from an empty map).
 #[mononoke::test]
 async fn test_manifest_reload_retains_served_repo_on_spec_parse_failure() {
@@ -1122,7 +1224,7 @@ async fn test_manifest_reload_reparses_changed_spec() {
     fx.run().await;
     let x_before = served_entry(&fx, "repo/x");
 
-    fx.put_spec(X_PATH, &valid_repo_spec_json(11, "repo/x"), 1);
+    fx.put_spec(X_PATH, &marked_repo_spec_json(1, "repo/x", "new"), 1);
     fx.put_spec(Y_PATH, &valid_repo_spec_json(2, "repo/y"), 1);
     let v1 = good_manifest(
         "tier_v0",
@@ -1140,8 +1242,8 @@ async fn test_manifest_reload_reparses_changed_spec() {
         "a changed spec must not be served from the previous parse"
     );
     assert_eq!(
-        x_after.config.repoid.id(),
-        11,
+        x_after.config.hipster_acl.as_deref(),
+        Some("new"),
         "repo/x must be served from its new spec"
     );
 }
@@ -1456,29 +1558,34 @@ async fn test_manifest_reload_follows_moved_spec() {
 
     let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
     let mut fx = ReloadFixture::new(&v0, &[]);
-    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.put_spec(OLD_PATH, &marked_repo_spec_json(1, "repo/x", "old"), 0);
     fx.run().await;
 
-    fx.put_spec(NEW_PATH, &valid_repo_spec_json(11, "repo/x"), 1);
+    fx.put_spec(NEW_PATH, &marked_repo_spec_json(1, "repo/x", "new"), 1);
     let moved = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, NEW_PATH)]);
     fx.swap_manifest(&moved, 2);
     fx.run().await;
     assert_eq!(subscribed_path(&fx, "repo/x"), NEW_PATH);
     assert_eq!(
-        served_entry(&fx, "repo/x").config.repoid.id(),
-        11,
+        served_entry(&fx, "repo/x").config.hipster_acl.as_deref(),
+        Some("new"),
         "repo/x must be served from the spec at its new path"
     );
     assert_eq!(
-        fx.prev_specs.get("repo/x").map(|spec| spec.repo_id),
-        Some(11),
+        fx.prev_specs
+            .get("repo/x")
+            .map(|spec| spec.hipster_acl.as_str()),
+        Some("new"),
         "the new spec's watcher must be registered"
     );
 
     fx.swap_manifest(&v0, 3);
     fx.run().await;
     assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
-    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+    assert_eq!(
+        served_entry(&fx, "repo/x").config.hipster_acl.as_deref(),
+        Some("old")
+    );
 }
 
 // A spec that is not yet at its new path leaves the repo on the old spec; a later
@@ -1490,7 +1597,7 @@ async fn test_manifest_reload_keeps_spec_until_moved_spec_exists() {
 
     let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
     let mut fx = ReloadFixture::new(&v0, &[]);
-    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.put_spec(OLD_PATH, &marked_repo_spec_json(1, "repo/x", "old"), 0);
     fx.run().await;
 
     fx.swap_manifest(
@@ -1499,16 +1606,22 @@ async fn test_manifest_reload_keeps_spec_until_moved_spec_exists() {
     );
     fx.run().await;
     assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
-    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+    assert_eq!(
+        served_entry(&fx, "repo/x").config.hipster_acl.as_deref(),
+        Some("old")
+    );
 
-    fx.put_spec(NEW_PATH, &valid_repo_spec_json(11, "repo/x"), 2);
+    fx.put_spec(NEW_PATH, &marked_repo_spec_json(1, "repo/x", "new"), 2);
     fx.swap_manifest(
         &good_manifest("tier_v1", vec![spec_entry("repo/x", 1, NEW_PATH)]),
         3,
     );
     fx.run().await;
     assert_eq!(subscribed_path(&fx, "repo/x"), NEW_PATH);
-    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 11);
+    assert_eq!(
+        served_entry(&fx, "repo/x").config.hipster_acl.as_deref(),
+        Some("new")
+    );
 }
 
 #[mononoke::test]
@@ -1518,10 +1631,10 @@ async fn test_manifest_reload_ignores_moved_spec_when_knob_off() {
 
     let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
     let mut fx = ReloadFixture::new(&v0, &[]);
-    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.put_spec(OLD_PATH, &marked_repo_spec_json(1, "repo/x", "old"), 0);
     fx.run().await;
 
-    fx.put_spec(NEW_PATH, &valid_repo_spec_json(11, "repo/x"), 1);
+    fx.put_spec(NEW_PATH, &marked_repo_spec_json(1, "repo/x", "new"), 1);
     fx.swap_manifest(
         &good_manifest("tier_v0", vec![spec_entry("repo/x", 1, NEW_PATH)]),
         2,
@@ -1535,7 +1648,10 @@ async fn test_manifest_reload_ignores_moved_spec_when_knob_off() {
     )
     .await;
     assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
-    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+    assert_eq!(
+        served_entry(&fx, "repo/x").config.hipster_acl.as_deref(),
+        Some("old")
+    );
 }
 
 // A manifest entry outside the job's scope is neither subscribed nor served,

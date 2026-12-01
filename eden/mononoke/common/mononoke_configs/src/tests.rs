@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use cached_config::ModificationTime;
 use cached_config::TestSource;
+use metaconfig_parser::ConfigurationError;
 use metaconfig_parser::parse_manifest_common_and_storage;
 use metaconfig_types::CommonConfig;
 use mononoke_macros::mononoke;
@@ -249,6 +250,24 @@ pub(crate) fn valid_repo_spec_json(repo_id: i32, repo_name: &str) -> String {
     let spec = RepoSpec {
         repo_id,
         repo_name: repo_name.to_string(),
+        enabled: true,
+        default_commit_identity_scheme: RawCommitIdentityScheme::GIT,
+        repo_config: Some(RawRepoConfig {
+            storage_config: Some(TEST_STORAGE.to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    serde_json::to_string(&spec).expect("RepoSpec serializes")
+}
+
+/// [`valid_repo_spec_json`], with `mark` as its ACL to tell versions of a spec
+/// apart.
+pub(crate) fn marked_repo_spec_json(repo_id: i32, repo_name: &str, mark: &str) -> String {
+    let spec = RepoSpec {
+        repo_id,
+        repo_name: repo_name.to_string(),
+        hipster_acl: mark.to_string(),
         enabled: true,
         default_commit_identity_scheme: RawCommitIdentityScheme::GIT,
         repo_config: Some(RawRepoConfig {
@@ -971,7 +990,7 @@ fn test_follow_moved_repo_specs() {
     );
     source.insert_config(
         OLD_PATH,
-        &valid_repo_spec_json(1, "repo/x"),
+        &marked_repo_spec_json(1, "repo/x", "old"),
         ModificationTime::UnixTimestamp(0),
     );
     let store = ConfigStore::new(source.clone(), Duration::from_secs(1), None);
@@ -991,8 +1010,11 @@ fn test_follow_moved_repo_specs() {
     };
 
     assert_eq!(
-        cfg.get_or_load_repo_config("repo/x").unwrap().repoid.id(),
-        1
+        cfg.get_or_load_repo_config("repo/x")
+            .unwrap()
+            .hipster_acl
+            .as_deref(),
+        Some("old")
     );
     assert_eq!(cfg.follow_moved_repo_specs().unwrap(), Vec::<String>::new());
 
@@ -1007,20 +1029,26 @@ fn test_follow_moved_repo_specs() {
     assert_eq!(cfg.follow_moved_repo_specs().unwrap(), Vec::<String>::new());
     assert_eq!(subscribed_path(&cfg), OLD_PATH);
     assert_eq!(
-        cfg.get_or_load_repo_config("repo/x").unwrap().repoid.id(),
-        1
+        cfg.get_or_load_repo_config("repo/x")
+            .unwrap()
+            .hipster_acl
+            .as_deref(),
+        Some("old")
     );
 
     source.insert_config(
         NEW_PATH,
-        &valid_repo_spec_json(11, "repo/x"),
+        &marked_repo_spec_json(1, "repo/x", "new"),
         ModificationTime::UnixTimestamp(2),
     );
     assert_eq!(cfg.follow_moved_repo_specs().unwrap(), vec!["repo/x"]);
     assert_eq!(subscribed_path(&cfg), NEW_PATH);
     assert_eq!(
-        cfg.get_or_load_repo_config("repo/x").unwrap().repoid.id(),
-        11,
+        cfg.get_or_load_repo_config("repo/x")
+            .unwrap()
+            .hipster_acl
+            .as_deref(),
+        Some("new"),
         "the cached config must come from the moved spec"
     );
 }
@@ -1138,6 +1166,74 @@ fn test_scope_narrows_the_manifest() {
     assert!(cfg.read_repo_config("repo/y").is_err());
     assert!(cfg.get_or_load_repo_config("repo/y").is_err());
     assert!(!cfg.repo_handles.read().unwrap().contains_key("repo/y"));
+}
+
+// A spec whose repo id is not the one the manifest gives its repo is refused,
+// whether the repo is loaded or only read.
+#[mononoke::test]
+fn test_spec_with_another_repo_id_is_refused() {
+    let x = valid_repo_spec_json(2, "repo/x");
+    let cfg = batch_configs(
+        vec![entry("repo/x", 1, "test/repos/x")],
+        &[("test/repos/x", x.as_str())],
+    );
+
+    let errors = [
+        cfg.get_or_load_repo_config("repo/x")
+            .expect_err("a load refuses the spec"),
+        cfg.read_repo_config("repo/x")
+            .expect_err("a read refuses the spec"),
+    ];
+    for err in errors {
+        assert!(
+            err.chain().any(|cause| matches!(
+                cause.downcast_ref::<ConfigurationError>(),
+                Some(ConfigurationError::RepoIdMismatch {
+                    manifest_repo_id,
+                    spec_repo_id,
+                    ..
+                }) if manifest_repo_id.id() == 1 && spec_repo_id.id() == 2
+            )),
+            "{err:#}"
+        );
+    }
+    assert!(!cfg.repo_configs.load().repos.contains_key("repo/x"));
+}
+
+// A repo still subscribed after the manifest dropped it is neither read nor
+// loaded: a spec is parsed only as a manifest lists its repo.
+#[mononoke::test]
+fn test_subscribed_repo_the_manifest_dropped_is_refused() {
+    let x = valid_repo_spec_json(1, "repo/x");
+    let mut cfg = batch_configs(
+        vec![entry("repo/x", 1, "test/repos/x")],
+        &[("test/repos/x", x.as_str())],
+    );
+    cfg.load_repo_config_handle("repo/x")
+        .expect("repo/x is subscribed");
+    let dropped = TierManifest {
+        storage: HashMap::from([(TEST_STORAGE.to_string(), test_raw_storage_config())]),
+        ..Default::default()
+    };
+    cfg.manifest_source = Some(Arc::new(ManifestSource::tier(
+        ConfigHandle::from_json(&serde_json::to_string(&dropped).unwrap()).unwrap(),
+    )));
+
+    let errors = [
+        cfg.read_repo_config("repo/x")
+            .expect_err("a read refuses the repo"),
+        cfg.get_or_load_repo_config("repo/x")
+            .expect_err("a load refuses the repo"),
+    ];
+    for err in errors {
+        assert!(
+            err.chain().any(|cause| matches!(
+                cause.downcast_ref::<ConfigurationError>(),
+                Some(ConfigurationError::RepoNotInManifest(name)) if name == "repo/x"
+            )),
+            "{err:#}"
+        );
+    }
 }
 
 // A scope of names narrows the manifest to the repos it names, and refuses a
