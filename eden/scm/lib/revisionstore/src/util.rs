@@ -121,31 +121,6 @@ pub fn get_tree_aux_store_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[context("get_packs_path")]
-pub fn get_packs_path(path: impl AsRef<Path>, suffix: &Option<PathBuf>) -> Result<PathBuf> {
-    let mut path = path.as_ref().to_owned();
-    path.push("packs");
-    create_shared_dir_all(&path)?;
-
-    if let Some(suffix) = suffix {
-        path.push(suffix);
-        create_shared_dir(&path)?;
-    }
-
-    Ok(path)
-}
-
-pub fn get_cache_packs_path(
-    config: &dyn Config,
-    suffix: &Option<PathBuf>,
-) -> Result<Option<PathBuf>> {
-    let cache_path = match get_config_cache_path(config) {
-        Ok(Some(path)) => path,
-        res => return res,
-    };
-    Ok(Some(get_packs_path(cache_path, suffix)?))
-}
-
 #[context("get_lfs_path")]
 fn get_lfs_path(store_path: impl AsRef<Path>) -> Result<PathBuf> {
     let mut path = store_path.as_ref().to_owned();

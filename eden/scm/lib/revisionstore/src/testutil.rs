@@ -226,13 +226,6 @@ impl FakeSaplingRemoteApi {
         }
     }
 
-    /// See revisionstore::types::datastore::Metadata for how to construct these flags.
-    ///
-    /// Hint: None, or Some(Metadata::LFS_FLAG) are all you'll ever need.
-    pub fn files_with_flags(self, files: HashMap<Key, (Bytes, Option<u64>)>) -> Self {
-        Self { files, ..self }
-    }
-
     pub fn file_errors(
         self,
         file_errors: impl IntoIterator<Item = (Key, SaplingRemoteApiServerError)>,

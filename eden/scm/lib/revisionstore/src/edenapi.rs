@@ -123,22 +123,6 @@ pub enum File {}
 pub enum Tree {}
 
 impl SaplingRemoteApiFileStore {
-    pub fn files_blocking(
-        &self,
-        fctx: FetchContext,
-        keys: Vec<Key>,
-    ) -> Result<BlockingResponse<FileResponse>, SaplingRemoteApiError> {
-        BlockingResponse::from_async(self.client.files(fctx, keys))
-    }
-
-    pub fn files_attrs_blocking(
-        &self,
-        fctx: FetchContext,
-        reqs: Vec<FileSpec>,
-    ) -> Result<BlockingResponse<FileResponse>, SaplingRemoteApiError> {
-        BlockingResponse::from_async(self.client.files_attrs(fctx, reqs))
-    }
-
     pub async fn files_attrs(
         &self,
         fctx: FetchContext,
