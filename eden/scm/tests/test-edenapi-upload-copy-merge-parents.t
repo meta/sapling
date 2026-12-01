@@ -76,10 +76,10 @@ a copied filenode (it stores the parent in the p2 slot when copy metadata is
 present). test-edenapi-upload-copy-merge-mononoke.t checks the upload against
 Mononoke.
 
-The eager test server rejects every filenode that carries copy metadata (it
-adds the "\1\n" frames a second time in upload_filenodes_batch), so the
-request is rejected here. A plain rename fails the same way without this fix.
+The first key is the plain rename in B, the second one is the merge.
   $ sl cloud backup 2>&1 | grep -E '^(uploadfiles key: b |SystemError|abort|edenapi: uploaded .* file)'
   uploadfiles key: b p1=null p2=null
   uploadfiles key: b p1=null p2=37d9b5d994ea
-  abort: server responded 400 Bad Request for eager://$TESTTMP/repo/upload_filenodes_batch: content hash mismatch. Headers: {}
+  edenapi: uploaded 4 files
+  $ sl cloud check -r .
+  577a57d68b33f1fa0fcff01705b930c36cf63f39 backed up

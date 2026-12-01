@@ -917,11 +917,13 @@ impl SaplingRemoteApi for EagerRepo {
             content_with_parents.extend_from_slice(p1.as_ref());
             content_with_parents.extend_from_slice(p2.as_ref());
 
-            // see sapling.filelog.filelog.add
-            if raw_text.starts_with(b"\x01\n") || !data.metadata.is_empty() {
-                content_with_parents.extend_from_slice(b"\x01\n");
+            // "metadata" is the header of the filelog text with its "\x01\n"
+            // markers, as `split_hg_file_metadata` gives it to the client.
+            if !data.metadata.is_empty() {
                 content_with_parents.extend(data.metadata);
-                content_with_parents.extend_from_slice(b"\x01\n");
+            } else if raw_text.starts_with(b"\x01\n") {
+                // see sapling.filelog.filelog.add
+                content_with_parents.extend_from_slice(b"\x01\n\x01\n");
             }
             content_with_parents.extend_from_slice(raw_text.as_ref());
 
@@ -2650,27 +2652,25 @@ mod tests {
         assert!(entries[0].is_ok());
     }
 
-    // Invariant: non-empty metadata triggers header insertion regardless of body content
+    // Invariant: non-empty metadata is the filelog header, markers included, and is stored as sent
     #[tokio::test]
     async fn test_upload_filenodes_batch_nonempty_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let repo = EagerRepo::open(dir.path()).unwrap();
 
-        let content = b"normal content";
-        let content_id = repo.add_sha1_blob(content).unwrap();
+        let text = Bytes::from_static(b"\x01\ncopy: orig.txt\ncopyrev: aa\n\x01\nnormal content");
+        // The client (`uploadfiles` in pyedenapi) splits the filelog text this way.
+        let (content, metadata) = format_util::split_hg_file_metadata(&text);
+        let content_id = repo.add_sha1_blob(&content).unwrap();
         repo.flush().await.unwrap();
 
         let p1 = *HgId::null_id();
         let p2 = *HgId::null_id();
-        let metadata = b"copy: orig.txt\ncopyrev: aa\n";
 
         let mut expected = Vec::new();
         expected.extend_from_slice(p1.as_ref());
         expected.extend_from_slice(p2.as_ref());
-        expected.extend_from_slice(b"\x01\n");
-        expected.extend_from_slice(metadata);
-        expected.extend_from_slice(b"\x01\n");
-        expected.extend_from_slice(content);
+        expected.extend_from_slice(&text);
 
         let expected_id = compute_sha1(&expected);
 
