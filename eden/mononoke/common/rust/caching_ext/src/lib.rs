@@ -5,8 +5,6 @@
  * GNU General Public License version 2.
  */
 
-#![feature(never_type)]
-
 mod cachelib_utils;
 mod factory;
 mod memcache_utils;

@@ -6,7 +6,6 @@
  */
 
 #![recursion_limit = "256"]
-#![feature(never_type)]
 #![feature(cursor_split)]
 #![feature(try_blocks)]
 

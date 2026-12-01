@@ -6,7 +6,6 @@
  */
 
 #![recursion_limit = "256"]
-#![feature(never_type)]
 
 use std::fs::File;
 use std::io::Write;

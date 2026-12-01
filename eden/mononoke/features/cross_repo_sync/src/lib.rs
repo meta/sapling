@@ -6,7 +6,6 @@
  */
 
 #![feature(trait_alias)]
-#![feature(never_type)]
 
 mod commit_sync_config_utils;
 mod commit_sync_outcome;
