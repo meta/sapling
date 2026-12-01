@@ -101,11 +101,10 @@ define_stats! {
     tier_blob_skipped: timeseries(Average, Sum, Count),
 }
 
-/// Outcome of a batch config load. Separates the configs that loaded/parsed
-/// successfully (`loaded`) from the per-repo parse failures (`failed`), so
-/// callers can fail closed instead of silently serving fewer repos.
+/// The configs read for several repos, keeping each repo whose config failed
+/// to parse, so callers can fail closed instead of silently serving fewer repos.
 pub struct BatchLoadOutcome {
-    /// Repos that loaded successfully (cached hits + freshly parsed).
+    /// Repos whose config was read.
     pub loaded: Vec<(String, RepoConfig)>,
     /// Repos whose `RepoSpec` failed to parse, with the parse error.
     pub failed: Vec<(String, anyhow::Error)>,
@@ -489,10 +488,9 @@ impl MononokeConfigs {
                 false
             }
         };
-        // Only evict the bulk repo_configs entry when we actually dropped a handle
-        // (i.e. a split-loaded repo). This forces a later get_or_load to re-parse
-        // from the fresh handle instead of serving stale config (S685134), while
-        // leaving a legacy-blob-only entry intact so it can still be re-added.
+        // Evict the cached config only with the handle, so a later get_or_load
+        // re-parses from a fresh handle instead of serving stale config
+        // (S685134); a static config has no handle and stays.
         if had_handle {
             info!("Removed config handle for repo: {repo_name}");
             if self.repo_configs.load().repos.contains_key(repo_name) {
@@ -641,8 +639,8 @@ impl MononokeConfigs {
     }
 
     /// Idempotent best-effort subscription of a per-repo `ConfigHandle`.
-    /// No-op when already registered, when split-loading is off, or when
-    /// the repo is not in the manifest (legacy-only). Subscription
+    /// No-op when already registered, when there is no manifest, or when the
+    /// repo is not in the manifest (a static config). Subscription
     /// failure is the only `Err` path. Closes the gap that caused
     /// S678887.
     pub fn ensure_repo_config_handle(&self, repo_name: &str) -> Result<()> {
@@ -743,19 +741,17 @@ impl MononokeConfigs {
         &self,
         repo_name: &str,
     ) -> Result<(RepoConfig, RepoConfigSource)> {
-        // Subscribe per-repo handle before the cache lookup — otherwise the
-        // fast path returns a legacy-blob entry without ever subscribing,
-        // and a subsequent blob hot-reload silently drops the repo. S678887.
+        // Subscribe before the cache lookup, so a cached repo is always
+        // subscribed. S678887.
         self.ensure_repo_config_handle(repo_name)?;
-        // Fast path: lock-free read from cache (covers both legacy blob
-        // and previously loaded split-config repos)
+        // Fast path: lock-free read from cache (static configs and repos
+        // loaded before)
         if let Some((config, source)) = self.repo_configs.load().get_with_source(repo_name) {
             return Ok((config.clone(), source.clone()));
         }
 
-        // Slow path: try loading from manifest. If split-loading infrastructure
-        // is unavailable (no manifest, no config store), this will fail and
-        // we return the error — the fast path above already checked the legacy blob.
+        // Slow path: load from the manifest. Without a manifest or a config
+        // store this fails, and the error is returned.
         let (repo_config, source) = self.load_and_parse_repo_config(repo_name)?;
 
         // Insert into cache via rcu. The closure is idempotent: on CAS retry
@@ -783,8 +779,7 @@ impl MononokeConfigs {
     }
 
     /// Subscribe to a repo's ConfigHandle and parse its RepoSpec into a RepoConfig,
-    /// with where it came from. This is the shared helper for
-    /// get_or_load_repo_config_and_source and batch_load_repo_configs.
+    /// with where it came from, for get_or_load_repo_config_and_source.
     fn load_and_parse_repo_config(
         &self,
         repo_name: &str,
@@ -829,8 +824,14 @@ impl MononokeConfigs {
     /// Reads and parses `repo_name`'s config without subscribing to its spec or
     /// caching the result, so a job can read a repo it does not hold. A repo
     /// that is subscribed is read from the cache, or else through its
-    /// subscription; one only in the legacy config cache comes from there.
+    /// subscription; a static config comes from the cache.
     pub fn read_repo_config(&self, repo_name: &str) -> Result<RepoConfig> {
+        self.read_repo_config_in_stages(repo_name)?
+    }
+
+    /// [`Self::read_repo_config`], failing in the outer `Result` when the spec
+    /// can't be fetched and in the inner one when it doesn't parse.
+    fn read_repo_config_in_stages(&self, repo_name: &str) -> Result<Result<RepoConfig>> {
         let subscribed = self
             .repo_handles
             .read()
@@ -839,11 +840,11 @@ impl MononokeConfigs {
             .map(|subscription| subscription.handle.clone());
         if let Some(handle) = subscribed {
             if let Some(config) = self.repo_configs.load().get(repo_name) {
-                return Ok(config.clone());
+                return Ok(Ok(config.clone()));
             }
-            return self
+            return Ok(self
                 .parse_repo_spec_handle(&handle)
-                .map(|(config, _)| config);
+                .map(|(config, _)| config));
         }
         let entry = self
             .manifest()
@@ -854,6 +855,7 @@ impl MononokeConfigs {
                 .load()
                 .get(repo_name)
                 .cloned()
+                .map(Ok)
                 .with_context(|| format!("Repo {repo_name} is not configured"));
         };
         let config_store = self
@@ -861,8 +863,9 @@ impl MononokeConfigs {
             .as_ref()
             .context("No config store available")?;
         let handle = configerator_repo_spec_handle(&entry.config_path, config_store)?;
-        self.parse_repo_spec_handle(&handle)
-            .map(|(config, _)| config)
+        Ok(self
+            .parse_repo_spec_handle(&handle)
+            .map(|(config, _)| config))
     }
 
     /// Reads the configs of `repo_names` as [`Self::read_repo_config`] does,
@@ -883,148 +886,6 @@ impl MononokeConfigs {
 
     /// The configured repos, from the legacy config cache and the manifest.
     pub fn served_repo_names(&self) -> Vec<String> {
-        self.all_repo_names()
-    }
-
-    /// Reads every configured repo's config, including repos this job does not
-    /// hold, as [`Self::read_repo_config`] does. Repos whose spec fails to
-    /// parse are logged and left out.
-    pub fn read_all_repo_configs(&self) -> Vec<(String, RepoConfig)> {
-        let mut names: HashSet<String> = self.repo_configs.load().repos.keys().cloned().collect();
-        if let Some(manifest) = self.manifest() {
-            names.extend(manifest.repos().iter().map(|entry| entry.repo_name.clone()));
-        }
-        names
-            .into_iter()
-            .filter_map(|name| match self.read_repo_config(&name) {
-                Ok(config) => Some((name, config)),
-                Err(e) => {
-                    warn!("Failed to read the config of repo {name}: {e:#}");
-                    None
-                }
-            })
-            .collect()
-    }
-
-    /// Batch-load repo configs, surfacing per-repo parse failures instead of
-    /// warn+dropping them. Single rcu acquisition, single HashMap clone, single
-    /// ArcSwap store regardless of how many repos are loaded.
-    ///
-    /// `loaded` holds the successes (cached hits + freshly parsed), `failed`
-    /// holds the per-repo parse errors. The outer `Result` is reserved for
-    /// infra errors (e.g. lock poison, handle subscription failure), not
-    /// per-repo parse errors.
-    pub fn batch_load_repo_configs_checked(
-        &self,
-        repo_names: &[String],
-    ) -> Result<BatchLoadOutcome> {
-        // Subscribe per-repo handles up-front; the cached-fast-path loop
-        // below would otherwise skip subscription. S678887.
-        for name in repo_names {
-            self.ensure_repo_config_handle(name)?;
-        }
-
-        // Step 1: Separate cached from missing
-        let current = self.repo_configs.load_full();
-        let mut results: Vec<(String, RepoConfig)> = Vec::new();
-        let mut missing: Vec<String> = Vec::new();
-
-        for name in repo_names {
-            if let Some(config) = current.get(name.as_str()) {
-                results.push((name.clone(), config.clone()));
-            } else {
-                missing.push(name.clone());
-            }
-        }
-
-        if missing.is_empty() {
-            return Ok(BatchLoadOutcome {
-                loaded: results,
-                failed: Vec::new(),
-            });
-        }
-
-        // Step 2: Subscribe to ConfigHandles + parse OUTSIDE rcu. Accumulate
-        // per-repo parse failures instead of dropping them, so the caller can
-        // decide whether to fail closed.
-        let mut newly_loaded: Vec<(String, RepoConfig, RepoConfigSource)> = Vec::new();
-        let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
-        for name in &missing {
-            match self.load_and_parse_repo_config(name) {
-                Ok((config, source)) => newly_loaded.push((name.clone(), config, source)),
-                Err(e) => failed.push((name.clone(), e)),
-            }
-        }
-
-        // Step 3: rcu — bulk insert via a single closure that re-runs on CAS
-        // failure. Safe against concurrent per-repo refreshes and other
-        // get_or_load callers without needing a separate lock. Already-present
-        // entries (set by a concurrent writer between Step 1 and here) win
-        // — caller-side idempotency.
-        if !newly_loaded.is_empty() {
-            self.repo_configs.rcu(|current| {
-                let mut next = (**current).clone();
-                for (name, config, source) in &newly_loaded {
-                    if !next.repos.contains_key(name.as_str()) {
-                        next.insert_repo(
-                            name.clone(),
-                            RepoConfigEntry {
-                                config: config.clone(),
-                                source: source.clone(),
-                            },
-                        );
-                    }
-                }
-                next
-            });
-        }
-
-        results.extend(
-            newly_loaded
-                .into_iter()
-                .map(|(name, config, _)| (name, config)),
-        );
-        Ok(BatchLoadOutcome {
-            loaded: results,
-            failed,
-        })
-    }
-
-    /// Batch-load repo configs. Single rcu acquisition, single HashMap clone,
-    /// single ArcSwap store regardless of how many repos are loaded.
-    /// This is the default path for startup (`open_managed_repos`).
-    ///
-    /// Thin wrapper over [`Self::batch_load_repo_configs_checked`] that
-    /// warn+drops per-repo parse failures (historical behavior). Callers that
-    /// need to observe the failures should use the checked variant.
-    pub fn batch_load_repo_configs(
-        &self,
-        repo_names: &[String],
-    ) -> Result<Vec<(String, RepoConfig)>> {
-        let outcome = self.batch_load_repo_configs_checked(repo_names)?;
-        for (name, e) in &outcome.failed {
-            warn!("batch_load: failed to load config for {name}: {e:#}");
-        }
-        Ok(outcome.loaded)
-    }
-
-    /// Load configs for all repos discovered from both the legacy blob and
-    /// the manifest. Uses batch loading (single rcu, single clone).
-    pub fn load_all_repo_configs(&self) -> Result<Vec<(String, RepoConfig)>> {
-        let names = self.all_repo_names();
-        self.batch_load_repo_configs(&names)
-    }
-
-    /// Like [`Self::load_all_repo_configs`] but surfaces per-repo parse
-    /// failures (via [`Self::batch_load_repo_configs_checked`]) instead of
-    /// warn+dropping them. Seam for fail-closed startup.
-    pub fn load_all_repo_configs_checked(&self) -> Result<BatchLoadOutcome> {
-        let names = self.all_repo_names();
-        self.batch_load_repo_configs_checked(&names)
-    }
-
-    /// Union of repo names from the legacy blob cache and the manifest.
-    fn all_repo_names(&self) -> Vec<String> {
         let mut all_names: HashSet<String> = self
             .repo_configs
             .load_full()
@@ -1033,11 +894,30 @@ impl MononokeConfigs {
             .cloned()
             .collect();
         if let Some(manifest) = self.manifest() {
-            for entry in manifest.repos() {
-                all_names.insert(entry.repo_name.clone());
-            }
+            all_names.extend(manifest.repos().iter().map(|entry| entry.repo_name.clone()));
         }
         all_names.into_iter().collect()
+    }
+
+    /// Reads every configured repo's config, including repos this job does not
+    /// hold, as [`Self::read_repo_config`] does. Fails if a spec can't be
+    /// fetched; repos whose spec fails to parse are logged and left out.
+    pub fn read_all_repo_configs(&self) -> Result<Vec<(String, RepoConfig)>> {
+        let mut names: HashSet<String> = self.repo_configs.load().repos.keys().cloned().collect();
+        if let Some(manifest) = self.manifest() {
+            names.extend(manifest.repos().iter().map(|entry| entry.repo_name.clone()));
+        }
+        let mut configs = Vec::new();
+        for name in names {
+            let read = self
+                .read_repo_config_in_stages(&name)
+                .with_context(|| format!("Failed to fetch the spec of repo {name}"))?;
+            match read {
+                Ok(config) => configs.push((name, config)),
+                Err(e) => warn!("Failed to parse the config of repo {name}: {e:#}"),
+            }
+        }
+        Ok(configs)
     }
 
     /// Ids of every configured repo, sorted: those in the manifest, or the

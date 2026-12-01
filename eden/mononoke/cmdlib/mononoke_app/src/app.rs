@@ -815,7 +815,7 @@ impl MononokeApp {
         });
         if !fail_closed {
             for (name, e) in failed {
-                warn!("batch_load: failed to load config for {name}: {e:#}");
+                warn!("Failed to load the config of repo {name} at startup: {e:#}");
             }
             return Ok(());
         }

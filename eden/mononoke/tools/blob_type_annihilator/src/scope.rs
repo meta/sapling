@@ -455,7 +455,7 @@ fn load_explicit(
                 .with_context(|| format!("repository {repo_id} is not in the configuration"))
         })
         .collect::<Result<Vec<_>>>()?;
-    let outcome = configs.batch_load_repo_configs_checked(&names)?;
+    let outcome = configs.read_repo_configs_checked(&names);
     loaded_or_fail(outcome.loaded, &outcome.failed)
 }
 
@@ -478,7 +478,8 @@ pub fn resolve(app: &MononokeApp, request: PlanRequest) -> Result<ResolvedPlan> 
 
     let mut selected = match &request.repos {
         RepoSelection::AllConfigured => {
-            let outcome = app.configs().load_all_repo_configs_checked()?;
+            let configs = app.configs();
+            let outcome = configs.read_repo_configs_checked(&configs.served_repo_names());
             loaded_or_fail(outcome.loaded, &outcome.failed)?
         }
         RepoSelection::Explicit(ids) => load_explicit(app, ids)?,

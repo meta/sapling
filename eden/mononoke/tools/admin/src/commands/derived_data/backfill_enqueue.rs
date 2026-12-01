@@ -130,8 +130,8 @@ pub(super) async fn backfill_enqueue(
     let repo_targets: Vec<RepoArgs> = if args.all_git_repos {
         let targets: Vec<RepoArgs> = app
             .configs()
-            .load_all_repo_configs()
-            .context("Failed to load repo configs for --all-git-repos")?
+            .read_all_repo_configs()
+            .context("Failed to read repo configs for --all-git-repos")?
             .into_iter()
             .filter(|(_, config)| {
                 config.enabled && config.default_commit_identity_scheme == CommitIdentityScheme::GIT

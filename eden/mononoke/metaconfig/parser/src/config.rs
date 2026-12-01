@@ -134,7 +134,7 @@ pub fn load_repo_configs_from_manifest(
 
     // NOTE: this loader is fail-fast by design — one bad entry fails the whole
     // load via the `collect::<Result<..>>()?` below. The server path isolates
-    // per-repo failures via batch_load_repo_configs_checked instead. The
+    // per-repo failures via read_repo_configs_checked instead. The
     // repo_id dedup runs before the RepoSpec fetch/parse, so duplicates
     // short-circuit without any I/O.
     let mut seen_repo_ids: HashSet<RepositoryId> = HashSet::new();
@@ -3002,7 +3002,7 @@ mod test {
         // one bad RepoSpec among N fails the entire load, via the
         // `collect::<Result<..>>()?` in load_repo_configs_from_manifest. This
         // is by design — the server path isolates per-repo failures via
-        // batch_load_repo_configs_checked, while this bulk loader stays
+        // read_repo_configs_checked, while this bulk loader stays
         // fail-fast so a broken repo cannot silently vanish from the tier.
         let entries = r#"
             {"repo_name": "repo_a", "repo_id": 1, "config_path": "scm/mononoke/repos/git/aa/repo_a", "is_deep_sharded": false},

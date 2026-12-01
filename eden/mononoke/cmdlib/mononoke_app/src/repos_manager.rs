@@ -1156,7 +1156,7 @@ impl<R> MononokeReposManager<R> {
         // correct any drift within one config refresh cycle.
         if !self.names_from_manifest {
             // Every repo of the manifest, without subscribing to any.
-            let configs = self.configs.read_all_repo_configs();
+            let configs = self.configs.read_all_repo_configs()?;
             self.repo_names_in_tier
                 .store(Arc::new(build_repo_names_in_tier(
                     configs.iter().map(|(name, config)| (name, config)),

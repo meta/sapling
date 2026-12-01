@@ -192,8 +192,8 @@ pub(super) async fn backfill_reconcile_configs(
     args: BackfillReconcileConfigsArgs,
 ) -> Result<()> {
     // Diagnostic: dump one repo's resolved derived-data config and exit. Reads the
-    // per-repo ConfigHandle (the same live, canary-aware path batch_load uses for an
-    // uncached repo), so it prints exactly what config this CLI sees for the repo.
+    // per-repo ConfigHandle, as a load on request does, so it prints exactly what
+    // config this CLI sees for the repo.
     if let Some(repo_id) = args.dump_repo_config {
         let (name, config) = app.configs().get_or_load_repo_config_by_id(repo_id)?;
         let ddc = &config.derived_data_config;
@@ -217,17 +217,11 @@ pub(super) async fn backfill_reconcile_configs(
         return Ok(());
     }
 
-    // Map repo_id -> (repo_name, DerivedDataConfig) for every repo.
-    //
-    // `load_all_repo_configs()` (not the static `app.repo_configs().repos`) is
-    // required: split-loaded services skip deep-sharded repos in the eager map,
-    // so those repos would be absent and their enablement rows wrongly treated as
-    // "unknown repo" and skipped. `load_all_repo_configs()` unions the eager map
-    // with the full tier manifest and materializes each deep-sharded repo's
-    // config on demand.
+    // Map repo_id -> (repo_name, DerivedDataConfig) for every configured repo,
+    // deep-sharded ones included.
     let repo_configs: BTreeMap<RepositoryId, RepoReconcileInfo> = app
         .configs()
-        .load_all_repo_configs()?
+        .read_all_repo_configs()?
         .into_iter()
         .map(|(name, config)| {
             (

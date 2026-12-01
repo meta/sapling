@@ -14,7 +14,7 @@
 //! 2. **Per-repo control channel** `mpsc::UnboundedReceiver<RepoHandleEvent>` —
 //!    notifies the loop when a new per-repo `ConfigHandle<RepoSpec>` is installed
 //!    by `load_repo_config_handle` / `ensure_repo_config_handle` (ShardManager
-//!    on_add_shard, startup batch loading)
+//!    on_add_shard, loads on request)
 //! 3. **Per-repo wait fan-in** `FuturesUnordered<wait_one>` — one in-flight
 //!    future per per-repo watcher; fires when a repo's RepoSpec content changes
 //!
@@ -209,8 +209,8 @@ async fn apply_per_repo_update(
 ) -> bool {
     // (a) Patch the bulk RepoConfigs Arc via rcu. The closure runs at least
     // once and re-runs on any concurrent writer's CAS failure, so this is
-    // safe against the other rcu writers (`get_or_load_repo_config`,
-    // `batch_load_repo_configs`) without any lock.
+    // safe against the other rcu writer (`get_or_load_repo_config`) without
+    // any lock.
     repo_configs.rcu(|current| {
         let mut next = (**current).clone();
         // Via insert_repo to keep repos_by_id consistent (and Arc-wrap).

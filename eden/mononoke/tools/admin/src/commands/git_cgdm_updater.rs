@@ -541,13 +541,9 @@ async fn update_all_repos(
     rebuild: bool,
     all_repos_args: AllReposModeArgs,
 ) -> Result<()> {
-    // Enumerate via `load_all_repo_configs` so split-loaded repos
-    // (only present in the per-tier RepoSpec manifest) are included
-    // — iterating `repo_configs.repos` would silently skip them, and
-    // their CGDM would never get refreshed.
     let applicable_repo_names = app
         .configs()
-        .load_all_repo_configs()?
+        .read_all_repo_configs()?
         .into_iter()
         .filter_map(|(name, repo_config)| {
             repo_config

@@ -39,7 +39,7 @@ pub(super) async fn list(ctx: &CoreContext, app: &MononokeApp, args: ListArgs) -
         None => {
             let (_name, config) = app
                 .configs()
-                .load_all_repo_configs()?
+                .read_all_repo_configs()?
                 .into_iter()
                 .min_by_key(|(_name, config)| config.repoid)
                 .context("no repos are configured")?;
