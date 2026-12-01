@@ -27,7 +27,6 @@ rust_binary(
         "//eden/mononoke/megarepo_api:megarepo_api",
         "//eden/mononoke/metaconfig:metaconfig_types",
         "//eden/mononoke/mononoke_api:mononoke_api",
-        "//eden/mononoke/mononoke_types:mononoke_types",
         "//eden/mononoke/servers/slapi/slapi_server/context:context",
     ],
 )

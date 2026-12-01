@@ -9,7 +9,6 @@ rust_library(
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:tempfile",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
-        "//eden/mononoke/mononoke_types:mononoke_types",
     ],
     deps = [
         "fbsource//third-party/rust:anyhow",
@@ -25,5 +24,6 @@ rust_library(
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",
         "//eden/mononoke/metaconfig:metaconfig_parser",
         "//eden/mononoke/metaconfig:metaconfig_types",
+        "//eden/mononoke/mononoke_types:mononoke_types",
     ],
 )

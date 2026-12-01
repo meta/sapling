@@ -22,6 +22,7 @@ mod manifest_source;
 mod receiver;
 mod watcher;
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -48,6 +49,7 @@ use metaconfig_parser::deployment_config_handle;
 use metaconfig_parser::parse_repo_spec;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
+use mononoke_types::RepositoryId;
 use repos::MononokeService;
 use repos::RepoSpec;
 use stats::prelude::*;
@@ -790,6 +792,26 @@ impl MononokeConfigs {
             }
         }
         all_names.into_iter().collect()
+    }
+
+    /// Ids of every configured repo, sorted: those in the manifest, or the
+    /// static configs when there is no manifest. Reads no specs, so the result
+    /// does not depend on which specs this task has loaded or could parse.
+    pub fn configured_repo_ids(&self) -> Vec<RepositoryId> {
+        let ids: BTreeSet<RepositoryId> = match self.manifest() {
+            Some(manifest) => manifest
+                .repos()
+                .iter()
+                .map(|entry| RepositoryId::new(entry.repo_id))
+                .collect(),
+            None => self
+                .repo_configs
+                .load()
+                .iter()
+                .map(|(_, config)| config.repoid)
+                .collect(),
+        };
+        ids.into_iter().collect()
     }
 
     /// Load a repo config by repository ID. O(1) cache lookup via repos_by_id

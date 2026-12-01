@@ -24,7 +24,6 @@ megarepo_api = { version = "0.1.0", path = "../../../megarepo_api" }
 metaconfig_types = { version = "0.1.0", path = "../../../metaconfig/types" }
 mononoke_api = { version = "0.1.0", path = "../../../mononoke_api" }
 mononoke_app = { version = "0.1.0", path = "../../../cmdlib/mononoke_app" }
-mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 requests_table = { version = "0.1.0", path = "../requests_table" }
 sharding_ext = { version = "0.1.0", path = "../../../cmdlib/sharding_ext" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }

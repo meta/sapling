@@ -434,6 +434,74 @@ fn test_load_all_repo_configs_checked_unions_and_partitions() {
     assert_eq!(failed, ["bad/repo"]);
 }
 
+// The manifest lists every repo, including one whose spec does not parse,
+// without loading any config.
+#[mononoke::test]
+fn test_configured_repo_ids_come_from_manifest_without_loading() {
+    let good_path = "test/repos/good";
+    let bad_path = "test/repos/bad";
+    let cfg = batch_configs(
+        vec![
+            entry("good/repo", 1, good_path),
+            entry("bad/repo", 2, bad_path),
+        ],
+        &[
+            (good_path, valid_repo_spec_json(1, "good/repo").as_str()),
+            (bad_path, "{}"),
+        ],
+    );
+
+    assert_eq!(cfg.configured_repo_ids(), [1, 2].map(RepositoryId::new));
+    assert!(
+        cfg.repo_configs().repos.is_empty(),
+        "listing ids must not load configs",
+    );
+}
+
+// Without a manifest the static configs are the configured repos. With one,
+// the manifest alone is, so a repo that is only in the cache is not listed.
+#[mononoke::test]
+fn test_configured_repo_ids_use_manifest_else_static_configs() {
+    let cached = |id| RepoConfig {
+        repoid: RepositoryId::new(id),
+        ..Default::default()
+    };
+    let repo_configs = || {
+        Arc::new(RepoConfigs::new(
+            HashMap::from([
+                ("both/repo".to_string(), cached(1)),
+                ("cache/repo".to_string(), cached(2)),
+            ]),
+            CommonConfig::default(),
+        ))
+    };
+
+    let without_manifest = empty_configs();
+    assert!(
+        without_manifest.configured_repo_ids().is_empty(),
+        "no manifest and no static configs list nothing",
+    );
+    without_manifest.repo_configs.store(repo_configs());
+    assert_eq!(
+        without_manifest.configured_repo_ids(),
+        [1, 2].map(RepositoryId::new),
+    );
+
+    let with_manifest = configs_with_manifest(
+        "test/manifest",
+        vec![
+            entry("both/repo", 1, "test/repos/both"),
+            entry("manifest/repo", 3, "test/repos/manifest"),
+        ],
+        &[],
+    );
+    with_manifest.repo_configs.store(repo_configs());
+    assert_eq!(
+        with_manifest.configured_repo_ids(),
+        [1, 3].map(RepositoryId::new),
+    );
+}
+
 // A split-loaded repo must record the source-reported config version;
 // mutation id is not plumbed yet and must stay None.
 #[mononoke::test]

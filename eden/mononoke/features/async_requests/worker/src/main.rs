@@ -43,7 +43,6 @@ use mononoke_app::args::ShutdownTimeoutArgs;
 use mononoke_app::args::WarmBookmarksCacheExtension;
 use mononoke_app::monitoring::AliveService;
 use mononoke_app::monitoring::MonitoringAppExtension;
-use mononoke_types::RepositoryId;
 use requests_table::LongRunningRequestsQueue;
 use requests_table::SqlLongRunningRequestsQueue;
 use sharding_ext::RepoShard;
@@ -158,19 +157,6 @@ impl RepoShardedProcess for WorkerProcess {
     }
 }
 
-/// Collect the repo IDs for all repos known to the config. These are
-/// the repos that ShardManager will assign to dedicated per-repo
-/// executors (on this or other worker instances), so the catch-all
-/// executor should exclude them.
-fn configured_repo_ids(repos_mgr: &MononokeReposManager<Repo>) -> Vec<RepositoryId> {
-    repos_mgr
-        .configs()
-        .repo_configs()
-        .iter()
-        .map(|(_, config)| config.repoid)
-        .collect()
-}
-
 #[fbinit::main]
 fn main(fb: FacebookInit) -> Result<()> {
     let app = MononokeAppBuilder::new(fb)
@@ -236,7 +222,7 @@ fn main(fb: FacebookInit) -> Result<()> {
         // Start a catch-all executor for repos not in the config.
         // Configured repos are handled by ShardManager per-repo executors
         // (on this or other worker instances).
-        let excluded_repos = configured_repo_ids(&repos_mgr);
+        let excluded_repos = repos_mgr.configs().configured_repo_ids();
         info!(
             "Starting catch-all executor (excluding {} configured repos)",
             excluded_repos.len()
