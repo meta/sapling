@@ -8,6 +8,7 @@
 eden_add_library(eden_fs_inodes_fs_channel
   EXPORTED_DEPS
     Folly::folly_coro_safe_now_task
+    eden_fs_inodes_inode_number
     eden_fs_privhelper_interface
     eden_fs_utils_fs_channel_types
     eden_fs_utils_request_permit_vendor

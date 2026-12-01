@@ -1272,6 +1272,12 @@ FuseChannel* FOLLY_NULLABLE EdenMount::getFuseChannel() const {
 #endif
 }
 
+FsInvalidationChannel* FOLLY_NULLABLE
+EdenMount::getInvalidationChannel() const {
+  auto ch = channel_.load();
+  return ch ? ch->getInvalidationChannel() : nullptr;
+}
+
 #ifndef _WIN32
 std::shared_ptr<FuseChannel> EdenMount::getFuseChannelShared() const {
   auto channel = channel_.load().getStdShared();

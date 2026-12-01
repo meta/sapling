@@ -6243,8 +6243,8 @@ folly::Try<folly::Unit> TreeInode::invalidateChannelEntryCache(
   }
 
 #ifndef _WIN32
-  if (auto* fuseChannel = getMount()->getFuseChannel()) {
-    fuseChannel->invalidateEntry(getNodeId(), name);
+  if (auto* invalidationChannel = getMount()->getInvalidationChannel()) {
+    invalidationChannel->invalidateEntry(getNodeId(), name);
   }
   // For NFS, the entry cache is flushed when the directory mtime is changed.
   // Directly invalidating an entry is not possible.
@@ -6283,11 +6283,11 @@ folly::Try<folly::Unit> TreeInode::invalidateChannelEntryCache(
 ImmediateFuture<folly::Unit> TreeInode::invalidateChannelDirCache(
     TreeInodeState& state) {
 #ifndef _WIN32
-  if (auto* fuseChannel = getMount()->getFuseChannel()) {
+  if (auto* invalidationChannel = getMount()->getInvalidationChannel()) {
     // FUSE_NOTIFY_INVAL_ENTRY is the appropriate invalidation function
     // when an entry is removed or modified. But when new entries are
     // added, the inode itself must be invalidated.
-    fuseChannel->invalidateInode(getNodeId(), 0, 0);
+    invalidationChannel->invalidateInode(getNodeId(), 0, 0);
   } else {
     // Does nothing when the mount has no NFS channel either.
     nfsInvalidateDirCacheLocked(state);
@@ -6322,10 +6322,10 @@ TreeInode::InvalidationSnapshot TreeInode::prepareInvalidateDirCache(
     TreeInodeState& state) {
   InvalidationSnapshot snapshot;
 #ifndef _WIN32
-  // Linux: do the FUSE/NFS sync work inline. The caller holds the wlock
+  // Unix channels enqueue invalidations inline. The caller holds the wlock
   // which protects access to `state` for the NFS mode lookup.
-  if (auto* fuseChannel = getMount()->getFuseChannel()) {
-    fuseChannel->invalidateInode(getNodeId(), 0, 0);
+  if (auto* invalidationChannel = getMount()->getInvalidationChannel()) {
+    invalidationChannel->invalidateInode(getNodeId(), 0, 0);
   } else {
     // Does nothing when the mount has no NFS channel either.
     nfsInvalidateDirCacheLocked(state);

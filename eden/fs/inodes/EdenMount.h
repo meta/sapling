@@ -504,6 +504,7 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
       const;
 #endif
   Nfsd3* FOLLY_NULLABLE getNfsdChannel() const;
+  FsInvalidationChannel* FOLLY_NULLABLE getInvalidationChannel() const;
 
   static MountProtocol resolveMountProtocol(
       const CheckoutConfig& checkoutConfig,

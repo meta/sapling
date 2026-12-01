@@ -175,7 +175,7 @@ struct FuseTraceEvent : TraceEventBase {
   Details details_;
 };
 
-class FuseChannel final : public FsChannel {
+class FuseChannel final : public FsChannel, public FsInvalidationChannel {
  public:
   enum class StopReason {
     RUNNING, // not stopped
@@ -498,7 +498,7 @@ class FuseChannel final : public FsChannel {
    *            or negative to invalidate attributes only
    * @param len the amount of cache to invalidate or 0 for all
    */
-  void invalidateInode(InodeNumber ino, int64_t off, int64_t len);
+  void invalidateInode(InodeNumber ino, int64_t off, int64_t len) override;
 
   /**
    * Request that the kernel invalidate its cached data for the specified
@@ -510,7 +510,7 @@ class FuseChannel final : public FsChannel {
    * @param parent inode number
    * @param name file name
    */
-  void invalidateEntry(InodeNumber parent, PathComponentPiece name);
+  void invalidateEntry(InodeNumber parent, PathComponentPiece name) override;
 
   /**
    * Enqueue a directory entry invalidation, waiting when necessary to keep the
@@ -549,6 +549,10 @@ class FuseChannel final : public FsChannel {
 
   [[nodiscard]] folly::coro::now_task<folly::Unit> co_completeInvalidations()
       override;
+
+  FsInvalidationChannel* getInvalidationChannel() override {
+    return this;
+  }
 
   /**
    * Sends a reply to a kernel request that consists only of the error

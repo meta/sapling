@@ -14,6 +14,8 @@
 #include <folly/coro/safe/NowTask.h>
 #include <memory>
 #include "eden/common/utils/ImmediateFuture.h"
+#include "eden/common/utils/PathFuncs.h"
+#include "eden/fs/inodes/InodeNumber.h"
 #include "eden/fs/privhelper/PrivHelper.h"
 #include "eden/fs/utils/FsChannelTypes.h"
 #include "eden/fs/utils/RequestPermitVendor.h"
@@ -21,6 +23,27 @@
 namespace facebook::eden {
 
 class ProcessAccessLog;
+
+/**
+ * Non-owning interface for channels that accept kernel inode and directory
+ * entry invalidations. Implementations must enqueue invalidations without
+ * blocking on filesystem callbacks: callers invoke these methods while holding
+ * TreeInode contents locks. Pending invalidations are fenced by
+ * FsChannel::completeInvalidations().
+ */
+class FsInvalidationChannel {
+ protected:
+  virtual ~FsInvalidationChannel() = default;
+
+ public:
+  /**
+   * Invalidate cached data and attributes for `ino` starting at `off` for
+   * `len` bytes (`len == 0` invalidates to EOF; `off < 0` invalidates
+   * attributes only).
+   */
+  virtual void invalidateInode(InodeNumber ino, int64_t off, int64_t len) = 0;
+  virtual void invalidateEntry(InodeNumber parent, PathComponentPiece name) = 0;
+};
 
 /**
  * Why a channel stopped.
@@ -174,6 +197,14 @@ class FsChannel {
 
   [[nodiscard]] virtual folly::coro::now_task<folly::Unit>
   co_completeInvalidations() = 0;
+
+  /**
+   * Returns this channel as an FsInvalidationChannel, or null if the channel
+   * does not take inode and entry invalidations through that interface.
+   */
+  virtual FsInvalidationChannel* getInvalidationChannel() {
+    return nullptr;
+  }
 
   /**
    * Helper function to acquire a permit from the rate limiter. This will block

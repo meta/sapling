@@ -6247,22 +6247,24 @@ EdenServiceHandler::semifuture_invalidateKernelInodeCache(
   InodePtr inode = inodeFromUserPath(
       mountHandle.getEdenMount(), *path, helper->getFetchContext());
 
-  if (auto* fuseChannel = mountHandle.getEdenMount().getFuseChannel()) {
-    // Invalidate cached pages and attributes
-    fuseChannel->invalidateInode(inode->getNodeId(), 0, 0);
+  if (auto* fsChannel = mountHandle.getEdenMount().getFsChannel()) {
+    if (auto* invalidationChannel = fsChannel->getInvalidationChannel()) {
+      // Invalidate cached pages and attributes
+      invalidationChannel->invalidateInode(inode->getNodeId(), 0, 0);
 
-    const auto treePtr = inode.asTreePtrOrNull();
+      const auto treePtr = inode.asTreePtrOrNull();
 
-    // Invalidate all parent/child relationships potentially cached.
-    if (treePtr != nullptr) {
-      auto contents = treePtr->lockContentsRead();
-      for (const auto& entry : contents->entries.all()) {
-        fuseChannel->invalidateEntry(inode->getNodeId(), entry.first);
+      // Invalidate all parent/child relationships potentially cached.
+      if (treePtr != nullptr) {
+        auto contents = treePtr->lockContentsRead();
+        for (const auto& entry : contents->entries.all()) {
+          invalidationChannel->invalidateEntry(inode->getNodeId(), entry.first);
+        }
       }
-    }
 
-    // Wait for all of the invalidations to complete
-    return fuseChannel->completeInvalidations().semi();
+      // Wait for all of the invalidations to complete
+      return fsChannel->completeInvalidations().semi();
+    }
   }
 
   if (auto* nfsChannel = mountHandle.getEdenMount().getNfsdChannel()) {

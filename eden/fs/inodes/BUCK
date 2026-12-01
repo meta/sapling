@@ -7,7 +7,9 @@ cpp_library(
     headers = ["FsChannel.h"],
     exported_deps = [
         "fbsource//xplat/folly/coro/safe:now_task",
+        ":inode_number",
         "//eden/common/utils:immediate_future",
+        "//eden/common/utils:path",
         "//eden/fs/privhelper:interface",
         "//eden/fs/utils:fs_channel_types",
         "//eden/fs/utils:request_permit_vendor",
