@@ -157,11 +157,8 @@ pub fn load_repo_configs_from_manifest(
                     )
                 })?
                 .get();
-            let repo_config = service_manifest
-                .repo_config(&entry.repo_name, (*repo_spec).clone(), tier)
-                .with_context(|| {
-                    format!("Failed to parse RepoSpec for repo {}", entry.repo_name)
-                })?;
+            let repo_config =
+                service_manifest.repo_config(&entry.repo_name, (*repo_spec).clone(), tier)?;
             Ok((entry.repo_name.clone(), repo_config))
         })
         .collect::<Result<HashMap<String, RepoConfig>>>()?;

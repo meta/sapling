@@ -567,11 +567,7 @@ async fn run_manifest_reload_pass(
                         );
                     }
                     Err(e) => {
-                        error!(
-                            "Failed to parse RepoSpec for repo '{}', keeping last \
-                             served config if any: {e:?}",
-                            entry.repo_name,
-                        );
+                        error!("Keeping the last served config, if any: {e:?}");
                         STATS::per_repo_refresh_failure_count.add_value(1);
                         // Keep-last-known-good: never drop a served repo on a transient failure.
                         if let Some(served_entry) = served.repos.get(&entry.repo_name) {
@@ -743,7 +739,7 @@ async fn handle_per_repo_fire(
     {
         Ok(c) => c,
         Err(e) => {
-            error!("Failed to parse RepoSpec for {name}: {e:?}");
+            error!("Per-repo config refresh failed: {e:?}");
             STATS::per_repo_refresh_failure_count.add_value(1);
             per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
             return;

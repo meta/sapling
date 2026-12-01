@@ -101,7 +101,8 @@ impl ServiceManifest {
         let entry = self
             .repo(repo_name)
             .ok_or_else(|| ConfigurationError::RepoNotInManifest(repo_name.to_owned()))?;
-        let config = parse_repo_spec(spec, tier, &self.storage, self.presets.as_ref())?;
+        let config = parse_repo_spec(spec, tier, &self.storage, self.presets.as_ref())
+            .with_context(|| format!("Failed to parse RepoSpec for repo {repo_name}"))?;
         check_manifest_repo_id(entry, &config)?;
         Ok(config)
     }
