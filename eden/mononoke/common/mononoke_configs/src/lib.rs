@@ -65,6 +65,7 @@ pub use crate::receiver::ConfigUpdateReceiver;
 use crate::watcher::ConfigSource;
 use crate::watcher::RepoHandleEvent;
 use crate::watcher::liveness_updater;
+use crate::watcher::move_repo_handles;
 use crate::watcher::unified_config_watcher;
 
 /// The configerator path of a tier's manifest.
@@ -93,6 +94,8 @@ define_stats! {
     ensure_repo_handle_success_count: timeseries(Average, Sum, Count),
     ensure_repo_handle_failure_count: timeseries(Average, Sum, Count),
     manifest_common_parse_failure: timeseries(Average, Sum, Count),
+    repo_spec_moved_count: timeseries(Sum),
+    repo_spec_move_failure_count: timeseries(Sum),
     // Presence-keyed: emitted once per task on the manifest-backed path.
     tier_blob_skipped: timeseries(Average, Sum, Count),
 }
@@ -107,6 +110,16 @@ pub struct BatchLoadOutcome {
     pub failed: Vec<(String, anyhow::Error)>,
 }
 
+/// A subscription to one repo's `RepoSpec`, and the config path it reads.
+#[derive(Clone)]
+pub(crate) struct RepoSpecHandle {
+    pub(crate) config_path: String,
+    pub(crate) handle: ConfigHandle<RepoSpec>,
+}
+
+/// The `RepoSpec` subscriptions, by repo name.
+pub(crate) type RepoHandles = RwLock<HashMap<String, RepoSpecHandle>>;
+
 /// Configuration provider and update notifier for all of Mononoke services
 /// and jobs. The configurations provided by this struct are always up-to-date
 /// with its source.
@@ -118,7 +131,7 @@ pub struct MononokeConfigs {
     maybe_liveness_updater: Option<JoinHandle<()>>,
     // Per-repo split-loading fields
     manifest_source: Option<Arc<ManifestSource>>,
-    repo_handles: Arc<RwLock<HashMap<String, ConfigHandle<RepoSpec>>>>,
+    repo_handles: Arc<RepoHandles>,
     config_store: Option<ConfigStore>,
     /// The store specs are read from: `config_store`, or a file store over a
     /// `--config` directory.
@@ -347,7 +360,7 @@ impl MononokeConfigs {
             .read()
             .ok()?
             .get(repo_name)
-            .map(|handle| handle.get())
+            .map(|subscription| subscription.handle.get())
     }
 
     /// [`Self::live_repo_spec`] with where that spec came from, for a repo built
@@ -356,10 +369,14 @@ impl MononokeConfigs {
         &self,
         repo_name: &str,
     ) -> Option<(Arc<RepoSpec>, RepoConfigSource)> {
-        self.repo_handles.read().ok()?.get(repo_name).map(|handle| {
-            let (spec, version_info) = handle.get_with_version();
-            (spec, source_of(version_info))
-        })
+        self.repo_handles
+            .read()
+            .ok()?
+            .get(repo_name)
+            .map(|subscription| {
+                let (spec, version_info) = subscription.handle.get_with_version();
+                (spec, source_of(version_info))
+            })
     }
 
     /// Where the config of a repo in [`Self::repo_configs`] came from.
@@ -418,6 +435,53 @@ impl MononokeConfigs {
         }
     }
 
+    /// Moves each subscribed repo whose manifest entry names another spec path
+    /// to that path, as a manifest change does. A spec not yet readable at its
+    /// new path is retried by the next call. Returns the repos that moved.
+    pub fn follow_moved_repo_specs(&self) -> Result<Vec<String>> {
+        let (Some(manifest_source), Some(config_store)) = (
+            self.manifest_source.as_ref(),
+            self.repo_config_store.as_ref(),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let moved = move_repo_handles(&manifest_source.get(), &self.repo_handles, config_store)?;
+        let mut names = Vec::with_capacity(moved.len());
+        for (repo_name, watcher) in moved {
+            if let (Some(watcher), Some(tx)) = (watcher, self.repo_handle_event_tx.as_ref()) {
+                if let Err(e) = tx.send(RepoHandleEvent::Added(repo_name.clone(), watcher)) {
+                    warn!("Failed to send Added event for {repo_name}: {e}");
+                }
+            }
+            if self.repo_configs.load().repos.contains_key(&repo_name) {
+                match self.load_and_parse_repo_config(&repo_name) {
+                    Ok((config, source)) => {
+                        self.repo_configs.rcu(|current| {
+                            let mut next = (**current).clone();
+                            next.insert_repo(
+                                repo_name.clone(),
+                                RepoConfigEntry {
+                                    config: config.clone(),
+                                    source: source.clone(),
+                                },
+                            );
+                            next
+                        });
+                    }
+                    Err(e) => {
+                        STATS::repo_spec_move_failure_count.add_value(1);
+                        error!(
+                            "Failed to parse the moved spec of repo {repo_name}, \
+                             keeping its cached config: {e:?}"
+                        )
+                    }
+                }
+            }
+            names.push(repo_name);
+        }
+        Ok(names)
+    }
+
     /// Create a per-repo ConfigHandle on-demand. Reached from ShardManager
     /// on_add_shard via `repos_manager::add_repo` ->
     /// `get_or_load_repo_config_and_source`;
@@ -463,7 +527,13 @@ impl MononokeConfigs {
         self.repo_handles
             .write()
             .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
-            .insert(repo_name.to_owned(), handle);
+            .insert(
+                repo_name.to_owned(),
+                RepoSpecHandle {
+                    config_path: entry.config_path.clone(),
+                    handle,
+                },
+            );
         // Notify unified_config_watcher to start watching this repo for
         // per-repo content updates. Send AFTER the handle is in the map so
         // the `still_present` check in `handle_per_repo_fire` passes on
@@ -541,7 +611,13 @@ impl MononokeConfigs {
             if handles.contains_key(repo_name) {
                 false
             } else {
-                handles.insert(repo_name.to_owned(), handle);
+                handles.insert(
+                    repo_name.to_owned(),
+                    RepoSpecHandle {
+                        config_path: entry.config_path.clone(),
+                        handle,
+                    },
+                );
                 true
             }
         };
@@ -639,6 +715,7 @@ impl MononokeConfigs {
             .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
             .get(repo_name)
             .context("handle not found after load")?
+            .handle
             .clone();
         let (repo_spec, version_info) = handle.get_with_version();
         let tier = self

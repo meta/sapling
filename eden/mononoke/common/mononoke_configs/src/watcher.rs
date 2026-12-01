@@ -26,12 +26,10 @@ use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::RwLock;
 use std::time::Duration;
 
 use anyhow::Result;
 use anyhow::anyhow;
-use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
 use cached_config::ConfigUpdateWatcher;
 use futures::future::join_all;
@@ -55,6 +53,8 @@ use tracing::error;
 use tracing::info;
 use tracing::warn;
 
+use crate::RepoHandles;
+use crate::RepoSpecHandle;
 use crate::STATS;
 use crate::Swappable;
 use crate::manifest_source::ManifestSource;
@@ -65,6 +65,10 @@ const LIVENESS_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Kill switch for reusing unchanged `RepoSpec` parses in the bulk manifest pass.
 const INCREMENTAL_RELOAD_KNOB: &str = "scm/mononoke:incremental_manifest_reload";
+
+/// Kill switch for moving a repo's subscription when its spec moves to another
+/// config path.
+const FOLLOW_MOVED_SPECS_KNOB: &str = "scm/mononoke:configs_follow_moved_repo_specs";
 
 /// Result of awaiting one per-repo watcher fire. Owns the watcher so the
 /// caller can re-push a fresh wait future for it without re-subscribing.
@@ -156,14 +160,14 @@ async fn wait_one(
 fn push_per_repo_watcher(
     name: String,
     watcher: ConfigUpdateWatcher<RepoSpec>,
-    repo_handles: &RwLock<HashMap<String, ConfigHandle<RepoSpec>>>,
+    repo_handles: &RepoHandles,
     prev_specs: &mut HashMap<String, Arc<RepoSpec>>,
     per_repo_wait_futures: &mut FuturesUnordered<PerRepoFuture>,
 ) {
     match repo_handles.read() {
         Ok(handles) => {
-            if let Some(handle) = handles.get(&name) {
-                prev_specs.insert(name.clone(), handle.get());
+            if let Some(subscription) = handles.get(&name) {
+                prev_specs.insert(name.clone(), subscription.handle.get());
             }
         }
         Err(e) => error!("repo_handles lock poisoned seeding prev_spec for {name}: {e}"),
@@ -249,7 +253,7 @@ async fn apply_per_repo_update(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn unified_config_watcher(
     config_source: ConfigSource,
-    repo_handles: Arc<RwLock<HashMap<String, ConfigHandle<RepoSpec>>>>,
+    repo_handles: Arc<RepoHandles>,
     config_store: ConfigStore,
     repo_configs: Swappable<RepoConfigs>,
     storage_configs: Swappable<StorageConfigs>,
@@ -373,7 +377,7 @@ struct ParsedSpec {
 )]
 async fn run_reload_pass(
     config_source: &ConfigSource,
-    repo_handles: &RwLock<HashMap<String, ConfigHandle<RepoSpec>>>,
+    repo_handles: &RepoHandles,
     config_store: &ConfigStore,
     repo_configs: &Swappable<RepoConfigs>,
     storage_configs: &Swappable<StorageConfigs>,
@@ -407,7 +411,7 @@ async fn run_reload_pass(
 async fn run_manifest_reload_pass(
     manifest_source: &ManifestSource,
     tier: &str,
-    repo_handles: &RwLock<HashMap<String, ConfigHandle<RepoSpec>>>,
+    repo_handles: &RepoHandles,
     config_store: &ConfigStore,
     repo_configs: &Swappable<RepoConfigs>,
     storage_configs: &Swappable<StorageConfigs>,
@@ -511,8 +515,8 @@ async fn run_manifest_reload_pass(
         };
         let mut repos = RepoConfigs::new(HashMap::new(), CommonConfig::default()).repos;
         for entry in current_manifest.repos() {
-            if let Some(handle) = handles.get(&entry.repo_name) {
-                let (spec, version_info) = handle.get_with_version();
+            if let Some(subscription) = handles.get(&entry.repo_name) {
+                let (spec, version_info) = subscription.handle.get_with_version();
                 // The previous parse, if the shared configs its spec names are unchanged.
                 let previous = shared_generations.as_ref().and_then(|(before, after)| {
                     state.parsed_specs.get(&entry.repo_name).filter(|parsed| {
@@ -660,7 +664,7 @@ async fn handle_per_repo_fire(
     name: String,
     result: Result<Arc<RepoSpec>>,
     watcher: ConfigUpdateWatcher<RepoSpec>,
-    repo_handles: &RwLock<HashMap<String, ConfigHandle<RepoSpec>>>,
+    repo_handles: &RepoHandles,
     tier_name: Option<&str>,
     prev_manifest: Option<&ServiceManifest>,
     repo_configs: &Swappable<RepoConfigs>,
@@ -671,7 +675,7 @@ async fn handle_per_repo_fire(
     // Handle removed concurrently by remove_repo_config_handle (which drops
     // the ConfigHandle, closing the watcher channel). Don't re-push.
     let handle = match repo_handles.read() {
-        Ok(h) => h.get(&name).cloned(),
+        Ok(h) => h.get(&name).map(|subscription| subscription.handle.clone()),
         Err(e) => {
             error!("repo_handles lock poisoned dispatching per-repo update for {name}: {e:?}");
             STATS::per_repo_refresh_failure_count.add_value(1);
@@ -689,7 +693,9 @@ async fn handle_per_repo_fire(
         debug!("Per-repo watcher for {name} closed: {e:?}");
         return;
     }
-    // One snapshot gives the spec and its version, at least as new as the fire.
+    // One snapshot of the repo's current handle gives the spec and its version,
+    // at least as new as the fire. A fire from a handle the repo no longer reads
+    // (its spec moved) can't bring back the old spec.
     let (spec, version_info) = handle.get_with_version();
 
     // Skip spurious version bumps: identical RepoSpec content -> no parse/rebuild
@@ -760,7 +766,8 @@ async fn handle_per_repo_fire(
 }
 
 /// Adds preload handles for new non-deep-sharded entries; removes handles
-/// whose repo is gone from the manifest. The add/remove filters are
+/// whose repo is gone from the manifest; and moves a handle whose entry names a
+/// new spec path (see [`move_repo_handles`]). The add/remove filters are
 /// asymmetric on purpose: deep-sharded repos are loaded on-demand by
 /// ShardManager via `load_repo_config_handle` and must survive manifest
 /// refreshes.
@@ -773,10 +780,12 @@ async fn handle_per_repo_fire(
 /// dataloss is observable in production via the warn log.
 pub(crate) fn sync_repo_handles(
     manifest: &ServiceManifest,
-    repo_handles: &RwLock<HashMap<String, ConfigHandle<RepoSpec>>>,
+    repo_handles: &RepoHandles,
     config_store: &ConfigStore,
     bootstrap: bool,
 ) -> Result<Vec<(String, ConfigUpdateWatcher<RepoSpec>)>> {
+    let moved = move_repo_handles(manifest, repo_handles, config_store)?;
+
     let current_repos: HashSet<String> = repo_handles
         .read()
         .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
@@ -798,7 +807,13 @@ pub(crate) fn sync_repo_handles(
                     } else {
                         info!("Added config handle for new repo: {}", entry.repo_name);
                     }
-                    Some((entry.repo_name.clone(), handle))
+                    Some((
+                        entry.repo_name.clone(),
+                        RepoSpecHandle {
+                            config_path: entry.config_path.clone(),
+                            handle,
+                        },
+                    ))
                 }
                 Err(e) => {
                     error!("Failed to load config for {}: {e:?}", entry.repo_name);
@@ -814,7 +829,7 @@ pub(crate) fn sync_repo_handles(
     // repo until the next manifest refresh re-adds it.
     let new_watchers: Vec<_> = new_handles
         .iter()
-        .filter_map(|(name, handle)| match handle.watcher() {
+        .filter_map(|(name, subscription)| match subscription.handle.watcher() {
             Ok(w) => Some((name.clone(), w)),
             Err(e) => {
                 warn!(
@@ -827,15 +842,15 @@ pub(crate) fn sync_repo_handles(
         .collect();
 
     // A concurrent ensure/load insert wins; our duplicate handle+watcher drop, never registered.
-    let installed_watchers = if !new_handles.is_empty() || !to_remove.is_empty() {
+    let mut installed_watchers = if !new_handles.is_empty() || !to_remove.is_empty() {
         let mut handles = repo_handles
             .write()
             .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?;
         let mut installed: HashSet<String> = HashSet::new();
-        for (name, handle) in new_handles {
+        for (name, subscription) in new_handles {
             if let Entry::Vacant(entry) = handles.entry(name) {
                 installed.insert(entry.key().clone());
-                entry.insert(handle);
+                entry.insert(subscription);
             }
         }
         for repo_name in &to_remove {
@@ -849,8 +864,96 @@ pub(crate) fn sync_repo_handles(
     } else {
         new_watchers
     };
+    installed_watchers.extend(
+        moved
+            .into_iter()
+            .filter_map(|(name, watcher)| watcher.map(|watcher| (name, watcher))),
+    );
 
     Ok(installed_watchers)
+}
+
+/// Moves the handle of each subscribed repo whose manifest entry names another
+/// spec path. The new spec is read first, so a repo whose spec is not there yet
+/// keeps its old handle. Returns the moved repos, with the new handle's watcher
+/// where it has one.
+pub(crate) fn move_repo_handles(
+    manifest: &ServiceManifest,
+    repo_handles: &RepoHandles,
+    config_store: &ConfigStore,
+) -> Result<Vec<(String, Option<ConfigUpdateWatcher<RepoSpec>>)>> {
+    let moved_entries: Vec<_> = {
+        let handles = repo_handles
+            .read()
+            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?;
+        manifest
+            .repos()
+            .iter()
+            .filter_map(|entry| {
+                let subscription = handles.get(&entry.repo_name)?;
+                (subscription.config_path != entry.config_path)
+                    .then(|| (entry, subscription.config_path.clone()))
+            })
+            .collect()
+    };
+    // The knob is read only when a spec has moved, which is rare.
+    if moved_entries.is_empty() || !justknobs::eval(FOLLOW_MOVED_SPECS_KNOB, None, None) {
+        return Ok(Vec::new());
+    }
+
+    let new_handles: Vec<_> = moved_entries
+        .into_iter()
+        .filter_map(|(entry, old_path)| {
+            match configerator_repo_spec_handle(&entry.config_path, config_store) {
+                Ok(handle) => Some((
+                    entry.repo_name.clone(),
+                    old_path,
+                    RepoSpecHandle {
+                        config_path: entry.config_path.clone(),
+                        handle,
+                    },
+                )),
+                Err(e) => {
+                    warn!(
+                        "The spec of repo {} moved from {old_path} to {}, which cannot be read; \
+                         keeping the old spec: {e:?}",
+                        entry.repo_name, entry.config_path,
+                    );
+                    STATS::repo_spec_move_failure_count.add_value(1);
+                    None
+                }
+            }
+        })
+        .collect();
+
+    let mut handles = repo_handles
+        .write()
+        .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?;
+    let mut moved = Vec::with_capacity(new_handles.len());
+    for (name, old_path, subscription) in new_handles {
+        // A handle removed or replaced since the read above is left alone.
+        let Some(current) = handles.get_mut(&name) else {
+            continue;
+        };
+        if current.config_path != old_path {
+            continue;
+        }
+        let watcher = match subscription.handle.watcher() {
+            Ok(watcher) => Some(watcher),
+            Err(e) => {
+                warn!("Failed to create a watcher for the moved spec of repo {name}: {e:?}");
+                None
+            }
+        };
+        info!(
+            "Repo {name} now reads its spec from {} instead of {old_path}",
+            subscription.config_path
+        );
+        STATS::repo_spec_moved_count.add_value(1);
+        *current = subscription;
+        moved.push((name, watcher));
+    }
+    Ok(moved)
 }
 
 /// Names in `current_repos` no longer present in the manifest. Pure helper

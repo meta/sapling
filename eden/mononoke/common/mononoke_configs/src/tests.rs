@@ -54,8 +54,11 @@ fn empty_configs() -> MononokeConfigs {
     }
 }
 
-fn static_handle() -> ConfigHandle<RepoSpec> {
-    ConfigHandle::from_json("{}").expect("RepoSpec::default serializes as {}")
+fn static_handle() -> RepoSpecHandle {
+    RepoSpecHandle {
+        config_path: String::new(),
+        handle: ConfigHandle::from_json("{}").expect("RepoSpec::default serializes as {}"),
+    }
 }
 
 fn make_store(entries: &[(&str, &str)]) -> ConfigStore {
@@ -1005,4 +1008,81 @@ fn test_deployment_source_keeps_its_legacy_tier() {
     store.force_update_configs();
     assert_eq!(manifest_source.get().repos().len(), 1);
     assert_eq!(manifest_source.version().as_deref(), Some("v3"));
+}
+
+// A deep-sharded repo loaded here follows its spec to a new path once the spec
+// is there, and its cached config comes from the new spec.
+#[mononoke::test]
+fn test_follow_moved_repo_specs() {
+    const MANIFEST_PATH: &str = "test/manifest";
+    const OLD_PATH: &str = "test/repos/x";
+    const NEW_PATH: &str = "test/repos/moved/x";
+    let manifest = |config_path: &str| {
+        serde_json::to_string(&TierManifest {
+            repos: vec![entry("repo/x", 1, config_path)],
+            storage: HashMap::from([(TEST_STORAGE.to_string(), test_raw_storage_config())]),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let source = Arc::new(TestSource::new());
+    source.insert_config(
+        MANIFEST_PATH,
+        &manifest(OLD_PATH),
+        ModificationTime::UnixTimestamp(0),
+    );
+    source.insert_config(
+        OLD_PATH,
+        &valid_repo_spec_json(1, "repo/x"),
+        ModificationTime::UnixTimestamp(0),
+    );
+    let store = ConfigStore::new(source.clone(), Duration::from_secs(1), None);
+    let mut cfg = empty_configs();
+    cfg.manifest_source = Some(Arc::new(ManifestSource::tier(
+        store
+            .get_config_handle::<TierManifest>(MANIFEST_PATH.to_string())
+            .unwrap(),
+    )));
+    cfg.repo_config_store = Some(store.clone());
+    cfg.config_store = Some(store.clone());
+    cfg.tier_name = Some(TEST_TIER.to_string());
+    let subscribed_path = |cfg: &MononokeConfigs| {
+        cfg.repo_handles.read().unwrap()["repo/x"]
+            .config_path
+            .clone()
+    };
+
+    assert_eq!(
+        cfg.get_or_load_repo_config("repo/x").unwrap().repoid.id(),
+        1
+    );
+    assert_eq!(cfg.follow_moved_repo_specs().unwrap(), Vec::<String>::new());
+
+    source.insert_config(
+        MANIFEST_PATH,
+        &manifest(NEW_PATH),
+        ModificationTime::UnixTimestamp(1),
+    );
+    source.insert_to_refresh(MANIFEST_PATH.to_string());
+    store.force_update_configs();
+    // The spec is not at its new path yet: the repo keeps the old one.
+    assert_eq!(cfg.follow_moved_repo_specs().unwrap(), Vec::<String>::new());
+    assert_eq!(subscribed_path(&cfg), OLD_PATH);
+    assert_eq!(
+        cfg.get_or_load_repo_config("repo/x").unwrap().repoid.id(),
+        1
+    );
+
+    source.insert_config(
+        NEW_PATH,
+        &valid_repo_spec_json(11, "repo/x"),
+        ModificationTime::UnixTimestamp(2),
+    );
+    assert_eq!(cfg.follow_moved_repo_specs().unwrap(), vec!["repo/x"]);
+    assert_eq!(subscribed_path(&cfg), NEW_PATH);
+    assert_eq!(
+        cfg.get_or_load_repo_config("repo/x").unwrap().repoid.id(),
+        11,
+        "the cached config must come from the moved spec"
+    );
 }

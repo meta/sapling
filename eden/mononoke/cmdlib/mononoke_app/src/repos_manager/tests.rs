@@ -1006,6 +1006,97 @@ fn spec_with_acl(acl: &str) -> String {
     serde_json::to_string(&spec).unwrap()
 }
 
+/// The repos manager's reconcile over a manifest with one deep-sharded repo,
+/// `a` (id 1), whose spec is at `spec_path`.
+struct ReconcileFixture {
+    source: Arc<TestSource>,
+    store: ConfigStore,
+    repos: Arc<MononokeRepos<ConfigOnlyRepo>>,
+    driver: ReconcileDriver<ConfigOnlyRepo>,
+}
+
+impl ReconcileFixture {
+    /// Builds repos with the production first-request loader, as `loader` wraps it.
+    fn new(
+        fb: FacebookInit,
+        spec_path: &str,
+        spec: &str,
+        loader: impl FnOnce(ConfigDefinedRepoLoader) -> Arc<dyn RepoLoader<ConfigOnlyRepo>>,
+    ) -> Result<Self> {
+        let source = Arc::new(TestSource::new());
+        source.insert_config(
+            MANIFEST_PATH,
+            &manifest_with_a_at(spec_path)?,
+            ModificationTime::UnixTimestamp(0),
+        );
+        source.insert_config(spec_path, spec, ModificationTime::UnixTimestamp(0));
+        let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
+        let configs = Arc::new(MononokeConfigs::new(
+            TIER,
+            &store,
+            tokio::runtime::Handle::current(),
+        )?);
+        let repo_factory = Arc::new(RepoFactory::new(
+            Arc::new(MononokeEnvironment::for_test(fb, &store)),
+            configs.clone(),
+        ));
+        let repos = Arc::new(MononokeRepos::new_lazy(loader(ConfigDefinedRepoLoader {
+            configs: configs.clone(),
+            repo_factory: repo_factory.clone(),
+            redaction_disabled: false,
+            build_permits: Arc::new(Semaphore::new(1)),
+        })));
+        let driver = ReconcileDriver {
+            configs,
+            repo_factory,
+            repos: repos.clone(),
+            redaction_disabled: false,
+            reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            splay_state: Mutex::new(SplayState::default()),
+            spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
+            reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        Ok(Self {
+            source,
+            store,
+            repos,
+            driver,
+        })
+    }
+
+    async fn pass(&self) -> Result<()> {
+        with_just_knobs_async(
+            JustKnobsInMemory::new(HashMap::from([
+                (
+                    "scm/mononoke:use_config_reconcile".to_string(),
+                    KnobVal::Bool(true),
+                ),
+                (
+                    "scm/mononoke:configs_follow_moved_repo_specs".to_string(),
+                    KnobVal::Bool(true),
+                ),
+            ])),
+            self.driver.pass().boxed(),
+        )
+        .await
+    }
+
+    /// Changes a config and propagates it to its handle.
+    fn update(&self, path: &str, content: &str, timestamp: u64) {
+        self.source
+            .insert_config(path, content, ModificationTime::UnixTimestamp(timestamp));
+        self.source.insert_to_refresh(path.to_string());
+        self.store.force_update_configs();
+    }
+}
+
+fn manifest_with_a_at(spec_path: &str) -> Result<String> {
+    let mut manifest: TierManifest =
+        serde_json::from_str(&manifest_json(&[("a", spec_path.to_string())]))?;
+    manifest.repos[0].repo_id = 1;
+    Ok(serde_json::to_string(&manifest)?)
+}
+
 /// Reconcile over an assigned deep-sharded repo whose first request builds it
 /// while its spec changes (or doesn't, when `change` is false). Returns the
 /// config it serves at the end, and whether that is the repo the first request
@@ -1014,61 +1105,16 @@ async fn first_request_build_during_a_spec_change(
     fb: FacebookInit,
     change: bool,
 ) -> Result<(RepoConfig, bool)> {
-    let entries = [("a", git_path("a"))];
-    let mut manifest: TierManifest = serde_json::from_str(&manifest_json(&entries))?;
-    manifest.repos[0].repo_id = 1;
-    let source = Arc::new(TestSource::new());
-    source.insert_config(
-        MANIFEST_PATH,
-        &serde_json::to_string(&manifest)?,
-        ModificationTime::UnixTimestamp(0),
-    );
-    source.insert_config(
-        &git_path("a"),
-        &spec_with_acl("old_acl"),
-        ModificationTime::UnixTimestamp(0),
-    );
-    let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
-    let configs = Arc::new(MononokeConfigs::new(
-        TIER,
-        &store,
-        tokio::runtime::Handle::current(),
-    )?);
-    let repo_factory = Arc::new(RepoFactory::new(
-        Arc::new(MononokeEnvironment::for_test(fb, &store)),
-        configs.clone(),
-    ));
     let built = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(PausedLoader {
-        inner: ConfigDefinedRepoLoader {
-            configs: configs.clone(),
-            repo_factory: repo_factory.clone(),
-            redaction_disabled: false,
-            build_permits: Arc::new(Semaphore::new(1)),
-        },
-        built: built.clone(),
-        release: release.clone(),
-    })));
-    let driver = ReconcileDriver {
-        configs: configs.clone(),
-        repo_factory,
-        repos: repos.clone(),
-        redaction_disabled: false,
-        reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
-        splay_state: Mutex::new(SplayState::default()),
-        spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
-        reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
-    };
-    let pass = || {
-        with_just_knobs_async(
-            JustKnobsInMemory::new(HashMap::from([(
-                "scm/mononoke:use_config_reconcile".to_string(),
-                KnobVal::Bool(true),
-            )])),
-            driver.pass().boxed(),
-        )
-    };
+    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
+        Arc::new(PausedLoader {
+            inner,
+            built: built.clone(),
+            release: release.clone(),
+        })
+    })?;
+    let (repos, driver) = (&fx.repos, &fx.driver);
 
     // ShardManager assigns the repo; its first request builds it from the
     // spec as it is then.
@@ -1079,16 +1125,10 @@ async fn first_request_build_during_a_spec_change(
     };
     built.notified().await;
     if change {
-        source.insert_config(
-            &git_path("a"),
-            &spec_with_acl("new_acl"),
-            ModificationTime::UnixTimestamp(1),
-        );
-        source.insert_to_refresh(git_path("a"));
-        store.force_update_configs();
+        fx.update(&git_path("a"), &spec_with_acl("new_acl"), 1);
     }
 
-    pass().await?;
+    fx.pass().await?;
     assert!(
         repos.get_by_name("a").is_none(),
         "the repo is still building"
@@ -1108,7 +1148,7 @@ async fn first_request_build_during_a_spec_change(
         "built from the old spec"
     );
 
-    pass().await?;
+    fx.pass().await?;
     assert!(
         matches!(
             driver.reconcile_state.load().get("a"),
@@ -1117,7 +1157,7 @@ async fn first_request_build_during_a_spec_change(
         "reconcile records the generation it applied"
     );
     let serving = repos.get_by_name("a").expect("still served");
-    pass().await?;
+    fx.pass().await?;
     assert!(
         Arc::ptr_eq(&serving, &repos.get_by_name("a").expect("still served")),
         "a later pass with nothing changed builds nothing"
@@ -1248,5 +1288,30 @@ async fn test_reconcile_keeps_idle_shallow_repos_built(fb: FacebookInit) -> Resu
         Weak::ptr_eq(&requested, &Arc::downgrade(&serving)),
         "the repo the request built still serves, so no pass rebuilt it"
     );
+    Ok(())
+}
+
+// A pass follows a moved spec before it plans, so a repo whose spec moved to a
+// path with other content is rebuilt from the new spec in that pass.
+#[mononoke::fbinit_test]
+async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Result<()> {
+    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
+        Arc::new(inner)
+    })?;
+    fx.repos.add_lazy_repo("a", 1);
+    let first = fx.repos.get("a").await?.expect("the repo is served");
+    fx.pass().await?;
+
+    let moved_path = git_path("moved_a");
+    fx.update(&moved_path, &spec_with_acl("new_acl"), 1);
+    fx.update(MANIFEST_PATH, &manifest_with_a_at(&moved_path)?, 1);
+    fx.pass().await?;
+
+    let serving = fx.repos.get_by_name("a").expect("still served");
+    assert_eq!(
+        serving.repo_config().hipster_acl.as_deref(),
+        Some("new_acl")
+    );
+    assert!(!Arc::ptr_eq(&serving, &first), "rebuilt");
     Ok(())
 }

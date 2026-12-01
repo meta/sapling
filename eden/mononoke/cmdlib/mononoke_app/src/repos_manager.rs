@@ -843,6 +843,19 @@ where
         // tokio Mutex is await-safe, so the guard is held across the whole pass.
         // A held lock means "skip this pass", which is a success (Ok(())).
         run_exclusive(&self.reconcile_lock, move || async move {
+            // Includes moves a manifest change could not make because the spec
+            // was not yet at its new path.
+            match self.configs.follow_moved_repo_specs() {
+                Ok(moved) if !moved.is_empty() => {
+                    info!(
+                        "reconcile: followed the moved specs of {}",
+                        moved.join(", ")
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => warn!("reconcile: failed to follow moved specs: {e:?}"),
+            }
+
             let manifest = self
                 .configs
                 .manifest()

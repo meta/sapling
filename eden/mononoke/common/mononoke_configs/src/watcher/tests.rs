@@ -5,9 +5,12 @@
  * GNU General Public License version 2.
  */
 
+use std::sync::RwLock;
+
 use anyhow::anyhow;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
+use cached_config::ConfigHandle;
 use metaconfig_parser::parse_manifest_common_and_storage;
 use mononoke_macros::mononoke;
 use repos::TierManifest;
@@ -351,10 +354,18 @@ async fn test_apply_per_repo_update_receiver_error_does_not_block_others() {
 // failure paths without needing a watcher mock.
 // -------------------------------------------------------------------------
 
-fn make_repo_handles(names: &[&str]) -> Arc<RwLock<HashMap<String, ConfigHandle<RepoSpec>>>> {
-    let map: HashMap<String, ConfigHandle<RepoSpec>> = names
+fn make_repo_handles(names: &[&str]) -> Arc<RepoHandles> {
+    let map: HashMap<String, RepoSpecHandle> = names
         .iter()
-        .map(|n| (n.to_string(), make_static_handle()))
+        .map(|n| {
+            (
+                n.to_string(),
+                RepoSpecHandle {
+                    config_path: String::new(),
+                    handle: make_static_handle(),
+                },
+            )
+        })
         .collect();
     Arc::new(RwLock::new(map))
 }
@@ -542,6 +553,50 @@ fn test_spec_content_changed() {
     );
 }
 
+// A fire applies the spec the repo's handle holds now, not the one it fired
+// with, so a fire from the handle of the spec's old path can't bring it back.
+#[mononoke::test]
+async fn test_handle_per_repo_fire_applies_the_spec_the_handle_holds() {
+    let handles = make_repo_handles(&["foo"]);
+    let configs = empty_repo_configs();
+    let receiver = Arc::new(RecordingReceiver {
+        repo_configs: configs.clone(),
+        calls: tokio::sync::Mutex::new(Vec::new()),
+    });
+    let receivers: Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>> =
+        Arc::new(ArcSwap::from_pointee(vec![
+            receiver.clone() as Arc<dyn ConfigUpdateReceiver>
+        ]));
+    let mut futs: FuturesUnordered<PerRepoFuture> = FuturesUnordered::new();
+    // The handle's spec has already been applied.
+    let mut prev_specs: HashMap<String, Arc<RepoSpec>> =
+        HashMap::from([("foo".to_string(), Arc::new(RepoSpec::default()))]);
+    let manifest = manifest_with(vec![tier_entry("foo", false)]);
+    let old_path_spec = RepoSpec {
+        repo_id: 7,
+        ..Default::default()
+    };
+
+    handle_per_repo_fire(
+        "foo".to_string(),
+        Ok(Arc::new(old_path_spec)),
+        fresh_watcher(),
+        &handles,
+        Some("test_tier"),
+        Some(&manifest),
+        &configs,
+        &receivers,
+        &mut futs,
+        &mut prev_specs,
+    )
+    .await;
+
+    assert_eq!(receiver.calls.lock().await.len(), 0, "nothing is applied");
+    assert!(!configs.load().repos.contains_key("foo"));
+    assert_eq!(prev_specs["foo"].repo_id, 0, "the handle's spec is kept");
+    assert_eq!(futs.len(), 1, "the watcher is re-pushed");
+}
+
 // Identical content -> no apply (no receiver call, bulk untouched), watcher
 // still re-pushed. tier+manifest present so only the dedup can short-circuit.
 #[mononoke::test]
@@ -675,7 +730,7 @@ struct ReloadFixture {
     source: Arc<TestSource>,
     store: ConfigStore,
     manifest: Arc<ManifestSource>,
-    repo_handles: Arc<RwLock<HashMap<String, ConfigHandle<RepoSpec>>>>,
+    repo_handles: Arc<RepoHandles>,
     repo_configs: Swappable<RepoConfigs>,
     storage_configs: Swappable<StorageConfigs>,
     receiver: Arc<BulkRecordingReceiver>,
@@ -1363,4 +1418,105 @@ async fn test_manifest_reload_reparses_all_when_knob_off() {
         !Arc::ptr_eq(&x_before, &served_entry(&fx, "repo/x")),
         "with the kill switch off, an unchanged spec must still be re-parsed"
     );
+}
+
+fn subscribed_path(fx: &ReloadFixture, name: &str) -> String {
+    fx.repo_handles
+        .read()
+        .unwrap()
+        .get(name)
+        .unwrap_or_else(|| panic!("{name} must be subscribed"))
+        .config_path
+        .clone()
+}
+
+// A manifest change that moves a repo's spec to another path serves the spec at
+// the new path, and moving it back serves the old one again.
+#[mononoke::test]
+async fn test_manifest_reload_follows_moved_spec() {
+    const OLD_PATH: &str = "test/repos/x";
+    const NEW_PATH: &str = "test/repos/moved/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.run().await;
+
+    fx.put_spec(NEW_PATH, &valid_repo_spec_json(11, "repo/x"), 1);
+    let moved = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, NEW_PATH)]);
+    fx.swap_manifest(&moved, 2);
+    fx.run().await;
+    assert_eq!(subscribed_path(&fx, "repo/x"), NEW_PATH);
+    assert_eq!(
+        served_entry(&fx, "repo/x").config.repoid.id(),
+        11,
+        "repo/x must be served from the spec at its new path"
+    );
+    assert_eq!(
+        fx.prev_specs.get("repo/x").map(|spec| spec.repo_id),
+        Some(11),
+        "the new spec's watcher must be registered"
+    );
+
+    fx.swap_manifest(&v0, 3);
+    fx.run().await;
+    assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
+    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+}
+
+// A spec that is not yet at its new path leaves the repo on the old spec; a later
+// manifest change moves it once the new spec exists.
+#[mononoke::test]
+async fn test_manifest_reload_keeps_spec_until_moved_spec_exists() {
+    const OLD_PATH: &str = "test/repos/x";
+    const NEW_PATH: &str = "test/repos/moved/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.run().await;
+
+    fx.swap_manifest(
+        &good_manifest("tier_v0", vec![spec_entry("repo/x", 1, NEW_PATH)]),
+        1,
+    );
+    fx.run().await;
+    assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
+    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+
+    fx.put_spec(NEW_PATH, &valid_repo_spec_json(11, "repo/x"), 2);
+    fx.swap_manifest(
+        &good_manifest("tier_v1", vec![spec_entry("repo/x", 1, NEW_PATH)]),
+        3,
+    );
+    fx.run().await;
+    assert_eq!(subscribed_path(&fx, "repo/x"), NEW_PATH);
+    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 11);
+}
+
+#[mononoke::test]
+async fn test_manifest_reload_ignores_moved_spec_when_knob_off() {
+    const OLD_PATH: &str = "test/repos/x";
+    const NEW_PATH: &str = "test/repos/moved/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.run().await;
+
+    fx.put_spec(NEW_PATH, &valid_repo_spec_json(11, "repo/x"), 1);
+    fx.swap_manifest(
+        &good_manifest("tier_v0", vec![spec_entry("repo/x", 1, NEW_PATH)]),
+        2,
+    );
+    with_just_knobs_async(
+        JustKnobsInMemory::new(HashMap::from([
+            (INCREMENTAL_RELOAD_KNOB.to_string(), KnobVal::Bool(true)),
+            (FOLLOW_MOVED_SPECS_KNOB.to_string(), KnobVal::Bool(false)),
+        ])),
+        fx.run().boxed(),
+    )
+    .await;
+    assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
+    assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
 }
