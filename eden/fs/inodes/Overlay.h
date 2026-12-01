@@ -233,16 +233,16 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
    * A pending WAL is merged into the returned DirContents. The merged result is
    * also flushed back to the base file and the WAL removed, unless checkout
    * deferral is active (see enterCheckoutDeferral), in which case that rewrite
-   * is left to a later load or to saveOverlayPostCheckout.
+   * is left to a later load or to TreeInode::finalizeCheckout.
    */
   DirContents loadOverlayDir(InodeNumber inodeNumber);
 
   /**
    * While checkout deferral is active, loadOverlayDir() skips its opportunistic
-   * read-side WAL flush; the WAL is instead cleared by saveOverlayPostCheckout
-   * or replayed idempotently on a later load. Reference-counted so concurrent
-   * checkout contexts (e.g. setPathObjectId, which does not serialize via
-   * beginCheckout) compose correctly.
+   * read-side WAL flush; the WAL is instead cleared by
+   * TreeInode::finalizeCheckout or replayed idempotently on a later load.
+   * Reference-counted so concurrent checkout contexts (e.g. setPathObjectId,
+   * which does not serialize via beginCheckout) compose correctly.
    */
   void enterCheckoutDeferral() noexcept {
     checkoutDeferralCount_.fetch_add(1, std::memory_order_release);

@@ -105,7 +105,7 @@ Similarly to FUSE, NFS invalidations are sent asynchronously.
 
 - At the end of `TreeInode::checkout`, after processing all the
   `CheckoutAction`, the overlay is updated to the destination state
-  (`TreeInode::saveOverlayPostCheckout`).
+  (`TreeInode::finalizeCheckout`).
 - Since the overlay for this `TreeInode` is updated, this needs to be recorded
   in the parent directory overlay, which will force it to be materialized and
   written to disk (potentially recursively).

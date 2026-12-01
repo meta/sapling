@@ -1453,8 +1453,6 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
       bool& wasDirectoryListModified,
       bool& hadConflicts);
 
-  void saveOverlayPostCheckout(CheckoutContext* ctx, const Tree* tree);
-
   /**
    * Send a request to the kernel to invalidate its directory cache for this
    * inode.  This is required when the child entry list has changed.
@@ -1499,6 +1497,33 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    */
   [[nodiscard]] folly::coro::now_task<folly::Unit> co_finishInvalidateDirCache(
       InvalidationSnapshot snapshot);
+
+  /**
+   * Finish this directory's part of a checkout, after all of its entries
+   * have been processed.
+   *
+   * One hold of the contents_ lock covers the changes to the directory and
+   * the invalidation of the kernel's cache of it, so that the kernel cannot
+   * cache a state that is about to change:
+   * - If checkout changed the directory's entries (`entriesChanged`), its
+   *   mtime and ctime become the current time and the kernel's cache of it
+   *   is invalidated.
+   * - The directory is marked identical to `tree` if it is, and as
+   *   materialized otherwise.
+   * - It is saved to the overlay.
+   *
+   * It then tells its parent if its materialization state changed. A dry run
+   * skips everything about materialization and the overlay.
+   *
+   * `invalidation` is set if the cache was invalidated. The caller passes it
+   * to co_finishInvalidateDirCache() once no lock is held, also if this
+   * throws: `invalidation` is set before any step that can fail.
+   */
+  void finalizeCheckout(
+      CheckoutContext* ctx,
+      const Tree* tree,
+      bool entriesChanged,
+      std::optional<InvalidationSnapshot>& invalidation);
 
   /**
    * Send a request to the kernel to invalidate its cache for the given child

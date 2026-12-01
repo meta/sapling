@@ -12,6 +12,7 @@
 #include <folly/FileUtil.h>
 #include <folly/MapUtil.h>
 #include <folly/ScopeGuard.h>
+#include <folly/Try.h>
 #include <folly/chrono/Conv.h>
 #include <folly/coro/Collect.h>
 #include <folly/coro/CurrentExecutor.h>
@@ -2119,7 +2120,7 @@ void TreeInode::childDematerialized(
     // so we make sure we record the correct source control id for our child.
     // Currently dematerialization only happens on the checkout() flow.  Once
     // checkout finishes processing all of the children it will call
-    // saveOverlayPostCheckout() on this directory, and here we will check to
+    // finalizeCheckout() on this directory, and here we will check to
     // see if we can dematerialize ourself.
     contents->setMaterialized();
     if (writeOverlay) {
@@ -4791,25 +4792,30 @@ folly::coro::now_task<CheckoutSubtreeResult> TreeInode::co_checkout(
   }
   auto finalizeState = std::move(finalizeStateTry).value();
 
-  if (finalizeState.shouldInvalidateDirectory) {
-    InvalidationSnapshot snapshot;
-    {
-      auto contents = self->contents_.wlock();
-      self->updateMtimeAndCtimeLocked(contents->entries, self->getNow());
-      snapshot = self->prepareInvalidateDirCache(*contents);
-    }
+  // The invalidation that finalizeCheckout() prepares has to be finished
+  // whether or not finalizeCheckout() then fails.
+  std::optional<InvalidationSnapshot> invalidation;
+  auto finalized = folly::makeTryWith([&] {
+    self->finalizeCheckout(
+        ctx,
+        toTree.get(),
+        finalizeState.shouldInvalidateDirectory,
+        invalidation);
+  });
+  if (invalidation) {
     // Lock released; safe to await the async tail. On non-Windows builds
     // co_finishInvalidateDirCache is a no-op coroutine.
     auto invalidationResult = co_await folly::coro::co_awaitTry(
-        self->co_finishInvalidateDirCache(std::move(snapshot)));
+        self->co_finishInvalidateDirCache(std::move(*invalidation)));
     if (invalidationResult.hasException()) {
       auto location = self->getLocationInfo(ctx->renameLock());
       ctx->addError(
           location.parent.get(), location.name, invalidationResult.exception());
     }
   }
-
-  self->saveOverlayPostCheckout(ctx, toTree.get());
+  if (finalized.hasException()) {
+    co_yield folly::coro::co_error(std::move(finalized).exception());
+  }
   XLOGF(DBG4, "checkout: finished update of {}", self->getLogPath());
 
   co_return CheckoutSubtreeResult{
@@ -5548,7 +5554,7 @@ std::shared_ptr<CheckoutAction> TreeInode::processAbsentCheckoutEntry(
   if (contentsUpdated) {
     // Contents have changed and they need to be written out to the
     // overlay.  We should not do that here since this code runs per
-    // entry. Today this is reconciled in saveOverlayPostCheckout()
+    // entry. Today this is reconciled in finalizeCheckout()
     // after this inode processes all of its checkout actions. But we
     // do want to invalidate the kernel's dcache and inode caches.
     wasDirectoryListModified = true;
@@ -6359,21 +6365,36 @@ folly::coro::now_task<folly::Unit> TreeInode::co_finishInvalidateDirCache(
   co_return folly::unit;
 }
 
-void TreeInode::saveOverlayPostCheckout(
+void TreeInode::finalizeCheckout(
     CheckoutContext* ctx,
-    const Tree* tree) {
-  auto saveOverlaySpan = ctx->createSpan("saveOverlayPostCheckout");
-
-  if (ctx->isDryRun()) {
-    // If this is a dry run, then we do not want to update the parents or make
-    // any sort of unnecessary writes to the overlay, so we bail out.
+    const Tree* tree,
+    bool entriesChanged,
+    std::optional<InvalidationSnapshot>& invalidation) {
+  if (ctx->isDryRun() && !entriesChanged) {
+    // Nothing to do, so do not take the lock.
     return;
   }
+
+  auto saveOverlaySpan = ctx->createSpan("saveOverlayPostCheckout");
 
   bool isMaterialized;
   bool stateChanged;
   {
     auto contents = getContentsUnchecked().wlock();
+
+    if (entriesChanged) {
+      // Nothing can read this directory before the lock is released, so the
+      // kernel can already be told to drop what it has cached of it. Doing
+      // that first means it is done even if a step below throws.
+      invalidation = prepareInvalidateDirCache(*contents);
+      updateMtimeAndCtimeLocked(contents->entries, getNow());
+    }
+
+    if (ctx->isDryRun()) {
+      // If this is a dry run, then we do not want to update the parents or
+      // make any sort of unnecessary writes to the overlay, so we bail out.
+      return;
+    }
 
     // Check to see if we need to be materialized or not.
     //
@@ -6441,7 +6462,7 @@ void TreeInode::saveOverlayPostCheckout(
 
       // TODO: This check should be removed and instead a
       // std::optional<ObjectId> should be passed to
-      // TreeInode::saveoverlayPostCheckout. The issue is that setPathRootId
+      // TreeInode::finalizeCheckout. The issue is that setPathRootId
       // synthesizes a fake Tree and then calls checkout, which might notice
       // that the previous fake Tree and the current fake Tree have the same
       // id, which will incorrectly dematerialized this inode. The fake id
@@ -6482,7 +6503,7 @@ void TreeInode::saveOverlayPostCheckout(
 
     XLOGF(
         DBG4,
-        "saveOverlayPostCheckout({}, {}): oldId={} newId={} isMaterialized={}",
+        "finalizeCheckout({}, {}): oldId={} newId={} isMaterialized={}",
         getLogPath(),
         fmt::ptr(tree),
         (oldId ? oldId.value().toLogString() : "none"),
@@ -6500,10 +6521,10 @@ void TreeInode::saveOverlayPostCheckout(
     // If our state changed, tell our parent.
     //
     // We pass writeOverlay=false because each directory's overlay is written
-    // once by its own saveOverlayPostCheckout() call. The in-memory
+    // once by its own finalizeCheckout() call. The in-memory
     // materialization state is still propagated up the tree so that each
     // ancestor knows it's materialized, but the overlay writes are deferred
-    // until each ancestor's own saveOverlayPostCheckout() runs.
+    // until each ancestor's own finalizeCheckout() runs.
     //
     // If we get an error during checkout (or eden crashes) we can be in an
     // inconsistent state where the parent has updated in-memory state that has

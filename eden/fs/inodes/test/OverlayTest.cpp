@@ -666,7 +666,7 @@ TEST_F(OverlayWalDeferralTest, cleanWalDeferred) {
   auto result = overlay_->loadOverlayDir(rootIno);
   overlay_->exitCheckoutDeferral();
 
-  // A clean WAL's flush is opportunistic and left for saveOverlayPostCheckout,
+  // A clean WAL's flush is opportunistic and left for finalizeCheckout,
   // so it stays on disk even though it was merged into the returned contents.
   EXPECT_TRUE(catalog->hasWal(rootIno));
   EXPECT_TRUE(result.find("added"_pc) != result.end());
