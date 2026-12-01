@@ -18,5 +18,5 @@ sapling-manifest = { version = "0.1.0", path = "../../../manifest" }
 sapling-pathmatcher = { version = "0.1.0", path = "../../../pathmatcher" }
 sapling-repo = { version = "0.1.0", path = "../../../repo" }
 sapling-types = { version = "0.1.0", path = "../../../types" }
-sha1 = "0.10.7"
+sha1 = "0.11.0"
 slex = { version = "0.1.0", path = "../../../slex" }

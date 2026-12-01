@@ -41,7 +41,7 @@ sapling-repourl = { version = "0.1.0", path = "../repo/url" }
 sapling-storemodel = { version = "0.1.0", path = "../storemodel" }
 sapling-win32-8dot3 = { version = "0.1.0", path = "../util/win32-8dot3" }
 sapling-zstore = { version = "0.1.0", path = "../zstore" }
-sha1 = "0.10.7"
+sha1 = "0.11.0"
 thiserror = "2.0.21"
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 

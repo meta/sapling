@@ -29,5 +29,5 @@ blob = { version = "0.1.0", path = "../blob" }
 ctor = "1.0.13"
 sapling-dev-logger = { version = "0.1.0", path = "../dev-logger" }
 sapling-manifest = { version = "0.1.0", path = "../manifest" }
-sha1 = "0.10.7"
+sha1 = "0.11.0"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }

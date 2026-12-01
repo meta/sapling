@@ -19,7 +19,7 @@ sl_rust_library(
         "fbsource//third-party/rust:lru-cache",
         "fbsource//third-party/rust:parking_lot",
         "fbsource//third-party/rust:serde",
-        "fbsource//third-party/rust:sha1-010",
+        "fbsource//third-party/rust:sha1",
         "fbsource//third-party/rust:tracing",
         "//eden/scm/lib/indexedlog:indexedlog",
         "//eden/scm/lib/mincode:mincode",
