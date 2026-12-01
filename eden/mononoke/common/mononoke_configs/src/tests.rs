@@ -594,7 +594,7 @@ fn test_tier_mode_constructs_from_manifest() {
         "manifest mode starts with no repos; they are batch-loaded on demand",
     );
     assert!(
-        cfg.auto_update_enabled(),
+        cfg.maybe_config_updater.is_some(),
         "the unified watcher must still be spawned in manifest mode",
     );
 }

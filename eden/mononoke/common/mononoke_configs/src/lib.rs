@@ -509,12 +509,6 @@ impl MononokeConfigs {
             .unwrap_or_default()
     }
 
-    /// Is automatic update of the underlying configuration enabled?
-    pub fn auto_update_enabled(&self) -> bool {
-        // If the config updater handle is none, configs won't be updated.
-        self.maybe_config_updater.is_some()
-    }
-
     /// Register an instance of ConfigUpdateReceiver to receive notifications of updates to
     /// the underlying configs which can then be used to perform further actions. Note that
     /// the operation performed by the ConfigUpdateReceiver should not be too long running.
