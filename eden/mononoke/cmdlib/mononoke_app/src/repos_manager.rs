@@ -85,12 +85,12 @@ define_stats! {
     // Repo load failures (config load or facet build) at assignment, via
     // add_repo or add_repo_for_service.
     add_repo_failed: timeseries(Sum, Count),
-    // The same failures for a repo registered unbuilt, when ConfigDefinedRepoLoader
+    // The same failures for a repo registered unbuilt, when FactoryRepoLoader
     // builds it on its first request. Counted at most once per build attempt,
     // so a repo that never builds adds one per failed-build retry window.
     lazy_repo_build_failed: timeseries(Sum, Count),
     // Successful repo builds, aggregated over repos so idle repos add no series:
-    // on first request via ConfigDefinedRepoLoader, and at assignment via add_repo.
+    // on first request via FactoryRepoLoader, and at assignment via add_repo.
     // Built repos reconcile unloaded because nothing used them for their idle
     // window (`LAZY_REPO_IDLE_UNLOAD_KNOB`).
     lazy_repo_unloaded: timeseries(Sum, Count),
@@ -185,6 +185,8 @@ fn lazy_for_service(repo_config: &RepoConfig, service: Option<ShardedService>) -
     }
 }
 
+/// Builds a repo with `RepoFactory` from its resolved config.
+///
 /// Captures no manager on purpose: the collection holding this is itself held
 /// by the manager, so a reference back would be a cycle.
 ///
@@ -195,14 +197,14 @@ fn lazy_for_service(repo_config: &RepoConfig, service: Option<ShardedService>) -
 /// `build_permits` caps concurrent builds from every caller (first requests,
 /// Multi-Repo Land): a ceiling against bursts, not a throttle. Only a build
 /// holds a permit and no build loads another repo, so it cannot deadlock.
-struct ConfigDefinedRepoLoader {
+struct FactoryRepoLoader {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
     build_permits: Arc<Semaphore>,
 }
 
-impl<Repo> RepoLoader<Repo> for ConfigDefinedRepoLoader
+impl<Repo> RepoLoader<Repo> for FactoryRepoLoader
 where
     Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
         + Send
@@ -321,7 +323,7 @@ impl<Repo> MononokeReposManager<Repo> {
         // Read once, so a change needs a restart; floored so 0 cannot block all builds.
         let build_concurrency =
             justknobs::get_as::<usize>(LAZY_REPO_BUILD_CONCURRENCY_KNOB, None).max(1);
-        let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(ConfigDefinedRepoLoader {
+        let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
             configs: configs.clone(),
             repo_factory: repo_factory.clone(),
             redaction_disabled,

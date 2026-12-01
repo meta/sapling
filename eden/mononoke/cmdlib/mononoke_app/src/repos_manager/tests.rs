@@ -62,7 +62,7 @@ use repos::TierRepoEntry;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
-use super::ConfigDefinedRepoLoader;
+use super::FactoryRepoLoader;
 use super::ManagedRepos;
 use super::MononokeConfigUpdateReceiver;
 use super::ReconcileConfigSource;
@@ -991,7 +991,7 @@ struct ConfigOnlyRepo {
 /// The production first-request loader, holding the repo it built until
 /// released, so the slot stays Building.
 struct PausedLoader {
-    inner: ConfigDefinedRepoLoader,
+    inner: FactoryRepoLoader,
     built: Arc<Notify>,
     release: Arc<Notify>,
 }
@@ -1031,7 +1031,7 @@ impl ReconcileFixture {
         fb: FacebookInit,
         spec_path: &str,
         spec: &str,
-        loader: impl FnOnce(ConfigDefinedRepoLoader) -> Arc<dyn RepoLoader<ConfigOnlyRepo>>,
+        loader: impl FnOnce(FactoryRepoLoader) -> Arc<dyn RepoLoader<ConfigOnlyRepo>>,
     ) -> Result<Self> {
         let source = Arc::new(TestSource::new());
         source.insert_config(
@@ -1051,7 +1051,7 @@ impl ReconcileFixture {
             Arc::new(MononokeEnvironment::for_test(fb, &store)),
             configs.clone(),
         ));
-        let repos = Arc::new(MononokeRepos::new_lazy(loader(ConfigDefinedRepoLoader {
+        let repos = Arc::new(MononokeRepos::new_lazy(loader(FactoryRepoLoader {
             configs: configs.clone(),
             repo_factory: repo_factory.clone(),
             redaction_disabled: false,
@@ -1251,7 +1251,7 @@ async fn idle_lazy_repo_after_passes(
         Arc::new(MononokeEnvironment::for_test(fb, &store)),
         configs.clone(),
     ));
-    let loader = Arc::new(ConfigDefinedRepoLoader {
+    let loader = Arc::new(FactoryRepoLoader {
         configs: configs.clone(),
         repo_factory: repo_factory.clone(),
         redaction_disabled: false,
