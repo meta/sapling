@@ -53,7 +53,7 @@ scribe_ext = { version = "0.1.0", path = "../../../../common/scribe_ext" }
 scuba_ext = { version = "0.1.0", path = "../../../../common/scuba_ext" }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 session_id = { version = "0.1.0", path = "../../../../common/session_id" }
-sha1 = "0.10.7"
+sha1 = "0.11.0"
 slapi_service = { version = "0.1.0", path = "../../slapi_service" }
 sshrelay = { version = "0.1.0", path = "../../../sshrelay" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

@@ -28,7 +28,7 @@ rust_library(
         "fbsource//third-party/rust:gix-pack",
         "fbsource//third-party/rust:rayon",
         "fbsource//third-party/rust:rustc-hash",
-        "fbsource//third-party/rust:sha1-010",
+        "fbsource//third-party/rust:sha1",
         "fbsource//third-party/rust:tempfile",
         "fbsource//third-party/rust:tokio",
         "fbsource//third-party/rust:tokio-stream",

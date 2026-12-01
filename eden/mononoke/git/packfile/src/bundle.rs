@@ -177,5 +177,5 @@ fn calculate_bundle_fingerprint(refs: &Vec<(String, ObjectId)>) -> String {
         hasher.update(id.as_bytes());
     }
     // Return the hash as a hexadecimal string
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }

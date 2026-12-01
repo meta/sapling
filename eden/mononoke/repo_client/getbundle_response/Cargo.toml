@@ -33,7 +33,7 @@ rate_limiting = { version = "0.1.0", path = "../../common/rate_limiting" }
 repo_blobstore = { version = "0.1.0", path = "../../repo_attributes/repo_blobstore" }
 repo_derived_data = { version = "0.1.0", path = "../../repo_attributes/repo_derived_data" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
-sha1 = "0.10.7"
+sha1 = "0.11.0"
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 
 [lints]
