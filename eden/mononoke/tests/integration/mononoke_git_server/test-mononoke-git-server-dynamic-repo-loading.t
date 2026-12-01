@@ -48,9 +48,10 @@
   Cloning into 'second-repo-git'...
   done.
 
-# Configure the second repo in Mononoke with a different REPOID
+# Configure the second repo in Mononoke with a different REPOID, deep-sharded,
+# so that a sharded server loads it only when it is assigned
   $ cd "$TESTTMP/mononoke-config"
-  $ REPOID=1 setup_mononoke_repo_config "second_repo"
+  $ REPOID=1 DEEP_SHARDED_SERVICES="MONONOKE_GIT_SERVER" setup_mononoke_repo_config "second_repo"
 
 # Import the second repo into Mononoke
   $ cd "$TESTTMP"
@@ -65,10 +66,13 @@
   > }
   > EOF
 
-# Start up the Mononoke Git Service with --filter-repos to only load "repo"
-# This simulates a sharded deployment where second_repo is configured but
-# not initially loaded on this shard
-  $ mononoke_git_service --filter-repos "^repo$"
+# Start up the Mononoke Git Service in sharded mode with nothing assigned. This
+# simulates a sharded deployment where second_repo is configured but not
+# initially loaded on this shard
+  $ SHARDS="$TESTTMP/shards"
+  $ set_local_shards "$SHARDS"
+  $ mononoke_git_service --local-shardmanager-path "$SHARDS"
+  $ wait_for_local_shards "$SHARDS"
 
 # Test 1: Verify that the first repo (already loaded) works normally
   $ git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git first_repo_clone

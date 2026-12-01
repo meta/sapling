@@ -17,9 +17,10 @@
   $ setup_common_config
   $ setup_configerator_configs
 
-# Add a second repo to the config that we will NOT load on this server.
+# Add a second repo to the config that we will NOT load on this server: it is
+# deep-sharded, so a sharded server loads it only when it is assigned.
 # Use a different REPOID to avoid "repoid used more than once" errors.
-  $ REPOID=1 setup_mononoke_repo_config "unloaded_repo"
+  $ REPOID=1 DEEP_SHARDED_SERVICES="EDEN_API" setup_mononoke_repo_config "unloaded_repo"
 
 # Populate the primary repo so it can serve requests.
   $ quiet testtool_drawdag -R repo <<EOF
@@ -31,10 +32,13 @@
   > # bookmark: C master_bookmark
   > EOF
 
-# Start the server with --filter-repos so only "repo" is loaded. This simulates
-# a sharded deployment where unloaded_repo is configured tier-wide but is not
-# assigned to this shard.
-  $ start_and_wait_for_mononoke_server --filter-repos "^repo$"
+# Start the server in sharded mode with nothing assigned, as in a sharded
+# deployment where unloaded_repo is configured tier-wide but is not assigned to
+# this shard.
+  $ SHARDS="$TESTTMP/shards"
+  $ set_local_shards "$SHARDS"
+  $ start_and_wait_for_mononoke_server --local-shardmanager-path "$SHARDS"
+  $ wait_for_local_shards "$SHARDS"
 
 # A completely unknown repo returns 404 (repository does not exist).
   $ sslcurlas client0 -s -w '\nHTTP %{http_code}\n' "https://localhost:$MONONOKE_SOCKET/edenapi/nonexistent/capabilities"

@@ -19,6 +19,7 @@ use fbinit::FacebookInit;
 use metaconfig_parser::ConfigRoot;
 use metaconfig_parser::DeploymentLocation;
 use mononoke_configs::MononokeConfigs;
+use mononoke_configs::RepoScope;
 use mononoke_configs::tier_manifest_path;
 use repos::MononokeService;
 use tokio::runtime::Handle;
@@ -134,15 +135,19 @@ impl ConfigArgs {
     }
 
     /// The configs for this program. Without `--service`, a deployment is seen
-    /// as `default_service`, or as `COMMAND` if that is `None`.
+    /// as `default_service`, or as `COMMAND` if that is `None`. `repo_scope`
+    /// limits the repos it loads.
     pub fn create_mononoke_configs(
         &self,
         handle: Handle,
         config_store: &ConfigStore,
         default_service: Option<MononokeService>,
+        repo_scope: Option<RepoScope>,
     ) -> Result<Arc<MononokeConfigs>> {
         let configs = match self.source() {
-            ConfigSource::Tier(tier) => MononokeConfigs::new(&tier, config_store, handle)?,
+            ConfigSource::Tier(tier) => {
+                MononokeConfigs::new(&tier, config_store, handle, repo_scope)?
+            }
             ConfigSource::Deployment(location) => MononokeConfigs::new_from_deployment(
                 &location,
                 self.service
@@ -150,6 +155,7 @@ impl ConfigArgs {
                     .unwrap_or(MononokeService::COMMAND),
                 config_store,
                 handle,
+                repo_scope,
             )?,
         };
         Ok(Arc::new(configs))

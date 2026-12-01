@@ -129,6 +129,7 @@ impl MononokeApp {
             runtime.handle().clone(),
             &env.as_ref().config_store,
             default_service,
+            env.filter_repos.clone(),
         )?;
 
         let repo_factory = Arc::new(RepoFactory::new(env.clone(), configs.clone()));

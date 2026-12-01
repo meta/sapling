@@ -265,6 +265,15 @@ pub(crate) fn valid_repo_spec_json(repo_id: i32, repo_name: &str) -> String {
 /// and a tier set (so parse_repo_spec works). `extra_paths` supplies the
 /// per-repo config blobs referenced by the entries' config_paths.
 fn batch_configs(entries: Vec<TierRepoEntry>, extra_paths: &[(&str, &str)]) -> MononokeConfigs {
+    scoped_configs(entries, extra_paths, None)
+}
+
+/// [`batch_configs`], with the manifest narrowed to `scope`.
+fn scoped_configs(
+    entries: Vec<TierRepoEntry>,
+    extra_paths: &[(&str, &str)],
+    scope: Option<RepoScope>,
+) -> MononokeConfigs {
     let manifest = TierManifest {
         repos: entries,
         storage: HashMap::from([(TEST_STORAGE.to_string(), test_raw_storage_config())]),
@@ -278,11 +287,12 @@ fn batch_configs(entries: Vec<TierRepoEntry>, extra_paths: &[(&str, &str)]) -> M
     let store = make_store(&all);
 
     let mut cfg = empty_configs();
-    cfg.manifest_source = Some(Arc::new(ManifestSource::tier(
+    let source = ManifestSource::tier(
         store
             .get_config_handle::<TierManifest>(manifest_path.to_string())
             .unwrap(),
-    )));
+    );
+    cfg.manifest_source = Some(Arc::new(narrowed(source, scope)));
     cfg.repo_config_store = Some(store.clone());
     cfg.config_store = Some(store);
     cfg.tier_name = Some(TEST_TIER.to_string());
@@ -643,7 +653,7 @@ fn test_tier_mode_constructs_from_manifest() {
     let store = make_store(&[(TEST_MANIFEST_PATH, manifest_json.as_str())]);
     let rt = test_runtime();
 
-    let cfg = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone())
+    let cfg = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone(), None)
         .expect("tier mode must construct from the manifest alone");
 
     assert_eq!(
@@ -681,7 +691,7 @@ fn test_tier_mode_fails_closed_on_unparsable_manifest() {
     let store = make_store(&[(TEST_MANIFEST_PATH, manifest_json.as_str())]);
     let rt = test_runtime();
 
-    let result = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone());
+    let result = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone(), None);
 
     assert!(
         result.is_err(),
@@ -719,7 +729,7 @@ fn test_watcher_bootstrap_serves_manifest_repos_without_a_change() {
     ]);
     let rt = test_runtime();
 
-    let cfg = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone())
+    let cfg = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone(), None)
         .expect("manifest mode must construct");
 
     // Poll: the bootstrap needs no config fire, only scheduling on the watcher task.
@@ -836,6 +846,7 @@ fn test_deployment_mode_loads_the_service_view() {
         MononokeService::GIT_SERVER,
         &store,
         rt.handle().clone(),
+        None,
     )
     .expect("the git server's view loads");
     assert_eq!(git_server.service(), Some(MononokeService::GIT_SERVER));
@@ -867,6 +878,7 @@ fn test_deployment_mode_loads_the_service_view() {
         MononokeService::SCS_SERVER,
         &store,
         rt.handle().clone(),
+        None,
     )
     .expect("the SCS server's view loads");
     assert_eq!(default.service(), Some(MononokeService::SCS_SERVER));
@@ -893,6 +905,7 @@ fn test_deployment_mode_loads_the_service_view() {
             MononokeService::LFS_SERVER,
             &store,
             rt.handle().clone(),
+            None,
         )
         .is_err(),
         "a service the deployment does not have refuses to start"
@@ -927,6 +940,7 @@ fn test_deployment_mode_reads_a_directory() {
         MononokeService::GIT_SERVER,
         &store,
         rt.handle().clone(),
+        None,
     )
     .expect("the deployment loads from files");
     assert_eq!(
@@ -1085,4 +1099,41 @@ fn test_follow_moved_repo_specs() {
         11,
         "the cached config must come from the moved spec"
     );
+}
+
+// A repo outside the job's scope is not in its manifest: it is neither
+// configured nor loaded, even when asked for.
+#[mononoke::test]
+fn test_scope_narrows_the_manifest() {
+    let x = valid_repo_spec_json(1, "repo/x");
+    let y = valid_repo_spec_json(2, "repo/y");
+    let cfg = scoped_configs(
+        vec![
+            entry("repo/x", 1, "test/repos/x"),
+            entry("repo/y", 2, "test/repos/y"),
+        ],
+        &[("test/repos/x", x.as_str()), ("test/repos/y", y.as_str())],
+        Some(Arc::new(|name: &str| name == "repo/x")),
+    );
+
+    let manifest = cfg.manifest().expect("a manifest");
+    let names: Vec<&str> = manifest
+        .repos()
+        .iter()
+        .map(|entry| entry.repo_name.as_str())
+        .collect();
+    assert_eq!(names, ["repo/x"]);
+    let loaded: Vec<String> = cfg
+        .load_all_repo_configs()
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(loaded, vec!["repo/x".to_string()]);
+    assert!(cfg.is_configured("repo/x"));
+    assert!(!cfg.is_configured("repo/y"));
+
+    assert!(cfg.read_repo_config("repo/y").is_err());
+    assert!(cfg.get_or_load_repo_config("repo/y").is_err());
+    assert!(!cfg.repo_handles.read().unwrap().contains_key("repo/y"));
 }

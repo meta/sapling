@@ -330,8 +330,11 @@ impl<Repo> MononokeReposManager<Repo> {
             repo_filter: None,
         };
         mgr.populate_repos(repo_names).await?;
-        let update_receiver =
-            MononokeConfigUpdateReceiver::new(repo_names_in_tier, manifest_source);
+        let update_receiver = MononokeConfigUpdateReceiver::new(
+            repo_names_in_tier,
+            manifest_source,
+            Arc::downgrade(&mgr.configs),
+        );
         mgr.configs
             .register_for_update(Arc::new(update_receiver) as Arc<dyn ConfigUpdateReceiver>);
 
@@ -1136,7 +1139,7 @@ impl<R> MononokeReposManager<R> {
         // Legacy seed from the per-task config cache. Skipped when the map is
         // manifest-derived: that map was seeded at construction and a cache-
         // derived store here would be a second writer with different contents
-        // (`load_all_repo_configs` warn-drops repos whose spec fails to parse).
+        // (`read_all_repo_configs` leaves out repos whose spec fails to parse).
         //
         // Note: the watcher receiver is already registered by the time we
         // run, so in principle a configerator update fired between
@@ -1146,7 +1149,8 @@ impl<R> MononokeReposManager<R> {
         // notification is plausible; subsequent apply_update calls will
         // correct any drift within one config refresh cycle.
         if !self.names_from_manifest {
-            let configs = self.configs.load_all_repo_configs()?;
+            // Every repo of the manifest, without subscribing to any.
+            let configs = self.configs.read_all_repo_configs();
             self.repo_names_in_tier
                 .store(Arc::new(build_repo_names_in_tier(
                     configs.iter().map(|(name, config)| (name, config)),
@@ -1223,23 +1227,36 @@ pub struct MononokeConfigUpdateReceiver {
     // Some only in manifest mode with the knob on, decided once at construction.
     // Weak: MononokeConfigs owns the receiver list.
     manifest_source: Option<Weak<MononokeConfigs>>,
+    // The configs, for the manifest when the map is rebuilt from the cache.
+    configs: Weak<MononokeConfigs>,
 }
 
 impl MononokeConfigUpdateReceiver {
     fn new(
         repo_names_in_tier: Arc<ArcSwap<HashMap<String, CommitIdentityScheme>>>,
         manifest_source: Option<Weak<MononokeConfigs>>,
+        configs: Weak<MononokeConfigs>,
     ) -> Self {
         Self {
             repo_names_in_tier,
             manifest_source,
+            configs,
         }
     }
 
-    /// Rebuild the tier-wide repo names map from `repo_configs` (the full
-    /// tier config, not the per-task subset) and atomically swap it in.
+    /// Rebuild the tier-wide repo names map from `repo_configs`, the configs of
+    /// the repos this task has subscribed, and atomically swap it in. A repo of
+    /// the manifest that is not among them, because it is deep-sharded and not
+    /// held here, keeps the entry it has.
     fn refresh_repo_names_in_tier(&self, repo_configs: &RepoConfigs) {
-        let names = build_repo_names_in_tier(repo_configs.iter());
+        let mut names = build_repo_names_in_tier(repo_configs.iter());
+        if let Some(manifest) = self.configs.upgrade().and_then(|c| c.manifest()) {
+            for (name, scheme) in self.repo_names_in_tier.load().iter() {
+                if manifest.repo(name).is_some() && !repo_configs.repos.contains_key(name) {
+                    names.insert(name.clone(), scheme.clone());
+                }
+            }
+        }
         self.repo_names_in_tier.store(Arc::new(names));
     }
 

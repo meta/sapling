@@ -11,7 +11,6 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
-use std::sync::PoisonError;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -25,6 +24,9 @@ use repos::MononokeService;
 use repos::TierManifest;
 use stats::prelude::*;
 use tracing::error;
+use tracing::info;
+
+use crate::RepoScope;
 
 define_stats! {
     prefix = "mononoke.config_refresh";
@@ -34,6 +36,9 @@ define_stats! {
 /// The source of a job's [`ServiceManifest`].
 pub(crate) struct ManifestSource {
     kind: SourceKind,
+    /// The repos the job serves: each manifest the source produces lists no
+    /// others.
+    scope: Option<RepoScope>,
     state: Mutex<State>,
 }
 
@@ -119,11 +124,30 @@ impl ManifestSource {
     fn with(kind: SourceKind, applied: Applied) -> Self {
         Self {
             kind,
+            scope: None,
             state: Mutex::new(State {
                 applied,
                 rejected: None,
             }),
         }
+    }
+
+    /// The source, with each manifest it produces narrowed to the repos `scope`
+    /// includes.
+    pub(crate) fn narrowed(mut self, scope: RepoScope) -> Self {
+        let state = self
+            .state
+            .get_mut()
+            .expect("state poisoned before the source was shared");
+        let all = state.applied.manifest.repos().len();
+        let manifest = narrow(ServiceManifest::clone(&state.applied.manifest), &scope);
+        info!(
+            "The repo filter leaves {} of the manifest's {all} repos",
+            manifest.repos().len()
+        );
+        state.applied.manifest = Arc::new(manifest);
+        self.scope = Some(scope);
+        self
     }
 
     /// The service and its legacy tier, the tier whose `tier_overrides`
@@ -209,8 +233,7 @@ impl ManifestSource {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Nothing panics while holding the lock, so the state is consistent.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().expect("manifest source state poisoned")
     }
 
     fn read(&self) -> (Source, Option<String>) {
@@ -228,6 +251,14 @@ impl ManifestSource {
     }
 
     fn convert(&self, source: &Source) -> Result<ServiceManifest> {
+        let manifest = self.convert_whole(source)?;
+        Ok(match &self.scope {
+            Some(scope) => narrow(manifest, scope),
+            None => manifest,
+        })
+    }
+
+    fn convert_whole(&self, source: &Source) -> Result<ServiceManifest> {
         match (&self.kind, source) {
             (SourceKind::Tier(_), Source::Tier(manifest)) => {
                 Ok(ServiceManifest::from(TierManifest::clone(manifest)))
@@ -277,4 +308,9 @@ impl ManifestWatcher {
             ManifestWatcher::Deployment(watcher) => watcher.wait_for_next().await.map(|_| ()),
         }
     }
+}
+
+/// `manifest` with only the repos `scope` includes.
+fn narrow(manifest: ServiceManifest, scope: &RepoScope) -> ServiceManifest {
+    manifest.retain_repos(|entry| scope(&entry.repo_name))
 }

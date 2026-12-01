@@ -657,6 +657,7 @@ use justknobs::test_helpers::JustKnobsInMemory;
 use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::with_just_knobs_async;
 
+use crate::RepoScope;
 use crate::tests::TEST_STORAGE;
 use crate::tests::test_raw_common_config;
 use crate::tests::test_storage_map;
@@ -750,6 +751,19 @@ impl ReloadFixture {
                     .get_config_handle::<TierManifest>(MANIFEST_PATH.to_string())
                     .expect("manifest handle for inserted path"),
             )
+        })
+    }
+
+    /// A tier manifest at `MANIFEST_PATH`, narrowed to `scope`.
+    fn new_narrowed(initial_manifest: &TierManifest, scope: RepoScope) -> Self {
+        let json = serde_json::to_string(initial_manifest).expect("manifest serializes");
+        Self::with_source(&json, &[], |store| {
+            ManifestSource::tier(
+                store
+                    .get_config_handle::<TierManifest>(MANIFEST_PATH.to_string())
+                    .expect("manifest handle for inserted path"),
+            )
+            .narrowed(scope)
         })
     }
 
@@ -1519,4 +1533,57 @@ async fn test_manifest_reload_ignores_moved_spec_when_knob_off() {
     .await;
     assert_eq!(subscribed_path(&fx, "repo/x"), OLD_PATH);
     assert_eq!(served_entry(&fx, "repo/x").config.repoid.id(), 1);
+}
+
+// A manifest entry outside the job's scope is neither subscribed nor served,
+// in the manifest the job started with and in later ones.
+#[mononoke::test]
+async fn test_manifest_reload_ignores_repos_outside_scope() {
+    const X_PATH: &str = "test/repos/x";
+    const X2_PATH: &str = "test/repos/x2";
+    const Y_PATH: &str = "test/repos/y";
+    const Z_PATH: &str = "test/repos/z";
+
+    let v0 = good_manifest(
+        "tier_v0",
+        vec![
+            spec_entry("repo/x", 1, X_PATH),
+            spec_entry("repo/y", 2, Y_PATH),
+        ],
+    );
+    let mut fx =
+        ReloadFixture::new_narrowed(&v0, Arc::new(|name: &str| name.starts_with("repo/x")));
+    for (path, id, name) in [
+        (X_PATH, 1, "repo/x"),
+        (Y_PATH, 2, "repo/y"),
+        (X2_PATH, 3, "repo/x2"),
+        (Z_PATH, 4, "repo/z"),
+    ] {
+        fx.put_spec(path, &valid_repo_spec_json(id, name), 0);
+    }
+    fx.run().await;
+
+    assert_eq!(subscribed_path(&fx, "repo/x"), X_PATH);
+    assert!(!fx.repo_handles.read().unwrap().contains_key("repo/y"));
+    assert!(fx.repo_configs.load().repos.contains_key("repo/x"));
+    assert!(!fx.repo_configs.load().repos.contains_key("repo/y"));
+
+    fx.swap_manifest(
+        &good_manifest(
+            "tier_v1",
+            vec![
+                spec_entry("repo/x", 1, X_PATH),
+                spec_entry("repo/y", 2, Y_PATH),
+                spec_entry("repo/x2", 3, X2_PATH),
+                spec_entry("repo/z", 4, Z_PATH),
+            ],
+        ),
+        1,
+    );
+    fx.run().await;
+
+    assert_eq!(subscribed_path(&fx, "repo/x2"), X2_PATH);
+    assert!(!fx.repo_handles.read().unwrap().contains_key("repo/z"));
+    assert!(fx.repo_configs.load().repos.contains_key("repo/x2"));
+    assert!(!fx.repo_configs.load().repos.contains_key("repo/z"));
 }

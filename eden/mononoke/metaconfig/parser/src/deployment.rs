@@ -88,6 +88,16 @@ impl ServiceManifest {
         self.by_name.get(repo_name).map(|index| &self.repos[*index])
     }
 
+    /// The manifest with only the repos `keep` accepts.
+    pub fn retain_repos(self, keep: impl FnMut(&TierRepoEntry) -> bool) -> Self {
+        Self::new(
+            self.repos.into_iter().filter(keep).collect(),
+            self.common,
+            self.storage,
+            self.presets,
+        )
+    }
+
     /// The parsed common and storage config.
     pub fn parse_common_and_storage(&self) -> Result<(CommonConfig, StorageConfigs)> {
         parse_common_and_storage(&self.common, &self.storage, &self.p4_servers)

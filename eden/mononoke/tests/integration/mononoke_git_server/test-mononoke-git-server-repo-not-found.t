@@ -32,15 +32,19 @@
   $ cd "$TESTTMP"
   $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
 
-# Setup a second repo in the config that we won't load
+# Setup a second repo in the config that we won't load: it is deep-sharded, so a
+# sharded server loads it only when it is assigned.
 # Use a different REPOID to avoid "repoid used more than once" error
   $ cd "$TESTTMP/mononoke-config"
-  $ REPOID=1 setup_mononoke_repo_config "unloaded_repo"
+  $ REPOID=1 DEEP_SHARDED_SERVICES="MONONOKE_GIT_SERVER" setup_mononoke_repo_config "unloaded_repo"
 
-# Start up the Mononoke Git Service with --filter-repos to only load "repo"
-# This simulates a sharded deployment where unloaded_repo is configured but
-# not assigned to this shard
-  $ mononoke_git_service --filter-repos "^repo$"
+# Start up the Mononoke Git Service in sharded mode with nothing assigned, as in
+# a sharded deployment where unloaded_repo is configured but not assigned to
+# this shard
+  $ SHARDS="$TESTTMP/shards"
+  $ set_local_shards "$SHARDS"
+  $ mononoke_git_service --local-shardmanager-path "$SHARDS"
+  $ wait_for_local_shards "$SHARDS"
 
 # Test 1: Accessing a completely nonexistent repo should return 404
   $ git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/nonexistent.git

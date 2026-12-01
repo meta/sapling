@@ -19,6 +19,7 @@ use arc_swap::ArcSwap;
 use cached_config::ConfigStore;
 use cached_config::ModificationTime;
 use cached_config::TestSource;
+use config_reconcile::ConfigSource;
 use config_reconcile::RepoState;
 use environment::MononokeEnvironment;
 use fbinit::FacebookInit;
@@ -29,6 +30,7 @@ use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::with_just_knobs_async;
 use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::ServiceManifest;
+use metaconfig_parser::SharedGenerations;
 use metaconfig_parser::StorageConfigs;
 use metaconfig_types::CommitIdentityScheme;
 use metaconfig_types::CommitIdentityScheme::GIT;
@@ -61,6 +63,7 @@ use tokio::sync::Semaphore;
 
 use super::ConfigDefinedRepoLoader;
 use super::MononokeConfigUpdateReceiver;
+use super::ReconcileConfigSource;
 use super::ReconcileDriver;
 use super::ReconcileTrigger;
 use super::RepoFilter;
@@ -561,7 +564,7 @@ fn empty_cache() -> Arc<RepoConfigs> {
 #[mononoke::test]
 async fn test_receiver_no_manifest_source_rebuilds_from_cache() {
     let map = Arc::new(ArcSwap::from_pointee(names_of(&[("a", GIT), ("b", GIT)])));
-    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), None);
+    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), None, Weak::new());
     receiver
         .apply_update(Arc::new(served_of(&[("a", true, GIT)])), storage())
         .await
@@ -573,7 +576,7 @@ async fn test_receiver_no_manifest_source_rebuilds_from_cache() {
 #[mononoke::test]
 async fn test_receiver_no_manifest_source_patches_on_repo_update() {
     let map = Arc::new(ArcSwap::from_pointee(names_of(&[("a", GIT)])));
-    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), None);
+    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), None, Weak::new());
     let disabled = RepoConfig {
         enabled: false,
         ..Default::default()
@@ -586,7 +589,7 @@ async fn test_receiver_no_manifest_source_patches_on_repo_update() {
 #[mononoke::test]
 async fn test_receiver_dead_manifest_source_rebuilds_from_cache() {
     let map = Arc::new(ArcSwap::from_pointee(names_of(&[("a", GIT)])));
-    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), Some(Weak::new()));
+    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), Some(Weak::new()), Weak::new());
     receiver
         .apply_update(empty_cache(), storage())
         .await
@@ -645,7 +648,7 @@ fn manifest_configs(
     );
     let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
     let configs = Arc::new(
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current())
+        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
             .expect("manifest mode constructs"),
     );
     (configs, source, store)
@@ -665,7 +668,8 @@ async fn test_receiver_manifest_source_derives_from_manifest() {
         ("a", GIT),
         ("gone", GIT),
     ])));
-    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), Some(Arc::downgrade(&configs)));
+    let receiver =
+        MononokeConfigUpdateReceiver::new(map.clone(), Some(Arc::downgrade(&configs)), Weak::new());
 
     let expected = names_of(&[("a", GIT), ("b", GIT), ("hg", HG)]);
     receiver
@@ -687,7 +691,8 @@ async fn test_receiver_manifest_source_derives_from_manifest() {
 async fn test_receiver_manifest_source_ignores_repo_updates() {
     let (configs, _source, _store) = manifest_configs(&[("a", git_path("a"))]);
     let map = Arc::new(ArcSwap::from_pointee(names_of(&[("a", GIT)])));
-    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), Some(Arc::downgrade(&configs)));
+    let receiver =
+        MononokeConfigUpdateReceiver::new(map.clone(), Some(Arc::downgrade(&configs)), Weak::new());
     let disabled = RepoConfig {
         enabled: false,
         ..Default::default()
@@ -706,7 +711,8 @@ async fn test_receiver_manifest_source_ignores_repo_updates() {
 async fn test_receiver_manifest_change_is_picked_up() {
     let (configs, source, store) = manifest_configs(&[("a", git_path("a")), ("b", git_path("b"))]);
     let map = Arc::new(ArcSwap::from_pointee(HashMap::new()));
-    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), Some(Arc::downgrade(&configs)));
+    let receiver =
+        MononokeConfigUpdateReceiver::new(map.clone(), Some(Arc::downgrade(&configs)), Weak::new());
     receiver
         .apply_update(empty_cache(), storage())
         .await
@@ -861,7 +867,7 @@ fn on_demand_fixture(
     }
     let store = ConfigStore::new(source, Duration::from_secs(3600), None);
     let configs = Arc::new(
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current())
+        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
             .expect("manifest mode constructs"),
     );
     let loader = Arc::new(CountingLoader::default());
@@ -1035,6 +1041,7 @@ impl ReconcileFixture {
             TIER,
             &store,
             tokio::runtime::Handle::current(),
+            None,
         )?);
         let repo_factory = Arc::new(RepoFactory::new(
             Arc::new(MononokeEnvironment::for_test(fb, &store)),
@@ -1218,6 +1225,7 @@ async fn idle_lazy_repo_after_passes(
         TIER,
         &store,
         tokio::runtime::Handle::current(),
+        None,
     )?);
     let repo_factory = Arc::new(RepoFactory::new(
         Arc::new(MononokeEnvironment::for_test(fb, &store)),
@@ -1314,4 +1322,68 @@ async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Re
     );
     assert!(!Arc::ptr_eq(&serving, &first), "rebuilt");
     Ok(())
+}
+
+// Reconcile never builds a repo that `--filter-repos` excludes: the manifest
+// lists no such repo.
+#[mononoke::test]
+async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
+    let source = Arc::new(TestSource::new());
+    // Shallow entries: the job would build them all if reconcile saw them.
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest_json(&[
+        ("served", git_path("served")),
+        ("other", git_path("other")),
+    ]))
+    .unwrap();
+    for entry in manifest["repos"].as_array_mut().unwrap() {
+        entry["is_deep_sharded"] = serde_json::Value::Bool(false);
+    }
+    source.insert_config(
+        MANIFEST_PATH,
+        &manifest.to_string(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    let store = ConfigStore::new(source, Duration::from_secs(3600), None);
+    let configs = Arc::new(
+        MononokeConfigs::new(
+            TIER,
+            &store,
+            tokio::runtime::Handle::current(),
+            Some(Arc::new(|name: &str| name == "served")),
+        )
+        .expect("manifest mode constructs"),
+    );
+    let config = ReconcileConfigSource {
+        configs,
+        tier: "tier".to_string(),
+        shared: Arc::new(
+            SharedGenerations::new(&HashMap::new(), None).expect("no shared configs to hash"),
+        ),
+        spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let entries: Vec<(String, bool)> = config
+        .manifest()
+        .into_iter()
+        .map(|e| (e.name, e.is_deep_sharded))
+        .collect();
+    assert_eq!(entries, vec![("served".to_string(), false)]);
+}
+
+// Rebuilt from the cache, the map keeps the entries of manifest repos the task
+// has not subscribed (deep-sharded ones it does not hold), and drops repos that
+// left the manifest.
+#[mononoke::test]
+async fn test_receiver_rebuild_from_cache_keeps_unsubscribed_manifest_repos() {
+    let (configs, _source, _store) = manifest_configs(&[("a", git_path("a")), ("b", hg_path("b"))]);
+    let map = Arc::new(ArcSwap::from_pointee(names_of(&[
+        ("a", GIT),
+        ("b", HG),
+        ("gone", GIT),
+    ])));
+    let receiver = MononokeConfigUpdateReceiver::new(map.clone(), None, Arc::downgrade(&configs));
+    receiver
+        .apply_update(Arc::new(served_of(&[("a", true, GIT)])), storage())
+        .await
+        .unwrap();
+    assert_eq!(**map.load(), names_of(&[("a", GIT), ("b", HG)]));
 }

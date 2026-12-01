@@ -120,6 +120,18 @@ pub(crate) struct RepoSpecHandle {
 /// The `RepoSpec` subscriptions, by repo name.
 pub(crate) type RepoHandles = RwLock<HashMap<String, RepoSpecHandle>>;
 
+/// The repos a job serves, such as those its `--filter-repos` matches. Its
+/// manifest lists no others.
+pub type RepoScope = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
+
+/// `source`, narrowed to the repos `scope` includes when there is a scope.
+fn narrowed(source: ManifestSource, scope: Option<RepoScope>) -> ManifestSource {
+    match scope {
+        Some(scope) => source.narrowed(scope),
+        None => source,
+    }
+}
+
 /// Configuration provider and update notifier for all of Mononoke services
 /// and jobs. The configurations provided by this struct are always up-to-date
 /// with its source.
@@ -151,11 +163,17 @@ impl MononokeConfigs {
     /// Create a new instance of MononokeConfigs for `tier`, read through
     /// `config_store`: `scm/mononoke/repos/tiers/<tier>_manifest` plus the
     /// per-repo `RepoSpec` each manifest entry names, all watched for changes.
-    pub fn new(tier: &str, config_store: &ConfigStore, runtime_handle: Handle) -> Result<Self> {
+    /// With `repo_scope`, the manifest lists only the repos in it.
+    pub fn new(
+        tier: &str,
+        config_store: &ConfigStore,
+        runtime_handle: Handle,
+        repo_scope: Option<RepoScope>,
+    ) -> Result<Self> {
         let manifest_handle =
             configerator_manifest_handle(&tier_manifest_path(tier), config_store)?;
         Self::from_source(
-            ManifestSource::tier(manifest_handle),
+            narrowed(ManifestSource::tier(manifest_handle), repo_scope),
             tier.to_owned(),
             config_store,
             config_store.clone(),
@@ -165,12 +183,14 @@ impl MononokeConfigs {
 
     /// Create a new instance of MononokeConfigs for the deployment at
     /// `location`, as `service` sees it: the repos that service serves, with
-    /// their `RepoSpec`s from the same root, all watched for changes.
+    /// their `RepoSpec`s from the same root, all watched for changes. With
+    /// `repo_scope`, the manifest lists only the repos in it.
     pub fn new_from_deployment(
         location: &DeploymentLocation,
         service: MononokeService,
         config_store: &ConfigStore,
         runtime_handle: Handle,
+        repo_scope: Option<RepoScope>,
     ) -> Result<Self> {
         let repo_config_store = match &location.root {
             ConfigRoot::ConfigStore => config_store.clone(),
@@ -185,6 +205,7 @@ impl MononokeConfigs {
             .with_context(|| format!("Failed to read the deployment at {location}"))?;
         let source = ManifestSource::deployment(handle, location.clone(), service)
             .with_context(|| format!("Failed to load the deployment at {location}"))?;
+        let source = narrowed(source, repo_scope);
         let (service, tier) = source
             .deployment_service()
             .map(|(service, tier)| (service, tier.to_owned()))
@@ -289,6 +310,13 @@ impl MononokeConfigs {
             tier_name: None,
             repo_handle_event_tx: None,
         }
+    }
+
+    /// Whether `repo_name` is configured, whether or not it is loaded here.
+    pub fn is_configured(&self, repo_name: &str) -> bool {
+        self.manifest()
+            .is_some_and(|manifest| manifest.repo(repo_name).is_some())
+            || self.repo_configs.load().repos.contains_key(repo_name)
     }
 
     /// The latest repo configs fetched from the underlying configuration store.
@@ -717,6 +745,14 @@ impl MononokeConfigs {
             .context("handle not found after load")?
             .handle
             .clone();
+        self.parse_repo_spec_handle(&handle)
+    }
+
+    /// Parses the spec `handle` holds now, with where it came from.
+    fn parse_repo_spec_handle(
+        &self,
+        handle: &ConfigHandle<RepoSpec>,
+    ) -> Result<(RepoConfig, RepoConfigSource)> {
         let (repo_spec, version_info) = handle.get_with_version();
         let tier = self
             .tier_name
@@ -735,6 +771,62 @@ impl MononokeConfigs {
         )?;
         // Provenance comes only from the ConfigHandle accessor, never from thrift RepoSpec fields.
         Ok((repo_config, source_of(version_info)))
+    }
+
+    /// Reads and parses `repo_name`'s config without subscribing to its spec or
+    /// caching the result, so a job can read a repo it does not hold. A repo
+    /// that is subscribed is read through its subscription; one only in the
+    /// legacy config cache comes from there.
+    pub fn read_repo_config(&self, repo_name: &str) -> Result<RepoConfig> {
+        let subscribed = self
+            .repo_handles
+            .read()
+            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
+            .get(repo_name)
+            .map(|subscription| subscription.handle.clone());
+        if let Some(handle) = subscribed {
+            return self
+                .parse_repo_spec_handle(&handle)
+                .map(|(config, _)| config);
+        }
+        let entry = self
+            .manifest()
+            .and_then(|manifest| manifest.repo(repo_name).cloned());
+        let Some(entry) = entry else {
+            return self
+                .repo_configs
+                .load()
+                .get(repo_name)
+                .cloned()
+                .with_context(|| format!("Repo {repo_name} is not configured"));
+        };
+        let config_store = self
+            .repo_config_store
+            .as_ref()
+            .context("No config store available")?;
+        let handle = configerator_repo_spec_handle(&entry.config_path, config_store)?;
+        self.parse_repo_spec_handle(&handle)
+            .map(|(config, _)| config)
+    }
+
+    /// Reads every configured repo's config, including repos this job does not
+    /// hold, as [`Self::read_repo_config`] does. Repos whose spec fails to
+    /// parse are logged and left out.
+    pub fn read_all_repo_configs(&self) -> Vec<(String, RepoConfig)> {
+        let mut names: HashSet<String> = self.repo_configs.load().repos.keys().cloned().collect();
+        if let Some(manifest) = self.manifest() {
+            names.extend(manifest.repos().iter().map(|entry| entry.repo_name.clone()));
+        }
+        names
+            .into_iter()
+            .filter_map(|name| match self.read_repo_config(&name) {
+                Ok(config) => Some((name, config)),
+                Err(e) => {
+                    warn!("Failed to read the config of repo {name}: {e:#}");
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Batch-load repo configs, surfacing per-repo parse failures instead of
