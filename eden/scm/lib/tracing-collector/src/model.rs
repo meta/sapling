@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt;
 use std::hash::Hash;
 use std::io;
 use std::ops::Deref;
@@ -414,30 +413,6 @@ impl TracingData {
     }
 }
 
-/// Display implementation to display a Span's metadata
-pub(crate) struct DisplayEspan<'a>(&'a InternedStrings, &'a Espan, &'static str);
-
-impl<'a> fmt::Display for DisplayEspan<'a> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let strings = self.0;
-        let mut padding = self.2;
-        for (&key_id, &value_id) in self.1.meta.iter() {
-            let key = strings.get(key_id);
-            if key == "module_path" || key == "line" {
-                // They are included in the static metadata.
-                continue;
-            }
-            if key == "name" {
-                write!(f, "{}{}", padding, strings.get(value_id))?;
-            } else {
-                write!(f, "{}{}={}", padding, key, strings.get(value_id))?;
-            }
-            padding = " ";
-        }
-        Ok(())
-    }
-}
-
 // Id type conversions - EspanId can be 0 while tracing::span::Id cannot.
 
 impl From<tracing::span::Id> for EspanId {
@@ -651,11 +626,6 @@ impl TracingData {
     /// Record a new "Action" about an [`EspanId`].
     pub fn add_action(&mut self, espan_id: EspanId, action: Action) -> bool {
         self.push_eventus(action, espan_id)
-    }
-
-    /// Mark `new_span_id` as following `old_span_id`.
-    pub fn set_follows_from(&mut self, old_span_id: EspanId, new_span_id: EspanId) {
-        // TODO: Implement this.
     }
 
     /// Return the process id that created this [`TracingData`].
