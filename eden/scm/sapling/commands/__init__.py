@@ -1655,6 +1655,7 @@ def cat(ui, repo, file1, *pats, **opts):
             _("use remotefilelog (has no effect) (DEPRECATED)"),
         ),
         ("", "git", None, _("use git protocol (EXPERIMENTAL)")),
+        ("", "eden", None, _("use EdenFS (EXPERIMENTAL)")),
     ],
     norepo=True,
 )
@@ -1662,6 +1663,12 @@ def clone(ui, source, dest=None, **opts):
     if opts.get("noupdate") and opts.get("updaterev"):
         raise error.Abort(_("cannot specify both --noupdate and --updaterev"))
     giturl = cloneuri.determine_git_uri(opts.get("git"), source)
+    if opts.get("eden"):
+        raise error.Abort(
+            _("--eden is not supported for git repos")
+            if giturl is not None
+            else _("--eden is not supported for this source")
+        )
     if giturl is not None:
         if opts.get("noupdate"):
             update = False

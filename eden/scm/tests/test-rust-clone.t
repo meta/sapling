@@ -197,6 +197,30 @@ that reaches the repo:
   $ test -e repo-as-server
   [1]
 
+Git clones reject --eden before attempting to connect or creating a destination:
+  $ sl clone --git --eden "$TESTTMP/git-source" git-eden-explicit
+  abort: --eden is not supported for git repos
+  [255]
+  $ sl clone --eden "git+file://$TESTTMP/git-source" git-eden-inferred
+  abort: --eden is not supported for git repos
+  [255]
+  $ sl clone --eden https://example.invalid/repo git-eden-https
+  abort: --eden is not supported for git repos
+  [255]
+  $ sl clone --eden git@example.invalid:repo git-eden-scp
+  abort: --eden is not supported for git repos
+  [255]
+  $ [ -d git-eden-explicit ] || [ -d git-eden-inferred ] || [ -d git-eden-https ] || [ -d git-eden-scp ]
+  [1]
+
+Other Python fallback sources must not silently ignore --eden:
+  $ sl clone --eden http://example.invalid/repo unsupported-eden-source
+  abort: --eden is not supported for this source
+  [255]
+
+An explicit --no-eden still allows a Git clone:
+  $ sl clone --no-eden "git+file://$TESTTMP/git-source" git-no-eden
+
 Don't delete repo on error if --debug:
   $ FAILPOINTS=run::clone=return sl clone -Uq test:e1 $TESTTMP/debug-failure --debug 2>/dev/null
   [255]
