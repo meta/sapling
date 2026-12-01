@@ -765,13 +765,13 @@ impl MononokeApp {
     /// The repos a manager of the manifest builds at startup: those enabled and
     /// not deep-sharded for `service`.
     fn startup_repo_names(&self, service: Option<&ShardedService>) -> Result<Vec<String>> {
-        // Read the configs of the repos this job loads by itself, keeping the
+        // Read the configs of the enabled repos, keeping the
         // per-repo parse failures so we can optionally fail closed instead of
         // silently serving fewer/0 repos. Reading subscribes to nothing, so a
         // deep-sharded repo is subscribed only once ShardManager assigns it.
         let outcome = self
             .configs
-            .read_repo_configs_checked(&self.configs.served_repo_names());
+            .read_repo_configs_checked(&self.configs.enabled_repo_names());
         self.enforce_startup_parse_failures(&outcome.failed, service)?;
         let configs = outcome.loaded;
 

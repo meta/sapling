@@ -15,6 +15,7 @@ use cached_config::TestSource;
 use metaconfig_parser::parse_manifest_common_and_storage;
 use metaconfig_types::CommonConfig;
 use mononoke_macros::mononoke;
+use mononoke_types::RepositoryId;
 use repos::RawAllowlistIdentity;
 use repos::RawBlobstoreConfig;
 use repos::RawBlobstoreDisabled;
@@ -1046,7 +1047,7 @@ fn test_scope_narrows_the_manifest() {
         .map(|entry| entry.repo_name.as_str())
         .collect();
     assert_eq!(names, ["repo/x"]);
-    assert_eq!(cfg.served_repo_names(), vec!["repo/x".to_string()]);
+    assert_eq!(cfg.enabled_repo_names(), vec!["repo/x".to_string()]);
     assert!(cfg.is_configured("repo/x"));
     assert!(!cfg.is_configured("repo/y"));
 
@@ -1073,7 +1074,7 @@ fn test_scope_of_names() {
     };
     let cfg = scoped_configs(entries(), &[], Some(named(&["repo/x", "repo/z"])));
 
-    let mut served = cfg.served_repo_names();
+    let mut served = cfg.enabled_repo_names();
     served.sort();
     assert_eq!(served, vec!["repo/x".to_string(), "repo/z".to_string()]);
     assert!(cfg.is_configured("repo/z"));
@@ -1099,6 +1100,48 @@ fn test_scope_of_names() {
         err.to_string(),
         "The repo filter names repos that are not configured: repo/v, repo/w"
     );
+}
+
+// The enabled repos leave out disabled ones, which are still configured, both
+// in a manifest and in static configs.
+#[mononoke::test]
+fn test_enabled_repo_names_leave_out_disabled_repos() {
+    let cfg = batch_configs(
+        vec![
+            entry("repo/x", 1, "test/repos/x"),
+            TierRepoEntry {
+                enabled: Some(false),
+                ..entry("repo/y", 2, "test/repos/y")
+            },
+        ],
+        &[],
+    );
+    assert_eq!(cfg.enabled_repo_names(), vec!["repo/x".to_string()]);
+    let mut configured = cfg.configured_repo_names();
+    configured.sort();
+    assert_eq!(configured, vec!["repo/x".to_string(), "repo/y".to_string()]);
+
+    let config = |id: i32, enabled: bool| RepoConfig {
+        repoid: RepositoryId::new(id),
+        enabled,
+        ..Default::default()
+    };
+    let cfg = MononokeConfigs::new_static(
+        RepoConfigs::new(
+            HashMap::from([
+                ("repo/x".to_string(), config(1, true)),
+                ("repo/y".to_string(), config(2, false)),
+            ]),
+            CommonConfig::default(),
+        ),
+        StorageConfigs {
+            storage: HashMap::new(),
+        },
+    );
+    assert_eq!(cfg.enabled_repo_names(), vec!["repo/x".to_string()]);
+    let mut configured = cfg.configured_repo_names();
+    configured.sort();
+    assert_eq!(configured, vec!["repo/x".to_string(), "repo/y".to_string()]);
 }
 
 // Reading configs subscribes to nothing: a subscribed repo is read from the

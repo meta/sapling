@@ -884,31 +884,45 @@ impl MononokeConfigs {
         outcome
     }
 
-    /// The configured repos, from the legacy config cache and the manifest.
-    pub fn served_repo_names(&self) -> Vec<String> {
-        let mut all_names: HashSet<String> = self
-            .repo_configs
-            .load_full()
-            .repos
-            .keys()
-            .cloned()
-            .collect();
-        if let Some(manifest) = self.manifest() {
-            all_names.extend(manifest.repos().iter().map(|entry| entry.repo_name.clone()));
+    /// Every configured repo: those in the manifest, or the static configs
+    /// when there is no manifest.
+    pub fn configured_repo_names(&self) -> Vec<String> {
+        match self.manifest() {
+            Some(manifest) => manifest
+                .repos()
+                .iter()
+                .map(|entry| entry.repo_name.clone())
+                .collect(),
+            None => self.repo_configs.load().repos.keys().cloned().collect(),
         }
-        all_names.into_iter().collect()
+    }
+
+    /// The configured repos that are not disabled, deep-sharded ones included.
+    pub fn enabled_repo_names(&self) -> Vec<String> {
+        match self.manifest() {
+            Some(manifest) => manifest
+                .repos()
+                .iter()
+                .filter(|entry| entry.enabled != Some(false))
+                .map(|entry| entry.repo_name.clone())
+                .collect(),
+            None => self
+                .repo_configs
+                .load()
+                .repos
+                .iter()
+                .filter(|(_, entry)| entry.config.enabled)
+                .map(|(name, _)| name.clone())
+                .collect(),
+        }
     }
 
     /// Reads every configured repo's config, including repos this job does not
     /// hold, as [`Self::read_repo_config`] does. Fails if a spec can't be
     /// fetched; repos whose spec fails to parse are logged and left out.
     pub fn read_all_repo_configs(&self) -> Result<Vec<(String, RepoConfig)>> {
-        let mut names: HashSet<String> = self.repo_configs.load().repos.keys().cloned().collect();
-        if let Some(manifest) = self.manifest() {
-            names.extend(manifest.repos().iter().map(|entry| entry.repo_name.clone()));
-        }
         let mut configs = Vec::new();
-        for name in names {
+        for name in self.configured_repo_names() {
             let read = self
                 .read_repo_config_in_stages(&name)
                 .with_context(|| format!("Failed to fetch the spec of repo {name}"))?;

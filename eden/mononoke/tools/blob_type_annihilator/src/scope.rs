@@ -479,7 +479,7 @@ pub fn resolve(app: &MononokeApp, request: PlanRequest) -> Result<ResolvedPlan> 
     let mut selected = match &request.repos {
         RepoSelection::AllConfigured => {
             let configs = app.configs();
-            let outcome = configs.read_repo_configs_checked(&configs.served_repo_names());
+            let outcome = configs.read_repo_configs_checked(&configs.configured_repo_names());
             loaded_or_fail(outcome.loaded, &outcome.failed)?
         }
         RepoSelection::Explicit(ids) => load_explicit(app, ids)?,
