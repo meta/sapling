@@ -150,6 +150,24 @@ pub struct MononokeReposManager<Repo> {
 /// The startup repo filter, as the app environment carries it.
 pub type RepoFilter = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
+/// The repos a manager serves by itself: those reconcile builds and drops.
+#[derive(Clone)]
+pub(crate) enum ManagedRepos {
+    /// Every repo of the job's manifest.
+    Manifest,
+    /// The repos the manager was opened for.
+    Named(Arc<HashSet<String>>),
+}
+
+impl ManagedRepos {
+    fn includes(&self, repo_name: &str) -> bool {
+        match self {
+            Self::Manifest => true,
+            Self::Named(names) => names.contains(repo_name),
+        }
+    }
+}
+
 /// Whether `service` should defer building this repo until its first request.
 ///
 /// Anything short of an explicit `true` is eager. Lazy is opt-in per repo
@@ -253,6 +271,7 @@ impl<Repo> MononokeReposManager<Repo> {
         repo_factory: Arc<RepoFactory>,
         service_name: Option<ShardedService>,
         repo_names: Names,
+        managed: ManagedRepos,
     ) -> Result<Self>
     where
         Names: IntoIterator<Item = String>,
@@ -262,8 +281,15 @@ impl<Repo> MononokeReposManager<Repo> {
             + Sync
             + 'static,
     {
-        Self::new_with_redaction_disabled(configs, repo_factory, service_name, repo_names, false)
-            .await
+        Self::new_with_redaction_disabled(
+            configs,
+            repo_factory,
+            service_name,
+            repo_names,
+            false,
+            managed,
+        )
+        .await
     }
 
     pub(crate) async fn new_with_redaction_disabled<Names>(
@@ -274,6 +300,7 @@ impl<Repo> MononokeReposManager<Repo> {
         _service_name: Option<ShardedService>,
         repo_names: Names,
         redaction_disabled: bool,
+        managed: ManagedRepos,
     ) -> Result<Self>
     where
         Names: IntoIterator<Item = String>,
@@ -302,6 +329,7 @@ impl<Repo> MononokeReposManager<Repo> {
             splay_state: Mutex::new(SplayState::default()),
             spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
+            managed,
         });
         // Decided once per task. In manifest mode with the knob on, the tier-wide
         // names map is a pure function of the manifest: seeded here, rebuilt on
@@ -473,8 +501,9 @@ impl<Repo> MononokeReposManager<Repo> {
     ///
     /// `None` when the repo is not served: outside the tier manifest (no
     /// config is read for it), disabled, excluded by the startup repo filter,
-    /// or the collection has no loader. A config that does not load, or a
-    /// failed build, is this call's error.
+    /// or the collection has no loader. A disabled repo that is already loaded
+    /// is still returned. A config that does not load, or a failed build, is
+    /// this call's error.
     pub async fn get_or_load_repo(&self, repo_name: &str) -> Result<Option<Arc<Repo>>>
     where
         Repo: Send + Sync + 'static,
@@ -657,18 +686,24 @@ struct ReconcileConfigSource {
     configs: Arc<MononokeConfigs>,
     tier: String,
     shared: Arc<SharedGenerations>,
+    /// The repos the manager serves by itself.
+    managed: ManagedRepos,
     // Memoizes spec_hash keyed by the RepoSpec Arc identity. See ReconcileDriver.
     spec_hash_cache: Arc<Mutex<HashMap<String, (Arc<RepoSpec>, u64)>>>,
 }
 
 impl ConfigSource for ReconcileConfigSource {
+    /// The manifest's repos. Reconcile builds and drops only the manager's; any
+    /// other repo loaded on request is kept up to date like a deep-sharded one:
+    /// rebuilt on change and kept when disabled, but dropped when it leaves the
+    /// manifest. Reconcile never builds one.
     fn manifest(&self) -> Vec<ManifestEntry> {
         self.configs.manifest().map_or_else(Vec::new, |m| {
             m.repos()
                 .iter()
                 .map(|e| ManifestEntry {
                     name: e.repo_name.clone(),
-                    is_deep_sharded: e.is_deep_sharded,
+                    is_deep_sharded: e.is_deep_sharded || !self.managed.includes(&e.repo_name),
                 })
                 .collect()
         })
@@ -794,6 +829,8 @@ struct ReconcileDriver<Repo> {
     spec_hash_cache: Arc<Mutex<HashMap<String, (Arc<RepoSpec>, u64)>>>,
     // Single-flight guard: only one pass runs at a time.
     reconcile_lock: Arc<tokio::sync::Mutex<()>>,
+    // The repos reconcile builds and drops.
+    managed: ManagedRepos,
 }
 
 /// What one reconcile pass leaves for the next about a splayed shared-config change.
@@ -871,6 +908,7 @@ where
                 configs: self.configs.clone(),
                 tier: tier.clone(),
                 shared: shared.clone(),
+                managed: self.managed.clone(),
                 spec_hash_cache: self.spec_hash_cache.clone(),
             };
             let manager = ReconcileRepoManager {

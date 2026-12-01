@@ -62,6 +62,7 @@ use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
 use super::ConfigDefinedRepoLoader;
+use super::ManagedRepos;
 use super::MononokeConfigUpdateReceiver;
 use super::ReconcileConfigSource;
 use super::ReconcileDriver;
@@ -1058,6 +1059,7 @@ impl ReconcileFixture {
             repo_factory,
             repos: repos.clone(),
             redaction_disabled: false,
+            managed: ManagedRepos::Manifest,
             reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             splay_state: Mutex::new(SplayState::default()),
             spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -1243,6 +1245,7 @@ async fn idle_lazy_repo_after_passes(
         repo_factory,
         repos: repos.clone(),
         redaction_disabled: false,
+        managed: ManagedRepos::Manifest,
         reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
         splay_state: Mutex::new(SplayState::default()),
         spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -1324,8 +1327,8 @@ async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Re
     Ok(())
 }
 
-// Reconcile never builds a repo that `--filter-repos` excludes: the manifest
-// lists no such repo.
+// Reconcile builds only the repos a manager serves: those of the manifest,
+// which lists none that `--filter-repos` excludes, or those it was opened for.
 #[mononoke::test]
 async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
     let source = Arc::new(TestSource::new());
@@ -1359,6 +1362,7 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
         shared: Arc::new(
             SharedGenerations::new(&HashMap::new(), None).expect("no shared configs to hash"),
         ),
+        managed: ManagedRepos::Manifest,
         spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
     };
     let entries: Vec<(String, bool)> = config
@@ -1367,6 +1371,32 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
         .map(|e| (e.name, e.is_deep_sharded))
         .collect();
     assert_eq!(entries, vec![("served".to_string(), false)]);
+
+    // A manager opened for named repos builds and drops those alone; it keeps
+    // any other repo it loaded up to date like a deep-sharded one.
+    let configs = Arc::new(
+        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
+            .expect("manifest mode constructs"),
+    );
+    let config = ReconcileConfigSource {
+        configs,
+        tier: "tier".to_string(),
+        shared: Arc::new(
+            SharedGenerations::new(&HashMap::new(), None).expect("no shared configs to hash"),
+        ),
+        managed: ManagedRepos::Named(Arc::new(HashSet::from(["other".to_string()]))),
+        spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let mut entries: Vec<(String, bool)> = config
+        .manifest()
+        .into_iter()
+        .map(|e| (e.name, e.is_deep_sharded))
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec![("other".to_string(), false), ("served".to_string(), true)]
+    );
 }
 
 // Rebuilt from the cache, the map keeps the entries of manifest repos the task

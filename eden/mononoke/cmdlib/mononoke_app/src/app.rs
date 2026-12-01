@@ -87,6 +87,7 @@ use crate::extension::AppExtension;
 use crate::extension::AppExtensionArgsBox;
 use crate::extension::BoxedAppExtensionArgs;
 use crate::monitoring::MonitoringAppExtension;
+use crate::repos_manager::ManagedRepos;
 use crate::repos_manager::MononokeReposManager;
 #[cfg(fbcode_build)]
 use crate::server_status::MononokeAppServerStatus;
@@ -758,19 +759,27 @@ impl MononokeApp {
             + 'static,
     {
         let repo_filter = self.environment().filter_repos.clone();
-        let service_name = service.clone();
+        let mgr = self
+            .open_repos_manager(ManagedRepos::Manifest, service, redaction_disabled)
+            .await?;
+        Ok(mgr.with_repo_filter(repo_filter))
+    }
+
+    /// The repos a manager of the manifest builds at startup: those enabled and
+    /// not deep-sharded for `service`.
+    fn startup_repo_names(&self, service: Option<&ShardedService>) -> Result<Vec<String>> {
+        let repo_filter = self.environment().filter_repos.clone();
 
         // Load configs from both legacy blob and manifest, keeping the per-repo
         // parse failures so we can optionally fail closed instead of silently
         // serving fewer/0 repos.
         let outcome = self.configs.load_all_repo_configs_checked()?;
-        self.enforce_startup_parse_failures(&outcome.failed, service.as_ref())?;
+        self.enforce_startup_parse_failures(&outcome.failed, service)?;
         let configs = outcome.loaded;
 
         let repo_names = configs.into_iter().filter_map(|(name, config)| {
             let is_matching_filter = repo_filter.as_ref().is_none_or(|filter| filter(&name));
             let is_deep_sharded = service
-                .as_ref()
                 .and_then(|service| {
                     config
                         .deep_sharding_config
@@ -785,14 +794,7 @@ impl MononokeApp {
                 None
             }
         });
-        let mgr = self
-            .open_named_managed_repos_with_redaction_disabled(
-                repo_names,
-                service_name,
-                redaction_disabled,
-            )
-            .await?;
-        Ok(mgr.with_repo_filter(repo_filter))
+        Ok(repo_names.collect())
     }
 
     /// Enforce or log per-repo config parse failures seen at startup. When the
@@ -904,6 +906,30 @@ impl MononokeApp {
             + Sync
             + 'static,
     {
+        let managed = ManagedRepos::Named(Arc::new(repo_names.into_iter().collect()));
+        self.open_repos_manager(managed, service, redaction_disabled)
+            .await
+    }
+
+    /// A manager of `managed`, which builds at startup the repos it manages that
+    /// need to exist then.
+    async fn open_repos_manager<Repo>(
+        &self,
+        managed: ManagedRepos,
+        service: Option<ShardedService>,
+        redaction_disabled: bool,
+    ) -> Result<MononokeReposManager<Repo>>
+    where
+        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
+            + RepoConfigRef
+            + Send
+            + Sync
+            + 'static,
+    {
+        let repo_names = match &managed {
+            ManagedRepos::Manifest => self.startup_repo_names(service.as_ref())?,
+            ManagedRepos::Named(names) => names.iter().cloned().collect(),
+        };
         let start = Instant::now();
         let repos_mgr = MononokeReposManager::new_with_redaction_disabled(
             self.configs.clone(),
@@ -911,6 +937,7 @@ impl MononokeApp {
             service,
             repo_names,
             redaction_disabled,
+            managed,
         )
         .await?;
         info!(
