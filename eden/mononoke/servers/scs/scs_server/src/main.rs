@@ -110,8 +110,8 @@ struct ScsServerArgs {
     watchdog_method_max_poll: u64,
     /// Load all repos in the tier at startup, even if they are configured to be deep sharded.
     /// WARNING: Using this in any kind of production service will lead to the loading of potentially tens of thousands of repos,
-    /// considerably slowing down the startup. This flag primarily exists for the purpose of local testing with --filter-repos argument
-    #[clap(long, requires = "filter_repos")]
+    /// considerably slowing down the startup. This flag primarily exists for the purpose of local testing with a repo filter
+    #[clap(long, requires = "repo_filter")]
     load_all_repos_in_tier: bool,
 }
 

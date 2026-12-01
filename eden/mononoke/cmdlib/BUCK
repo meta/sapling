@@ -19,6 +19,7 @@ rust_library(
         "//common/rust/shed/cached_config:cached_config",
         "//common/rust/shed/fbinit:fbinit",
         "//eden/mononoke/blobstore:blobstore_factory",
+        "//eden/mononoke/common/mononoke_configs:mononoke_configs",
         "//eden/mononoke/common/observability:observability",
         "//eden/mononoke/common/permission_checker:permission_checker",
         "//eden/mononoke/common/rendezvous:rendezvous",

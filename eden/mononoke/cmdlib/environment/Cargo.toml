@@ -19,6 +19,7 @@ commit_graph_types = { version = "0.1.0", path = "../../repo_attributes/commit_g
 derived_data_remote = { version = "0.1.0", path = "../../derived_data/remote" }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 megarepo_config = { version = "0.1.0", path = "../../megarepo_api/megarepo_config" }
+mononoke_configs = { version = "0.1.0", path = "../../common/mononoke_configs" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 observability = { version = "0.1.0", path = "../../common/observability" }
 permission_checker = { version = "0.1.0", path = "../../common/permission_checker" }

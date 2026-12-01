@@ -18,24 +18,18 @@ fn failure(name: &str) -> (String, anyhow::Error) {
 // load on demand and filtered-out repos are never served, so their parse
 // failures must be excluded from the fail-closed set.
 #[mononoke::test]
-fn blocking_failures_excludes_deep_and_filtered() {
-    let failed = vec![
-        failure("shallow_a"),
-        failure("deep_b"),
-        failure("filtered_c"),
-    ];
+fn blocking_failures_excludes_deep() {
+    let failed = vec![failure("shallow_a"), failure("deep_b")];
 
-    // Manifest marks a and c as non-deep-sharded; b is deep-sharded.
-    let non_deep = ["shallow_a", "filtered_c"];
-    // The repo filter excludes c (this task does not serve it).
-    let blocking =
-        startup_blocking_failures(&failed, |n| non_deep.contains(&n), |n| n != "filtered_c");
+    // Manifest marks a as non-deep-sharded; b is deep-sharded.
+    let non_deep = ["shallow_a"];
+    let blocking = startup_blocking_failures(&failed, |n| non_deep.contains(&n));
 
     let names: Vec<&str> = blocking.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
         vec!["shallow_a"],
-        "only the served (non-deep, filter-matching) repo must block startup"
+        "only the served (non-deep) repo must block startup"
     );
 }
 
@@ -45,8 +39,8 @@ fn blocking_failures_excludes_deep_and_filtered() {
 fn blocking_failures_serves_all_includes_deep() {
     let failed = vec![failure("shallow_a"), failure("deep_b")];
 
-    // serves-all: no repo excluded as deep, no repo filtered out.
-    let blocking = startup_blocking_failures(&failed, |_| true, |_| true);
+    // serves-all: no repo excluded as deep.
+    let blocking = startup_blocking_failures(&failed, |_| true);
 
     let names: Vec<&str> = blocking.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(

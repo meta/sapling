@@ -656,6 +656,7 @@ use futures::FutureExt;
 use justknobs::test_helpers::JustKnobsInMemory;
 use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::with_just_knobs_async;
+use regex::Regex;
 
 use crate::RepoScope;
 use crate::tests::TEST_STORAGE;
@@ -1552,7 +1553,7 @@ async fn test_manifest_reload_ignores_repos_outside_scope() {
         ],
     );
     let mut fx =
-        ReloadFixture::new_narrowed(&v0, Arc::new(|name: &str| name.starts_with("repo/x")));
+        ReloadFixture::new_narrowed(&v0, RepoScope::Matching(Regex::new("^repo/x").unwrap()));
     for (path, id, name) in [
         (X_PATH, 1, "repo/x"),
         (Y_PATH, 2, "repo/y"),

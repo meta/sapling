@@ -708,7 +708,7 @@ impl MononokeApp {
     }
 
     /// Create a manager for all configured repos based on deep-sharding status, excluding
-    /// those filtered by `repo_filter_from` in `MononokeEnvironment`.
+    /// those outside the job's repo scope.
     pub async fn open_managed_repos<Repo>(
         &self,
         service: Option<ShardedService>,
@@ -726,7 +726,7 @@ impl MononokeApp {
     }
 
     /// Create a manager for all configured repos based on deep-sharding status, excluding
-    /// those filtered by `repo_filter_from` in `MononokeEnvironment`.
+    /// those outside the job's repo scope.
     /// When reloading the config, make sure that the opened repo has redaction DISABLED
     pub async fn open_managed_repos_unredacted<Repo>(
         &self,
@@ -745,7 +745,7 @@ impl MononokeApp {
     }
 
     /// Create a manager for all configured repos based on deep-sharding status, excluding
-    /// those filtered by `repo_filter_from` in `MononokeEnvironment`.
+    /// those outside the job's repo scope.
     async fn open_managed_repos_with_redaction_disabled<Repo>(
         &self,
         service: Option<ShardedService>,
@@ -758,18 +758,13 @@ impl MononokeApp {
             + Sync
             + 'static,
     {
-        let repo_filter = self.environment().filter_repos.clone();
-        let mgr = self
-            .open_repos_manager(ManagedRepos::Manifest, service, redaction_disabled)
-            .await?;
-        Ok(mgr.with_repo_filter(repo_filter))
+        self.open_repos_manager(ManagedRepos::Manifest, service, redaction_disabled)
+            .await
     }
 
     /// The repos a manager of the manifest builds at startup: those enabled and
     /// not deep-sharded for `service`.
     fn startup_repo_names(&self, service: Option<&ShardedService>) -> Result<Vec<String>> {
-        let repo_filter = self.environment().filter_repos.clone();
-
         // Read the configs of the repos this job loads by itself, keeping the
         // per-repo parse failures so we can optionally fail closed instead of
         // silently serving fewer/0 repos. Reading subscribes to nothing, so a
@@ -781,7 +776,6 @@ impl MononokeApp {
         let configs = outcome.loaded;
 
         let repo_names = configs.into_iter().filter_map(|(name, config)| {
-            let is_matching_filter = repo_filter.as_ref().is_none_or(|filter| filter(&name));
             let is_deep_sharded = service
                 .and_then(|service| {
                     config
@@ -791,7 +785,7 @@ impl MononokeApp {
                 .unwrap_or(false);
             // Initialize repos that are enabled and not deep-sharded (i.e. need to exist
             // at service startup)
-            if config.enabled && !is_deep_sharded && is_matching_filter {
+            if config.enabled && !is_deep_sharded {
                 Some(name)
             } else {
                 None
@@ -802,8 +796,7 @@ impl MononokeApp {
 
     /// Enforce or log per-repo config parse failures seen at startup. When the
     /// per-tier `fail_closed_on_repo_config_parse_error` killswitch is on, bails
-    /// listing every repo this task serves at boot (matching the repo filter) that
-    /// failed to parse. Whole-tier (`service == None`) callers serve every enabled
+    /// listing every repo this task serves at boot that failed to parse. Whole-tier (`service == None`) callers serve every enabled
     /// repo, so none are excluded; for a specific service, the manifest
     /// `is_deep_sharded` flag is the conservative parse-independent proxy for
     /// on-demand (fail-open) repos. Otherwise preserves the historical
@@ -837,12 +830,7 @@ impl MononokeApp {
                 .and_then(|m| m.repo(name))
                 .is_some_and(|entry| !entry.is_deep_sharded)
         };
-        let repo_filter = self.environment().filter_repos.clone();
-        let blocking = startup_blocking_failures(
-            failed,
-            |n| serves_all || non_deep(n),
-            |n| repo_filter.as_ref().is_none_or(|f| f(n)),
-        );
+        let blocking = startup_blocking_failures(failed, |n| serves_all || non_deep(n));
         startup_parse_failure_decision(&blocking)
     }
 
@@ -1156,16 +1144,15 @@ impl MononokeApp {
 }
 
 /// Parse failures that must block startup: repos this task serves at boot
-/// (non-deep-sharded per the manifest + matching the repo filter). Deep /
-/// filtered-out repos load on demand (fail-open), so exclude them.
+/// (non-deep-sharded per the manifest, which the repo filter has already
+/// narrowed). Deep repos load on demand (fail-open), so exclude them.
 fn startup_blocking_failures<'a>(
     failed: &'a [(String, anyhow::Error)],
     is_non_deep_manifest_repo: impl Fn(&str) -> bool,
-    matches_filter: impl Fn(&str) -> bool,
 ) -> Vec<&'a (String, anyhow::Error)> {
     failed
         .iter()
-        .filter(|(name, _)| is_non_deep_manifest_repo(name) && matches_filter(name))
+        .filter(|(name, _)| is_non_deep_manifest_repo(name))
         .collect()
 }
 

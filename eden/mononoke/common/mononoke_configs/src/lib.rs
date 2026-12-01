@@ -50,6 +50,7 @@ use metaconfig_parser::parse_repo_spec;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use mononoke_types::RepositoryId;
+use regex::Regex;
 use repos::MononokeService;
 use repos::RepoSpec;
 use stats::prelude::*;
@@ -120,16 +121,53 @@ pub(crate) struct RepoSpecHandle {
 /// The `RepoSpec` subscriptions, by repo name.
 pub(crate) type RepoHandles = RwLock<HashMap<String, RepoSpecHandle>>;
 
-/// The repos a job serves, such as those its `--filter-repos` matches. Its
-/// manifest lists no others.
-pub type RepoScope = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
+/// The repos a job serves: those its `--filter-repos` matches, or those its
+/// `--filter-repo-name` names. Its manifest lists no others.
+#[derive(Clone, Debug)]
+pub enum RepoScope {
+    /// The repos whose names match.
+    Matching(Regex),
+    /// The repos with these names.
+    Named(Arc<HashSet<String>>),
+}
+
+impl RepoScope {
+    /// Whether the repo named `repo_name` is in scope.
+    pub(crate) fn includes(&self, repo_name: &str) -> bool {
+        match self {
+            Self::Matching(regex) => regex.is_match(repo_name),
+            Self::Named(names) => names.contains(repo_name),
+        }
+    }
+
+    /// Fails if the scope names a repo that `manifest` lacks.
+    fn check_named(&self, manifest: &ServiceManifest) -> Result<()> {
+        let Self::Named(names) = self else {
+            return Ok(());
+        };
+        let mut unknown: Vec<&str> = names
+            .iter()
+            .filter(|name| manifest.repo(name).is_none())
+            .map(String::as_str)
+            .collect();
+        unknown.sort();
+        anyhow::ensure!(
+            unknown.is_empty(),
+            "The repo filter names repos that are not configured: {}",
+            unknown.join(", ")
+        );
+        Ok(())
+    }
+}
 
 /// `source`, narrowed to the repos `scope` includes when there is a scope.
-fn narrowed(source: ManifestSource, scope: Option<RepoScope>) -> ManifestSource {
-    match scope {
-        Some(scope) => source.narrowed(scope),
-        None => source,
-    }
+/// Fails if `scope` names a repo the manifest lacks.
+fn narrowed(source: ManifestSource, scope: Option<RepoScope>) -> Result<ManifestSource> {
+    let Some(scope) = scope else {
+        return Ok(source);
+    };
+    scope.check_named(&source.get())?;
+    Ok(source.narrowed(scope))
 }
 
 /// Configuration provider and update notifier for all of Mononoke services
@@ -173,7 +211,7 @@ impl MononokeConfigs {
         let manifest_handle =
             configerator_manifest_handle(&tier_manifest_path(tier), config_store)?;
         Self::from_source(
-            narrowed(ManifestSource::tier(manifest_handle), repo_scope),
+            narrowed(ManifestSource::tier(manifest_handle), repo_scope)?,
             tier.to_owned(),
             config_store,
             config_store.clone(),
@@ -205,7 +243,7 @@ impl MononokeConfigs {
             .with_context(|| format!("Failed to read the deployment at {location}"))?;
         let source = ManifestSource::deployment(handle, location.clone(), service)
             .with_context(|| format!("Failed to load the deployment at {location}"))?;
-        let source = narrowed(source, repo_scope);
+        let source = narrowed(source, repo_scope)?;
         let (service, tier) = source
             .deployment_service()
             .map(|(service, tier)| (service, tier.to_owned()))

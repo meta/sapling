@@ -15,6 +15,7 @@ rust_library(
         "fbsource//third-party/rust:arc-swap",
         "fbsource//third-party/rust:async-trait",
         "fbsource//third-party/rust:futures",
+        "fbsource//third-party/rust:regex",
         "fbsource//third-party/rust:tokio",
         "fbsource//third-party/rust:tracing",
         "//common/rust/shed/cached_config:cached_config",

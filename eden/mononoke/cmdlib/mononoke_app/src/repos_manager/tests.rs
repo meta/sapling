@@ -43,10 +43,12 @@ use metaconfig_types::RepoConfigRef;
 use metaconfig_types::ShardedService;
 use mononoke_configs::ConfigUpdateReceiver;
 use mononoke_configs::MononokeConfigs;
+use mononoke_configs::RepoScope;
 use mononoke_macros::mononoke;
 use mononoke_repos::MononokeRepos;
 use mononoke_repos::RepoLoader;
 use mononoke_types::RepositoryId;
+use regex::Regex;
 use repo_factory::RepoFactory;
 use repos::RawAllowlistIdentity;
 use repos::RawBlobstoreConfig;
@@ -67,7 +69,6 @@ use super::MononokeConfigUpdateReceiver;
 use super::ReconcileConfigSource;
 use super::ReconcileDriver;
 use super::ReconcileTrigger;
-use super::RepoFilter;
 use super::SplayState;
 use super::get_or_load_repo_in;
 use super::lazy_for_service;
@@ -873,7 +874,7 @@ fn on_demand_fixture(
 async fn test_get_or_load_repo_builds_an_enabled_member_once() {
     let (repos, loader, configs, _store) = on_demand_fixture(&["a"], &[("a", true)]);
     assert!(repos.get_by_name("a").is_none(), "not loaded at startup");
-    let repo = get_or_load_repo_in(&repos, &configs, None, "a")
+    let repo = get_or_load_repo_in(&repos, &configs, "a")
         .await
         .unwrap()
         .expect("built on first use");
@@ -883,7 +884,7 @@ async fn test_get_or_load_repo_builds_an_enabled_member_once() {
         Some(&42),
         "placeholder carried the manifest id"
     );
-    let again = get_or_load_repo_in(&repos, &configs, None, "a")
+    let again = get_or_load_repo_in(&repos, &configs, "a")
         .await
         .unwrap()
         .expect("served");
@@ -898,7 +899,7 @@ async fn test_get_or_load_repo_builds_an_enabled_member_once() {
 async fn test_get_or_load_repo_outside_the_manifest_is_unknown_without_reading_a_spec() {
     let (repos, loader, configs, _store) = on_demand_fixture(&["a"], &[]);
     assert!(
-        get_or_load_repo_in(&repos, &configs, None, "ghost")
+        get_or_load_repo_in(&repos, &configs, "ghost")
             .await
             .unwrap()
             .is_none()
@@ -914,7 +915,7 @@ async fn test_get_or_load_repo_outside_the_manifest_is_unknown_without_reading_a
 async fn test_get_or_load_repo_disabled_member_is_unknown() {
     let (repos, loader, configs, _store) = on_demand_fixture(&["a"], &[("a", false)]);
     assert!(
-        get_or_load_repo_in(&repos, &configs, None, "a")
+        get_or_load_repo_in(&repos, &configs, "a")
             .await
             .unwrap()
             .is_none()
@@ -926,7 +927,7 @@ async fn test_get_or_load_repo_disabled_member_is_unknown() {
 #[mononoke::test]
 async fn test_get_or_load_repo_member_without_a_readable_spec_is_an_error() {
     let (repos, loader, configs, _store) = on_demand_fixture(&["a"], &[]);
-    let err = match get_or_load_repo_in(&repos, &configs, None, "a").await {
+    let err = match get_or_load_repo_in(&repos, &configs, "a").await {
         Err(e) => e,
         Ok(_) => panic!("in the manifest but its config does not load"),
     };
@@ -943,10 +944,13 @@ async fn test_get_or_load_repo_member_without_a_readable_spec_is_an_error() {
 
 #[mononoke::test]
 async fn test_get_or_load_repo_filtered_out_member_is_unknown() {
-    let (repos, loader, configs, _store) = on_demand_fixture(&["a"], &[("a", true)]);
-    let filter: RepoFilter = Arc::new(|name: &str| name != "a");
+    let (repos, loader, _, store) = on_demand_fixture(&["a"], &[("a", true)]);
+    let scope = RepoScope::Matching(Regex::new("^b$").unwrap());
+    let configs =
+        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), Some(scope))
+            .expect("manifest mode constructs");
     assert!(
-        get_or_load_repo_in(&repos, &configs, Some(&filter), "a")
+        get_or_load_repo_in(&repos, &configs, "a")
             .await
             .unwrap()
             .is_none()
@@ -959,7 +963,7 @@ async fn test_get_or_load_repo_is_a_no_op_without_a_loader() {
     let (_, _, configs, _store) = on_demand_fixture(&["a"], &[("a", true)]);
     let eager: MononokeRepos<i32> = MononokeRepos::new();
     assert!(
-        get_or_load_repo_in(&eager, &configs, None, "a")
+        get_or_load_repo_in(&eager, &configs, "a")
             .await
             .unwrap()
             .is_none()
@@ -1345,7 +1349,7 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
             TIER,
             &store,
             tokio::runtime::Handle::current(),
-            Some(Arc::new(|name: &str| name == "served")),
+            Some(RepoScope::Matching(Regex::new("^served$").unwrap())),
         )
         .expect("manifest mode constructs"),
     );

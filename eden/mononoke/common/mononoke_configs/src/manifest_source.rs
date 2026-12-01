@@ -142,7 +142,7 @@ impl ManifestSource {
         let all = state.applied.manifest.repos().len();
         let manifest = narrow(ServiceManifest::clone(&state.applied.manifest), &scope);
         info!(
-            "The repo filter leaves {} of the manifest's {all} repos",
+            "The repo filter {scope:?} leaves {} of the manifest's {all} repos",
             manifest.repos().len()
         );
         state.applied.manifest = Arc::new(manifest);
@@ -312,5 +312,5 @@ impl ManifestWatcher {
 
 /// `manifest` with only the repos `scope` includes.
 fn narrow(manifest: ServiceManifest, scope: &RepoScope) -> ServiceManifest {
-    manifest.retain_repos(|entry| scope(&entry.repo_name))
+    manifest.retain_repos(|entry| scope.includes(&entry.repo_name))
 }

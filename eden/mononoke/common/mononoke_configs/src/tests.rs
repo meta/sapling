@@ -292,7 +292,9 @@ fn scoped_configs(
             .get_config_handle::<TierManifest>(manifest_path.to_string())
             .unwrap(),
     );
-    cfg.manifest_source = Some(Arc::new(narrowed(source, scope)));
+    cfg.manifest_source = Some(Arc::new(
+        narrowed(source, scope).expect("the scope names only configured repos"),
+    ));
     cfg.repo_config_store = Some(store.clone());
     cfg.config_store = Some(store);
     cfg.tier_name = Some(TEST_TIER.to_string());
@@ -1113,7 +1115,7 @@ fn test_scope_narrows_the_manifest() {
             entry("repo/y", 2, "test/repos/y"),
         ],
         &[("test/repos/x", x.as_str()), ("test/repos/y", y.as_str())],
-        Some(Arc::new(|name: &str| name == "repo/x")),
+        Some(RepoScope::Matching(Regex::new("^repo/x$").unwrap())),
     );
 
     let manifest = cfg.manifest().expect("a manifest");
@@ -1136,6 +1138,52 @@ fn test_scope_narrows_the_manifest() {
     assert!(cfg.read_repo_config("repo/y").is_err());
     assert!(cfg.get_or_load_repo_config("repo/y").is_err());
     assert!(!cfg.repo_handles.read().unwrap().contains_key("repo/y"));
+}
+
+// A scope of names narrows the manifest to the repos it names, and refuses a
+// name no repo has.
+#[mononoke::test]
+fn test_scope_of_names() {
+    let named = |names: &[&str]| {
+        RepoScope::Named(Arc::new(
+            names.iter().map(|name| name.to_string()).collect(),
+        ))
+    };
+    let entries = || {
+        vec![
+            entry("repo/x", 1, "test/repos/x"),
+            entry("repo/y", 2, "test/repos/y"),
+            entry("repo/z", 3, "test/repos/z"),
+        ]
+    };
+    let cfg = scoped_configs(entries(), &[], Some(named(&["repo/x", "repo/z"])));
+
+    let mut served = cfg.served_repo_names();
+    served.sort();
+    assert_eq!(served, vec!["repo/x".to_string(), "repo/z".to_string()]);
+    assert!(cfg.is_configured("repo/z"));
+    assert!(!cfg.is_configured("repo/y"));
+
+    let manifest = TierManifest {
+        repos: entries(),
+        ..Default::default()
+    };
+    let store = make_store(&[(
+        "test/manifest",
+        serde_json::to_string(&manifest).unwrap().as_str(),
+    )]);
+    let source = ManifestSource::tier(
+        store
+            .get_config_handle::<TierManifest>("test/manifest".to_string())
+            .unwrap(),
+    );
+    let err = narrowed(source, Some(named(&["repo/x", "repo/w", "repo/v"])))
+        .err()
+        .expect("repo/w and repo/v are not configured");
+    assert_eq!(
+        err.to_string(),
+        "The repo filter names repos that are not configured: repo/v, repo/w"
+    );
 }
 
 // Reading configs subscribes to nothing: a subscribed repo is read from the

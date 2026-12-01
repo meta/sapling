@@ -142,13 +142,7 @@ pub struct MononokeReposManager<Repo> {
     reconcile_driver: Arc<ReconcileDriver<Repo>>,
     // Background reconcile loop; aborted on Drop. None without split-loading.
     reconcile_loop_handle: Option<JoinHandle<()>>,
-    // The startup `--filter-repos` predicate, so a request-time load never
-    // widens the repo set the task was started with.
-    repo_filter: Option<RepoFilter>,
 }
-
-/// The startup repo filter, as the app environment carries it.
-pub type RepoFilter = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
 /// The repos a manager serves by itself: those reconcile builds and drops.
 #[derive(Clone)]
@@ -355,7 +349,6 @@ impl<Repo> MononokeReposManager<Repo> {
             names_from_manifest,
             reconcile_driver,
             reconcile_loop_handle: None,
-            repo_filter: None,
         };
         mgr.populate_repos(repo_names).await?;
         let update_receiver = MononokeConfigUpdateReceiver::new(
@@ -484,11 +477,6 @@ impl<Repo> MononokeReposManager<Repo> {
         self.configs.remove_repo_config_handle(repo_name);
     }
 
-    pub(crate) fn with_repo_filter(mut self, repo_filter: Option<RepoFilter>) -> Self {
-        self.repo_filter = repo_filter;
-        self
-    }
-
     /// The repo, built on this request if it joined the tier after startup.
     ///
     /// Request-time counterpart of the ShardManager assignment path, for a
@@ -498,22 +486,15 @@ impl<Repo> MononokeReposManager<Repo> {
     /// cancellation safety and the failed-build hold; eager startup is
     /// unchanged, and placeholders exist only for names a request asked for.
     ///
-    /// `None` when the repo is not served: outside the tier manifest (no
-    /// config is read for it), disabled, excluded by the startup repo filter,
-    /// or the collection has no loader. A disabled repo that is already loaded
+    /// `None` when the repo is not served: outside the job's manifest (no
+    /// config is read for it), disabled, or the collection has no loader. A disabled repo that is already loaded
     /// is still returned. A config that does not load, or a failed build, is
     /// this call's error.
     pub async fn get_or_load_repo(&self, repo_name: &str) -> Result<Option<Arc<Repo>>>
     where
         Repo: Send + Sync + 'static,
     {
-        get_or_load_repo_in(
-            &self.repos,
-            &self.configs,
-            self.repo_filter.as_ref(),
-            repo_name,
-        )
-        .await
+        get_or_load_repo_in(&self.repos, &self.configs, repo_name).await
     }
 
     /// Run one reconciliation pass now. Delegates to the driver.
@@ -624,7 +605,6 @@ fn retain_live_cache_entries<T>(
 pub(crate) async fn get_or_load_repo_in<R>(
     repos: &MononokeRepos<R>,
     configs: &MononokeConfigs,
-    repo_filter: Option<&RepoFilter>,
     repo_name: &str,
 ) -> Result<Option<Arc<R>>>
 where
@@ -634,9 +614,6 @@ where
         return Ok(Some(repo));
     }
     if !repos.loads_on_demand() {
-        return Ok(None);
-    }
-    if repo_filter.is_some_and(|filter| !filter(repo_name)) {
         return Ok(None);
     }
     // Tier membership is the authorisation boundary: nothing outside the

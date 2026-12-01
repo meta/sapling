@@ -25,6 +25,7 @@ use commit_graph_types::environment::CommitGraphOptions;
 use derived_data_remote::RemoteDerivationOptions;
 use fbinit::FacebookInit;
 use megarepo_config::MononokeMegarepoConfigsOptions;
+use mononoke_configs::RepoScope;
 use mononoke_types::DerivableType;
 use observability::ObservabilityContext;
 use permission_checker::AclProvider;
@@ -170,8 +171,8 @@ pub struct MononokeEnvironment {
     pub disabled_hooks: HashMap<String, HashSet<String>>,
     pub acl_provider: Arc<dyn AclProvider>,
     pub bookmark_cache_options: BookmarkCacheOptions,
-    /// Function determining whether given repo (identified by name) should be loaded
-    pub filter_repos: Option<Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>>,
+    /// The repos the job loads by itself; all of them if unset.
+    pub filter_repos: Option<RepoScope>,
     pub commit_graph_options: CommitGraphOptions,
     pub client_entry_point_for_service: ClientEntryPoint,
     pub derivation_queue_namespace: String,

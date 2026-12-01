@@ -7,12 +7,14 @@
 
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::process::exit;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::ensure;
 use arg_extensions::ArgDefaults;
 use blobstore_factory::BlobstoreArgs;
 use blobstore_factory::BlobstoreOptions;
@@ -334,6 +336,11 @@ impl MononokeAppBuilder {
         for (_type_id, ext) in extension_args.iter() {
             ext.environment_hook(&mut env)?;
         }
+        // A filtered job refuses every ShardManager assignment outside its filter.
+        ensure!(
+            env.filter_repos.is_none() || !is_sharded(&args),
+            "A repo filter can't be used on a sharded job: ShardManager decides its repos"
+        );
 
         MononokeApp::new(
             self.fb,
@@ -467,6 +474,19 @@ impl MononokeAppBuilder {
             redaction_disabled: disable_redaction,
         })
     }
+}
+
+/// Whether ShardManager or a local shard file assigns the job's repos: the flags
+/// of `sharding::ShardedExecutorArgs`, which binaries that can be sharded
+/// flatten into their own arguments.
+fn is_sharded(args: &ArgMatches) -> bool {
+    matches!(
+        args.try_get_one::<String>("sharded_service_name"),
+        Ok(Some(_))
+    ) || matches!(
+        args.try_get_one::<PathBuf>("local_shardmanager_path"),
+        Ok(Some(_))
+    )
 }
 
 fn get_matches_with_paged_help(app: Command) -> ArgMatches {
