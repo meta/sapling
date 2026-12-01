@@ -277,6 +277,7 @@ class _Listener:
         self.server.listen(8)
         self.received = bytearray()
         self.first = threading.Event()
+        self.block = threading.Event()
         self.held: list[socket.socket] = []
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -293,6 +294,8 @@ class _Listener:
         while chunk := conn.recv(65536):
             self.received += chunk
             self.first.set()
+            if b"cli.edenfsctl" in self.received:
+                self.block.set()
 
     def close(self) -> None:
         for conn in self.held:
@@ -361,7 +364,7 @@ class InterruptedEdenfsctlTest(unittest.TestCase):
         os.killpg(child.pid, signal.SIGINT)
         for _ in range(interrupts - 1):
             self.assertTrue(
-                self.scribed.first.wait(5), "edenfsctl is shipping the block"
+                self.scribed.block.wait(5), "edenfsctl is shipping the block"
             )
             os.killpg(child.pid, signal.SIGINT)
         stdout, stderr = child.communicate(timeout=30)
@@ -375,7 +378,7 @@ class InterruptedEdenfsctlTest(unittest.TestCase):
             {"killed": True, "overrides": {"edenfsctl": {"killed": False}}}
         )
         self.assertEqual(code, 130)
-        self.assertTrue(self.scribed.first.wait(5), "the block reached scribed")
+        self.assertTrue(self.scribed.block.wait(5), "the block reached scribed")
         self.assertIn(b"artillery_trace_events", self.scribed.received)
         self.assertIn(b"cli.edenfsctl", self.scribed.received)
         self.assertIn(AGENT.encode(), self.scribed.received)
