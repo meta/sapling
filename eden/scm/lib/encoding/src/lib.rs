@@ -18,64 +18,15 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::ffi::CString;
-use std::ffi::OsStr;
-use std::path::Path;
-
 pub use sys::local_bytes_to_osstring;
 pub use sys::local_bytes_to_path;
 pub use sys::osstring_to_local_bytes;
 pub use sys::path_to_local_bytes;
 pub use sys::shell_output_bytes_to_path;
-use types::RepoPath;
 #[cfg(unix)]
 use unix as sys;
 #[cfg(windows)]
 use windows as sys;
-
-/// Convert a `Path` to a `CString` of local bytes
-/// This function panics on failure.
-/// On Linux, local bytes are UTF8-encoding of the `Path`
-/// On Windows, the `Path` is encoded using current ANSI code page
-/// Note that this is *not* a zero-cost function, as `to_vec`
-/// copies data. This is needed to bridge the gap between
-/// `path_to_local_bytes` return values on different OSes
-pub fn path_to_local_cstring(path: &Path) -> CString {
-    let bytes: Vec<u8> = path_to_local_bytes(path).unwrap().to_vec();
-    unsafe { CString::from_vec_unchecked(bytes) }
-}
-
-/// Convert a `&OsStr` to a `CString` of local bytes
-/// This function panics on failure
-/// On Linux, local bytes are UTF8-encoding of the `&OsStr`
-/// On Windows, the encoding is done using the current ANSI code page
-/// Note that this is *not* a zero-cost function, as `to_vec`
-/// copies data. This is needed to bridge the gap between
-/// `osstring_to_local_bytes` return values on different OSes
-pub fn osstring_to_local_cstring(os: &OsStr) -> CString {
-    let bytes: Vec<u8> = osstring_to_local_bytes(os).unwrap().to_vec();
-    unsafe { CString::from_vec_unchecked(bytes) }
-}
-
-/// Converts local bytes `&[u8]` to `&RepoPath`.
-/// This function panics on failure.
-/// We assume that stored paths are UTF8 encoded and normalized. `RepoPath`
-/// represents normalized paths encoded as UTF8. This function is useful
-/// because the application has different representations for paths in
-/// different contexts. This function marks the crossing of a boundary.
-pub fn local_bytes_to_repo_path(bytes: &[u8]) -> &RepoPath {
-    RepoPath::from_utf8(bytes).unwrap()
-}
-
-/// Converts local bytes `&RepoPath` to `&[u8]`.
-/// This function cannot fail.
-/// We assume that stored paths are UTF8 encoded and normalized. `RepoPath`
-/// represents normalized paths encoded as UTF8. This function is useful
-/// because the application has different representations for paths in
-/// different contexts. This function marks the crossing of a boundary.
-pub fn repo_path_to_local_bytes(path: &RepoPath) -> &[u8] {
-    path.as_byte_slice()
-}
 
 #[cfg(test)]
 mod tests {

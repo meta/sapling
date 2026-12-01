@@ -7,9 +7,7 @@ sl_rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {},
     crate_root = "src/lib.rs",
-    deps = [
-        "//eden/scm/lib/types:types",
-    ] + select({
+    deps = select({
         "DEFAULT": [],
         "ovr_config//os:windows": [
             "fbsource//third-party/rust:winapi",

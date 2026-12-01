@@ -13,8 +13,5 @@ exclude = ["BUCK"]
 [lib]
 name = "encoding"
 
-[dependencies]
-sapling-types = { version = "0.1.0", path = "../types" }
-
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = ["everything", "std"] }
