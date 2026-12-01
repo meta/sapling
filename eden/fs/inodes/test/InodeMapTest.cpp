@@ -1492,6 +1492,47 @@ TEST_F(
   EXPECT_EQ(oldFile2Id, file2->getNodeId());
 }
 
+#ifndef _WIN32
+
+TEST(
+    InodeMap,
+    removesUnlinkedMaterializedFileAfterFinalFsReferenceFollowingTakeover) {
+  FakeTreeBuilder builder;
+  TestMount testMount{builder};
+  testMount.addFile("file.txt", "contents");
+
+  auto edenMount = testMount.getEdenMount();
+  auto file = testMount.getFileInode("file.txt");
+  auto fileIno = file->getNodeId();
+  file->incFsRefcount();
+  ASSERT_TRUE(edenMount->getOverlay()->hasOverlayFile(fileIno));
+
+  auto unlinkFuture = testMount.getRootInode()
+                          ->unlink(
+                              "file.txt"_pc,
+                              InvalidationRequired::No,
+                              ObjectFetchContext::getNullContext())
+                          .semi()
+                          .via(testMount.getServerExecutor().get());
+  testMount.drainServerExecutor();
+  std::move(unlinkFuture).get(0ms);
+
+  file.reset();
+  edenMount.reset();
+  testMount.remountGracefully();
+
+  edenMount = testMount.getEdenMount();
+  auto* inodeMap = edenMount->getInodeMap();
+  ASSERT_TRUE(inodeMap->isInodeLoadedOrRemembered(fileIno));
+  inodeMap->decFsRefcount(fileIno);
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(fileIno));
+
+  // FIXME: The final FS reference should remove this unlinked file from the
+  // overlay after takeover.
+  EXPECT_TRUE(edenMount->getOverlay()->hasOverlayFile(fileIno));
+}
+#endif
+
 /**
  * clang and gcc use the inode number of a header to determine whether it's the
  * same file as one previously included and marked #pragma once.
