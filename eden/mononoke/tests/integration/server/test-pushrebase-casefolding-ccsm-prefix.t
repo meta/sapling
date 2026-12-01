@@ -15,7 +15,6 @@ setup configuration
   > name="master_bookmark"
   > [[bookmarks]]
   > regex=".*"
-  > hooks_skip_ancestors_of=["master_bookmark"]
   > CONFIG
 
   $ setup_common_hg_configs

@@ -1032,9 +1032,6 @@ pub struct BookmarkParams {
     /// Only users matching this pattern or hipster group will be allowed to
     /// move this bookmark
     pub allowed_hipster_group: Option<String>,
-    /// Skip hooks for changesets that are already ancestors of these
-    /// bookmarks
-    pub hooks_skip_ancestors_of: Vec<BookmarkKey>,
     /// Ensure that given bookmark(s) are ancestors of `ensure_ancestors_of`
     /// bookmark. That also implies that it's not longer possible to
     /// pushrebase to these bookmarks.

@@ -371,12 +371,6 @@ impl Convert for RawBookmarkConfig {
         let allowed_users = self.allowed_users.map(ComparableRegex::new).transpose()?;
         let allowed_hipster_group = self.allowed_hipster_group;
         let rewrite_dates = self.rewrite_dates;
-        let hooks_skip_ancestors_of = self
-            .hooks_skip_ancestors_of
-            .unwrap_or_default()
-            .into_iter()
-            .map(BookmarkKey::new)
-            .collect::<Result<Vec<_>, _>>()?;
         let ensure_ancestor_of = self.ensure_ancestor_of.map(BookmarkKey::new).transpose()?;
 
         Ok(BookmarkParams {
@@ -386,7 +380,6 @@ impl Convert for RawBookmarkConfig {
             allowed_users,
             allowed_hipster_group,
             rewrite_dates,
-            hooks_skip_ancestors_of,
             ensure_ancestor_of,
         })
     }

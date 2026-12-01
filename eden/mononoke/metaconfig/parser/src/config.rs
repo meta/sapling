@@ -1657,7 +1657,6 @@ mod test {
                         allowed_users: Some(ComparableRegex::new("^(svcscm|twsvcscm)$").unwrap()),
                         allowed_hipster_group: None,
                         rewrite_dates: None,
-                        hooks_skip_ancestors_of: vec![],
                         ensure_ancestor_of: None,
                     },
                     BookmarkParams {
@@ -1667,7 +1666,6 @@ mod test {
                         allowed_users: None,
                         allowed_hipster_group: None,
                         rewrite_dates: None,
-                        hooks_skip_ancestors_of: vec![],
                         ensure_ancestor_of: Some(BookmarkKey::new("master").unwrap()),
                     },
                 ],

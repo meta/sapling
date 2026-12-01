@@ -10,7 +10,6 @@
   $ cat >> repos/repo/server.toml <<EOF
   > [[bookmarks]]
   > regex=".*"
-  > hooks_skip_ancestors_of=["heads/master_bookmark"]
   > EOF
 
   $ register_hook_limit_filesize_global_limit 10 'bypass_pushvar="ALLOW_LARGE_FILES=true"'
