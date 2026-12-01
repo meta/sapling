@@ -209,6 +209,36 @@ TEST(InodeMap, fsRefcountOverReleaseStopsAtZero) {
   inodeMap->decFsRefcount(ino, 5);
   EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(ino));
 }
+
+TEST(InodeMap, fsRefcountOverReleaseKeepsUnloadedParentForChild) {
+  TestMount testMount;
+  testMount.setMountProtocol(MountProtocol::FSKIT);
+  FakeTreeBuilder builder;
+  builder.setFile("dir/file.txt", "contents\n");
+  testMount.initialize(builder);
+
+  auto* inodeMap = testMount.getEdenMount()->getInodeMap();
+  auto dir = testMount.getTreeInode("dir"_relpath);
+  auto file = testMount.getFileInode("dir/file.txt"_relpath);
+  const auto dirIno = dir->getNodeId();
+  const auto fileIno = file->getNodeId();
+  dir->incFsRefcount();
+  file->incFsRefcount();
+  dir.reset();
+  file.reset();
+
+  testMount.getRootInode()->unloadChildrenNow();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(dirIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(fileIno));
+
+  inodeMap->decFsRefcount(dirIno, 5);
+  EXPECT_TRUE(inodeMap->isInodeRemembered(dirIno));
+
+  auto loadedFile =
+      inodeMap->lookupFileInode(fileIno, ObjectFetchContext::getNullContext())
+          .get(1s);
+  EXPECT_EQ(fileIno, loadedFile->getNodeId());
+}
 #elif defined(__APPLE__)
 TEST(EdenMount, fskitMountFailsWithEnotsupWithoutFsKitSupport) {
   TestMount testMount;
@@ -219,6 +249,245 @@ TEST(EdenMount, fskitMountFailsWithEnotsupWithoutFsKitSupport) {
   EXPECT_THROW_ERRNO(
       testMount.getEdenMount()->startFsChannel(/*readOnly=*/false).get(0ms),
       ENOTSUP);
+}
+#endif
+
+TEST(InodeMap, unloadedParentStaysRememberedUntilRememberedChildrenForgotten) {
+  FakeTreeBuilder builder;
+  builder.setFile("a/b/file.txt", "contents\n");
+  builder.setFile("a/b/other.txt", "other\n");
+  TestMount testMount{builder};
+
+  auto* inodeMap = testMount.getEdenMount()->getInodeMap();
+  auto a = testMount.getTreeInode("a"_relpath);
+  auto b = testMount.getTreeInode("a/b"_relpath);
+  auto file = testMount.getFileInode("a/b/file.txt"_relpath);
+  auto other = testMount.getFileInode("a/b/other.txt"_relpath);
+  const auto aIno = a->getNodeId();
+  const auto bIno = b->getNodeId();
+  const auto fileIno = file->getNodeId();
+  const auto otherIno = other->getNodeId();
+
+  a->incFsRefcount();
+  b->incFsRefcount();
+  file->incFsRefcount();
+  other->incFsRefcount();
+  a.reset();
+  b.reset();
+  file.reset();
+  other.reset();
+
+  testMount.getRootInode()->unloadChildrenNow();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(aIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(bIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(fileIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(otherIno));
+
+  // Releasing ancestors before their children keeps the ancestors remembered.
+  inodeMap->decFsRefcount(bIno, 1);
+  inodeMap->decFsRefcount(aIno, 1);
+  EXPECT_TRUE(inodeMap->isInodeRemembered(bIno));
+  EXPECT_TRUE(inodeMap->isInodeRemembered(aIno));
+
+  // Forgetting one sibling leaves the ancestors remembered for the other.
+  inodeMap->decFsRefcount(otherIno, 1);
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(otherIno));
+  EXPECT_TRUE(inodeMap->isInodeRemembered(bIno));
+  EXPECT_TRUE(inodeMap->isInodeRemembered(aIno));
+
+  // Looking up the remaining child succeeds through the retained ancestors.
+  file =
+      inodeMap->lookupFileInode(fileIno, ObjectFetchContext::getNullContext())
+          .get(1s);
+  EXPECT_EQ(fileIno, file->getNodeId());
+  file.reset();
+
+  // After unloading again, forgetting the last child cascade-forgets its
+  // 0-refcount ancestors too.
+  testMount.getRootInode()->unloadChildrenNow();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(aIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(bIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(fileIno));
+
+  inodeMap->decFsRefcount(fileIno, 1);
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(fileIno));
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(bIno));
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(aIno));
+}
+
+TEST(InodeMap, cascadeForgetStopsAtReferencedOrLoadingAncestor) {
+  FakeTreeBuilder builder;
+  builder.setFile("ref/mid/file.txt", "contents\n");
+  builder.setFile("loading/file.txt", "contents\n");
+  TestMount testMount{builder};
+
+  auto* inodeMap = testMount.getEdenMount()->getInodeMap();
+
+  // Cascade-forgetting stops at an ancestor that still holds an FS reference.
+  auto ref = testMount.getTreeInode("ref"_relpath);
+  auto mid = testMount.getTreeInode("ref/mid"_relpath);
+  auto refFile = testMount.getFileInode("ref/mid/file.txt"_relpath);
+  const auto refIno = ref->getNodeId();
+  const auto midIno = mid->getNodeId();
+  const auto refFileIno = refFile->getNodeId();
+  ref->incFsRefcount();
+  mid->incFsRefcount();
+  refFile->incFsRefcount();
+  ref.reset();
+  mid.reset();
+  refFile.reset();
+
+  // Cascade-forgetting also stops at a zero-reference ancestor being loaded.
+  auto loadingFile = testMount.getFileInode("loading/file.txt"_relpath);
+  const auto loadingFileIno = loadingFile->getNodeId();
+  const auto loadingParentIno =
+      testMount.getTreeInode("loading"_relpath)->getNodeId();
+  loadingFile->incFsRefcount();
+  loadingFile.reset();
+
+  testMount.getRootInode()->unloadChildrenNow();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(refIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(midIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(refFileIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(loadingParentIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(loadingFileIno));
+
+  inodeMap->decFsRefcount(midIno, 1);
+  EXPECT_TRUE(inodeMap->isInodeRemembered(midIno));
+  inodeMap->decFsRefcount(refFileIno, 1);
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(refFileIno));
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(midIno));
+  EXPECT_TRUE(inodeMap->isInodeRemembered(refIno));
+
+  inodeMap->decFsRefcount(refIno, 1);
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(refIno));
+
+  auto& injector = testMount.getServerState()->getFaultInjector();
+  const auto key = fmt::format("{}", loadingParentIno);
+  injector.injectBlock("inodemap-load", key, 1);
+  InodeNumber loadedParentIno;
+  std::thread loadThread([&] {
+    loadedParentIno =
+        inodeMap
+            ->lookupTreeInode(
+                loadingParentIno, ObjectFetchContext::getNullContext())
+            .get(5s)
+            ->getNodeId();
+  });
+  const auto reached = injector.waitUntilBlocked("inodemap-load", 5s);
+  if (reached) {
+    inodeMap->decFsRefcount(loadingFileIno, 1);
+    EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(loadingFileIno));
+    EXPECT_TRUE(inodeMap->isInodeRemembered(loadingParentIno));
+  }
+
+  injector.removeFault("inodemap-load", key);
+  const auto unblocked = injector.unblock("inodemap-load", key);
+  loadThread.join();
+  ASSERT_TRUE(reached);
+  EXPECT_EQ(1u, unblocked);
+  EXPECT_EQ(loadingParentIno, loadedParentIno);
+}
+
+#ifndef _WIN32
+TEST(InodeMap, forgetStaleInodesHandlesCascadeForgottenUnlinkedParent) {
+  FakeTreeBuilder builder;
+  constexpr int kNumPairs = 8;
+  for (int i = 0; i < kNumPairs; ++i) {
+    builder.setFile(fmt::format("dir{}/file.txt", i), "contents\n");
+  }
+  TestMount testMount{builder};
+
+  std::vector<std::pair<InodeNumber, InodeNumber>> pairs;
+  pairs.reserve(kNumPairs);
+  for (int i = 0; i < kNumPairs; ++i) {
+    auto dirPath = fmt::format("dir{}", i);
+    auto dir = testMount.getTreeInode(RelativePath{dirPath});
+    auto file = testMount.getFileInode(RelativePath{dirPath} + "file.txt"_pc);
+    dir->incFsRefcount();
+    file->incFsRefcount();
+    pairs.emplace_back(dir->getNodeId(), file->getNodeId());
+
+    testMount.deleteFile(fmt::format("{}/file.txt", dirPath));
+    testMount.rmdir(dirPath);
+  }
+
+  testMount.remountGracefully();
+  auto* inodeMap = testMount.getEdenMount()->getInodeMap();
+  for (const auto& [dirIno, fileIno] : pairs) {
+    ASSERT_TRUE(inodeMap->isInodeRemembered(dirIno));
+    ASSERT_TRUE(inodeMap->isInodeRemembered(fileIno));
+    // Drop each parent's own refcount so clearing its child cascade-forgets it.
+    inodeMap->decFsRefcount(dirIno, 1);
+    ASSERT_TRUE(inodeMap->isInodeRemembered(dirIno));
+  }
+
+  inodeMap->forgetStaleInodes();
+  for (const auto& [dirIno, fileIno] : pairs) {
+    EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(fileIno));
+    EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(dirIno));
+  }
+}
+
+TEST(InodeMap, unlinkedZeroRefAncestorsRetainedForRememberedChild) {
+  FakeTreeBuilder builder;
+  builder.setFile("gp/dir/file.txt", "contents\n");
+  TestMount testMount{builder};
+
+  auto gp = testMount.getTreeInode("gp"_relpath);
+  auto dir = testMount.getTreeInode("gp/dir"_relpath);
+  auto file = testMount.getFileInode("gp/dir/file.txt"_relpath);
+  const auto gpIno = gp->getNodeId();
+  const auto dirIno = dir->getNodeId();
+  const auto fileIno = file->getNodeId();
+
+  // Only the unlinked file holds an FS reference; its unlinked ancestors do
+  // not.
+  file->incFsRefcount();
+
+  testMount.deleteFile("gp/dir/file.txt");
+  testMount.rmdir("gp/dir");
+  testMount.rmdir("gp");
+
+  file.reset();
+  dir.reset();
+  gp.reset();
+
+  // Takeover unloads the child first, then its zero-ref unlinked ancestors.
+  testMount.remountGracefully();
+  auto* inodeMap = testMount.getEdenMount()->getInodeMap();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(fileIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(dirIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(gpIno));
+
+  // Reloading and dropping an unlinked zero-ref ancestor outside shutdown
+  // keeps it remembered while its child is still remembered.
+  auto reloadedDir =
+      inodeMap->lookupTreeInode(dirIno, ObjectFetchContext::getNullContext())
+          .get(1s);
+  EXPECT_EQ(dirIno, reloadedDir->getNodeId());
+  reloadedDir.reset();
+  EXPECT_TRUE(inodeMap->isInodeRemembered(dirIno));
+  EXPECT_TRUE(inodeMap->isInodeRemembered(gpIno));
+
+  auto loadedFile =
+      inodeMap->lookupFileInode(fileIno, ObjectFetchContext::getNullContext())
+          .get(1s);
+  EXPECT_EQ(fileIno, loadedFile->getNodeId());
+  loadedFile.reset();
+
+  testMount.remountGracefully();
+  inodeMap = testMount.getEdenMount()->getInodeMap();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(fileIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(dirIno));
+  ASSERT_TRUE(inodeMap->isInodeRemembered(gpIno));
+  ASSERT_TRUE(testMount.hasOverlayDir(dirIno));
+  ASSERT_TRUE(testMount.hasOverlayDir(gpIno));
+
+  inodeMap->decFsRefcount(fileIno, 1);
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(fileIno));
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(dirIno));
+  EXPECT_FALSE(inodeMap->isInodeLoadedOrRemembered(gpIno));
 }
 #endif
 

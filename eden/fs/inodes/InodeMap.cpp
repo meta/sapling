@@ -165,10 +165,12 @@ inline InodeMap::UnloadedInode& InodeMap::insertUnloadedInode(
     const folly::Synchronized<Members>::LockedPtr& data,
     InodeNumber ino,
     UnloadedInode&& unloadedInode) {
+  auto parent = unloadedInode.parent;
   auto ret = data->unloadedInodes_.emplace(ino, std::move(unloadedInode));
   XCHECK(ret.second) << fmt::format(
       "failed to emplace inode number {}; is it already present in the InodeMap?",
       ino);
+  ++data->rememberedChildCounts_[parent];
   totalInodeCount_.fetch_add(1, std::memory_order_relaxed);
   return ret.first->second;
 }
@@ -176,7 +178,14 @@ inline InodeMap::UnloadedInode& InodeMap::insertUnloadedInode(
 inline void InodeMap::eraseUnloadedInode(
     const folly::Synchronized<Members>::LockedPtr& data,
     std::unordered_map<InodeNumber, UnloadedInode>::iterator iter) {
+  auto parent = iter->second.parent;
   data->unloadedInodes_.erase(iter);
+  auto parentCountIt = data->rememberedChildCounts_.find(parent);
+  XCHECK(parentCountIt != data->rememberedChildCounts_.end()) << fmt::format(
+      "missing remembered child count for parent inode {}", parent);
+  if (--parentCountIt->second == 0) {
+    data->rememberedChildCounts_.erase(parentCountIt);
+  }
   totalInodeCount_.fetch_sub(1, std::memory_order_relaxed);
 }
 
@@ -873,18 +882,27 @@ InodePtr InodeMap::decFsRefcountHelper(
     unloadedEntry.numFsReferences -= count;
   }
 
-  // Make sure that this inode isn't being loaded before removing it from the
-  // unloadedInodes_ map.
-  if (unloadedEntry.numFsReferences == 0 && unloadedEntry.promises.empty()) {
-    // We can completely forget about this unloaded inode now.
+  // Forget this unloaded inode once it has no FS references, no pending load,
+  // and no remembered children. Dropping it may also let an ancestor that was
+  // remembered only for its descendants be forgotten.
+  auto curIter = unloadedIter;
+  while (curIter->second.numFsReferences == 0 &&
+         curIter->second.promises.empty() &&
+         !data->rememberedChildCounts_.contains(curIter->first)) {
+    auto curNumber = curIter->first;
+    auto parentNumber = curIter->second.parent;
     XLOGF(
         DBG5,
         "forgetting unloaded inode {}: {}:{}",
-        number,
-        unloadedEntry.parent,
-        unloadedEntry.name);
+        curNumber,
+        parentNumber,
+        curIter->second.name);
     ++data->numForgottenInodes_;
-    eraseUnloadedInode(data, unloadedIter);
+    eraseUnloadedInode(data, curIter);
+    curIter = data->unloadedInodes_.find(parentNumber);
+    if (curIter == data->unloadedInodes_.end()) {
+      break;
+    }
   }
   return nullptr;
 }
@@ -935,6 +953,10 @@ void InodeMap::forgetStaleInodes() {
     }
 
     for (auto& inodeNumber : unloadedInodesToClearFSRef) {
+      if (!data->unloadedInodes_.contains(inodeNumber)) {
+        // Already cascade-forgotten when its last remembered child was cleared.
+        continue;
+      }
       auto inodePtr = decFsRefcountHelper(
           data,
           inodeNumber,
@@ -1300,15 +1322,7 @@ bool InodeMap::hasRememberedChildForUnload(
   if (data->isUnmounted_) {
     return false;
   }
-  // The caller has established that nobody can acquire this inode, matching
-  // the exception to the lock hierarchy used by updateOverlayForUnload().
-  const auto& contents = inode.getContentsUnchecked().unsafeGetUnlocked();
-  for (const auto& [_, entry] : contents.entries.all()) {
-    if (data->unloadedInodes_.contains(entry.getInodeNumber())) {
-      return true;
-    }
-  }
-  return false;
+  return data->rememberedChildCounts_.contains(inode.getNodeId());
 }
 
 optional<InodeMap::UnloadedInode> InodeMap::updateOverlayForUnload(
@@ -1318,7 +1332,11 @@ optional<InodeMap::UnloadedInode> InodeMap::updateOverlayForUnload(
     bool isUnlinked,
     const folly::Synchronized<Members>::LockedPtr& data) {
   auto fsCount = inode->getFsRefcount();
-  if (isUnlinked && (data->isUnmounted_ || fsCount == 0)) {
+  auto* asTree = dynamic_cast<TreeInode*>(inode);
+  bool rememberForChild =
+      asTree != nullptr && hasRememberedChildForUnload(*asTree, data);
+  if (isUnlinked &&
+      (data->isUnmounted_ || (fsCount == 0 && !rememberForChild))) {
     // Removing the overlay data is a btrfs unlink and inode eviction, hundreds
     // of microseconds under load; every caller deletes the inode after
     // releasing the locks held here, so the destructor does it then instead
@@ -1338,9 +1356,10 @@ optional<InodeMap::UnloadedInode> InodeMap::updateOverlayForUnload(
     return std::nullopt;
   }
 
-  // If the tree is unlinked and no longer referenced we can delete it from
-  // the overlay and completely forget about it.
-  if (isUnlinked && fsCount == 0) {
+  // If the inode is unlinked and no longer referenced or needed for a
+  // remembered child we can delete it from the overlay and completely forget
+  // about it.
+  if (isUnlinked && fsCount == 0 && !rememberForChild) {
     XLOGF(
         DBG5,
         "forgetting unreferenced unlinked inode {}: {}",
@@ -1349,7 +1368,7 @@ optional<InodeMap::UnloadedInode> InodeMap::updateOverlayForUnload(
     return std::nullopt;
   }
 
-  if (auto* asTree = dynamic_cast<TreeInode*>(inode)) {
+  if (asTree != nullptr) {
     // Normally, acquiring the tree's contents lock while the InodeMap members
     // lock is held violates our lock hierarchy. However, since this TreeInode
     // is being unloaded, nobody else can reference it right now, so the lock is
@@ -1382,7 +1401,7 @@ optional<InodeMap::UnloadedInode> InodeMap::updateOverlayForUnload(
 
     // If any of this inode's children are in unloadedInodes_, then this
     // inode, as its parent, must not be forgotten.
-    if (hasRememberedChildForUnload(*asTree, data)) {
+    if (rememberForChild) {
       XLOGF(
           DBG5,
           "remembering inode {} ({}) because one of its children was remembered",

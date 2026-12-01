@@ -8,6 +8,7 @@
 #pragma once
 
 #include <folly/Synchronized.h>
+#include <folly/container/F14Map.h>
 #include <folly/futures/Future.h>
 #include <list>
 #include <memory>
@@ -364,10 +365,6 @@ class InodeMap {
 
   /**
    * Return whether unloading this tree would preserve it in unloadedInodes_.
-   *
-   * This reads the tree's contents without acquiring its lock, so the caller
-   * must guarantee that no other thread can acquire the inode: its pointer
-   * acquire count is zero and its parent's contents lock is held.
    */
   bool hasRememberedChildForUnload(
       const TreeInode& inode,
@@ -662,6 +659,13 @@ class InodeMap {
      * The map of currently unloaded inodes
      */
     std::unordered_map<InodeNumber, UnloadedInode> unloadedInodes_;
+
+    /**
+     * Number of entries in unloadedInodes_ whose parent is the key inode.
+     * Kept in sync by insertUnloadedInode/eraseUnloadedInode so an unloaded
+     * directory is never forgotten while a descendant is still remembered.
+     */
+    folly::F14FastMap<InodeNumber, size_t> rememberedChildCounts_;
 
     /**
      * Indicates if the FS mount point has been unmounted.
