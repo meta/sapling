@@ -824,6 +824,233 @@ impl BypassScenario {
 }
 
 // =========================================================================
+// Bypass decision table
+//
+// Every single bypass condition against every push, on every way group
+// membership can be decided: with or without the client-identities JustKnob,
+// with or without a membership checker, and with or without a commit author
+// that names an identity.
+// =========================================================================
+
+// The agent pushes need `agent_identities`, which only fbcode builds have.
+#[cfg(fbcode_build)]
+mod bypass_decision_table {
+    use super::*;
+
+    /// What the table varies about a push.
+    #[derive(Clone, Copy, Debug)]
+    struct BypassPush {
+        marker_in_message: bool,
+        pushvar_set: bool,
+        by_agent: bool,
+        has_allowed_identity: bool,
+        pusher_in_group: bool,
+        author_in_group: bool,
+        author_has_identity: bool,
+        has_checker: bool,
+        client_identities_knob: bool,
+    }
+
+    fn bypass_allowed_identity() -> MononokeIdentity {
+        MononokeIdentity::from_legacy_type_data("SERVICE_IDENTITY", "allowed_service")
+    }
+
+    /// Every condition that sets at least one of its four requirements, under each
+    /// actor.
+    fn all_bypass_conditions() -> Vec<HookBypassCondition> {
+        let flags = [false, true];
+        flags
+            .into_iter()
+            .flat_map(|message| flags.map(|pushvar| (message, pushvar)))
+            .flat_map(|(message, pushvar)| flags.map(|group| (message, pushvar, group)))
+            .flat_map(|(message, pushvar, group)| {
+                flags.map(|identities| (message, pushvar, group, identities))
+            })
+            .filter(|&(message, pushvar, group, identities)| {
+                message || pushvar || group || identities
+            })
+            .flat_map(|(message, pushvar, group, identities)| {
+                [
+                    HookBypassActor::Human,
+                    HookBypassActor::Agent,
+                    HookBypassActor::Any,
+                ]
+                .map(|actor| HookBypassCondition {
+                    commit_message: message.then(|| "@bypass_hook".to_string()),
+                    pushvar: pushvar.then(|| ("BYPASS".to_string(), "true".to_string())),
+                    permission_group: group.then(|| BYPASS_GROUP.to_string()),
+                    identities: if identities {
+                        vec![bypass_allowed_identity()]
+                    } else {
+                        Vec::new()
+                    },
+                    actor,
+                })
+            })
+            .collect()
+    }
+
+    fn all_bypass_pushes() -> Vec<BypassPush> {
+        (0..512u16)
+            .map(|bits| BypassPush {
+                marker_in_message: bits & 1 != 0,
+                pushvar_set: bits & 2 != 0,
+                by_agent: bits & 4 != 0,
+                has_allowed_identity: bits & 8 != 0,
+                pusher_in_group: bits & 16 != 0,
+                author_in_group: bits & 32 != 0,
+                author_has_identity: bits & 64 != 0,
+                has_checker: bits & 128 != 0,
+                client_identities_knob: bits & 256 != 0,
+            })
+            .collect()
+    }
+
+    /// Whether `push` counts as a member of the condition's permission group.
+    ///
+    /// Without a checker no one is. With the client-identities JustKnob a pusher
+    /// in the group is a member. Otherwise the commit author is checked, or the
+    /// pusher when the author names no identity.
+    fn expected_in_group(push: BypassPush) -> bool {
+        let author_or_pusher = if push.author_has_identity {
+            push.author_in_group
+        } else {
+            push.pusher_in_group
+        };
+        push.has_checker
+            && ((push.client_identities_knob && push.pusher_in_group) || author_or_pusher)
+    }
+
+    /// The decision a single condition should give `push`, by its logged name.
+    ///
+    /// The condition applies only when every marker it sets is present. It then
+    /// checks its permission group, its identities and its actor, in that order,
+    /// and the first one that fails names the decision.
+    fn expected_bypass_decision(condition: &HookBypassCondition, push: BypassPush) -> &'static str {
+        let applies = (condition.commit_message.is_none() || push.marker_in_message)
+            && (condition.pushvar.is_none() || push.pushvar_set);
+        let actor_allowed = match condition.actor {
+            HookBypassActor::Human => !push.by_agent,
+            HookBypassActor::Agent => push.by_agent,
+            HookBypassActor::Any => true,
+        };
+        if !applies {
+            "none"
+        } else if condition.permission_group.is_some() && !expected_in_group(push) {
+            "unauthorized_user"
+        } else if !condition.identities.is_empty() && !push.has_allowed_identity {
+            "unauthorized_identity"
+        } else if actor_allowed {
+            "authorized"
+        } else if push.by_agent {
+            "unauthorized_agent"
+        } else {
+            "unauthorized_human"
+        }
+    }
+
+    async fn actual_bypass_decision(
+        hook_manager: &HookManager,
+        fb: FacebookInit,
+        push: BypassPush,
+    ) -> BypassDecision {
+        let mut identities = if push.by_agent {
+            agent_identities("pusher")
+        } else {
+            user_identities(&["pusher"])
+        };
+        if push.has_allowed_identity {
+            identities.insert(bypass_allowed_identity());
+        }
+        if push.pusher_in_group {
+            identities.insert(MononokeIdentity::from_legacy_type_data(
+                "USER",
+                "member_pusher",
+            ));
+        }
+        let ctx = ctx_with_identities(fb, identities);
+        let pushvars = push.pushvar_set.then(bypass_pushvars);
+        let message = if push.marker_in_message {
+            "Change with @bypass_hook"
+        } else {
+            "Change"
+        };
+        let author = match (push.author_has_identity, push.author_in_group) {
+            (false, _) => "Release Bot",
+            (true, true) => "Member <member@fb.com>",
+            (true, false) => "Outsider <outsider@fb.com>",
+        };
+
+        justknobs::test_helpers::with_just_knobs_async(
+            bypass_permission_groups_jk(push.client_identities_knob),
+            Box::pin(hook_manager.compute_bypass_decision_for_test(
+                "hook1",
+                &ctx,
+                pushvars.as_ref(),
+                Some(message),
+                Some(author),
+            )),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn hook_manager_with(
+        fb: FacebookInit,
+        condition: &HookBypassCondition,
+        checkers: BypassCheckers,
+    ) -> HookManager {
+        let mut hook_manager = setup_hook_manager(fb, hashmap! {}, hashmap! {}).await;
+        hook_manager.register_changeset_hook(
+            "hook1",
+            always_rejecting_changeset_hook(),
+            HookConfig {
+                bypasses: vec![condition.clone()],
+                ..Default::default()
+            },
+            checkers,
+        );
+        hook_manager
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_bypass_decision_table(fb: FacebookInit) {
+        let mut mismatches = Vec::new();
+        for condition in all_bypass_conditions() {
+            let with_checker = hook_manager_with(
+                fb,
+                &condition,
+                bypass_checkers(allowlist(&["member", "member_pusher"])),
+            )
+            .await;
+            let without_checker =
+                hook_manager_with(fb, &condition, BypassCheckers::default()).await;
+            for push in all_bypass_pushes() {
+                let hook_manager = if push.has_checker {
+                    &with_checker
+                } else {
+                    &without_checker
+                };
+                let expected = expected_bypass_decision(&condition, push);
+                let actual = actual_bypass_decision(hook_manager, fb, push).await;
+                if actual.as_str() != expected {
+                    mismatches.push(format!(
+                        "{condition:?} {push:?}: expected {expected}, got {}",
+                        actual.as_str()
+                    ));
+                }
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "{} mismatches:\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
+        );
+    }
+}
+
+// =========================================================================
 // Bypass identity-check provenance
 //
 // A denied bypass names the required group but not whose membership was
