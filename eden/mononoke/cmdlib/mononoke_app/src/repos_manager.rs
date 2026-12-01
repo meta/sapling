@@ -112,6 +112,12 @@ define_stats! {
     // task (built or not) and those of them that are built.
     repos_assigned: timeseries(Average),
     repos_built: timeseries(Average),
+    // Spec subscriptions held, and how many differ from those the task should
+    // hold, sampled on each reconcile tick. An alert on drift staying above
+    // zero, to catch a repo that misses edits to its spec, is planned in
+    // T292398771.
+    config_subscriptions: timeseries(Average),
+    config_subscription_drift: timeseries(Average),
 }
 
 /// A manager of a MononokeRepos collection.
@@ -1100,8 +1106,10 @@ where
                 }
                 STATS::reconcile_tick_duration_ms
                     .add_value(start.elapsed().as_millis().try_into().unwrap_or(i64::MAX));
-                STATS::repos_assigned.add_value(driver.repos.iter_names().count() as i64);
+                let assigned: HashSet<String> = driver.repos.iter_names().collect();
+                STATS::repos_assigned.add_value(assigned.len() as i64);
                 STATS::repos_built.add_value(driver.repos.iter_loaded_names().count() as i64);
+                report_subscription_drift(&driver.configs, &assigned);
             }
         },
         trigger,
@@ -1155,6 +1163,23 @@ impl<Repo> Drop for MononokeReposManager<Repo> {
 impl<R> MononokeReposManager<R> {
     pub fn make_mononoke_api(&self) -> Result<Mononoke<R>> {
         Mononoke::new(self.repos.clone(), self.repo_names_in_tier.clone())
+    }
+}
+
+/// Records how the task's spec subscriptions differ from those it should hold,
+/// with the repos it has assigned, and warns about the repos that differ.
+fn report_subscription_drift(configs: &MononokeConfigs, assigned: &HashSet<String>) {
+    let Some(drift) = configs.subscription_drift(assigned) else {
+        return;
+    };
+    STATS::config_subscriptions.add_value(drift.subscriptions as i64);
+    STATS::config_subscription_drift.add_value((drift.missing.len() + drift.extra.len()) as i64);
+    if !drift.missing.is_empty() || !drift.extra.is_empty() {
+        warn!(
+            "Spec subscriptions differ from the repos this task serves: missing {:?}, extra {:?}",
+            &drift.missing[..drift.missing.len().min(10)],
+            &drift.extra[..drift.extra.len().min(10)],
+        );
     }
 }
 

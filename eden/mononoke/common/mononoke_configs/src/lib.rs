@@ -110,6 +110,17 @@ pub struct BatchLoadOutcome {
     pub failed: Vec<(String, anyhow::Error)>,
 }
 
+/// How this job's spec subscriptions compare with those it should hold.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SubscriptionDrift {
+    /// The subscriptions it holds.
+    pub subscriptions: usize,
+    /// Repos it should be subscribed to and is not, sorted.
+    pub missing: Vec<String>,
+    /// Repos it is subscribed to and should not be, sorted.
+    pub extra: Vec<String>,
+}
+
 /// A subscription to one repo's `RepoSpec`, and the config path it reads.
 #[derive(Clone)]
 pub(crate) struct RepoSpecHandle {
@@ -347,6 +358,44 @@ impl MononokeConfigs {
             tier_name: None,
             repo_handle_event_tx: None,
         }
+    }
+
+    /// Compares this job's subscriptions with those it should hold: one for
+    /// each shallow manifest repo, and one for each manifest repo `held` names
+    /// (a held repo that left the manifest has no spec to follow). A difference
+    /// that lasts is a repo that misses edits to its spec, or one subscribed for
+    /// nothing. `None` without a manifest.
+    pub fn subscription_drift(&self, held: &HashSet<String>) -> Option<SubscriptionDrift> {
+        let manifest = self.manifest()?;
+        let subscribed: HashSet<String> = match self.repo_handles.read() {
+            Ok(handles) => handles.keys().cloned().collect(),
+            Err(e) => {
+                error!("repo_handles lock poisoned while checking subscriptions: {e}");
+                return None;
+            }
+        };
+        let mut expected: HashSet<String> = held
+            .iter()
+            .filter(|name| manifest.repo(name).is_some())
+            .cloned()
+            .collect();
+        expected.extend(
+            manifest
+                .repos()
+                .iter()
+                .filter(|entry| !entry.is_deep_sharded)
+                .map(|entry| entry.repo_name.clone()),
+        );
+        let sorted = |names: HashSet<&String>| {
+            let mut names: Vec<String> = names.into_iter().cloned().collect();
+            names.sort();
+            names
+        };
+        Some(SubscriptionDrift {
+            subscriptions: subscribed.len(),
+            missing: sorted(expected.difference(&subscribed).collect()),
+            extra: sorted(subscribed.difference(&expected).collect()),
+        })
     }
 
     /// Whether `repo_name` is configured and enabled, whether or not it is

@@ -1166,6 +1166,69 @@ fn test_enabled_repo_names_leave_out_disabled_repos() {
     assert_eq!(configured, vec!["repo/x".to_string(), "repo/y".to_string()]);
 }
 
+// Subscriptions should be the shallow repos of the manifest and the repos held;
+// a stray subscription and a missing one both show as drift.
+#[mononoke::test]
+fn test_subscription_drift() {
+    let specs: Vec<(String, String)> = ["a", "b", "c", "d"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            (
+                format!("test/repos/{name}"),
+                valid_repo_spec_json(i as i32 + 1, name),
+            )
+        })
+        .collect();
+    let paths: Vec<(&str, &str)> = specs
+        .iter()
+        .map(|(path, spec)| (path.as_str(), spec.as_str()))
+        .collect();
+    let shallow = |name: &str, id| TierRepoEntry {
+        is_deep_sharded: false,
+        ..entry(name, id, &format!("test/repos/{name}"))
+    };
+    let cfg = scoped_configs(
+        vec![
+            shallow("a", 1),
+            shallow("b", 2),
+            entry("c", 3, "test/repos/c"),
+            entry("d", 4, "test/repos/d"),
+        ],
+        &paths,
+        Some(RepoScope::Matching(Regex::new("^[acd]$").unwrap())),
+    );
+    for name in ["a", "c", "d"] {
+        cfg.load_repo_config_handle(name).unwrap();
+    }
+    let held = HashSet::from(["c".to_string(), "gone".to_string()]);
+
+    assert_eq!(
+        cfg.subscription_drift(&held),
+        Some(SubscriptionDrift {
+            subscriptions: 3,
+            missing: vec![],
+            extra: vec!["d".to_string()],
+        }),
+        "d is deep-sharded and not held; b, and gone, held after it left the \
+         manifest, have no spec to subscribe"
+    );
+
+    // Releasing d ends its subscription; a subscription to a that is lost,
+    // as a bug might lose it, shows as missing.
+    cfg.remove_repo_config_handle("d");
+    cfg.repo_handles.write().unwrap().remove("a");
+    assert_eq!(
+        cfg.subscription_drift(&held),
+        Some(SubscriptionDrift {
+            subscriptions: 1,
+            missing: vec!["a".to_string()],
+            extra: vec![],
+        }),
+        "a is shallow and in the manifest"
+    );
+}
+
 // Reading configs subscribes to nothing: a subscribed repo is read from the
 // cache, another through a spec read that is not kept.
 #[mononoke::test]
