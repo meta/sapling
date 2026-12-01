@@ -84,7 +84,7 @@ impl RepoShardedProcess for DiffServiceProcess {
 
         if self.repos_mgr.repos().get_by_name(repo_name).is_none() {
             self.repos_mgr
-                .add_repo(repo_name)
+                .add_repo_for_service(repo_name, Some(ShardedService::DiffService))
                 .await
                 .with_context(|| format!("Failure in setting up repo {repo_name}"))?;
             info!("Completed repo {} setup", repo_name);

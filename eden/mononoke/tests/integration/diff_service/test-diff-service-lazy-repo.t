@@ -44,7 +44,6 @@ Assign both and diff a file in each:
   $ diff_file eager_repo
   $ diff_file lazy_repo
 
-FIXME: the diff service builds every repo when it is assigned, so the lazy
-repo's first request finds it built:
+Only the lazy repo was built by its first request:
   $ grep -o "Built repo on first request: [a-z_]*" "$TESTTMP/diff_service.out"
-  [1]
+  Built repo on first request: lazy_repo
