@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use strum::AsRefStr;
 use strum::Display;
+use strum::EnumCount;
 use strum::EnumIter;
 use strum::EnumString;
 
@@ -33,6 +34,7 @@ use crate::thrift;
     PartialEq,
     Eq,
     Hash,
+    EnumCount,
     EnumIter,
     Ord,
     PartialOrd,
@@ -66,6 +68,13 @@ pub enum DerivableType {
     AclManifests,
     HistoryManifests,
 }
+
+// A set of types is a `u128` with one bit per type, at its discriminant. The
+// discriminants are implicit, so they run from 0 to COUNT - 1.
+const _: () = assert!(
+    DerivableType::COUNT <= 128,
+    "too many types for a u128 set of types"
+);
 
 /// Enum which consolidates all derived data types that can
 /// be derived without having data derived for their parents.
@@ -166,6 +175,62 @@ impl DerivableType {
             DerivableType::HistoryManifests => "history_manifests",
         }
     }
+    /// The types this type's derivation reads. Each derived data type's
+    /// `BonsaiDerivable::Dependencies` must name the same types, which
+    /// `bulk_derivation` checks when it is compiled. Untopological derivation
+    /// also reads `PredecessorDependencies`, which this leaves out.
+    pub const fn dependencies(self) -> &'static [DerivableType] {
+        match self {
+            DerivableType::BssmV3 => &[DerivableType::SkeletonManifests],
+            DerivableType::BlameV2 | DerivableType::DeletedManifests | DerivableType::Fastlog => {
+                &[DerivableType::Unodes]
+            }
+            DerivableType::BlameV3 | DerivableType::FastlogV2 => &[DerivableType::HistoryManifests],
+            DerivableType::DirectoryBranchClusterManifest => &[DerivableType::SkeletonManifestsV2],
+            DerivableType::FileNodes => &[DerivableType::HgChangesets],
+            DerivableType::GitDeltaManifestsV2 | DerivableType::GitDeltaManifestsV3 => {
+                &[DerivableType::GitCommits]
+            }
+            DerivableType::HgAugmentedManifests => &[DerivableType::AclManifests],
+            DerivableType::HgChangesets => &[DerivableType::HgAugmentedManifests],
+            DerivableType::InferredCopyFrom => {
+                &[DerivableType::ContentManifests, DerivableType::BssmV3]
+            }
+            DerivableType::AclManifests
+            | DerivableType::Ccsm
+            | DerivableType::ChangesetInfo
+            | DerivableType::ContentManifests
+            | DerivableType::Fsnodes
+            | DerivableType::GitCommits
+            | DerivableType::HistoryManifests
+            | DerivableType::SkeletonManifests
+            | DerivableType::SkeletonManifestsV2
+            | DerivableType::TestManifests
+            | DerivableType::TestShardedManifests
+            | DerivableType::Unodes => &[],
+        }
+    }
+    /// This type's bit in a set of types.
+    pub const fn bit(self) -> u128 {
+        match 1u128.checked_shl(self as u32) {
+            Some(bit) => bit,
+            None => panic!("a derived data type's discriminant must be below 128"),
+        }
+    }
+
+    /// [`Self::dependencies`] as a set of [`Self::bit`]s, for compile-time
+    /// checks.
+    pub const fn dependency_mask(self) -> u128 {
+        let dependencies = self.dependencies();
+        let mut mask = 0;
+        let mut i = 0;
+        while i < dependencies.len() {
+            mask |= dependencies[i].bit();
+            i += 1;
+        }
+        mask
+    }
+
     pub fn from_thrift(other: thrift::DerivedDataType) -> Result<Self> {
         Ok(match other {
             thrift::DerivedDataType::BLAME => Self::BlameV2,

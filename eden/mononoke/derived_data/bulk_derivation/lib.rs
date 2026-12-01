@@ -209,6 +209,8 @@ struct SingleTypeManager<T: BonsaiDerivable> {
 
 impl<T: BonsaiDerivable> SingleTypeManager<T> {
     fn new(manager: DerivedDataManager) -> Self {
+        // Every type has a manager here, so every type is checked.
+        const { T::DEPENDENCIES_MATCH_VARIANT };
         Self {
             manager,
             derived_data_type: PhantomData,

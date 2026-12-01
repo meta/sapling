@@ -60,8 +60,17 @@ pub trait BonsaiDerivable: Sized + Send + Sync + Clone + Debug + 'static {
     /// will ensure all dependencies are either derived or have been derived
     /// before deriving this derived data type.
     ///
-    /// Use the `dependencies!` macro to populate this type.
+    /// Use the `dependencies!` macro to populate this type. It must name the
+    /// types `DerivableType::dependencies` gives for `VARIANT`.
     type Dependencies: DerivationDependencies;
+
+    /// Fails to compile wherever it is used if `Dependencies` does not name
+    /// exactly the types `DerivableType::dependencies` gives for `VARIANT`.
+    #[doc(hidden)]
+    const DEPENDENCIES_MATCH_VARIANT: () = assert!(
+        <Self::Dependencies as DerivationDependencies>::MASK == Self::VARIANT.dependency_mask(),
+        "BonsaiDerivable::Dependencies must name the types DerivableType::dependencies gives",
+    );
 
     /// The underlying type of the value of the derived data. This is used
     /// by the `fetch_direct` method to fetch the derived data value directly
@@ -352,6 +361,8 @@ pub trait PipelineDerivable: BonsaiDerivable {
 
 #[async_trait]
 pub trait DerivationDependencies {
+    /// The dependencies as a set of `DerivableType::bit`s.
+    const MASK: u128;
     /// Returns an iterator over all dependencies.
     fn iter() -> impl Iterator<Item = DerivableType>;
     /// Checks that all dependencies have been derived for this
@@ -384,6 +395,7 @@ pub trait DerivationDependencies {
 
 #[async_trait]
 impl DerivationDependencies for () {
+    const MASK: u128 = 0;
     fn iter() -> impl Iterator<Item = DerivableType> {
         std::iter::empty()
     }
@@ -421,6 +433,7 @@ where
     Derivable: BonsaiDerivable,
     Rest: DerivationDependencies + 'static,
 {
+    const MASK: u128 = Derivable::VARIANT.bit() | Rest::MASK;
     fn iter() -> impl Iterator<Item = DerivableType> {
         std::iter::once(Derivable::VARIANT).chain(Rest::iter())
     }
