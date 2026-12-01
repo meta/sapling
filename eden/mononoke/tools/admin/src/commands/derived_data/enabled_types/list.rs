@@ -33,17 +33,17 @@ pub(super) struct ListArgs {
 pub(super) async fn list(ctx: &CoreContext, app: &MononokeApp, args: ListArgs) -> Result<()> {
     // The enabled_derived_data_types table is global; we only need any repo
     // handle to reach the facet. Open the one named by -R if given, else the
-    // first configured repo.
+    // configured repo with the lowest id.
     let repo: EnabledTypesRepo = match args.repo.as_repo_arg() {
         Some(repo_arg) => app.open_repo(repo_arg).await?,
         None => {
-            let (_name, config) = app
+            let repo_id = app
                 .configs()
-                .read_all_repo_configs()?
-                .into_iter()
-                .min_by_key(|(_name, config)| config.repoid)
+                .configured_repo_ids()
+                .first()
+                .copied()
                 .context("no repos are configured")?;
-            app.open_named_repo(config.repoid).await?
+            app.open_named_repo(repo_id).await?
         }
     };
 

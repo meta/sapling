@@ -51,6 +51,16 @@ list without a type filter shows both rows across the repo
   | 0       | unodes            | NULL            |
   +---------+-------------------+-----------------+
 
+list without -R reaches the table through the configured repo with the lowest id
+  $ mononoke_admin derived-data enabled-types list
+  +---------+-------------------+-----------------+
+  | Repo ID | Derived Data Type | Root Request ID |
+  +---------+-------------------+-----------------+
+  | 0       | fsnodes           | 42              |
+  +---------+-------------------+-----------------+
+  | 0       | unodes            | NULL            |
+  +---------+-------------------+-----------------+
+
 unset requires the safety flag
   $ mononoke_admin derived-data enabled-types unset -R repo -T unodes
   Error: marking a derived data type disabled writes config-like state that gates derivation.
