@@ -25,6 +25,7 @@
 #include "eden/fs/inodes/InodeMetadata.h"
 #include "eden/fs/inodes/Overlay.h"
 #include "eden/fs/inodes/VirtualInode.h"
+#include "eden/fs/journal/Journal.h"
 #include "eden/fs/model/Tree.h"
 #include "eden/fs/model/TreeAuxData.h"
 #include "eden/fs/nfs/NfsDirList.h"
@@ -1249,6 +1250,35 @@ CO_TEST(
   EXPECT_FALSE(iter->second.value().isRestricted());
   EXPECT_EQ(
       "now public", testMount->readFile("parent/restricted_child/public.txt"));
+}
+
+CO_TEST(RestrictedTreeInode, transitionToUnrestrictedRecordsJournalEntry) {
+  auto testMount = makeOmittedModeTestMount();
+  auto restrictedInode =
+      testMount->getTreeInode("parent/restricted_child"_relpath);
+  CO_ASSERT_TRUE(restrictedInode->isRestricted());
+  testMount->getBackingStore()->setCheckPermissionResult(
+      restrictedInode->getObjectId().value(), true);
+  auto& journal = testMount->getEdenMount()->getJournal();
+  const auto before = journal.observeLatest().value().sequenceID;
+
+  co_await restrictedInode->co_stat(ObjectFetchContext::getNullContext());
+  CO_ASSERT_FALSE(restrictedInode->isRestricted());
+
+  const FileChangeJournalDelta expected{
+      "parent/restricted_child"_relpath,
+      dtype_t::Dir,
+      FileChangeJournalDelta::CREATED};
+  bool recorded = false;
+  journal.forEachDelta(
+      before + 1,
+      std::nullopt,
+      [&](const FileChangeJournalDelta& delta) {
+        recorded |= delta.isSameAction(expected) && delta.type == expected.type;
+        return true;
+      },
+      [](const RootUpdateJournalDelta&) { return true; });
+  EXPECT_TRUE(recorded);
 }
 
 #ifdef __linux__

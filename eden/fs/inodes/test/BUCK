@@ -792,6 +792,7 @@ cpp_unittest(
         "//eden/fs/fuse:fuse",
         "//eden/fs/inodes:inode_metadata",
         "//eden/fs/inodes:inodes",
+        "//eden/fs/journal:journal",
         "//eden/fs/model:model",
         "//eden/fs/nfs:dirlist",
         "//eden/fs/store:context",

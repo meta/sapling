@@ -608,6 +608,7 @@ eden_add_test(eden_fs_inodes_test_restricted_tree_inode
     eden_fs_fuse
     eden_fs_inodes
     eden_fs_inodes_inode_metadata
+    eden_fs_journal
     eden_fs_model
     eden_fs_nfs_dirlist
     eden_fs_store

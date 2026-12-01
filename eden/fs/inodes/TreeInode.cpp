@@ -719,6 +719,12 @@ ImmediateFuture<folly::Unit> TreeInode::transitionToUnrestricted(
           auto contents = self->getContentsUnchecked().wlock();
           self->invalidateChannelDirCache(*contents).get();
         }
+
+        // Journal consumers do not see kernel invalidations, so without an
+        // entry they keep treating this directory as missing.
+        if (auto path = self->getPath()) {
+          self->getMount()->getJournal().recordCreated(*path, dtype_t::Dir);
+        }
       });
 }
 
