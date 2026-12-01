@@ -16,10 +16,9 @@ use crate::hgid::NULL_ID;
 ///
 /// A hgid may have zero, one, or two parents (referred to as p1 and p2 respectively).
 /// Ordinarily, a non-existent parent is denoted by a null hash, consisting of all zeros.
-/// A null p1 implies a null p2, so it is invalid for a hgid to have a p2 without a p1.
-///
-/// In Rust, these restrictions can be enforced with an enum that makes invalid
-/// states unrepresentable.
+/// The only parent of a hgid with one parent is always p1 here. A file that is both
+/// copied and merged has a null p1 and a non-null p2 in its filelog; `Parents::new`
+/// gives `One(p2)` for it, and the copy metadata tells that the parent belongs in p2.
 #[derive(
     Copy,
     Clone,
@@ -47,13 +46,13 @@ pub enum Parents {
 
 impl Parents {
     /// Construct a new Parents from two potentially null HgId hashes.
-    /// This function will panic if an invalid combination of Nodes is given --
-    /// namely, if p1 is null but p2 is not null.
+    /// The hash of a hgid does not depend on the order of its parents, so
+    /// a null p1 with a non-null p2 is the same as p2 alone.
     pub fn new(p1: HgId, p2: HgId) -> Self {
         match (p1.is_null(), p2.is_null()) {
             (true, true) => Parents::None,
             (false, true) => Parents::One(p1),
-            (true, _) => panic!("invalid parents: non-null p2 with null p1"),
+            (true, false) => Parents::One(p2),
             (false, false) => Parents::Two(p1, p2),
         }
     }
@@ -184,10 +183,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn from_iter_invalid() {
+    fn from_iter_null_p1() {
         let p2 = HgId::from_byte_array([0xAA; 20]);
-        let _ = Parents::from_iter(vec![NULL_ID, p2]);
+        let one = Parents::from_iter(vec![NULL_ID, p2]);
+        assert_eq!(one, Parents::One(p2));
     }
 
     #[test]

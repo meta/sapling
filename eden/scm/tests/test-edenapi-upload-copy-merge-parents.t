@@ -70,11 +70,16 @@ Record the keys handed to the SaplingRemoteAPI client, then forward them.
   > EOF
   $ setconfig extensions.recordupload=$TESTTMP/recordupload.py
 
-BUG: the key for "b" in the merge is passed as (null, p2) and the Rust side
-panics instead of uploading the file.
+The key for "b" in the merge is passed as (null, p2). The Rust side no longer
+panics: it takes p2 as the only parent, which is the shape Mononoke expects for
+a copied filenode (it stores the parent in the p2 slot when copy metadata is
+present). test-edenapi-upload-copy-merge-mononoke.t checks the upload against
+Mononoke.
+
+The eager test server rejects every filenode that carries copy metadata (it
+adds the "\1\n" frames a second time in upload_filenodes_batch), so the
+request is rejected here. A plain rename fails the same way without this fix.
   $ sl cloud backup 2>&1 | grep -E '^(uploadfiles key: b |SystemError|abort|edenapi: uploaded .* file)'
   uploadfiles key: b p1=null p2=null
   uploadfiles key: b p1=null p2=37d9b5d994ea
-  SystemError: Rust panic: invalid parents: non-null p2 with null p1
-  $ sl cloud check -r .
-  577a57d68b33f1fa0fcff01705b930c36cf63f39 not backed up
+  abort: server responded 400 Bad Request for eager://$TESTTMP/repo/upload_filenodes_batch: content hash mismatch. Headers: {}
