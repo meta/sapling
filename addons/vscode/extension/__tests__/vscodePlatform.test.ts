@@ -176,6 +176,114 @@ describe('platform/subscribeToVSCodeConfig', () => {
   });
 });
 
+describe('messages that reach VS Code commands and settings', () => {
+  const mockExtensionContext = {
+    globalState: {
+      update: jest.fn(),
+    },
+  } as unknown as vscode.ExtensionContext;
+  const update = jest.fn();
+  const get = jest.fn();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    get.mockReturnValue('Auto');
+    jest.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({get, update} as never);
+    (vscode.workspace as {onDidChangeConfiguration?: unknown}).onDidChangeConfiguration = jest.fn(
+      () => ({dispose: jest.fn()}),
+    );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function send(message: PlatformSpecificClientToServerMessages) {
+    const postMessage = jest.fn();
+    const platform = getVSCodePlatform(mockExtensionContext);
+    return Promise.resolve(
+      platform.handleMessageFromClient.call(
+        platform,
+        undefined,
+        mockCtx,
+        message,
+        postMessage,
+        jest.fn(),
+        jest.fn(),
+      ),
+    ).then(() => postMessage);
+  }
+
+  it('runs a command the webview uses', async () => {
+    await send({
+      type: 'platform/executeVSCodeCommand',
+      command: 'workbench.action.addRootFolder',
+      args: [],
+    });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('workbench.action.addRootFolder');
+  });
+
+  it('does not run other commands', async () => {
+    await send({
+      type: 'platform/executeVSCodeCommand',
+      command: 'workbench.action.terminal.sendSequence',
+      args: [{text: 'echo hi\n'}],
+    });
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+    expect(mockCtx.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('workbench.action.terminal.sendSequence'),
+    );
+  });
+
+  it('writes a setting the webview uses', async () => {
+    await send({
+      type: 'platform/setVSCodeConfig',
+      config: 'sapling.comparisonPanelMode',
+      value: 'Auto',
+      scope: 'global',
+    });
+    expect(update).toHaveBeenCalledWith(
+      'sapling.comparisonPanelMode',
+      'Auto',
+      vscode.ConfigurationTarget.Global,
+    );
+  });
+
+  it('does not write other settings', async () => {
+    await send({
+      type: 'platform/setVSCodeConfig',
+      config: 'sapling.commandPath',
+      value: '/tmp/not-sl',
+      scope: 'workspace',
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect(mockCtx.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('sapling.commandPath'),
+    );
+  });
+
+  it('reports a setting the webview uses', async () => {
+    const postMessage = await send({
+      type: 'platform/subscribeToVSCodeConfig',
+      config: 'sapling.comparisonPanelMode',
+    });
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'platform/vscodeConfigChanged',
+      config: 'sapling.comparisonPanelMode',
+      value: 'Auto',
+    });
+  });
+
+  it('does not report other settings', async () => {
+    const postMessage = await send({
+      type: 'platform/subscribeToVSCodeConfig',
+      config: 'http.proxy',
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('platform/investigateFailure', () => {
   async function checkHealth() {
     const platform = getVSCodePlatform({} as vscode.ExtensionContext);

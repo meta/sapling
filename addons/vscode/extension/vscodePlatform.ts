@@ -34,6 +34,29 @@ export type VSCodeServerPlatform = ServerPlatform & {
   panelOrView: undefined | vscode.WebviewPanel | vscode.WebviewView;
 };
 
+/**
+ * VS Code commands the webview may ask the extension host to run.
+ * The webview renders repository and code review content, so it must not be able
+ * to run arbitrary commands: many take arguments that end up in a terminal or a shell.
+ * Add a command here when the webview needs it.
+ */
+const COMMANDS_ALLOWED_FROM_WEBVIEW: ReadonlySet<string> = new Set([
+  'workbench.action.addRootFolder',
+  'sapling.open-comparison-view',
+  ...(Internal.commandsAllowedFromWebview ?? []),
+]);
+
+/**
+ * VS Code settings the webview may read and write.
+ * Other settings can select executables or hold values the webview has no need to see.
+ * Add a setting here when the webview needs it.
+ */
+const CONFIGS_ALLOWED_FROM_WEBVIEW: ReadonlySet<string> = new Set([
+  'sapling.isl.openBeside',
+  'sapling.isl.showInSidebar',
+  'sapling.comparisonPanelMode',
+]);
+
 function diagnosticSeverity(severity: vscode.DiagnosticSeverity): DiagnosticSeverity {
   switch (severity) {
     case vscode.DiagnosticSeverity.Error:
@@ -314,6 +337,10 @@ export const getVSCodePlatform = (context: vscode.ExtensionContext): VSCodeServe
           break;
         }
         case 'platform/setVSCodeConfig': {
+          if (!CONFIGS_ALLOWED_FROM_WEBVIEW.has(message.config)) {
+            ctx.logger.error(`webview may not set VS Code config ${message.config}`);
+            break;
+          }
           vscode.workspace
             .getConfiguration()
             .update(
@@ -331,6 +358,10 @@ export const getVSCodePlatform = (context: vscode.ExtensionContext): VSCodeServe
           break;
         }
         case 'platform/subscribeToVSCodeConfig': {
+          if (!CONFIGS_ALLOWED_FROM_WEBVIEW.has(message.config)) {
+            ctx.logger.error(`webview may not read VS Code config ${message.config}`);
+            break;
+          }
           const sendLatestValue = () =>
             postMessage({
               type: 'platform/vscodeConfigChanged',
@@ -347,6 +378,10 @@ export const getVSCodePlatform = (context: vscode.ExtensionContext): VSCodeServe
           break;
         }
         case 'platform/executeVSCodeCommand': {
+          if (!COMMANDS_ALLOWED_FROM_WEBVIEW.has(message.command)) {
+            ctx.logger.error(`webview may not run VS Code command ${message.command}`);
+            break;
+          }
           if (message.command === 'sapling.open-comparison-view' && repo != null) {
             // Inject repo root so the multi-diff editor opens for the correct repository
             vscode.commands.executeCommand(message.command, ...message.args, repo.info.repoRoot);
