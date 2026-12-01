@@ -156,8 +156,8 @@ impl<'a> Builder<'a> {
         if let Some(path_url) = self.path_server_url()
             && let Some(config_url) = self.config_url_differing_from(path_url)
         {
-            tracing::debug!(%path_url, edenapi_url = %config_url, "SLAPI server from the remote path differs from edenapi.url");
             hg_metrics::max_counter("slapi.url_host_mismatch", 1);
+            tracing::info!(target: "mononoke_info", slapi_url_from_path = path_url.as_str(), slapi_url_from_config = config_url.as_str());
         }
 
         Ok(Arc::new(self.http_client_builder()?.build()?))

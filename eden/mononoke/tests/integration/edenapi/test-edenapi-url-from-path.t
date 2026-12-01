@@ -52,12 +52,16 @@ Pull works with no edenapi.url.
   80521a640a0c8f51dcc128c2658b224d595840ac
 
 An explicit edenapi.url wins over the path. The slapi.url_host_mismatch
-counter records when it names a different server.
+counter records when it names a different server, and both URLs are logged.
   $ hg debugapi -e url --config edenapi.url=https://localhost:$MONONOKE_SOCKET/edenapi/ --config devel.print-metrics=slapi.
   "https://localhost:$LOCAL_PORT/edenapi/"
   $ hg debugapi -e url --config edenapi.url=https://other.example.com/edenapi/ --config devel.print-metrics=slapi.
   "https://other.example.com/edenapi/"
   slapi.url_host_mismatch: 1
+  $ SCM_SAMPLING_FILEPATH=$TESTTMP/sampling hg debugapi -e url --config edenapi.url=https://other.example.com/edenapi/ --config sampling.key.mononoke_info=mononoke_info
+  "https://other.example.com/edenapi/"
+  $ tr '\0' '\n' < $TESTTMP/sampling | grep -F '"category":"mononoke_info"'
+  {"category":"mononoke_info","data":{"slapi_url_from_path":"https://localhost:$LOCAL_PORT/slapi/","slapi_url_from_config":"https://other.example.com/edenapi/"}}
 
 experimental.slapi-url-from-path=false turns the derivation off. Without
 edenapi.url the repo then has no SLAPI client, which its lazy commit graph needs.
