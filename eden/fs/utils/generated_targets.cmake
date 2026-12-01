@@ -108,7 +108,9 @@ eden_add_library(eden_fs_utils_proc_util
     Folly::folly_logging_logging
     Folly::folly_portability_unistd
     Folly::folly_string
+    fmt::fmt
   EXPORTED_DEPS
+    Folly::folly_function
     Folly::folly_range
     edencommon::edencommon_utils
 )

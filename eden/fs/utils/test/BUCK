@@ -62,7 +62,13 @@ cpp_unittest(
         "fbsource//xplat/folly:portability",
         "//eden/common/utils:path",
         "//eden/fs/utils:proc_util",
-    ],
+    ] + select({
+        "DEFAULT": [
+            "fbsource//xplat/folly:file_util",
+            "fbsource//xplat/folly/testing:test_util",
+        ],
+        "ovr_config//os:windows": [],
+    }),
 )
 
 cpp_unittest(

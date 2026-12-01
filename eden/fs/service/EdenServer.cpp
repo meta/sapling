@@ -9,6 +9,7 @@
 
 #include <cpptoml.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 
@@ -997,6 +998,85 @@ class EdenServer::ThriftServerEventHandler
 static constexpr folly::StringPiece kFsChannelTaskCount{"fs.task.count"};
 static constexpr folly::StringPiece kEdenBugCount{"bug.count"};
 static constexpr folly::StringPiece kMemoryVmRssBytes{"memory_vm_rss_bytes"};
+#ifdef __linux__
+// Block device I/O the daemon causes, see proc_util::readBlockIoStats().
+// Cumulative counters; ODS rates them.
+constexpr std::array<
+    std::pair<folly::StringPiece, uint64_t (*)(const proc_util::BlockIoStats&)>,
+    8>
+    kBlockIoCounters{{
+        {"blkio.process_read_bytes",
+         [](const proc_util::BlockIoStats& s) {
+           return s.process ? s.process->readBytes : 0;
+         }},
+        {"blkio.process_write_bytes",
+         [](const proc_util::BlockIoStats& s) {
+           return s.process ? s.process->writeBytes : 0;
+         }},
+        {"blkio.cgroup_read_requests",
+         [](const proc_util::BlockIoStats& s) {
+           return s.cgroup ? s.cgroup->readRequests : 0;
+         }},
+        {"blkio.cgroup_write_requests",
+         [](const proc_util::BlockIoStats& s) {
+           return s.cgroup ? s.cgroup->writeRequests : 0;
+         }},
+        {"blkio.cgroup_read_bytes",
+         [](const proc_util::BlockIoStats& s) {
+           return s.cgroup ? s.cgroup->readBytes : 0;
+         }},
+        {"blkio.cgroup_write_bytes",
+         [](const proc_util::BlockIoStats& s) {
+           return s.cgroup ? s.cgroup->writeBytes : 0;
+         }},
+        {"blkio.cgroup_io_stall_some_us",
+         [](const proc_util::BlockIoStats& s) {
+           return s.cgroup ? s.cgroup->stallSomeUs.value_or(0) : 0;
+         }},
+        {"blkio.cgroup_io_stall_full_us",
+         [](const proc_util::BlockIoStats& s) {
+           return s.cgroup ? s.cgroup->stallFullUs.value_or(0) : 0;
+         }},
+    }};
+
+namespace {
+struct BlockIoSample {
+  std::optional<std::chrono::steady_clock::time_point> time;
+  proc_util::BlockIoStats stats;
+};
+
+// The block I/O counters are collected together, so they share a reading of
+// the kernel's accounting instead of each taking its own. The counters are
+// cumulative: when a reading fails, the last one that succeeded is reported
+// again, since a zero would look like a reset followed by a jump.
+proc_util::BlockIoStats readRecentBlockIoStats(
+    folly::Synchronized<BlockIoSample>& recent,
+    const std::optional<AbsolutePath>& cgroupDir) {
+  constexpr std::chrono::seconds kMaxAge{1};
+  auto sample = recent.wlock();
+  const auto now = std::chrono::steady_clock::now();
+  if (!sample->time || now - *sample->time > kMaxAge) {
+    auto stats = proc_util::readBlockIoStats(cgroupDir);
+    if (stats.process) {
+      sample->stats.process = stats.process;
+    }
+    if (stats.cgroup) {
+      if (sample->stats.cgroup) {
+        if (!stats.cgroup->stallSomeUs) {
+          stats.cgroup->stallSomeUs = sample->stats.cgroup->stallSomeUs;
+        }
+        if (!stats.cgroup->stallFullUs) {
+          stats.cgroup->stallFullUs = sample->stats.cgroup->stallFullUs;
+        }
+      }
+      sample->stats.cgroup = stats.cgroup;
+    }
+    sample->time = now;
+  }
+  return sample->stats;
+}
+} // namespace
+#endif
 #ifdef __APPLE__
 static constexpr folly::StringPiece kMemoryCompressedBytes{
     "memory_compressed_bytes"};
@@ -1185,6 +1265,18 @@ EdenServer::EdenServer(
     }
   });
 
+#ifdef __linux__
+  // The cgroup counters stay at zero when the daemon shares its cgroup with
+  // other processes.
+  auto recentBlockIo = std::make_shared<folly::Synchronized<BlockIoSample>>();
+  for (const auto& [name, read] : kBlockIoCounters) {
+    counters->registerCallback(name, [this, read, recentBlockIo] {
+      return read(readRecentBlockIoStats(
+          *recentBlockIo, serverState_->getBlockIoCgroup()));
+    });
+  }
+#endif
+
 #ifdef __APPLE__
   // On macOS, export extra memory counters
   counters->registerCallback(kMemoryCompressedBytes, [] {
@@ -1310,6 +1402,11 @@ EdenServer::~EdenServer() {
   }
   counters->unregisterCallback(kFsChannelTaskCount);
   counters->unregisterCallback(kEdenBugCount);
+#ifdef __linux__
+  for (const auto& [name, read] : kBlockIoCounters) {
+    counters->unregisterCallback(name);
+  }
+#endif
 #ifdef __APPLE__
   counters->unregisterCallback(kMemoryCompressedBytes);
   counters->unregisterCallback(kMemoryFootprintBytes);

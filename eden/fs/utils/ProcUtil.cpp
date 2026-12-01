@@ -8,12 +8,15 @@
 #include "eden/fs/utils/ProcUtil.h"
 
 #include <array>
+#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <vector>
 
+#include <fmt/format.h>
 #include <folly/Conv.h>
 #include <folly/FileUtil.h>
+#include <folly/Function.h>
 #include <folly/String.h>
 #include <folly/logging/xlog.h>
 #include <folly/portability/Unistd.h>
@@ -247,6 +250,206 @@ std::optional<size_t> calculatePrivateBytes() {
 #else
   return std::nullopt;
 #endif
+}
+
+std::optional<ProcessIoStats> parseProcIoFile(StringPiece data) {
+  std::optional<uint64_t> readBytes;
+  std::optional<uint64_t> writeBytes;
+  std::vector<StringPiece> lines;
+  folly::split('\n', data, lines);
+  for (auto line : lines) {
+    StringPiece key;
+    StringPiece value;
+    if (!folly::split(':', line, key, value)) {
+      continue;
+    }
+    auto parsed = folly::tryTo<uint64_t>(folly::trimWhitespace(value));
+    if (!parsed.hasValue()) {
+      continue;
+    }
+    if (key == "read_bytes") {
+      readBytes = parsed.value();
+    } else if (key == "write_bytes") {
+      writeBytes = parsed.value();
+    }
+  }
+  if (!readBytes || !writeBytes) {
+    return std::nullopt;
+  }
+  return ProcessIoStats{*readBytes, *writeBytes};
+}
+
+std::optional<ProcessIoStats> readProcessIoStats() {
+#ifdef __linux__
+  auto contents = readFile(canonicalPath("/proc/self/io"));
+  if (!contents.hasValue()) {
+    return std::nullopt;
+  }
+  return parseProcIoFile(contents.value());
+#else
+  return std::nullopt;
+#endif
+}
+
+namespace {
+// Parses the "key=value" fields of one io.stat or io.pressure line, after its
+// leading device or "some"/"full" token.
+void parseKeyValueFields(
+    StringPiece line,
+    folly::FunctionRef<void(StringPiece, uint64_t)> onField) {
+  std::vector<StringPiece> fields;
+  folly::split(' ', line, fields, /*ignoreEmpty=*/true);
+  for (auto field : fields) {
+    StringPiece key;
+    StringPiece value;
+    if (!folly::split('=', field, key, value)) {
+      continue;
+    }
+    auto parsed = folly::tryTo<uint64_t>(value);
+    if (parsed.hasValue()) {
+      onField(key, parsed.value());
+    }
+  }
+}
+} // namespace
+
+CgroupIoStats parseCgroupIoStats(
+    StringPiece ioStat,
+    StringPiece ioPressure,
+    folly::FunctionRef<bool(StringPiece)> includeDevice) {
+  CgroupIoStats stats;
+  std::vector<StringPiece> lines;
+  folly::split('\n', ioStat, lines, /*ignoreEmpty=*/true);
+  for (auto line : lines) {
+    auto device = line.subpiece(0, line.find(' '));
+    if (!includeDevice(device)) {
+      continue;
+    }
+    parseKeyValueFields(line, [&](StringPiece key, uint64_t value) {
+      if (key == "rios") {
+        stats.readRequests += value;
+      } else if (key == "wios") {
+        stats.writeRequests += value;
+      } else if (key == "rbytes") {
+        stats.readBytes += value;
+      } else if (key == "wbytes") {
+        stats.writeBytes += value;
+      }
+    });
+  }
+
+  lines.clear();
+  folly::split('\n', ioPressure, lines, /*ignoreEmpty=*/true);
+  for (auto line : lines) {
+    std::optional<uint64_t>* total = nullptr;
+    if (line.startsWith("some ")) {
+      total = &stats.stallSomeUs;
+    } else if (line.startsWith("full ")) {
+      total = &stats.stallFullUs;
+    } else {
+      continue;
+    }
+    parseKeyValueFields(line, [&](StringPiece key, uint64_t value) {
+      if (key == "total") {
+        *total = value;
+      }
+    });
+  }
+  return stats;
+}
+
+namespace {
+/**
+ * std::nullopt when the device's slaves cannot be listed.
+ */
+std::optional<bool> blockDeviceHasNoSlaves(StringPiece device) {
+  std::error_code ec;
+  std::filesystem::directory_iterator slaves{
+      fmt::format("/sys/dev/block/{}/slaves", device), ec};
+  if (ec) {
+    return std::nullopt;
+  }
+  return slaves == std::filesystem::directory_iterator{};
+}
+} // namespace
+
+std::optional<CgroupIoStats> readCgroupIoStats(AbsolutePathPiece cgroupDir) {
+  auto ioStat = readFile(cgroupDir + "io.stat"_pc);
+  auto ioPressure = readFile(cgroupDir + "io.pressure"_pc);
+  if (!ioStat.hasValue()) {
+    return std::nullopt;
+  }
+  // Counting a device that may be stacked on another would count its
+  // requests twice in this reading only, so the reading fails instead.
+  bool sawUnknownDevice = false;
+  auto stats = parseCgroupIoStats(
+      ioStat.value(),
+      ioPressure.hasValue() ? StringPiece{ioPressure.value()} : StringPiece{},
+      [&](StringPiece device) {
+        const auto hasNoSlaves = blockDeviceHasNoSlaves(device);
+        sawUnknownDevice |= !hasNoSlaves.has_value();
+        return hasNoSlaves.value_or(false);
+      });
+  if (sawUnknownDevice) {
+    return std::nullopt;
+  }
+  return stats;
+}
+
+std::optional<AbsolutePath> parseProcSelfCgroup(StringPiece contents) {
+  std::vector<StringPiece> lines;
+  folly::split('\n', contents, lines, /*ignoreEmpty=*/true);
+  for (auto line : lines) {
+    // The cgroup v2 hierarchy is "0::/path"; v1 controllers list an id and
+    // controller names instead.
+    if (!line.removePrefix("0::")) {
+      continue;
+    }
+    auto root = canonicalPath("/sys/fs/cgroup");
+    if (line == "/") {
+      return root;
+    }
+    // The kernel shows a cgroup outside the process's cgroup namespace
+    // relative to the namespace's root, as "/../name". It has no directory
+    // under this /sys/fs/cgroup.
+    if (!line.removePrefix("/") || line == ".." || line.startsWith("../")) {
+      return std::nullopt;
+    }
+    return root + RelativePathPiece{line};
+  }
+  return std::nullopt;
+}
+
+std::optional<AbsolutePath> readOwnCgroupDir() {
+#ifdef __linux__
+  auto contents = readFile(canonicalPath("/proc/self/cgroup"));
+  if (contents.hasValue()) {
+    return parseProcSelfCgroup(contents.value());
+  }
+#endif
+  return std::nullopt;
+}
+
+bool isEdenfsUnitCgroup(AbsolutePathPiece cgroupDir) {
+  auto unit = cgroupDir.basename().view();
+  return unit.starts_with("edenfs@") && unit.ends_with(".service");
+}
+
+std::optional<AbsolutePath> findOwnEdenfsUnitCgroup() {
+  auto dir = readOwnCgroupDir();
+  if (!dir || !isEdenfsUnitCgroup(*dir)) {
+    return std::nullopt;
+  }
+  return dir;
+}
+
+BlockIoStats readBlockIoStats(const std::optional<AbsolutePath>& cgroupDir) {
+  BlockIoStats stats;
+  stats.process = readProcessIoStats();
+  if (cgroupDir) {
+    stats.cgroup = readCgroupIoStats(*cgroupDir);
+  }
+  return stats;
 }
 
 ProcessList readProcessIdsForPath([[maybe_unused]] const AbsolutePath& path) {

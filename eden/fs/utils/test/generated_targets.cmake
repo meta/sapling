@@ -49,7 +49,9 @@ eden_add_test(eden_fs_utils_test_proc_util
     ProcUtilTest.cpp
   DEPS
     ${LIBGMOCK_LIBRARIES}
+    Folly::folly_file_util
     Folly::folly_portability
+    Folly::folly_testing_test_util
     eden_fs_utils_proc_util
     edencommon::edencommon_utils
   ENVIRONMENT

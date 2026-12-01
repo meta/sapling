@@ -9,9 +9,12 @@
 
 #include "eden/fs/utils/ProcUtil.h"
 
+#include <filesystem>
 #include <fstream>
 
+#include <folly/FileUtil.h>
 #include <folly/Portability.h>
+#include <folly/testing/TestUtil.h>
 #include <gtest/gtest.h>
 #include "eden/common/utils/PathFuncs.h"
 
@@ -179,6 +182,162 @@ TEST(procUtil, noProcSmapsNoThrow) {
 #ifdef __APPLE__
 TEST(procUtil, calculatePrivateBytesUnavailableOnMacOS) {
   EXPECT_EQ(calculatePrivateBytes(), std::nullopt);
+}
+#endif
+
+TEST(procUtil, parseProcIoFile) {
+  auto stats = proc_util::parseProcIoFile(
+      "rchar: 100\nwchar: 200\nsyscr: 3\nsyscw: 4\n"
+      "read_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n");
+  ASSERT_TRUE(stats.has_value());
+  EXPECT_EQ(stats->readBytes, 4096);
+  EXPECT_EQ(stats->writeBytes, 8192);
+
+  EXPECT_EQ(proc_util::parseProcIoFile("rchar: 100\n"), std::nullopt);
+}
+
+namespace {
+bool anyDevice(folly::StringPiece) {
+  return true;
+}
+} // namespace
+
+TEST(procUtil, parseCgroupIoStatsSumsDevices) {
+  auto stats = proc_util::parseCgroupIoStats(
+      "7:1 rbytes=100 wbytes=10 rios=3 wios=1 dbytes=0 dios=0\n"
+      "7:2 rbytes=200 wbytes=20 rios=5 wios=2 dbytes=0 dios=0\n",
+      "some avg10=0.00 avg60=0.00 avg300=0.00 total=142267\n"
+      "full avg10=0.00 avg60=0.00 avg300=0.00 total=140000\n",
+      anyDevice);
+  EXPECT_EQ(stats.readRequests, 8);
+  EXPECT_EQ(stats.writeRequests, 3);
+  EXPECT_EQ(stats.readBytes, 300);
+  EXPECT_EQ(stats.writeBytes, 30);
+  EXPECT_EQ(stats.stallSomeUs, 142267);
+  EXPECT_EQ(stats.stallFullUs, 140000);
+}
+
+TEST(procUtil, parseCgroupIoStatsSkipsExcludedDevices) {
+  // A device-mapper target over 7:2 reports the same requests again.
+  auto stats = proc_util::parseCgroupIoStats(
+      "7:2 rbytes=200 wbytes=20 rios=5 wios=2 dbytes=0 dios=0\n"
+      "252:1 rbytes=200 wbytes=20 rios=5 wios=2 dbytes=0 dios=0\n",
+      "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+      [](folly::StringPiece device) { return device == "7:2"; });
+  EXPECT_EQ(stats.readRequests, 5);
+  EXPECT_EQ(stats.readBytes, 200);
+}
+
+TEST(procUtil, parseCgroupIoStatsWithoutDevicesOrPressure) {
+  // A cgroup that has done no I/O has an empty io.stat.
+  auto stats = proc_util::parseCgroupIoStats(
+      "", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n", anyDevice);
+  EXPECT_EQ(stats.readRequests, 0);
+  EXPECT_EQ(stats.stallSomeUs, 0);
+
+  stats = proc_util::parseCgroupIoStats(
+      "7:1 rbytes=100 wbytes=20 rios=3 wios=2\n", "", anyDevice);
+  EXPECT_EQ(stats.readRequests, 3);
+  EXPECT_EQ(stats.writeRequests, 2);
+  EXPECT_EQ(stats.readBytes, 100);
+  EXPECT_EQ(stats.writeBytes, 20);
+  EXPECT_EQ(stats.stallSomeUs, std::nullopt);
+  EXPECT_EQ(stats.stallFullUs, std::nullopt);
+}
+
+TEST(procUtil, parseCgroupIoStatsMissingPressureTotal) {
+  auto stats = proc_util::parseCgroupIoStats(
+      "0:0 rbytes=100 rios=3\n",
+      "some avg10=0.00 total=invalid\nfull total=7\n",
+      anyDevice);
+  EXPECT_EQ(stats.readRequests, 3);
+  EXPECT_EQ(stats.readBytes, 100);
+  EXPECT_EQ(stats.stallSomeUs, std::nullopt);
+  EXPECT_EQ(stats.stallFullUs, 7);
+}
+
+TEST(procUtil, readCgroupIoStatsWithoutPressureFile) {
+  folly::test::TemporaryDirectory tmpDir;
+  auto dir = canonicalPath(tmpDir.path().string());
+  EXPECT_EQ(proc_util::readCgroupIoStats(dir), std::nullopt);
+
+  // A cgroup that has done no I/O has an empty io.stat.
+  ASSERT_TRUE(
+      folly::writeFile(folly::StringPiece{}, (dir + "io.stat"_pc).c_str()));
+  auto stats = proc_util::readCgroupIoStats(dir);
+  ASSERT_TRUE(stats.has_value());
+  EXPECT_EQ(stats->readRequests, 0);
+  EXPECT_EQ(stats->stallSomeUs, std::nullopt);
+  EXPECT_EQ(stats->stallFullUs, std::nullopt);
+
+  ASSERT_TRUE(
+      folly::writeFile(
+          folly::StringPiece{"some total=42\nfull total=7\n"},
+          (dir + "io.pressure"_pc).c_str()));
+  stats = proc_util::readCgroupIoStats(dir);
+  ASSERT_TRUE(stats.has_value());
+  EXPECT_EQ(stats->stallSomeUs, 42);
+  EXPECT_EQ(stats->stallFullUs, 7);
+}
+
+TEST(procUtil, readCgroupIoStatsFailsWhenADeviceCannotBeClassified) {
+  folly::test::TemporaryDirectory tmpDir;
+  auto dir = canonicalPath(tmpDir.path().string());
+  // No block device has major number 0, so sysfs has no entry for this one.
+  ASSERT_TRUE(
+      folly::writeFile(
+          folly::StringPiece{"0:0 rbytes=100 wbytes=20 rios=3 wios=2\n"},
+          (dir + "io.stat"_pc).c_str()));
+  ASSERT_TRUE(
+      folly::writeFile(
+          folly::StringPiece{"some total=42\nfull total=7\n"},
+          (dir + "io.pressure"_pc).c_str()));
+  EXPECT_EQ(proc_util::readCgroupIoStats(dir), std::nullopt);
+}
+
+TEST(procUtil, parseProcSelfCgroup) {
+  EXPECT_EQ(
+      proc_util::parseProcSelfCgroup(
+          "0::/user.slice/user-1.slice/session-2.scope\n"),
+      canonicalPath("/sys/fs/cgroup/user.slice/user-1.slice/session-2.scope"));
+  EXPECT_EQ(
+      proc_util::parseProcSelfCgroup("0::/\n"),
+      canonicalPath("/sys/fs/cgroup"));
+  // Only cgroup v1 hierarchies.
+  EXPECT_EQ(
+      proc_util::parseProcSelfCgroup("12:memory:/user.slice\n"), std::nullopt);
+  // A cgroup outside the process's cgroup namespace.
+  EXPECT_EQ(
+      proc_util::parseProcSelfCgroup("0::/../edenfs.slice/edenfs@x.service\n"),
+      std::nullopt);
+}
+
+TEST(procUtil, isEdenfsUnitCgroup) {
+  EXPECT_TRUE(
+      proc_util::isEdenfsUnitCgroup(canonicalPath(
+          "/sys/fs/cgroup/user.slice/user-1.slice/user@1.service/"
+          "edenfs.slice/edenfs@home-u-local-.eden.service")));
+  EXPECT_FALSE(
+      proc_util::isEdenfsUnitCgroup(canonicalPath(
+          "/sys/fs/cgroup/user.slice/user-1.slice/user@1.service/"
+          "edenfs.slice")));
+  EXPECT_FALSE(proc_util::isEdenfsUnitCgroup(canonicalPath("/sys/fs/cgroup")));
+}
+
+#ifdef __linux__
+TEST(procUtil, readBlockIoStatsOnLinux) {
+  const auto cgroupDir = proc_util::readOwnCgroupDir();
+  auto stats = proc_util::readBlockIoStats(cgroupDir);
+  ASSERT_TRUE(stats.process.has_value());
+  // A test process is never in an edenfs unit.
+  EXPECT_EQ(proc_util::findOwnEdenfsUnitCgroup(), std::nullopt);
+  // Its own cgroup has an io.stat only when the io controller is enabled for
+  // it. The accounting is then readable, given that sysfs lists the block
+  // devices the cgroup has used.
+  if (cgroupDir &&
+      std::filesystem::exists((*cgroupDir + "io.stat"_pc).c_str())) {
+    EXPECT_TRUE(stats.cgroup.has_value());
+  }
 }
 #endif
 

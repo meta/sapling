@@ -152,6 +152,7 @@ eden_add_library(eden_fs_inodes
     eden_fs_utils_fs_channel_types
     eden_fs_utils_linux_kernel_version
     eden_fs_utils_nfs_socket
+    eden_fs_utils_proc_util
     fmt::fmt
   EXPORTED_DEPS
     Folly::folly_cancellation_token

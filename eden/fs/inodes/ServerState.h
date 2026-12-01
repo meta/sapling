@@ -99,6 +99,14 @@ class ServerState {
   }
 
   /**
+   * The daemon's cgroup when its block I/O accounting covers only the daemon
+   * and the processes it owns, for proc_util::readBlockIoStats().
+   */
+  const std::optional<AbsolutePath>& getBlockIoCgroup() const {
+    return blockIoCgroup_;
+  }
+
+  /**
    * Get the path to the server's thrift socket.
    *
    * This is used by the EdenMount to populate the `.eden/socket` special file.
@@ -276,6 +284,7 @@ class ServerState {
   std::shared_ptr<NfsServer> makeNfsServer(const EdenConfig& config) const;
 
   AbsolutePath socketPath_;
+  std::optional<AbsolutePath> blockIoCgroup_;
   UserInfo userInfo_;
   EdenStatsPtr edenStats_;
   std::shared_ptr<PrivHelper> privHelper_;

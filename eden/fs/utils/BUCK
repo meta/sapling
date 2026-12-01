@@ -157,6 +157,7 @@ cpp_library(
     srcs = ["ProcUtil.cpp"],
     headers = ["ProcUtil.h"],
     deps = [
+        "fbsource//third-party/fmt:fmt",
         "fbsource//xplat/folly:conv",
         "fbsource//xplat/folly:file_util",
         "fbsource//xplat/folly:string",
@@ -165,6 +166,7 @@ cpp_library(
         "//eden/common/utils:file_utils",
     ],
     exported_deps = [
+        "fbsource//xplat/folly:function",
         "fbsource//xplat/folly:range",
         "//eden/common/utils:path",
         "//eden/common/utils:process_info_cache",

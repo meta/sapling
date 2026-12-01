@@ -27,6 +27,7 @@
 #include "eden/fs/telemetry/ErrorLogger.h"
 #include "eden/fs/telemetry/IXplatLogger.h"
 #include "eden/fs/utils/Clock.h"
+#include "eden/fs/utils/ProcUtil.h"
 
 DEFINE_bool(
     fault_injection_block_mounts,
@@ -121,6 +122,16 @@ ServerState::ServerState(
   if (FLAGS_fault_injection_block_mounts) {
     faultInjector_->injectBlock("mount", ".*");
   }
+
+#ifdef __linux__
+  blockIoCgroup_ = proc_util::findOwnEdenfsUnitCgroup();
+  if (blockIoCgroup_) {
+    XLOGF(INFO, "reporting block I/O of cgroup {}", *blockIoCgroup_);
+  } else {
+    XLOG(INFO)
+        << "not running in an edenfs systemd unit; cgroup block I/O is not reported";
+  }
+#endif
 
   preloadCleanupScheduler_.addFunction(
       [this] { cleanupStalePreloadProgress(kPreloadCompletionTtl); },
