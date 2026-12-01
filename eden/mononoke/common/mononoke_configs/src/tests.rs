@@ -1025,6 +1025,68 @@ fn test_follow_moved_repo_specs() {
     );
 }
 
+// A repo the manifest sync keeps subscribed, but whose spec wasn't readable when
+// the manifest listed it, is subscribed once the spec is there.
+#[mononoke::test]
+fn test_subscribe_missing_repo_specs() {
+    const MANIFEST_PATH: &str = "test/manifest";
+    let shallow = |name: &str, id| TierRepoEntry {
+        is_deep_sharded: false,
+        ..entry(name, id, &format!("test/repos/{name}"))
+    };
+    let manifest = TierManifest {
+        repos: vec![
+            shallow("a", 1),
+            shallow("b", 2),
+            entry("c", 3, "test/repos/c"),
+        ],
+        storage: HashMap::from([(TEST_STORAGE.to_string(), test_raw_storage_config())]),
+        ..Default::default()
+    };
+    let source = Arc::new(TestSource::new());
+    source.insert_config(
+        MANIFEST_PATH,
+        &serde_json::to_string(&manifest).unwrap(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    for (name, id) in [("a", 1), ("c", 3)] {
+        source.insert_config(
+            &format!("test/repos/{name}"),
+            &valid_repo_spec_json(id, name),
+            ModificationTime::UnixTimestamp(0),
+        );
+    }
+    let store = ConfigStore::new(source.clone(), Duration::from_secs(1), None);
+    let mut cfg = empty_configs();
+    cfg.manifest_source = Some(Arc::new(ManifestSource::tier(
+        store
+            .get_config_handle::<TierManifest>(MANIFEST_PATH.to_string())
+            .unwrap(),
+    )));
+    cfg.repo_config_store = Some(store.clone());
+    cfg.config_store = Some(store.clone());
+    cfg.tier_name = Some(TEST_TIER.to_string());
+
+    assert_eq!(
+        cfg.subscribe_missing_repo_specs(),
+        vec!["a"],
+        "b has no spec yet, and c is deep-sharded"
+    );
+    assert_eq!(
+        cfg.subscribe_missing_repo_specs(),
+        Vec::<String>::new(),
+        "a is subscribed"
+    );
+
+    source.insert_config(
+        "test/repos/b",
+        &valid_repo_spec_json(2, "b"),
+        ModificationTime::UnixTimestamp(1),
+    );
+    assert_eq!(cfg.subscribe_missing_repo_specs(), vec!["b"]);
+    assert!(cfg.repo_handles.read().unwrap().contains_key("b"));
+}
+
 // A disabled manifest entry is not configured, before any spec is read.
 #[mononoke::test]
 fn test_disabled_repo_is_not_configured() {

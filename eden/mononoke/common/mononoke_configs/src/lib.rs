@@ -611,6 +611,39 @@ impl MononokeConfigs {
         Ok(names)
     }
 
+    /// Subscribes each repo the manifest sync keeps subscribed but that has no
+    /// subscription, such as one whose spec wasn't readable when the manifest
+    /// first listed it. Returns the repos it subscribed.
+    pub fn subscribe_missing_repo_specs(&self) -> Vec<String> {
+        let Some(manifest) = self.manifest() else {
+            return Vec::new();
+        };
+        let held: HashSet<String> = match self.repo_handles.read() {
+            Ok(handles) => handles.keys().cloned().collect(),
+            Err(e) => {
+                warn!("repo_handles lock poisoned: {e}");
+                return Vec::new();
+            }
+        };
+        manifest
+            .repos()
+            .iter()
+            .filter(|entry| !entry.is_deep_sharded && !held.contains(&entry.repo_name))
+            .filter_map(
+                |entry| match self.ensure_repo_config_handle(&entry.repo_name) {
+                    Ok(()) => Some(entry.repo_name.clone()),
+                    Err(e) => {
+                        warn!(
+                            "Failed to subscribe to the spec of {}: {e:#}",
+                            entry.repo_name
+                        );
+                        None
+                    }
+                },
+            )
+            .collect()
+    }
+
     /// Subscribes to a repo's spec, as [`Self::ensure_repo_config_handle`]
     /// does, failing if the repo is not in the manifest. Reached from
     /// ShardManager on_add_shard via `repos_manager::add_repo` ->

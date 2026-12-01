@@ -925,6 +925,15 @@ where
                 Ok(_) => {}
                 Err(e) => warn!("reconcile: failed to follow moved specs: {e:?}"),
             }
+            // And subscriptions a manifest change could not make because the
+            // spec was not yet readable.
+            let subscribed = self.configs.subscribe_missing_repo_specs();
+            if !subscribed.is_empty() {
+                info!(
+                    "reconcile: subscribed to the specs of {}",
+                    subscribed.join(", ")
+                );
+            }
 
             let manifest = self
                 .configs
