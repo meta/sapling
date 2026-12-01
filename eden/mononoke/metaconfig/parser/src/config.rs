@@ -3185,6 +3185,7 @@ mod test {
                 "test_storage".to_string() => test_raw_storage_config(),
             },
             None,
+            BTreeMap::new(),
         );
         let spec = |repo_id| repos::RepoSpec {
             repo_id,

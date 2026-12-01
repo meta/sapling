@@ -68,6 +68,7 @@ impl ServiceManifest {
         common: RawCommonConfig,
         storage: HashMap<String, RawStorageConfig>,
         presets: Option<Presets>,
+        p4_servers: BTreeMap<String, RawP4ServerConfig>,
     ) -> Self {
         let mut by_name = HashMap::with_capacity(repos.len());
         for (index, entry) in repos.iter().enumerate() {
@@ -79,7 +80,7 @@ impl ServiceManifest {
             common,
             storage,
             presets,
-            p4_servers: BTreeMap::new(),
+            p4_servers,
         }
     }
 
@@ -112,6 +113,7 @@ impl ServiceManifest {
             self.common,
             self.storage,
             self.presets,
+            self.p4_servers,
         )
     }
 
@@ -123,10 +125,13 @@ impl ServiceManifest {
 
 impl From<TierManifest> for ServiceManifest {
     fn from(manifest: TierManifest) -> Self {
-        Self {
-            p4_servers: manifest.p4_servers.unwrap_or_default(),
-            ..Self::new(manifest.repos, manifest.common, manifest.storage, None)
-        }
+        Self::new(
+            manifest.repos,
+            manifest.common,
+            manifest.storage,
+            None,
+            manifest.p4_servers.unwrap_or_default(),
+        )
     }
 }
 
@@ -213,6 +218,7 @@ pub fn service_view(
             common,
             deployment.storage.clone().into_iter().collect(),
             deployment.presets.clone(),
+            BTreeMap::new(),
         ),
         legacy_tier: service_config.legacy_tier.clone(),
     })
@@ -342,6 +348,7 @@ mod tests {
             Default::default(),
             HashMap::new(),
             None,
+            BTreeMap::new(),
         );
         assert_eq!(manifest.repos().len(), 3);
         assert_eq!(
@@ -351,6 +358,20 @@ mod tests {
         );
         assert_eq!(manifest.repo("b").map(|entry| entry.repo_id), Some(2));
         assert!(manifest.repo("c").is_none());
+    }
+
+    #[mononoke::test]
+    fn test_retain_repos_keeps_p4_servers() {
+        let manifest = ServiceManifest::from(TierManifest {
+            p4_servers: Some(btreemap! { "p4".to_owned() => RawP4ServerConfig::default() }),
+            ..Default::default()
+        });
+        let narrowed = manifest.retain_repos(|_| false);
+        assert_eq!(
+            narrowed.p4_servers.keys().collect::<Vec<_>>(),
+            vec!["p4"],
+            "a repo filter keeps the Perforce servers"
+        );
     }
 
     #[mononoke::test]
