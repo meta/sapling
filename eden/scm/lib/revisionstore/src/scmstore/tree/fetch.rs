@@ -24,7 +24,6 @@ use edenapi_types::TreeEntry;
 use format_util::hg_sha1_digest;
 use futures::StreamExt;
 use manifest_augmented_tree::AugmentedTree;
-use manifest_augmented_tree::AugmentedTreeWithDigest;
 use progress_model::ProgressBar;
 use smallvec::SmallVec;
 use storemodel::FileAuxData;
@@ -54,39 +53,31 @@ use crate::scmstore::fetch::FetchErrors;
 use crate::scmstore::fetch::FetchItemsWriter;
 use crate::scmstore::fetch::MaxFetchCount;
 use crate::scmstore::tree::types::AuxData;
+use crate::scmstore::tree::types::CasTree;
 use crate::scmstore::tree::types::LazyTree;
 
 const FILE_AUX_BATCH_THRESHOLD: usize = 1000;
 const TREE_AUX_BATCH_THRESHOLD: usize = 1000;
 const TREE_BATCH_THRESHOLD: usize = 100;
 
-fn cas_tree_entry(content: Blob, digest: CasDigest, verify_hash: bool) -> Result<TreeEntry> {
+fn cas_tree(content: Blob, digest: CasDigest, verify_hash: bool) -> Result<CasTree> {
     let augmented_tree = match content {
         Blob::Bytes(bytes) => AugmentedTree::try_deserialize(bytes.as_ref()),
         #[cfg(fbcode_build)]
         Blob::IOBuf(buf) => AugmentedTree::try_deserialize(buf.cursor()),
     }
     .context("deserializing CAS augmented tree")?;
-    let hg_node_id = augmented_tree.hg_node_id;
-    let computed_hg_node_id = augmented_tree.computed_hg_node_id;
-    let p1 = augmented_tree.p1.unwrap_or(NULL_ID);
-    let p2 = augmented_tree.p2.unwrap_or(NULL_ID);
-
-    let entry = TreeEntry::try_from(AugmentedTreeWithDigest {
-        augmented_manifest_id: digest.hash,
-        augmented_manifest_size: digest.size,
-        augmented_tree,
-    })
-    .context("converting CAS augmented tree")?;
+    let tree = CasTree::new(augmented_tree, digest).context("serializing CAS augmented tree")?;
 
     // The augmented tree carries the real content hash as `computed_hg_node_id`
     // when it differs from `hg_node_id` (hybrid manifests), so the check does
     // not depend on the requested path the way `TreeEntry::data_checked` does.
     if verify_hash {
-        let data = entry
-            .data_unchecked()
-            .ok_or_else(|| anyhow!("CAS augmented tree produced no content"))?;
-        let computed = hg_sha1_digest(&data, &p1, &p2);
+        let hg_node_id = tree.tree.hg_node_id;
+        let computed_hg_node_id = tree.tree.computed_hg_node_id;
+        let p1 = tree.tree.p1.unwrap_or(NULL_ID);
+        let p2 = tree.tree.p2.unwrap_or(NULL_ID);
+        let computed = hg_sha1_digest(&tree.blob, &p1, &p2);
         if computed != hg_node_id && Some(computed) != computed_hg_node_id {
             bail!(
                 "CAS tree content hashes to {computed}, expected {hg_node_id}{}",
@@ -96,7 +87,7 @@ fn cas_tree_entry(content: Blob, digest: CasDigest, verify_hash: bool) -> Result
             );
         }
     }
-    Ok(entry)
+    Ok(tree)
 }
 
 pub struct FetchState<'a> {
@@ -361,8 +352,8 @@ impl<'a> FetchState<'a> {
                     }
                 };
 
-                let mut entry = match cas_tree_entry(content, digest, verify_hash) {
-                    Ok(entry) => entry,
+                let cas_tree = match cas_tree(content, digest, verify_hash) {
+                    Ok(tree) => tree,
                     Err(error) => {
                         healthy = false;
                         let key_count = keys.len();
@@ -383,9 +374,10 @@ impl<'a> FetchState<'a> {
                     }
                 };
 
+                let tree_hgid = cas_tree.hgid();
                 let mut keys = keys;
                 keys.retain(|key| {
-                    let matches = entry.key.hgid == key.hgid;
+                    let matches = tree_hgid == key.hgid;
                     if !matches {
                         healthy = false;
                         errors += 1;
@@ -393,7 +385,7 @@ impl<'a> FetchState<'a> {
                             target: "cas_client",
                             ?digest,
                             expected = %key.hgid,
-                            actual = %entry.key.hgid,
+                            actual = %tree_hgid,
                             "CAS tree node does not match the requested tree"
                         );
                         self.errors.keyed_error(
@@ -401,7 +393,7 @@ impl<'a> FetchState<'a> {
                             anyhow!(
                                 "CAS tree node mismatch for {digest:?}: expected {}, got {}",
                                 key.hgid,
-                                entry.key.hgid
+                                tree_hgid
                             ),
                         );
                     }
@@ -412,11 +404,7 @@ impl<'a> FetchState<'a> {
                     continue;
                 };
 
-                let tree_hgid = entry.key.hgid;
-                // Set the requested path so non-root CAS trees are strictly hash-verified;
-                // an empty path permits legacy root-manifest hash mismatches.
-                entry.key.path = last_key.path.clone();
-                let tree = LazyTree::SaplingRemoteApi(entry, verify_hash, format);
+                let tree = LazyTree::Cas(Arc::new(cas_tree), format);
 
                 // Tree content is indexed by Hg ID, and every key above was checked against
                 // `tree_hgid`, so one cache entry serves every repository path.
@@ -440,20 +428,17 @@ impl<'a> FetchState<'a> {
                 }
                 self.cache_child_aux_data(&tree);
 
-                let mut accept_key = |key: Key, tree: LazyTree| {
-                    let tree_for_key = cas_tree_for_key(tree, &key);
-                    match self.accept_tree_for_key(
-                        key.clone(),
-                        tree_for_key,
-                        None,
-                        historystore_cache,
-                    ) {
-                        Ok(true) => hits += 1,
-                        Ok(false) => {}
-                        Err(error) => {
-                            errors += 1;
-                            self.errors.keyed_error(key, error);
-                        }
+                let mut accept_key = |key: Key, tree: LazyTree| match self.accept_tree_for_key(
+                    key.clone(),
+                    tree,
+                    None,
+                    historystore_cache,
+                ) {
+                    Ok(true) => hits += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        errors += 1;
+                        self.errors.keyed_error(key, error);
                     }
                 };
                 for key in keys {
@@ -621,15 +606,5 @@ impl<'a> FetchState<'a> {
             }
             self.trees_to_cache.clear();
         }
-    }
-}
-
-fn cas_tree_for_key(tree: LazyTree, key: &Key) -> LazyTree {
-    match tree {
-        LazyTree::SaplingRemoteApi(mut entry, verify_hash, format) => {
-            entry.key = key.clone();
-            LazyTree::SaplingRemoteApi(entry, verify_hash, format)
-        }
-        tree => tree,
     }
 }

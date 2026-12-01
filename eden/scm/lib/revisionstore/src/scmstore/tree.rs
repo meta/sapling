@@ -81,6 +81,7 @@ use crate::scmstore::fetch::KeyFetchError;
 use crate::scmstore::fetch::MaxFetchCount;
 use crate::scmstore::file::FileStore;
 use crate::scmstore::metrics::StoreLocation;
+use crate::scmstore::tree::types::CasTree;
 use crate::scmstore::tree::types::LazyTree;
 use crate::scmstore::tree::types::StoreTree;
 use crate::scmstore::tree::types::TreeAttributes;
@@ -1151,11 +1152,34 @@ impl TreeEntry for ScmStoreTreeEntry {
     fn iter<'a>(
         &'a self,
     ) -> Result<BoxRefIterator<'a, Result<(&'a PathComponent, HgId, TreeItemFlag)>>> {
-        self.basic_tree_entry()?.iter()
+        match &self.tree {
+            LazyTree::Cas(cas, ..) => Ok(Box::new(cas.entries().map(|(name, entry)| {
+                Ok((
+                    name.as_path_component(),
+                    CasTree::entry_hgid(entry),
+                    CasTree::entry_flag(entry),
+                ))
+            }))),
+            _ => self.basic_tree_entry()?.iter(),
+        }
     }
 
     fn iter_owned(&self) -> Result<BoxIterator<Result<(PathComponentBuf, HgId, TreeItemFlag)>>> {
-        self.basic_tree_entry()?.iter_owned()
+        match &self.tree {
+            LazyTree::Cas(cas, ..) => {
+                let cas = cas.clone();
+                let count = cas.entries().len();
+                Ok(Box::new((0..count).map(move |idx| {
+                    let (name, entry) = &cas.tree.entries[idx];
+                    Ok((
+                        name.clone(),
+                        CasTree::entry_hgid(entry),
+                        CasTree::entry_flag(entry),
+                    ))
+                })))
+            }
+            _ => self.basic_tree_entry()?.iter_owned(),
+        }
     }
 
     fn lookup(&self, name: &PathComponent) -> Result<Option<(HgId, TreeItemFlag)>> {
@@ -1221,6 +1245,7 @@ impl TreeEntry for ScmStoreTreeEntry {
                 .map(|t| t.size_hint())
                 .unwrap_or_default(),
             LazyTree::SaplingRemoteApi(slapi, ..) => slapi.children.as_ref().map(|c| c.len()),
+            LazyTree::Cas(cas, ..) => Some(cas.entries().len()),
             LazyTree::Null => Some(0),
         }
     }
@@ -1387,14 +1412,20 @@ mod tests {
     use storemodel::Kind;
     use storemodel::SerializationFormat;
     use storemodel::TreeAuxData;
+    use storemodel::TreeEntry as _;
+    use storemodel::TreeItemFlag;
     use storemodel::TreeStore as _;
     use tempfile::TempDir;
     use types::FetchContext;
     use types::HgId;
     use types::Key;
+    use types::PathComponentBuf;
     use types::RepoPathBuf;
     use types::fetch_mode::FetchMode;
 
+    use super::CasTree;
+    use super::LazyTree;
+    use super::ScmStoreTreeEntry;
     use crate::Metadata;
     use crate::SaplingRemoteApiTreeStore;
     use crate::StoreType;
@@ -1843,6 +1874,102 @@ mod tests {
         );
         assert_eq!(tree_cache.to_keys().len(), 1, "the tree should be cached");
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_cas_tree_matching_its_computed_id_is_accepted_at_any_path() -> Result<()> {
+        // The header's computed node id decides, not the path of the key.
+        let (results, tree_cache) =
+            fetch_mismatched_cas_tree(RepoPathBuf::from_string("dir".to_string())?, true)?;
+        assert_eq!(
+            results.len(),
+            1,
+            "the requested key should produce a result"
+        );
+        assert!(
+            results[0].is_ok(),
+            "a tree whose header declares its content hash should be accepted"
+        );
+        assert_eq!(tree_cache.to_keys().len(), 1, "the tree should be cached");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_cas_tree_serves_entries_without_parsing_the_blob() -> Result<()> {
+        let file_id = HgId::from_hex(b"1111111111111111111111111111111111111111")?;
+        let dir_id = HgId::from_hex(b"2222222222222222222222222222222222222222")?;
+        let sha1 = "4444444444444444444444444444444444444444";
+        let blake3 = "5555555555555555555555555555555555555555555555555555555555555555";
+        let dir_digest = "3333333333333333333333333333333333333333333333333333333333333333";
+        let blob = Bytes::from(format!("a.txt\0{file_id}\nsub\0{dir_id}t\n"));
+        let root_id = crate::trait_impls::sha1_digest(
+            &InsertOpts {
+                kind: Kind::Tree,
+                ..Default::default()
+            },
+            &blob,
+            SerializationFormat::Hg,
+        );
+        let serialized = format!(
+            "v1 {root_id} - - -\na.txt\0{file_id}r {blake3} 7 {sha1} -\nsub\0{dir_id}t {dir_digest} 10 a\n"
+        );
+        let augmented = AugmentedTree::try_deserialize(serialized.as_bytes())?;
+        let digest = augmented.compute_content_addressed_digest()?;
+        let cas = CasTree::new(augmented, digest)?;
+        let tree = LazyTree::Cas(Arc::new(cas), SerializationFormat::Hg);
+
+        assert_eq!(tree.hg_content()?, blob);
+        assert_eq!(
+            tree.aux_data()?,
+            Some(TreeAuxData {
+                augmented_manifest_id: digest.hash,
+                augmented_manifest_size: digest.size,
+            })
+        );
+        assert_eq!(
+            tree.children_with_acl()?,
+            vec![(PathComponentBuf::from_string("sub".to_string())?, dir_id)]
+        );
+        let cache_entry = tree
+            .indexedlog_cache_entry(root_id)?
+            .expect("CAS trees are cached");
+        assert_eq!(cache_entry.content()?, blob);
+        assert_eq!(cache_entry.acl_children_indices(), Some(&[1u32][..]));
+
+        let entry: ScmStoreTreeEntry = tree.into();
+        let items: Vec<_> = entry
+            .iter()?
+            .map(|item| item.map(|(name, hgid, flag)| (name.to_string(), hgid, flag)))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            items,
+            vec![
+                (
+                    "a.txt".to_string(),
+                    file_id,
+                    TreeItemFlag::File(storemodel::FileType::Regular)
+                ),
+                ("sub".to_string(), dir_id, TreeItemFlag::Directory),
+            ]
+        );
+        let file_aux: Vec<_> = entry.file_aux_iter()?.collect::<Result<_>>()?;
+        assert_eq!(file_aux.len(), 1);
+        assert_eq!(file_aux[0].0, file_id);
+        assert_eq!(file_aux[0].1.total_size, 7);
+        assert_eq!(file_aux[0].1.sha1, sha1.parse()?);
+        let tree_aux: Vec<_> = entry.tree_aux_data_iter()?.collect::<Result<_>>()?;
+        assert_eq!(
+            tree_aux,
+            vec![(
+                dir_id,
+                TreeAuxData {
+                    augmented_manifest_id: dir_digest.parse()?,
+                    augmented_manifest_size: 10,
+                }
+            )]
+        );
         Ok(())
     }
 
