@@ -17,6 +17,8 @@
 #include <folly/test/TestUtils.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <chrono>
 #include <csignal>
 
 #include "eden/common/utils/FaultInjector.h"
@@ -46,6 +48,7 @@
 #include "eden/fs/store/ScmStatusDiffCallback.h"
 #include "eden/fs/store/TreeCache.h"
 #include "eden/fs/testharness/FakeBackingStore.h"
+#include "eden/fs/testharness/FakeFuse.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/InodeUnloader.h"
 #include "eden/fs/testharness/TestChecks.h"
@@ -594,6 +597,275 @@ void runModifyFileTests(folly::StringPiece path) {
 
 // Test with file names that will be at the beginning of the directory,
 // in the middle of the directory, and at the end of the directory.
+
+#ifndef _WIN32
+namespace {
+const timespec kMtime1{1600000000, 1};
+const timespec kMtime2{1700000000, 3};
+
+std::pair<int64_t, int64_t> parts(timespec ts) {
+  return {ts.tv_sec, ts.tv_nsec};
+}
+
+std::pair<int64_t, int64_t> mtimeOf(
+    TestMount& testMount,
+    folly::StringPiece path) {
+  return parts(stMtime(testMount.getInode(RelativePathPiece{path})
+                           ->stat(ObjectFetchContext::getNullContext())
+                           .get(0ms)));
+}
+} // namespace
+
+TEST(CheckoutTest, updatesFilesWhoseBackingStoreMtimeChanges) {
+  auto builder1 = FakeTreeBuilder();
+  builder1.setFile("dir/loaded", "contents of loaded\n");
+  builder1.setFile("dir/unloaded", "contents of unloaded\n");
+  builder1.setFile("dir/reloaded", "contents of reloaded\n");
+  builder1.setFile("dir/unchanged", "contents of unchanged\n");
+  for (const auto* path :
+       {"dir/loaded", "dir/unloaded", "dir/reloaded", "dir/unchanged"}) {
+    builder1.setMtime(path, kMtime1);
+  }
+  TestMount testMount{builder1};
+
+  // The second commit has the same contents. Only modification times differ.
+  auto builder2 = builder1.clone();
+  builder2.setMtime("dir/loaded", kMtime2);
+  builder2.setMtime("dir/unloaded", kMtime2);
+  builder2.setMtime("dir/reloaded", kMtime2);
+  builder2.finalize(testMount.getBackingStore(), true);
+  testMount.getBackingStore()->putCommit("2", builder2)->setReady();
+
+  // Inodes stay loaded for as long as these pointers exist.
+  const auto dir = testMount.getTreeInode("dir");
+  const auto loaded = testMount.getFileInode("dir/loaded");
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir/loaded"));
+  const auto unchangedIno =
+      testMount.getFileInode("dir/unchanged")->getNodeId();
+  // A file that was loaded and unloaded again has an inode metadata record.
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir/reloaded"));
+  dir->unloadChildrenNow();
+
+  auto executor = testMount.getServerExecutor().get();
+  auto checkoutResult =
+      testMount
+          .checkout(RootId{"2"}, ObjectFetchContext::getNullContext(), __func__)
+          .waitVia(executor);
+  ASSERT_TRUE(checkoutResult.isReady());
+  EXPECT_EQ(0, std::move(checkoutResult).get().conflicts.size());
+
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "dir/loaded"));
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "dir/unloaded"));
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "dir/reloaded"));
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir/unchanged"));
+  EXPECT_EQ(unchangedIno, testMount.getFileInode("dir/unchanged")->getNodeId());
+}
+
+TEST(CheckoutTest, forcedCheckoutRestoresBackingStoreMtimes) {
+  auto builder = FakeTreeBuilder();
+  builder.setFile("dir/file", "contents\n");
+  builder.setFile("dir/removed", "contents\n");
+  builder.setMtime("dir/file", kMtime1);
+  builder.setMtime("dir", kMtime2);
+  TestMount testMount{builder};
+
+  testMount.getClock().advance(10min);
+  testMount.overwriteFile("dir/file", "changed\n");
+  testMount.deleteFile("dir/removed");
+  const auto now = parts(testMount.getClock().getRealtime());
+  EXPECT_EQ(now, mtimeOf(testMount, "dir/file"));
+  EXPECT_EQ(now, mtimeOf(testMount, "dir"));
+
+  // A forced checkout of the commit that is checked out drops the changes.
+  auto executor = testMount.getServerExecutor().get();
+  auto checkoutResult = testMount
+                            .checkout(
+                                testMount.getEdenMount()->getCheckedOutRootId(),
+                                ObjectFetchContext::getNullContext(),
+                                __func__,
+                                CheckoutMode::FORCE)
+                            .waitVia(executor);
+  ASSERT_TRUE(checkoutResult.isReady());
+  std::move(checkoutResult).get();
+
+  EXPECT_EQ("contents\n", testMount.readFile("dir/file"));
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir/file"));
+  // The directory matches its tree again.
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "dir"));
+}
+
+TEST(CheckoutTest, loadedDirectoryTakesTheMtimeOfItsNewTree) {
+  auto builder1 = FakeTreeBuilder();
+  builder1.setFile("dir/a", "a\n");
+  builder1.setFile("onlymtime/a", "a\n");
+  builder1.setFile("unloaded/a", "a\n");
+  builder1.setMtime("dir", kMtime1);
+  builder1.setMtime("onlymtime", kMtime1);
+  builder1.setMtime("unloaded", kMtime1);
+  TestMount testMount{builder1};
+
+  // "dir" gets a new file and a new modification time; "onlymtime" only a
+  // new modification time.
+  auto builder2 = builder1.clone();
+  builder2.setFile("dir/b", "b\n");
+  builder2.setMtime("dir", kMtime2);
+  builder2.setMtime("onlymtime", kMtime2);
+  builder2.setMtime("unloaded", kMtime2);
+  builder2.finalize(testMount.getBackingStore(), true);
+  testMount.getBackingStore()->putCommit("2", builder2)->setReady();
+
+  // Inodes stay loaded for as long as these pointers exist.
+  const auto dir = testMount.getTreeInode("dir");
+  const auto onlyMtime = testMount.getTreeInode("onlymtime");
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir"));
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "onlymtime"));
+
+  testMount.getClock().advance(10min);
+  auto executor = testMount.getServerExecutor().get();
+
+  // A dry run leaves the times alone.
+  auto dryRunResult = testMount
+                          .checkout(
+                              RootId{"2"},
+                              ObjectFetchContext::getNullContext(),
+                              __func__,
+                              CheckoutMode::DRY_RUN)
+                          .waitVia(executor);
+  ASSERT_TRUE(dryRunResult.isReady());
+  std::move(dryRunResult).get();
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir"));
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "onlymtime"));
+
+  auto checkoutResult =
+      testMount
+          .checkout(RootId{"2"}, ObjectFetchContext::getNullContext(), __func__)
+          .waitVia(executor);
+  ASSERT_TRUE(checkoutResult.isReady());
+  EXPECT_EQ(0, std::move(checkoutResult).get().conflicts.size());
+
+  // The same inodes, which match their new trees, report the trees' times.
+  EXPECT_EQ(dir, testMount.getTreeInode("dir"));
+  EXPECT_EQ(onlyMtime, testMount.getTreeInode("onlymtime"));
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "dir"));
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "onlymtime"));
+  // A directory that was not loaded is loaded from its new tree.
+  EXPECT_EQ(parts(kMtime2), mtimeOf(testMount, "unloaded"));
+  // Both changed during this checkout.
+  for (const auto& inode : {dir, onlyMtime}) {
+    EXPECT_EQ(
+        parts(testMount.getClock().getRealtime()),
+        parts(stCtime(
+            inode->stat(ObjectFetchContext::getNullContext()).get(0ms))));
+  }
+}
+
+TEST(CheckoutTest, modifiedDirectoryKeepsItsOwnMtime) {
+  auto builder1 = FakeTreeBuilder();
+  builder1.setFile("changed/a", "a\n");
+  builder1.setFile("unchanged/a", "a\n");
+  builder1.setMtime("changed", kMtime1);
+  builder1.setMtime("unchanged", kMtime1);
+  TestMount testMount{builder1};
+
+  // The new commit gives both directories another modification time. It
+  // adds a file to "changed" and leaves the entries of "unchanged" alone.
+  auto builder2 = builder1.clone();
+  builder2.setFile("changed/b", "b\n");
+  builder2.setMtime("changed", kMtime2);
+  builder2.setMtime("unchanged", kMtime2);
+  builder2.finalize(testMount.getBackingStore(), true);
+  testMount.getBackingStore()->putCommit("2", builder2)->setReady();
+
+  // An untracked file makes each directory differ from both of its trees.
+  testMount.getClock().advance(10min);
+  const auto untrackedTime = testMount.getClock().getRealtime();
+  testMount.addFile("changed/untracked", "untracked\n");
+  testMount.addFile("unchanged/untracked", "untracked\n");
+
+  testMount.getClock().advance(10min);
+  const auto checkoutTime = testMount.getClock().getRealtime();
+  auto executor = testMount.getServerExecutor().get();
+  auto checkoutResult =
+      testMount
+          .checkout(RootId{"2"}, ObjectFetchContext::getNullContext(), __func__)
+          .waitVia(executor);
+  ASSERT_TRUE(checkoutResult.isReady());
+  EXPECT_EQ(0, std::move(checkoutResult).get().conflicts.size());
+
+  // Checkout changed the entries of "changed", and nothing in "unchanged".
+  EXPECT_EQ(parts(checkoutTime), mtimeOf(testMount, "changed"));
+  EXPECT_EQ(parts(untrackedTime), mtimeOf(testMount, "unchanged"));
+}
+
+#ifdef __linux__
+namespace {
+constexpr auto kFuseTimeout = std::chrono::seconds{10};
+
+bool sawInodeInvalidation(FakeFuse& fuse, InodeNumber ino) {
+  const auto responses = fuse.getAllResponses();
+  return std::any_of(
+      responses.begin(), responses.end(), [ino](const auto& response) {
+        return response.header.error == FUSE_NOTIFY_INVAL_INODE &&
+            reinterpret_cast<const fuse_notify_inval_inode_out*>(
+                response.body.data())
+                ->ino == ino.get();
+      });
+}
+} // namespace
+
+TEST(CheckoutTest, directoryThatTakesItsTreesMtimeIsInvalidated) {
+  auto builder1 = FakeTreeBuilder();
+  builder1.setFile("dir/sub/file", "one\n");
+  builder1.setMtime("dir", kMtime1);
+  TestMount testMount{builder1};
+  auto fuse = std::make_shared<FakeFuse>();
+  testMount.startFuseAndWait(fuse);
+  SCOPE_EXIT {
+    fuse->close();
+    testMount.getEdenMount()
+        ->getFsChannelCompletionFuture()
+        .within(kFuseTimeout)
+        .getVia(testMount.getServerExecutor().get());
+  };
+
+  // The new commit changes a file below "dir". The entries of "dir" and its
+  // modification time stay as they are.
+  auto builder2 = builder1.clone();
+  builder2.replaceFile("dir/sub/file", "two\n");
+  builder2.finalize(testMount.getBackingStore(), true);
+  testMount.getBackingStore()->putCommit("2", builder2)->setReady();
+
+  // Inodes stay loaded for as long as these pointers exist.
+  const auto dir = testMount.getTreeInode("dir");
+  const auto sub = testMount.getTreeInode("dir/sub");
+
+  // Give "dir" a local change and take it back. Its entries match its tree
+  // again, but it has an mtime of its own, which the kernel may have cached.
+  testMount.getClock().advance(10min);
+  testMount.addFile("dir/tmp", "tmp\n");
+  testMount.deleteFile("dir/tmp");
+  EXPECT_EQ(
+      parts(testMount.getClock().getRealtime()), mtimeOf(testMount, "dir"));
+  testMount.getEdenMount()->flushInvalidations().get(kFuseTimeout);
+  fuse->getAllResponses();
+
+  testMount.getClock().advance(10min);
+  auto executor = testMount.getServerExecutor().get();
+  auto checkoutResult =
+      testMount
+          .checkout(RootId{"2"}, ObjectFetchContext::getNullContext(), __func__)
+          .waitVia(executor);
+  ASSERT_TRUE(checkoutResult.isReady());
+  EXPECT_EQ(0, std::move(checkoutResult).get().conflicts.size());
+
+  // "dir" is identical to its tree again and reports the tree's mtime, so
+  // the kernel must drop what it has cached.
+  EXPECT_EQ(parts(kMtime1), mtimeOf(testMount, "dir"));
+  testMount.getEdenMount()->flushInvalidations().get(kFuseTimeout);
+  EXPECT_TRUE(sawInodeInvalidation(*fuse, dir->getNodeId()));
+}
+#endif // __linux__
+#endif // !_WIN32
 
 TEST(CheckoutTest, modifyFileBeginning) {
   runModifyFileTests("a/b/aaa.txt");

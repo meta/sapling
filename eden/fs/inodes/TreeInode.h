@@ -1509,7 +1509,10 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    *   mtime and ctime become the current time and the kernel's cache of it
    *   is invalidated.
    * - The directory is marked identical to `tree` if it is, and as
-   *   materialized otherwise.
+   *   materialized otherwise. When it is identical, it takes the mtime a
+   *   directory loaded from `tree` has: the one the tree's id carries, if
+   *   any. If that changes its times, the kernel's cache of it is
+   *   invalidated.
    * - It is saved to the overlay.
    *
    * It then tells its parent if its materialization state changed. A dry run
@@ -1517,7 +1520,8 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    *
    * `invalidation` is set if the cache was invalidated. The caller passes it
    * to co_finishInvalidateDirCache() once no lock is held, also if this
-   * throws: `invalidation` is set before any step that can fail.
+   * throws: `invalidation` is set with the change it is for, before any later
+   * step can fail.
    */
   void finalizeCheckout(
       CheckoutContext* ctx,

@@ -6377,6 +6377,24 @@ void TreeInode::finalizeCheckout(
 
   auto saveOverlaySpan = ctx->createSpan("saveOverlayPostCheckout");
 
+#ifndef _WIN32
+  // The mtime this directory gets if it turns out to be identical to `tree`:
+  // the one a directory loaded from `tree` reports. Read here so that the
+  // lock below is not held for it.
+  //
+  // An NFS client drops the names it has cached for a directory only when the
+  // directory's mtime changes, and the tree's mtime can be the one the
+  // directory already reports. On NFS a directory whose entries changed
+  // therefore keeps the time of the checkout.
+  std::optional<EdenTimestamp> treeMtime;
+  if (tree && !ctx->isDryRun() &&
+      !(entriesChanged && getMount()->getNfsdChannel())) {
+    if (const auto mtime = getObjectStore().getMtime(tree->getObjectId())) {
+      treeMtime = EdenTimestamp{*mtime};
+    }
+  }
+#endif
+
   bool isMaterialized;
   bool stateChanged;
   {
@@ -6489,6 +6507,25 @@ void TreeInode::finalizeCheckout(
     auto newId = tryToDematerialize();
     contents->treeId = newId;
     isMaterialized = contents->isMaterialized();
+#ifndef _WIN32
+    if (newId && treeMtime) {
+      // This directory is identical to the Tree, whatever it went through
+      // to get here.
+      bool timesChanged = false;
+      getMount()->getInodeMetadataTable()->modifyOrThrow(
+          getNodeId(), [&](auto& metadata) {
+            if (metadata.timestamps.mtime != *treeMtime) {
+              metadata.timestamps.mtime = *treeMtime;
+              metadata.timestamps.ctime = getNow();
+              timesChanged = true;
+            }
+          });
+      if (timesChanged && !invalidation) {
+        // The kernel may have cached the times this replaced.
+        invalidation = prepareInvalidateDirCache(*contents);
+      }
+    }
+#endif
     // If our tree id changed, even if it references the same contents, we
     // must tell the parent so it can update its id. Therefore, don't use
     // BackingStore::areObjectsKnownIdentical here.

@@ -36,6 +36,7 @@ cpp_unittest(
         "//eden/fs/store:context",
         "//eden/fs/store:store",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
+        "//eden/fs/testharness:fake_fuse",
         "//eden/fs/testharness:inode_unloader",
         "//eden/fs/testharness:test_checks",
         "//eden/fs/testharness:test_mount",
