@@ -138,3 +138,41 @@ async fn test_each_call_for_a_changelist_is_made_through_its_source(
     }
     Ok(())
 }
+
+#[mononoke::fbinit_test]
+async fn test_derived_data_rows_name_the_batch(fb: FacebookInit) -> Result<()> {
+    let (ctx, dir) = scuba_logging_context(fb)?;
+    let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+    let master = BookmarkKey::new("master")?;
+    let options = ImportOptions {
+        backfill_derivation: BackfillDerivation::OnlySpecificTypes(vec![DerivableType::Fsnodes]),
+        ..Default::default()
+    };
+
+    import_changelists(
+        &ctx,
+        &repo,
+        &two_changelists(),
+        DEPOT,
+        &master,
+        &[7, 9],
+        &options,
+    )
+    .await?;
+
+    let csids = built_csids(fb, &[7, 9]).await?;
+    let rows = scuba_rows(&dir, "Generated derived data batch")?;
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert_eq!(row["first_change"], 7, "{row:?}");
+        assert_eq!(row["last_change"], 9, "{row:?}");
+        assert_eq!(row["first_csid"], csids[0], "{row:?}");
+        assert_eq!(row["last_csid"], csids[1], "{row:?}");
+    }
+    let imported = scuba_rows(&dir, "P4 changelist imported")?;
+    assert_eq!(imported.len(), 2, "{imported:?}");
+    for row in &imported {
+        assert!(row.get("first_change").is_none(), "{row:?}");
+    }
+    Ok(())
+}

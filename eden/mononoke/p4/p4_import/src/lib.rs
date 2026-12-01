@@ -1402,6 +1402,16 @@ async fn commit_built(
             )
         })
         .unzip();
+    // Saving, deriving and committing rows name the batch. The shared derived-data code
+    // overwrites the changeset range on its `Flushed *` rows with its own sub-batch.
+    let batch_ctx = ctx.with_mutated_scuba(|mut scuba| {
+        scuba
+            .add_opt("first_change", changes.first().copied())
+            .add_opt("last_change", changes.last().copied())
+            .add_opt("first_csid", imported.first().map(|i| i.cs_id.to_string()))
+            .add_opt("last_csid", imported.last().map(|i| i.cs_id.to_string()));
+        scuba
+    });
     // Each `CommitInfo` holds up to 10k paths; `log_new_commits` ignores them without a destination.
     let commit_infos = if repo
         .repo_config()
@@ -1419,11 +1429,11 @@ async fn commit_built(
     let derive = options
         .backfill_derivation
         .types(&repo.repo_derived_data().active_config().types);
-    let (save_and_derive, _) = save_and_derive_batch(ctx, repo, changesets, &derive)
+    let (save_and_derive, _) = save_and_derive_batch(&batch_ctx, repo, changesets, &derive)
         .try_timed()
         .await
         .with_context(|| format!("saving changelists {}..={last}", changes[0]))
-        .map_err(|error| batch.failed(ctx, Stage::SaveAndDerive, error))?;
+        .map_err(|error| batch.failed(&batch_ctx, Stage::SaveAndDerive, error))?;
 
     let (commit, ()) = async {
         let mut txn = repo.bookmarks().create_transaction(ctx.clone());
@@ -1444,7 +1454,7 @@ async fn commit_built(
     .try_timed()
     .await
     .with_context(|| format!("committing changelists {}..={last}", changes[0]))
-    .map_err(|error| batch.failed(ctx, Stage::Commit, error))?;
+    .map_err(|error| batch.failed(&batch_ctx, Stage::Commit, error))?;
     let imported = ImportedBatch {
         changelists: imported,
         build: build_time,

@@ -1238,6 +1238,26 @@ fn scuba_rows(dir: &TempDir, log_tag: &str) -> Result<Vec<Value>> {
     Ok(matching)
 }
 
+/// The ids of the changesets `two_changelists` builds for `changes` on a fresh repo.
+async fn built_csids(fb: FacebookInit, changes: &[u64]) -> Result<Vec<String>> {
+    let ctx = CoreContext::test_mock(fb);
+    let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+    let built = build_changesets(
+        &ctx,
+        &repo,
+        &two_changelists(),
+        DEPOT,
+        None,
+        changes,
+        &ImportOptions::default(),
+    )
+    .await?;
+    Ok(built
+        .iter()
+        .map(|built| built.changeset.get_changeset_id().to_string())
+        .collect())
+}
+
 #[mononoke::fbinit_test]
 async fn test_build_failure_logs_the_stage_and_the_changelist(fb: FacebookInit) -> Result<()> {
     let (ctx, dir) = scuba_logging_context(fb)?;
@@ -1265,6 +1285,8 @@ async fn test_build_failure_logs_the_stage_and_the_changelist(fb: FacebookInit) 
     assert_eq!(row["failed_change"], 8);
     assert_eq!(row["depot_root"], DEPOT);
     assert_eq!(row["bookmark"], "master");
+    assert!(row.get("first_csid").is_none(), "{row:?}");
+    assert!(row.get("last_csid").is_none(), "{row:?}");
     let error = row["error"].as_str().unwrap();
     assert!(error.contains("building changelist 8"), "{error}");
     Ok(())
@@ -1298,6 +1320,9 @@ async fn test_commit_failure_logs_the_stage_and_the_batch(fb: FacebookInit) -> R
     assert_eq!(row["stage"], "commit");
     assert_eq!(row["batch_changelists"], 2);
     assert!(row.get("failed_change").is_none(), "{row:?}");
+    let csids = built_csids(fb, &[7, 9]).await?;
+    assert_eq!(row["first_csid"], csids[0]);
+    assert_eq!(row["last_csid"], csids[1]);
     let error = row["error"].as_str().unwrap();
     assert!(error.contains("committing changelists 7..=9"), "{error}");
     assert!(scuba_rows(&dir, "P4 changelist imported")?.is_empty());
