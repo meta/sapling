@@ -419,7 +419,10 @@ async fn upload_data(
 fn generate_key(chunk_id: u32, data: &[u8], suffix: &str) -> String {
     let hash = Blake2b512::digest(data);
 
-    format!("streaming_clone-chunk{chunk_id:06}-{hash:x}-{suffix}",)
+    format!(
+        "streaming_clone-chunk{chunk_id:06}-{hash}-{suffix}",
+        hash = hex::encode(&hash)
+    )
 }
 
 fn can_add_entry(chunk: &Chunk, entry: &Entry, max_data_size: u32) -> bool {
