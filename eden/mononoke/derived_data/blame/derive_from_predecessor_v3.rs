@@ -27,10 +27,22 @@ use mononoke_types::blame_v2::BlameV2Id;
 use mononoke_types::blame_v3::BlameV3Id;
 use mononoke_types::typed_hash::HistoryManifestFileId;
 
+use crate::DEFAULT_BLAME_FILESIZE_LIMIT;
 use crate::mapping_v2::RootBlameV2;
 
 /// Number of paths whose blame blob is copied concurrently.
 const COPY_CONCURRENCY: usize = 256;
+
+/// Fails unless blame v2 and v3 have the same file size limit: blame v3 derived
+/// from blame v2 copies its blobs, which hold v2's decision on each file's size.
+pub(crate) fn check_predecessor_limits(v2_limit: Option<u64>, v3_limit: Option<u64>) -> Result<()> {
+    let limit = |limit: Option<u64>| limit.unwrap_or(DEFAULT_BLAME_FILESIZE_LIMIT);
+    anyhow::ensure!(
+        limit(v2_limit) == limit(v3_limit),
+        "blame v3 can't be derived from blame v2 while their file size limits differ"
+    );
+    Ok(())
+}
 
 /// Derive blame v3 for a changeset by re-keying its blame v2 blobs.
 ///

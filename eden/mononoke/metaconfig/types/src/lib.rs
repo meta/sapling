@@ -763,9 +763,12 @@ pub struct DerivedDataTypesConfig {
     /// `derived_root_fsnode.HASH` becomes `derived_root_fsnode.PREFIXHASH`.
     pub mapping_key_prefixes: HashMap<DerivableType, String>,
 
-    /// Override the file size limit for blame. Blame won't be derived for files which
-    /// size is above the limit. Default: `blame::DEFAULT_BLAME_FILESIZE_LIMIT`.
-    pub blame_filesize_limit: Option<u64>,
+    /// Blame v2 isn't derived for files larger than this. Default:
+    /// `blame::DEFAULT_BLAME_FILESIZE_LIMIT`.
+    pub blame_v2_filesize_limit: Option<u64>,
+
+    /// The same for blame v3.
+    pub blame_v3_filesize_limit: Option<u64>,
 
     /// Whether to save committer field in commit extras when generating
     /// hg changesets.

@@ -87,7 +87,7 @@ async fn load_content_for_blame(
                 .repo_derived_data()
                 .manager()
                 .config()
-                .blame_filesize_limit
+                .blame_v3_filesize_limit
                 .unwrap_or(DEFAULT_BLAME_FILESIZE_LIMIT);
             fetch_content_for_blame_by_content_id(
                 ctx,

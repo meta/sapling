@@ -29,6 +29,7 @@ use mononoke_types::HistoryManifestDirectoryId;
 use mononoke_types::blame_v3::BLAME_V3_VERSION;
 
 use crate::batch_v3::derive_blame_v3_in_batch;
+use crate::derive_from_predecessor_v3::check_predecessor_limits;
 use crate::derive_from_predecessor_v3::derive_blame_v3_from_predecessor;
 use crate::derive_v3::derive_blame_v3;
 use crate::mapping_v2::RootBlameV2;
@@ -229,6 +230,11 @@ impl DerivableUntopologically for RootBlameV3 {
         derivation_ctx: &DerivationContext,
         bonsai: BonsaiChangeset,
     ) -> Result<Self> {
+        let config = derivation_ctx.config();
+        check_predecessor_limits(
+            config.blame_v2_filesize_limit,
+            config.blame_v3_filesize_limit,
+        )?;
         let csid = bonsai.get_changeset_id();
         let (blame_v2, root_manifest) = future::try_join(
             derivation_ctx.fetch_dependency::<RootBlameV2>(ctx, csid),

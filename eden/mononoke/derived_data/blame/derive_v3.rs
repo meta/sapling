@@ -71,7 +71,7 @@ pub(crate) async fn derive_blame_v3(
 
     let filesize_limit = derivation_ctx
         .config()
-        .blame_filesize_limit
+        .blame_v3_filesize_limit
         .unwrap_or(DEFAULT_BLAME_FILESIZE_LIMIT);
     let renames = Arc::new(renames);
     // Paths the changeset itself modifies. A path in the history manifest diff

@@ -43,7 +43,9 @@ use tests_utils::store_files;
 use tests_utils::store_rename;
 
 use crate::BlameError;
+use crate::DEFAULT_BLAME_FILESIZE_LIMIT;
 use crate::RootBlameV2;
+use crate::derive_from_predecessor_v3::check_predecessor_limits;
 use crate::derive_from_predecessor_v3::derive_blame_v3_from_predecessor;
 use crate::fetch_blame_v2;
 use crate::fetch_blame_v3;
@@ -338,11 +340,15 @@ async fn test_blame_size_rejected_version(
 
     let repo: TestRepo = TestRepoFactory::new(fb)?
         .with_config_override(|config| {
-            config
+            let types = config
                 .derived_data_config
                 .get_active_config_mut()
-                .expect("No enabled derived data types config")
-                .blame_filesize_limit = Some(4);
+                .expect("No enabled derived data types config");
+            // Only the limit of the type fetched.
+            match version {
+                BlameVersion::V2 => types.blame_v2_filesize_limit = Some(4),
+                BlameVersion::V3 => types.blame_v3_filesize_limit = Some(4),
+            }
         })
         .build()
         .await?;
@@ -922,4 +928,18 @@ fn annotate(
         result.push('\n');
     }
     Ok(result)
+}
+
+// Blame v3 derives from blame v2 only while both have the same file size
+// limit, unset meaning the default.
+#[mononoke::test]
+fn test_predecessor_needs_equal_limits() {
+    assert!(check_predecessor_limits(None, None).is_ok());
+    assert!(check_predecessor_limits(None, Some(DEFAULT_BLAME_FILESIZE_LIMIT)).is_ok());
+    assert!(check_predecessor_limits(Some(5), Some(5)).is_ok());
+    assert!(
+        check_predecessor_limits(None, Some(2 * DEFAULT_BLAME_FILESIZE_LIMIT)).is_err(),
+        "v3 would keep v2's rejections of files within its own limit"
+    );
+    assert!(check_predecessor_limits(Some(7), Some(5)).is_err());
 }

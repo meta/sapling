@@ -48,7 +48,7 @@ pub async fn fetch_content_for_blame(
         .repo_derived_data()
         .manager()
         .config()
-        .blame_filesize_limit
+        .blame_v2_filesize_limit
         .unwrap_or(DEFAULT_BLAME_FILESIZE_LIMIT);
     let blobstore = repo.repo_blobstore_arc() as Arc<dyn KeyedBlobstore>;
     fetch_content_for_blame_with_limit(ctx, &blobstore, file_unode_id, filesize_limit).await

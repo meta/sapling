@@ -65,7 +65,7 @@ pub(crate) async fn derive_blame_v2(
 
     let filesize_limit = derivation_ctx
         .config()
-        .blame_filesize_limit
+        .blame_v2_filesize_limit
         .unwrap_or(DEFAULT_BLAME_FILESIZE_LIMIT);
     let renames = Arc::new(renames);
     let blobstore = derivation_ctx.blobstore();

@@ -82,7 +82,7 @@ impl PipelineDerivable for RootBlameV2 {
 
         let filesize_limit = derivation
             .config()
-            .blame_filesize_limit
+            .blame_v2_filesize_limit
             .unwrap_or(DEFAULT_BLAME_FILESIZE_LIMIT);
 
         let blame_key_prefix = pipeline_blame_key_prefix(derivation);
