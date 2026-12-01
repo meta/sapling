@@ -436,10 +436,14 @@ impl MononokeConfigs {
         });
     }
 
-    /// Drop the per-repo ConfigHandle (called by ShardManager on_drop_shard via
-    /// repos_manager::remove_repo). Symmetric counterpart to load_repo_config_handle.
+    /// Ends the subscription of a repo the job no longer holds, unless the
+    /// manifest sync subscribes it, so a later change such as re-enabling it is
+    /// seen.
     /// No-op if no handle is held.
     pub fn remove_repo_config_handle(&self, repo_name: &str) {
+        if self.syncs_repo(repo_name) {
+            return;
+        }
         let had_handle = match self.repo_handles.write() {
             Ok(mut handles) => handles.remove(repo_name).is_some(),
             Err(e) => {
@@ -461,6 +465,17 @@ impl MononokeConfigs {
                 });
             }
         }
+    }
+
+    /// Whether the manifest sync keeps `repo_name` subscribed: it is in the
+    /// manifest and not deep-sharded.
+    fn syncs_repo(&self, repo_name: &str) -> bool {
+        let Some(manifest) = self.manifest() else {
+            return false;
+        };
+        manifest
+            .repo(repo_name)
+            .is_some_and(|entry| !entry.is_deep_sharded)
     }
 
     /// Moves each subscribed repo whose manifest entry names another spec path
@@ -775,8 +790,8 @@ impl MononokeConfigs {
 
     /// Reads and parses `repo_name`'s config without subscribing to its spec or
     /// caching the result, so a job can read a repo it does not hold. A repo
-    /// that is subscribed is read through its subscription; one only in the
-    /// legacy config cache comes from there.
+    /// that is subscribed is read from the cache, or else through its
+    /// subscription; one only in the legacy config cache comes from there.
     pub fn read_repo_config(&self, repo_name: &str) -> Result<RepoConfig> {
         let subscribed = self
             .repo_handles
@@ -785,6 +800,9 @@ impl MononokeConfigs {
             .get(repo_name)
             .map(|subscription| subscription.handle.clone());
         if let Some(handle) = subscribed {
+            if let Some(config) = self.repo_configs.load().get(repo_name) {
+                return Ok(config.clone());
+            }
             return self
                 .parse_repo_spec_handle(&handle)
                 .map(|(config, _)| config);
@@ -807,6 +825,27 @@ impl MononokeConfigs {
         let handle = configerator_repo_spec_handle(&entry.config_path, config_store)?;
         self.parse_repo_spec_handle(&handle)
             .map(|(config, _)| config)
+    }
+
+    /// Reads the configs of `repo_names` as [`Self::read_repo_config`] does,
+    /// without subscribing to any, keeping each failure.
+    pub fn read_repo_configs_checked(&self, repo_names: &[String]) -> BatchLoadOutcome {
+        let mut outcome = BatchLoadOutcome {
+            loaded: Vec::new(),
+            failed: Vec::new(),
+        };
+        for name in repo_names {
+            match self.read_repo_config(name) {
+                Ok(config) => outcome.loaded.push((name.clone(), config)),
+                Err(e) => outcome.failed.push((name.clone(), e)),
+            }
+        }
+        outcome
+    }
+
+    /// The configured repos, from the legacy config cache and the manifest.
+    pub fn served_repo_names(&self) -> Vec<String> {
+        self.all_repo_names()
     }
 
     /// Reads every configured repo's config, including repos this job does not

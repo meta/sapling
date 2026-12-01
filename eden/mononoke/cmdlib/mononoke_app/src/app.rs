@@ -770,10 +770,13 @@ impl MononokeApp {
     fn startup_repo_names(&self, service: Option<&ShardedService>) -> Result<Vec<String>> {
         let repo_filter = self.environment().filter_repos.clone();
 
-        // Load configs from both legacy blob and manifest, keeping the per-repo
-        // parse failures so we can optionally fail closed instead of silently
-        // serving fewer/0 repos.
-        let outcome = self.configs.load_all_repo_configs_checked()?;
+        // Read the configs of the repos this job loads by itself, keeping the
+        // per-repo parse failures so we can optionally fail closed instead of
+        // silently serving fewer/0 repos. Reading subscribes to nothing, so a
+        // deep-sharded repo is subscribed only once ShardManager assigns it.
+        let outcome = self
+            .configs
+            .read_repo_configs_checked(&self.configs.served_repo_names());
         self.enforce_startup_parse_failures(&outcome.failed, service)?;
         let configs = outcome.loaded;
 

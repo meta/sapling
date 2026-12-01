@@ -1587,3 +1587,34 @@ async fn test_manifest_reload_ignores_repos_outside_scope() {
     assert!(fx.repo_configs.load().repos.contains_key("repo/x2"));
     assert!(!fx.repo_configs.load().repos.contains_key("repo/z"));
 }
+
+// A repo renamed in the manifest, same id, is subscribed and served under its
+// new name only, and its id names the new repo.
+#[mononoke::test]
+async fn test_manifest_reload_follows_renamed_repo() {
+    const OLD_PATH: &str = "test/repos/x";
+    const NEW_PATH: &str = "test/repos/x2";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, OLD_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(OLD_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    fx.run().await;
+
+    fx.put_spec(NEW_PATH, &valid_repo_spec_json(1, "repo/x2"), 1);
+    fx.swap_manifest(
+        &good_manifest("tier_v0", vec![spec_entry("repo/x2", 1, NEW_PATH)]),
+        2,
+    );
+    fx.run().await;
+
+    assert_eq!(subscribed_path(&fx, "repo/x2"), NEW_PATH);
+    assert!(!fx.repo_handles.read().unwrap().contains_key("repo/x"));
+    let configs = fx.repo_configs.load();
+    assert!(!configs.repos.contains_key("repo/x"));
+    assert_eq!(
+        configs
+            .get_repo_config_by_raw_id(1)
+            .map(|(name, _)| name.as_str()),
+        Some("repo/x2")
+    );
+}

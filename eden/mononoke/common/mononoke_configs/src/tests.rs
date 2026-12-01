@@ -1137,3 +1137,73 @@ fn test_scope_narrows_the_manifest() {
     assert!(cfg.get_or_load_repo_config("repo/y").is_err());
     assert!(!cfg.repo_handles.read().unwrap().contains_key("repo/y"));
 }
+
+// Reading configs subscribes to nothing: a subscribed repo is read from the
+// cache, another through a spec read that is not kept.
+#[mononoke::test]
+fn test_read_repo_configs_subscribes_nothing() {
+    let x = valid_repo_spec_json(1, "repo/x");
+    let y = valid_repo_spec_json(2, "repo/y");
+    let cfg = batch_configs(
+        vec![
+            entry("repo/x", 1, "test/repos/x"),
+            entry("repo/y", 2, "test/repos/y"),
+        ],
+        &[("test/repos/x", x.as_str()), ("test/repos/y", y.as_str())],
+    );
+    cfg.get_or_load_repo_config("repo/x").unwrap();
+
+    let outcome = cfg.read_repo_configs_checked(&[
+        "repo/x".to_string(),
+        "repo/y".to_string(),
+        "repo/z".to_string(),
+    ]);
+    let mut loaded: Vec<(String, i32)> = outcome
+        .loaded
+        .iter()
+        .map(|(name, config)| (name.clone(), config.repoid.id()))
+        .collect();
+    loaded.sort();
+    assert_eq!(
+        loaded,
+        vec![("repo/x".to_string(), 1), ("repo/y".to_string(), 2)]
+    );
+    assert_eq!(outcome.failed.len(), 1, "repo/z is not configured");
+    let handles = cfg.repo_handles.read().unwrap();
+    assert!(handles.contains_key("repo/x"));
+    assert!(!handles.contains_key("repo/y"));
+    assert!(!cfg.repo_configs.load().repos.contains_key("repo/y"));
+}
+
+// Releasing a deep-sharded repo, as ShardManager's drop does, ends its
+// subscription; a repo the manifest sync subscribes keeps it, so a later change,
+// such as re-enabling it, is still seen.
+#[mononoke::test]
+fn test_remove_repo_config_handle_keeps_synced_repos() {
+    let deep = valid_repo_spec_json(1, "deep");
+    let shallow = valid_repo_spec_json(2, "shallow");
+    let cfg = batch_configs(
+        vec![
+            entry("deep", 1, "test/repos/deep"),
+            TierRepoEntry {
+                is_deep_sharded: false,
+                ..entry("shallow", 2, "test/repos/shallow")
+            },
+        ],
+        &[
+            ("test/repos/deep", deep.as_str()),
+            ("test/repos/shallow", shallow.as_str()),
+        ],
+    );
+    cfg.get_or_load_repo_config("deep").unwrap();
+    cfg.get_or_load_repo_config("shallow").unwrap();
+
+    cfg.remove_repo_config_handle("deep");
+    cfg.remove_repo_config_handle("shallow");
+
+    let handles = cfg.repo_handles.read().unwrap();
+    assert!(!handles.contains_key("deep"));
+    assert!(!cfg.repo_configs.load().repos.contains_key("deep"));
+    assert!(handles.contains_key("shallow"));
+    assert!(cfg.repo_configs.load().repos.contains_key("shallow"));
+}
