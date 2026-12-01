@@ -222,6 +222,11 @@ fn never_drops_deep_present_in_manifest() {
         None,
         "a deep repo is never dropped by the controller"
     );
+
+    // Nor when its spec disables it.
+    let desired_map = HashMap::from([("d".to_string(), desired(false, 1, 0))]);
+    let actions = compute_actions(&state, &names(&["d"]), &manifest, &desired_map, None).actions;
+    assert_ne!(actions.get("d"), Some(&RepoAction::Drop));
 }
 
 // ---- reconcile driver: fakes + flows ----

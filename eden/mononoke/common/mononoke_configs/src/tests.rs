@@ -1025,6 +1025,28 @@ fn test_follow_moved_repo_specs() {
     );
 }
 
+// A disabled manifest entry is not configured, before any spec is read.
+#[mononoke::test]
+fn test_disabled_repo_is_not_configured() {
+    let cfg = batch_configs(
+        vec![
+            entry("repo/x", 1, "test/repos/x"),
+            TierRepoEntry {
+                enabled: Some(false),
+                ..entry("repo/y", 2, "test/repos/y")
+            },
+        ],
+        &[],
+    );
+    assert!(cfg.is_enabled("repo/x"));
+    assert!(!cfg.is_disabled("repo/x"));
+    assert!(!cfg.is_enabled("repo/y"));
+    assert!(cfg.is_disabled("repo/y"));
+    assert!(!cfg.is_enabled("repo/z"));
+    assert!(!cfg.is_disabled("repo/z"));
+    assert!(cfg.repo_handles.read().unwrap().is_empty());
+}
+
 // A repo outside the job's scope is not in its manifest: it is neither
 // configured nor loaded, even when asked for.
 #[mononoke::test]
@@ -1048,8 +1070,8 @@ fn test_scope_narrows_the_manifest() {
         .collect();
     assert_eq!(names, ["repo/x"]);
     assert_eq!(cfg.enabled_repo_names(), vec!["repo/x".to_string()]);
-    assert!(cfg.is_configured("repo/x"));
-    assert!(!cfg.is_configured("repo/y"));
+    assert!(cfg.is_enabled("repo/x"));
+    assert!(!cfg.is_enabled("repo/y"));
 
     assert!(cfg.read_repo_config("repo/y").is_err());
     assert!(cfg.get_or_load_repo_config("repo/y").is_err());
@@ -1077,8 +1099,8 @@ fn test_scope_of_names() {
     let mut served = cfg.enabled_repo_names();
     served.sort();
     assert_eq!(served, vec!["repo/x".to_string(), "repo/z".to_string()]);
-    assert!(cfg.is_configured("repo/z"));
-    assert!(!cfg.is_configured("repo/y"));
+    assert!(cfg.is_enabled("repo/z"));
+    assert!(!cfg.is_enabled("repo/y"));
 
     let manifest = TierManifest {
         repos: entries(),

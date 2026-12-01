@@ -23,6 +23,7 @@ use MononokeAppStats_ods3_types::MononokeAppStats;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::ensure;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use config_reconcile::ConfigSource;
@@ -207,10 +208,16 @@ where
             let _permit = build_permits.acquire_owned().await?;
             let start = Instant::now();
             let result: Result<Repo> = async {
+                // A repo can be disabled after its placeholder was registered.
+                ensure!(
+                    !configs.is_disabled(&repo_name),
+                    "Repo {repo_name} is disabled"
+                );
                 // get_or_load_repo_config_and_source subscribes the per-repo
                 // ConfigHandle internally.
                 let (mut repo_config, source) =
                     configs.get_or_load_repo_config_and_source(&repo_name)?;
+                ensure!(repo_config.enabled, "Repo {repo_name} is disabled");
                 if redaction_disabled {
                     repo_config.redaction = Redaction::Disabled;
                 }
@@ -373,6 +380,22 @@ impl<Repo> MononokeReposManager<Repo> {
             .map(|(config, _)| config)
     }
 
+    /// The config of an enabled repo, refusing a disabled one before subscribing
+    /// to its spec.
+    fn enabled_repo_config_and_source(
+        &self,
+        repo_name: &str,
+    ) -> Result<(RepoConfig, RepoConfigSource)> {
+        ensure!(
+            !self.configs.is_disabled(repo_name),
+            "Repo {repo_name} is disabled"
+        );
+        let (config, source) = self.repo_config_and_source(repo_name)?;
+        // Static configs have no manifest entry to check first.
+        ensure!(config.enabled, "Repo {repo_name} is disabled");
+        Ok((config, source))
+    }
+
     /// [`Self::repo_config`] with where the config came from.
     fn repo_config_and_source(&self, repo_name: &str) -> Result<(RepoConfig, RepoConfigSource)> {
         let (mut repo_config, source) =
@@ -392,7 +415,7 @@ impl<Repo> MononokeReposManager<Repo> {
         // repo_config_and_source) subscribes the per-repo ConfigHandle
         // internally.
         let (repo_config, source) = self
-            .repo_config_and_source(repo_name)
+            .enabled_repo_config_and_source(repo_name)
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
         let repo_id = repo_config.repoid.id();
         let common_config = self.configs.repo_configs().common.clone();
@@ -442,8 +465,8 @@ impl<Repo> MononokeReposManager<Repo> {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>,
     {
-        let repo_config = self
-            .repo_config(repo_name)
+        let (repo_config, _) = self
+            .enabled_repo_config_and_source(repo_name)
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
         if lazy_for_service(&repo_config, service) {
             return self
@@ -602,12 +625,17 @@ where
     }
     // Tier membership is the authorisation boundary: nothing outside the
     // manifest is read, let alone built. Misses are rare, so no cache.
-    let Some(repo_id) = configs
-        .manifest()
-        .and_then(|manifest| manifest.repo(repo_name).map(|entry| entry.repo_id))
-    else {
+    let Some((repo_id, enabled)) = configs.manifest().and_then(|manifest| {
+        manifest
+            .repo(repo_name)
+            .map(|entry| (entry.repo_id, entry.enabled != Some(false)))
+    }) else {
         return Ok(None);
     };
+    // A repo the manifest marks disabled is not served, so its spec isn't read.
+    if !enabled {
+        return Ok(None);
+    }
     let repo_config = match configs.get_or_load_repo_config(repo_name) {
         Ok(repo_config) => repo_config,
         Err(e) => {
@@ -1166,13 +1194,14 @@ fn scheme_from_config_path(config_path: &str) -> CommitIdentityScheme {
 }
 
 /// Tier-wide (name -> scheme) map as a pure function of the manifest: every
-/// entry, no spec reads, no per-task state. The manifest is what the tier
+/// entry its spec does not disable, no spec reads, no per-task state. The manifest is what the tier
 /// serves, so the map is complete by construction and cannot shrink with what
 /// this task happens to have cached.
 fn repo_names_from_manifest(manifest: &ServiceManifest) -> HashMap<String, CommitIdentityScheme> {
     manifest
         .repos()
         .iter()
+        .filter(|entry| entry.enabled != Some(false))
         .map(|entry| {
             (
                 entry.repo_name.clone(),

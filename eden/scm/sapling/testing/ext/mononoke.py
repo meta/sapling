@@ -1390,18 +1390,18 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
             spec["preset"] = definition["preset"]
         config_path = f"scm/mononoke/repos/{tier}/{encoded}"
         _write_json(fs, f"{dst}/{config_path}", spec)
-        entries.append(
-            {
-                "repo_name": repo_name,
-                "repo_id": spec["repo_id"],
-                "config_path": config_path,
-                "is_deep_sharded": any(
-                    repo_config.get("deep_sharding_config", {})
-                    .get("status", {})
-                    .values()
-                ),
-            }
-        )
+        entry = {
+            "repo_name": repo_name,
+            "repo_id": spec["repo_id"],
+            "config_path": config_path,
+            "is_deep_sharded": any(
+                repo_config.get("deep_sharding_config", {}).get("status", {}).values()
+            ),
+        }
+        # As configerator generates them, entries record only a disabled repo.
+        if not spec["enabled"]:
+            entry["enabled"] = False
+        entries.append(entry)
 
     manifest = {
         "repos": entries,
@@ -1427,6 +1427,7 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
                 "spec_path": entry["config_path"].removeprefix("scm/mononoke/repos/"),
                 "is_deep_sharded": entry["is_deep_sharded"],
                 "service_groups": [tier],
+                **({"enabled": False} if "enabled" in entry else {}),
             }
             for entry in entries
         ],

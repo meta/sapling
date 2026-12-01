@@ -229,8 +229,12 @@ pub(crate) fn compute_actions(
         let served_gen = state.get(name).and_then(RepoState::generation);
 
         let action = if is_loaded && !deep && (!in_manifest || d.is_some_and(|d| !d.enabled)) {
-            // Positive-evidence drop: gone from the manifest, or disabled.
-            // Never deep; never on an unreadable spec (d == None keeps it).
+            // Positive-evidence drop: gone from the manifest, or disabled. Never
+            // on an unreadable spec (d == None keeps it). Never deep: the
+            // manifest's flag is any service's, so a repo deep-sharded for
+            // another service may be served here as a shallow one, and once
+            // dropped nothing would build it again. ShardManager drops a
+            // disabled repo it assigned.
             Some(RepoAction::Drop)
         } else if !is_loaded && !deep && d.is_some_and(|d| d.enabled) {
             // New shallow enabled member.

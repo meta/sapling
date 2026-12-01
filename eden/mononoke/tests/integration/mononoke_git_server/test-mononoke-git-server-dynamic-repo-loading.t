@@ -57,6 +57,11 @@
   $ cd "$TESTTMP"
   $ REPOID=1 REPONAME="second_repo" quiet gitimport "$SECOND_GIT_REPO" --derive-hg --generate-bookmarks full-repo
 
+# A third repo whose spec disables it
+  $ cd "$TESTTMP/mononoke-config"
+  $ REPOID=2 ENABLED=false setup_mononoke_repo_config "disabled_repo"
+  $ cd "$TESTTMP"
+
 # Enable the JustKnob for dynamic repo loading
   $ merge_just_knobs <<EOF
   > {
@@ -105,3 +110,12 @@
   $ cd second_repo_clone
   $ cat file1
   this is second repo file1
+
+# Test 3: a disabled repo is not configured, so the server doesn't load it and
+# reports it as not found
+  $ cd "$TESTTMP"
+  $ git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/disabled_repo.git disabled_repo_clone
+  Cloning into 'disabled_repo_clone'...
+  remote: Repository does not exist: disabled_repo
+  fatal: repository 'https://localhost:$LOCAL_PORT/repos/git/ro/disabled_repo.git/' not found
+  [128]

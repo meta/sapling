@@ -349,11 +349,30 @@ impl MononokeConfigs {
         }
     }
 
-    /// Whether `repo_name` is configured, whether or not it is loaded here.
-    pub fn is_configured(&self, repo_name: &str) -> bool {
-        self.manifest()
-            .is_some_and(|manifest| manifest.repo(repo_name).is_some())
-            || self.repo_configs.load().repos.contains_key(repo_name)
+    /// Whether `repo_name` is configured and enabled, whether or not it is
+    /// loaded here.
+    pub fn is_enabled(&self, repo_name: &str) -> bool {
+        match self.manifest_enabled(repo_name) {
+            Some(enabled) => enabled,
+            None => self
+                .repo_configs
+                .load()
+                .get(repo_name)
+                .is_some_and(|config| config.enabled),
+        }
+    }
+
+    /// Whether the manifest records `repo_name` as disabled.
+    pub fn is_disabled(&self, repo_name: &str) -> bool {
+        self.manifest_enabled(repo_name) == Some(false)
+    }
+
+    /// Whether the manifest's entry for `repo_name` is enabled; `None` if the
+    /// manifest has no entry for it, or there is no manifest.
+    fn manifest_enabled(&self, repo_name: &str) -> Option<bool> {
+        self.manifest()?
+            .repo(repo_name)
+            .map(|entry| entry.enabled != Some(false))
     }
 
     /// The latest repo configs fetched from the underlying configuration store.

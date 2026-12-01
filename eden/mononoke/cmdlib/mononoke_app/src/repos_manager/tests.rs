@@ -508,15 +508,18 @@ fn test_scheme_from_config_path_follows_the_tree_layout() {
     assert_eq!(scheme_from_config_path(""), UNKNOWN);
 }
 
-// Every manifest entry is listed, enabled or not, served or not; an empty
-// manifest yields an empty map.
+// Every manifest entry is listed, served or not, unless it is disabled; an
+// empty manifest yields an empty map.
 #[mononoke::test]
-fn test_repo_names_from_manifest_lists_every_entry() {
-    let names = repo_names_from_manifest(&ServiceManifest::from(manifest_of(&[
+fn test_repo_names_from_manifest_lists_every_enabled_entry() {
+    let mut manifest = manifest_of(&[
         ("a", git_path("a")),
         ("fbsource", hg_path("fbsource")),
         ("odd", "elsewhere/odd".to_string()),
-    ])));
+        ("off", git_path("off")),
+    ]);
+    manifest.repos[3].enabled = Some(false);
+    let names = repo_names_from_manifest(&ServiceManifest::from(manifest));
     assert_eq!(
         names,
         names_of(&[("a", GIT), ("fbsource", HG), ("odd", UNKNOWN)])
@@ -806,10 +809,27 @@ fn on_demand_fixture(
     Arc<MononokeConfigs>,
     ConfigStore,
 ) {
+    on_demand_fixture_with_disabled(names, with_specs, &[])
+}
+
+/// [`on_demand_fixture`], with the manifest marking `disabled` disabled.
+fn on_demand_fixture_with_disabled(
+    names: &[&str],
+    with_specs: &[(&str, bool)],
+    disabled: &[&str],
+) -> (
+    Arc<MononokeRepos<i32>>,
+    Arc<CountingLoader>,
+    Arc<MononokeConfigs>,
+    ConfigStore,
+) {
     let entries: Vec<(&str, String)> = names.iter().map(|n| (*n, git_path(n))).collect();
     let mut manifest: TierManifest = serde_json::from_str(&manifest_json(&entries)).unwrap();
     for (i, entry) in manifest.repos.iter_mut().enumerate() {
         entry.repo_id = i as i32 + 1;
+        if disabled.contains(&entry.repo_name.as_str()) {
+            entry.enabled = Some(false);
+        }
     }
     let source = Arc::new(TestSource::new());
     source.insert_config(
@@ -886,6 +906,24 @@ async fn test_get_or_load_repo_disabled_member_is_unknown() {
             .is_none()
     );
     assert!(repos.iter_names().next().is_none());
+    assert_eq!(loader.loads.load(Ordering::SeqCst), 0);
+}
+
+// The manifest marks the repo disabled and it has no spec, which would be an
+// error if the spec were read.
+#[mononoke::test]
+async fn test_get_or_load_repo_disabled_in_the_manifest_is_unknown_without_reading_a_spec() {
+    let (repos, loader, configs, _store) = on_demand_fixture_with_disabled(&["a"], &[], &["a"]);
+    assert!(
+        get_or_load_repo_in(&repos, &configs, "a")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repos.iter_names().next().is_none(),
+        "no placeholder was registered"
+    );
     assert_eq!(loader.loads.load(Ordering::SeqCst), 0);
 }
 
@@ -1134,6 +1172,21 @@ async fn first_request_build_during_a_spec_change(
         "a later pass with nothing changed builds nothing"
     );
     Ok((serving.repo_config().clone(), Arc::ptr_eq(&serving, &first)))
+}
+
+// A lazily loaded repo whose spec is disabled after it was assigned isn't built
+// on its first request.
+#[mononoke::fbinit_test]
+async fn test_first_request_does_not_build_a_disabled_repo(fb: FacebookInit) -> Result<()> {
+    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_json(1, "a", false), |inner| {
+        Arc::new(inner)
+    })?;
+    fx.repos.add_lazy_repo("a", 1);
+    let Err(err) = fx.repos.get("a").await else {
+        panic!("a disabled repo is not built");
+    };
+    assert!(format!("{err:#}").contains("Repo a is disabled"), "{err:#}");
+    Ok(())
 }
 
 // A first request builds an assigned deep-sharded repo from its spec as the

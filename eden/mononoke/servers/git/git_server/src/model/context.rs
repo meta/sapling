@@ -248,11 +248,8 @@ impl GitServerContext {
                 None => {
                     // A repo in the manifest is configured whether or not it is
                     // loaded here; the check loads nothing.
-                    let repo_exists_in_config = inner
-                        .repos
-                        .repo_mgr
-                        .configs()
-                        .is_configured(&method_info.repo);
+                    let repo_exists_in_config =
+                        inner.repos.repo_mgr.configs().is_enabled(&method_info.repo);
                     if repo_exists_in_config {
                         // Repo exists but is not loaded, we'll need to add it
                         Err(Some(inner.repos.repo_mgr.clone()))
