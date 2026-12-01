@@ -36,11 +36,6 @@ impl TreeStateRoot {
         self.version
     }
 
-    pub fn set_version(&mut self, value: u32) {
-        self.version = value;
-        self.dirty = true;
-    }
-
     pub fn file_count(&self) -> u32 {
         self.file_count
     }

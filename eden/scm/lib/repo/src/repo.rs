@@ -343,18 +343,8 @@ impl Repo {
         self.metalog()?.read().get_remotenames()
     }
 
-    pub fn set_remote_bookmarks(&self, names: &BTreeMap<RefName, HgId>) -> Result<()> {
-        self.metalog()?.write().set_remotenames(names)
-    }
-
     pub fn local_bookmarks(&self) -> Result<BTreeMap<RefName, HgId>> {
         self.metalog()?.read().get_bookmarks()
-    }
-
-    pub fn add_requirement(&mut self, requirement: &str) -> Result<()> {
-        self.info.requirements.add(requirement);
-        self.info.requirements.flush()?;
-        Ok(())
     }
 
     pub fn add_store_requirement(&mut self, requirement: &str) -> Result<()> {

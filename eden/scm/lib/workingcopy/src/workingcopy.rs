@@ -104,7 +104,6 @@ pub struct WorkingCopy {
     pub(crate) dot_hg_path: PathBuf,
     pub journal: Journal,
     watchman_client: Arc<DeferredWatchmanClient>,
-    notify_parents_change_func: Option<Box<dyn Fn(&[HgId]) -> Result<()> + Send + Sync>>,
     support_submodules: bool,
     pub file_system_type: FileSystemType,
 }
@@ -221,7 +220,6 @@ impl WorkingCopy {
             dot_hg_path,
             journal,
             watchman_client,
-            notify_parents_change_func: None,
             support_submodules,
             file_system_type,
         })
@@ -815,26 +813,6 @@ impl WorkingCopy {
     pub fn config(&self) -> &Arc<dyn Config> {
         &self.config
     }
-
-    /// Update the "parent change" callback.
-    /// It will be called immediately with the current parents.
-    pub fn set_notify_parents_change_func(
-        &mut self,
-        func: impl Fn(&[HgId]) -> Result<()> + 'static + Send + Sync,
-    ) -> Result<()> {
-        let func = Box::new(func);
-        let parents = self.parents()?;
-        (func)(&parents)?;
-        self.notify_parents_change_func = Some(func);
-        Ok(())
-    }
-
-    fn notify_parents_change(&self, parents: &[HgId]) -> Result<()> {
-        if let Some(func) = self.notify_parents_change_func.as_ref() {
-            (func)(parents)?;
-        }
-        Ok(())
-    }
 }
 
 // Example:
@@ -887,7 +865,6 @@ impl<'a> LockedWorkingCopy<'a> {
         self.filesystem
             .lock()
             .set_parents(p1, p2, parent_tree_hash)?;
-        self.wc.notify_parents_change(&parents)?;
         Ok(())
     }
 
