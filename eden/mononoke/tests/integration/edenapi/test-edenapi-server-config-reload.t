@@ -15,6 +15,10 @@
   $ setup_configerator_configs
   $ REPOID=1 setup_mononoke_repo_config "other_repo"
 
+An ACL that lets no one read, for later:
+  $ jq '.repos.closed = {"actions": {"read": [], "write": []}}' "$ACL_FILE" > "$TESTTMP/closed_acls.json"
+  $ mv "$TESTTMP/closed_acls.json" "$ACL_FILE"
+
   $ capabilities() {
   >   sslcurlas client0 -s -o /dev/null -w 'HTTP %{http_code}\n' "https://localhost:$MONONOKE_SOCKET/edenapi/$1/capabilities"
   > }
@@ -107,5 +111,41 @@ rebuilt:
   $ wait_since_mark "rebuilt=1"
   $ since_mark "reconcile:"
   [INFO] reconcile: built=0 rebuilt=1 unchanged=0 dropped=0 failed=0 deferred=0
+  $ capabilities repo
+  HTTP 200
+
+A change to the common config that no repo keeps rebuilds nothing; the edit
+after it shows when the passes have run:
+  $ COMMON="$TESTTMP/mononoke-config/common/common.toml"
+  $ mark
+  $ sed -i '1i loadlimiter_category="test"' "$COMMON"
+  $ render_mononoke_config
+  $ force_update_configerator
+  $ set_callsign other_repo SEVEN
+  $ wait_since_mark "rebuilt=1"
+  $ since_mark "reconcile:"
+  [INFO] reconcile: built=0 rebuilt=1 unchanged=0 dropped=0 failed=0 deferred=0
+
+A repo keeps the global allowlist it was built with, so a change to it rebuilds
+every repo. With its ACL closed, the client can't read the repo until the
+allowlist names it:
+  $ mark
+  $ sed -i 's/^hipster_acl=.*/hipster_acl="closed"/' "$TESTTMP/mononoke-config/repo_definitions/repo/server.toml"
+  $ render_mononoke_config
+  $ force_update_configerator
+  $ wait_since_mark "rebuilt=1"
+  $ capabilities repo
+  HTTP 403
+  $ mark
+  $ cat >> "$COMMON" <<CONF
+  > [[global_allowlist]]
+  > identity_type = "$CLIENT0_ID_TYPE"
+  > identity_data = "$CLIENT0_ID_DATA"
+  > CONF
+  $ render_mononoke_config
+  $ force_update_configerator
+  $ wait_since_mark "rebuilt=2"
+  $ since_mark "reconcile:"
+  [INFO] reconcile: built=0 rebuilt=2 unchanged=0 dropped=0 failed=0 deferred=0
   $ capabilities repo
   HTTP 200

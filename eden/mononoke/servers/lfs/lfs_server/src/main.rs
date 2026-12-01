@@ -43,6 +43,7 @@ use gotham_ext::middleware::TimerMiddleware;
 use gotham_ext::middleware::TlsSessionDataMiddleware;
 use gotham_ext::serve;
 use http::header::HeaderValue;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use metaconfig_types::ShardedService;
@@ -102,6 +103,9 @@ pub struct Repo {
 
     #[facet]
     repo_config: RepoConfig,
+
+    #[facet]
+    common_config: CommonConfig,
 
     #[facet]
     repo_config_source: RepoConfigSource,

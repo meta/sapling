@@ -22,6 +22,7 @@ use commit_graph::CommitGraph;
 use commit_graph::CommitGraphWriter;
 use ephemeral_blobstore::Bubble;
 use ephemeral_blobstore::RepoEphemeralStore;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use mononoke_api::RepoWithBubble;
 use mutable_renames::MutableRenames;
@@ -41,6 +42,9 @@ pub struct Repo {
 
     #[facet]
     pub repo_config: RepoConfig,
+
+    #[facet]
+    pub common_config: CommonConfig,
 
     #[facet]
     pub repo_blobstore: RepoBlobstore,

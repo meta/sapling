@@ -120,6 +120,7 @@ use mercurial_derivation::MappedHgChangesetId;
 use mercurial_derivation::RootHgAugmentedManifestId;
 use mercurial_mutation::HgMutationStore;
 use mercurial_types::Globalrev;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigRef;
 use metaconfig_types::RepoConfigSource;
@@ -288,6 +289,9 @@ pub struct Repo {
 
     #[facet]
     pub repo_config: RepoConfig,
+
+    #[facet]
+    pub common_config: CommonConfig,
 
     #[facet]
     pub repo_config_source: RepoConfigSource,

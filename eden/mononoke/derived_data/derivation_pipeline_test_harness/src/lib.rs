@@ -52,6 +52,7 @@ use futures::stream::TryStreamExt;
 use justknobs::test_helpers::JustKnobsInMemory;
 use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::with_just_knobs_async;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::DerivationPipelineConfig;
 use metaconfig_types::DerivationPipelineStageConfig;
 use metaconfig_types::RepoConfig;
@@ -78,6 +79,7 @@ pub struct TestRepo(
     RepoBlobstore,
     FilestoreConfig,
     RepoConfig,
+    CommonConfig,
 );
 
 /// The pipeline-derivable types verified by the harness.

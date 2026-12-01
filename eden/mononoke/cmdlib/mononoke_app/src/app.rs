@@ -47,6 +47,7 @@ use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::StorageConfigs;
 use metaconfig_types::BlobConfig;
 use metaconfig_types::BlobstoreId;
+use metaconfig_types::CommonConfigRef;
 use metaconfig_types::Redaction;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigRef;
@@ -716,6 +717,7 @@ impl MononokeApp {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -735,6 +737,7 @@ impl MononokeApp {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -754,6 +757,7 @@ impl MononokeApp {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -845,6 +849,7 @@ impl MononokeApp {
         Names: IntoIterator<Item = String>,
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -870,6 +875,7 @@ impl MononokeApp {
         Names: IntoIterator<Item = String>,
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -893,6 +899,7 @@ impl MononokeApp {
         Names: IntoIterator<Item = String>,
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -913,6 +920,7 @@ impl MononokeApp {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -957,6 +965,7 @@ impl MononokeApp {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,

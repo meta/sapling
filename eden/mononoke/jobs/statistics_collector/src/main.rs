@@ -52,6 +52,7 @@ use mercurial_types::HgFileNodeId;
 use mercurial_types::HgManifestId;
 use mercurial_types::sharded_augmented_manifest::hg_manifest_diff;
 use mercurial_types::sharded_augmented_manifest::list_hg_leaf_entries;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use mononoke_app::MononokeApp;
 use mononoke_app::MononokeAppBuilder;
@@ -99,6 +100,9 @@ pub struct Repo {
     repo_identity: RepoIdentity,
     #[facet]
     repo_config: RepoConfig,
+
+    #[facet]
+    common_config: CommonConfig,
 }
 
 /// Tool to calculate repo statistic

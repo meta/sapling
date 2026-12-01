@@ -32,6 +32,7 @@ use commit_graph::CommitGraphWriter;
 use common_base::CommonBaseArgs;
 use descendants::DescendantsArgs;
 use is_ancestor::IsAncestorArgs;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use mononoke_app::MononokeApp;
 use mononoke_app::args::OptRepoArgs;
@@ -92,6 +93,9 @@ pub struct Repo {
 
     #[facet]
     config: RepoConfig,
+
+    #[facet]
+    common_config: CommonConfig,
 
     #[facet]
     id: RepoIdentity,

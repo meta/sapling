@@ -14,6 +14,7 @@ use commit_graph::CommitGraphWriter;
 use filestore::FilestoreConfig;
 use git_source_of_truth::GitSourceOfTruthConfig;
 use hook_manager::HookManager;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use phases::Phases;
 use pushrebase_mutation_mapping::PushrebaseMutationMapping;
@@ -51,6 +52,9 @@ pub struct Repo {
 
     #[facet]
     repo_config: RepoConfig,
+
+    #[facet]
+    common_config: CommonConfig,
 
     #[facet]
     repo_derived_data: RepoDerivedData,

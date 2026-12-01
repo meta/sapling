@@ -108,7 +108,7 @@ impl PartialEq for ComparableRegex {
 impl Eq for ComparableRegex {}
 
 /// Structure representing general purpose identity.
-#[derive(Clone, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Default, Debug, Eq, PartialEq, Hash)]
 pub struct Identity {
     /// Type of this identity.
     pub id_type: String,
@@ -283,6 +283,14 @@ impl CommonConfig {
 }
 
 impl CommonConfig {
+    /// The settings a repo keeps from when it was built, so changing one needs
+    /// a rebuild. A repo factory facet that reads another field must add it.
+    /// The redaction config isn't one: the factory shares one set of redacted
+    /// blobs between repos, which watches its sets itself.
+    pub fn repo_settings(&self) -> (&[Identity], &CensoredScubaParams) {
+        (&self.global_allowlist, &self.censored_scuba_params)
+    }
+
     /// The tier's redaction config, or an error if the tier has none.
     pub fn require_redaction_config(&self) -> Result<&RedactionConfig> {
         self.redaction_config
@@ -292,7 +300,7 @@ impl CommonConfig {
 }
 
 /// Configuration for logging of censored blobstore accesses
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub struct CensoredScubaParams {
     /// Scuba table for logging redacted file accesses
     pub table: Option<String>,

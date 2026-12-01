@@ -51,6 +51,7 @@ use git_types::ComponentInfo;
 use git_types::GitDeltaManifestV3;
 use git_types::RootGitDeltaManifestV3Id;
 use itertools::Itertools;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigRef;
 use mononoke_app::MononokeApp;
@@ -162,6 +163,9 @@ pub struct Repo {
 
     #[facet]
     config: RepoConfig,
+
+    #[facet]
+    common_config: CommonConfig,
 }
 
 pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {

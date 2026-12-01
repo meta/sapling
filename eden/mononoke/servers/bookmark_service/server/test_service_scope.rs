@@ -29,6 +29,7 @@ use filestore::FilestoreConfig;
 use fixtures::Linear;
 use fixtures::TestRepoFixture;
 use mercurial_derivation::MappedHgChangesetId;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigArc;
 use mononoke_macros::mononoke;
@@ -109,6 +110,7 @@ async fn test_service_uses_scope_parameter(fb: FacebookInit) -> Result<()> {
         repo_identity: repo.repo_identity_arc(),
         scoped_bookmarks_cache: Arc::new(cache),
         repo_config: repo.repo_config_arc(),
+        common_config: Arc::new(CommonConfig::default()),
     };
 
     // Create a MononokeRepos and add our test repo

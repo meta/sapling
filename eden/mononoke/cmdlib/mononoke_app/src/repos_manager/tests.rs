@@ -68,6 +68,7 @@ use super::MononokeConfigUpdateReceiver;
 use super::ReconcileConfigSource;
 use super::ReconcileDriver;
 use super::ReconcileTrigger;
+use super::SharedInputs;
 use super::SplayState;
 use super::get_or_load_repo_in;
 use super::lazy_for_service;
@@ -983,6 +984,8 @@ async fn test_get_or_load_repo_is_a_no_op_without_a_loader() {
 struct ConfigOnlyRepo {
     #[facet]
     repo_config: RepoConfig,
+    #[facet]
+    common_config: CommonConfig,
 }
 
 /// The production first-request loader, holding the repo it built until
@@ -1374,9 +1377,10 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
     let config = ReconcileConfigSource {
         configs,
         tier: "tier".to_string(),
-        shared: Arc::new(
+        shared: Arc::new(SharedInputs::new(
             SharedGenerations::new(&HashMap::new(), None).expect("no shared configs to hash"),
-        ),
+            CommonConfig::default(),
+        )),
         managed: ManagedRepos::Manifest,
         spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
     };
@@ -1396,9 +1400,10 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
     let config = ReconcileConfigSource {
         configs,
         tier: "tier".to_string(),
-        shared: Arc::new(
+        shared: Arc::new(SharedInputs::new(
             SharedGenerations::new(&HashMap::new(), None).expect("no shared configs to hash"),
-        ),
+            CommonConfig::default(),
+        )),
         managed: ManagedRepos::Named(Arc::new(HashSet::from(["other".to_string()]))),
         spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
     };

@@ -8,6 +8,9 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
@@ -48,6 +51,8 @@ use metaconfig_parser::StorageConfigs;
 use metaconfig_parser::parse_repo_spec;
 use metaconfig_parser::spec_hash;
 use metaconfig_types::CommitIdentityScheme;
+use metaconfig_types::CommonConfig;
+use metaconfig_types::CommonConfigRef;
 use metaconfig_types::Redaction;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigRef;
@@ -279,6 +284,7 @@ impl<Repo> MononokeReposManager<Repo> {
         Names: IntoIterator<Item = String>,
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -308,6 +314,7 @@ impl<Repo> MononokeReposManager<Repo> {
         Names: IntoIterator<Item = String>,
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -515,6 +522,7 @@ impl<Repo> MononokeReposManager<Repo> {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
             + RepoConfigRef
+            + CommonConfigRef
             + Send
             + Sync
             + 'static,
@@ -674,11 +682,37 @@ where
     }
 }
 
+/// What a repo's shared generation covers: the shared configs its spec names,
+/// and the common config's repo settings, which every repo is built with.
+struct SharedInputs {
+    shared: SharedGenerations,
+    common: CommonConfig,
+    common_gen: u64,
+}
+
+impl SharedInputs {
+    fn new(shared: SharedGenerations, common: CommonConfig) -> Self {
+        let mut hasher = DefaultHasher::new();
+        common.repo_settings().hash(&mut hasher);
+        Self {
+            shared,
+            common_gen: hasher.finish(),
+            common,
+        }
+    }
+
+    fn of_repo(&self, spec: &RepoSpec, tier: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (self.shared.of_repo(spec, tier), self.common_gen).hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
 /// Adapts `MononokeConfigs` to the `config_reconcile::ConfigSource` trait.
 struct ReconcileConfigSource {
     configs: Arc<MononokeConfigs>,
     tier: String,
-    shared: Arc<SharedGenerations>,
+    shared: Arc<SharedInputs>,
     /// The repos the manager serves by itself.
     managed: ManagedRepos,
     // Memoizes spec_hash keyed by the RepoSpec Arc identity. See ReconcileDriver.
@@ -727,7 +761,7 @@ struct ReconcileRepoManager<Repo> {
     repo_factory: Arc<RepoFactory>,
     repos: Arc<MononokeRepos<Repo>>,
     tier: String,
-    shared: Arc<SharedGenerations>,
+    shared: Arc<SharedInputs>,
     redaction_disabled: bool,
     /// Rebuilds skipped this pass because the config was unchanged.
     unchanged: AtomicUsize,
@@ -738,6 +772,7 @@ impl<Repo> RepoManager for ReconcileRepoManager<Repo>
 where
     Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
         + RepoConfigRef
+        + CommonConfigRef
         + Send
         + Sync
         + 'static,
@@ -767,19 +802,23 @@ where
             spec_hash,
             shared_gen,
         };
-        let unchanged = self
-            .repos
-            .get_by_name(name)
-            .is_some_and(|serving| *serving.repo_config() == repo_config);
+        let unchanged = self.repos.get_by_name(name).is_some_and(|serving| {
+            *serving.repo_config() == repo_config
+                && serving.common_config().repo_settings() == self.shared.common.repo_settings()
+        });
         let present = if unchanged {
             self.unchanged.fetch_add(1, Ordering::Relaxed);
             true
         } else {
             let repo_id = repo_config.repoid.id();
-            let common_config = self.configs.repo_configs().common.clone();
             let repo = self
                 .repo_factory
-                .build(name.to_string(), repo_config, common_config, source)
+                .build(
+                    name.to_string(),
+                    repo_config,
+                    self.shared.common.clone(),
+                    source,
+                )
                 .await?;
             // The build (async) is done; the insert below is synchronous and takes
             // the MononokeRepos update lock internally — no lock across an await.
@@ -852,6 +891,7 @@ impl<Repo> ReconcileDriver<Repo>
 where
     Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
         + RepoConfigRef
+        + CommonConfigRef
         + Send
         + Sync
         + 'static,
@@ -890,10 +930,10 @@ where
                 .configs
                 .manifest()
                 .context("reconcile: no manifest for shared generations")?;
-            let shared = Arc::new(SharedGenerations::new(
-                &manifest.storage,
-                manifest.presets.as_ref(),
-            )?);
+            let shared = Arc::new(SharedInputs::new(
+                SharedGenerations::new(&manifest.storage, manifest.presets.as_ref())?,
+                self.configs.repo_configs().common.clone(),
+            ));
             let config = ReconcileConfigSource {
                 configs: self.configs.clone(),
                 tier: tier.clone(),
@@ -1090,6 +1130,7 @@ fn spawn_reconcile_loop<Repo>(
 where
     Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
         + RepoConfigRef
+        + CommonConfigRef
         + Send
         + Sync
         + 'static,

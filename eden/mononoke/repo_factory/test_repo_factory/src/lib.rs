@@ -91,11 +91,11 @@ use mercurial_mutation::SqlHgMutationStoreBuilder;
 use metaconfig_parser::RepoConfigs;
 #[cfg(fbcode_build)]
 use metaconfig_parser::StorageConfigs;
+use metaconfig_types::ArcCommonConfig;
 use metaconfig_types::ArcRepoConfig;
 use metaconfig_types::ArcRepoConfigSource;
 use metaconfig_types::BlameVersion;
 use metaconfig_types::BubbleDeletionMode;
-#[cfg(fbcode_build)]
 use metaconfig_types::CommonConfig;
 use metaconfig_types::ComparableRegex;
 use metaconfig_types::DerivedDataConfig;
@@ -522,6 +522,11 @@ impl TestRepoFactory {
     /// Test repos are not loaded from configerator, so they have no source.
     pub fn repo_config_source(&self) -> ArcRepoConfigSource {
         Arc::new(RepoConfigSource::default())
+    }
+
+    /// Test repos have the default common config.
+    pub fn common_config(&self) -> ArcCommonConfig {
+        Arc::new(CommonConfig::default())
     }
 
     /// Construct RepoIdentity based on the config and name in the factory.

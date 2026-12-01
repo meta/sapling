@@ -43,6 +43,7 @@ use futures::stream;
 use futures::stream::StreamExt;
 use futures::stream::TryStreamExt;
 use mercurial_types::FileBytes;
+use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::ShardedService;
 use mononoke_app::MononokeApp;
@@ -86,6 +87,9 @@ pub struct Repo {
     commit_graph_bulk_fetcher: CommitGraphBulkFetcher,
     #[facet]
     repo_config: RepoConfig,
+
+    #[facet]
+    common_config: CommonConfig,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
