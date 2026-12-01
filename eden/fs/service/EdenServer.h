@@ -783,6 +783,9 @@ class EdenServer : private TakeoverHandler {
 #ifdef __linux__
   void scheduleCgroupFileCacheReclaim();
 #endif
+#ifdef EDEN_HAVE_CONFIG_MANAGER
+  void scheduleConfigManagerRun();
+#endif
 
   // some backing store may require periodic maintenance, specifically rust
   // datapack store needs to release file descriptor it holds every once in a
@@ -1258,6 +1261,11 @@ class EdenServer : private TakeoverHandler {
 #ifdef __linux__
   PeriodicFnTask<&EdenServer::scheduleCgroupFileCacheReclaim>
       cgroupFileCacheReclaimTask_{this, "cgroup_file_cache_reclaim"};
+#endif
+#ifdef EDEN_HAVE_CONFIG_MANAGER
+  PeriodicFnTask<&EdenServer::scheduleConfigManagerRun> configManagerTask_{
+      this,
+      "config_manager"};
 #endif
   PeriodicFnTask<&EdenServer::refreshRestrictedRoots>
       refreshRestrictedRootsTask_{this, "refresh_restricted_roots"};

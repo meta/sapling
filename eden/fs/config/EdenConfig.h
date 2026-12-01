@@ -473,8 +473,7 @@ class EdenConfig : private ConfigSettingManager {
 
   /**
    * If true, the daemon runs the EdenFS config manager at each
-   * `config:config-manager-interval`. This setting has an effect only on
-   * Linux.
+   * `config:config-manager-interval`.
    */
   ConfigSetting<bool> enableConfigManager{
       "config:enable-config-manager",

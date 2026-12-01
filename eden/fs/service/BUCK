@@ -440,6 +440,7 @@ cpp_library(
         "//eden/fs/rust/redirect_ffi:redirect-ffi",  # @manual
         "//eden/fs/rust/redirect_ffi:redirect-ffi-cpp-wrapper",
         "//eden/fs/rust/redirect_ffi:redirect-ffi@header",
+        "//eden/fs/service/facebook:config_manager_runner",  # @manual
         "//eden/fs/service/facebook:server_observer",  # @manual
         "//eden/fs/store:context",
         "//eden/fs/store:filtered_backing_store",

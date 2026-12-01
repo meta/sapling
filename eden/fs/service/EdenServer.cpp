@@ -142,6 +142,10 @@
 #include "eden/common/utils/facebook/ProcessAttribution.h" // @manual
 #endif
 
+#ifdef EDEN_HAVE_CONFIG_MANAGER
+#include "eden/fs/service/facebook/ConfigManagerRunner.h" // @manual
+#endif
+
 #ifdef EDEN_HAVE_SERVER_OBSERVER
 #include "common/fb303/cpp/ThreadPoolExecutorCounters.h" // @manual
 #include "eden/fs/service/facebook/ServerObserver.h" // @manual
@@ -460,7 +464,7 @@ folly::CPUThreadPoolExecutor* getCgroupFileCacheReclaimThreadPool() {
 #endif
 
 #ifdef EDEN_HAVE_CONFIG_MANAGER
-[[maybe_unused]] folly::CPUThreadPoolExecutor* getConfigManagerThreadPool() {
+folly::CPUThreadPoolExecutor* getConfigManagerThreadPool() {
   // A config manager run blocks on network I/O. The executor lives as long
   // as the process, so EdenServer teardown does not wait for a run.
   static folly::Indestructible<folly::CPUThreadPoolExecutor> executor(
@@ -4260,6 +4264,47 @@ void EdenServer::scheduleCgroupFileCacheReclaim() {
               "Unable to reclaim the EdenFS cgroup file cache: {}",
               folly::exceptionStr(ex));
         }
+      });
+}
+#endif
+
+#ifdef EDEN_HAVE_CONFIG_MANAGER
+void EdenServer::scheduleConfigManagerRun() {
+  auto state = configManagerState_;
+  // A run can take longer than the interval. Then the next runs must not
+  // wait in the queue.
+  if (state->inFlight.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  auto releaseInFlight = folly::makeGuard(
+      [state] { state->inFlight.store(false, std::memory_order_release); });
+
+  getConfigManagerThreadPool()->add(
+      [state,
+       edenDir = getEdenDir().copy(),
+       username = serverState_->getUserInfo().getUsername(),
+       dryRun = serverState_->getEdenConfig()->configManagerDryRun.getValue(),
+       releaseInFlight = std::move(releaseInFlight)] {
+        if (!state->enabled.load(std::memory_order_acquire)) {
+          return;
+        }
+        const auto result = runConfigManager(edenDir, username, dryRun);
+        if (!result.error.empty()) {
+          XLOGF(
+              ERR,
+              "The config manager failed after {} ms: {}",
+              result.duration.count(),
+              result.error);
+          return;
+        }
+        XLOGF(
+            INFO,
+            "The config manager made a dynamic config of {} bytes "
+            "for user {} in {} ms{}",
+            result.configBytes,
+            username,
+            result.duration.count(),
+            dryRun ? " (dry run, not written)" : "");
       });
 }
 #endif
