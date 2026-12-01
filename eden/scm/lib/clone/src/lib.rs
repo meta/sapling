@@ -341,30 +341,6 @@ fn apply_eden_user_config_table(
     Ok(())
 }
 
-#[cfg(feature = "eden")]
-pub fn copy_eden_user_config(
-    config: &dyn Config,
-    source_client_dir: &Path,
-    dest_mount: &Path,
-) -> Result<()> {
-    if let Some(source_content) = snapshot_eden_user_config(source_client_dir)? {
-        apply_eden_user_config_snapshot(config, &source_content, dest_mount)?;
-    }
-    Ok(())
-}
-
-/// Copy the sparse/filter config from a source checkout to a new one.
-///
-/// If the source checkout has a `sparse` file in its dot directory,
-/// copies it to the destination so the new checkout has the same
-/// active filters.
-pub fn copy_sparse_config(source_dot_dir: &Path, dest_dot_dir: &Path) -> Result<()> {
-    if let Some(source_content) = snapshot_sparse_config(source_dot_dir)? {
-        write_sparse_config(&source_content, dest_dot_dir)?;
-    }
-    Ok(())
-}
-
 /// Snapshot the source checkout's sparse config for later application.
 ///
 /// Returning the file contents lets callers read the source config before starting
@@ -392,26 +368,6 @@ pub fn write_sparse_config(source_content: &[u8], dest_dot_dir: &Path) -> Result
         })?;
     }
     Ok(())
-}
-
-/// Get the tag to use for streaming clone from config.
-pub fn get_streaming_clone_tag(config: &dyn Config) -> Option<String> {
-    if let Some(tag) = config.get("stream_out_shallow", "tag") {
-        return Some(tag.to_string());
-    }
-    if config
-        .get_or_default::<bool>("stream_out_shallow", "auto")
-        .unwrap_or(false)
-    {
-        if let Ok(names) =
-            config.get_or::<Vec<String>>("remotenames", "selectivepulldefault", Vec::new)
-        {
-            if let Some(first) = names.first() {
-                return Some(first.clone());
-            }
-        }
-    }
-    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
