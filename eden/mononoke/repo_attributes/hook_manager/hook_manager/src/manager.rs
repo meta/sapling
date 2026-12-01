@@ -8,6 +8,7 @@
 pub(crate) mod bypass;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::str;
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ use futures::stream::TryStreamExt;
 use futures::stream::futures_unordered::FuturesUnordered;
 use futures::try_join;
 use metaconfig_types::BookmarkOrRegex;
+use metaconfig_types::BookmarkRuleMatcher;
 use metaconfig_types::HookConfig;
 use metaconfig_types::HookManagerParams;
 use mononoke_types::BasicFileChange;
@@ -72,6 +74,7 @@ pub struct HookManager {
     bookmark_hooks: HashMap<BookmarkKey, Vec<String>>,
     regex_hooks: Vec<(Arc<Regex>, Vec<String>)>,
     inverse_regex_hooks: Vec<(Arc<Regex>, Vec<String>)>,
+    rule_hooks: Vec<(BookmarkRuleMatcher, Vec<String>)>,
     repo: HookRepo,
     reviewers_membership: ArcMembershipChecker,
     admin_membership: ArcMembershipChecker,
@@ -143,6 +146,7 @@ impl HookManager {
             bookmark_hooks: HashMap::new(),
             regex_hooks: Vec::new(),
             inverse_regex_hooks: Vec::new(),
+            rule_hooks: Vec::new(),
             repo,
             reviewers_membership: reviewers_membership.into(),
             admin_membership: admin_membership.into(),
@@ -163,6 +167,7 @@ impl HookManager {
             bookmark_hooks: HashMap::new(),
             regex_hooks: Vec::new(),
             inverse_regex_hooks: Vec::new(),
+            rule_hooks: Vec::new(),
             repo,
             reviewers_membership: NeverMember::new().into(),
             admin_membership: NeverMember::new().into(),
@@ -225,6 +230,9 @@ impl HookManager {
             BookmarkOrRegex::InverseRegex(regex) => {
                 self.inverse_regex_hooks.push((regex.into_inner(), hooks));
             }
+            BookmarkOrRegex::Rule(rule) => {
+                self.rule_hooks.push((rule, hooks));
+            }
         }
     }
 
@@ -257,16 +265,24 @@ impl HookManager {
         }
 
         // Check inverse regex hooks (match if regex does NOT match)
-        self.inverse_regex_hooks
+        if self
+            .inverse_regex_hooks
             .iter()
             .any(|(regex, _)| !regex.is_match(bookmark_str))
+        {
+            return true;
+        }
+
+        self.rule_hooks
+            .iter()
+            .any(|(rule, _)| rule.matches(bookmark))
     }
 
     pub fn repo_name(&self) -> &String {
         &self.repo_name
     }
 
-    fn hooks_for_bookmark<'a>(
+    pub(crate) fn hooks_for_bookmark<'a>(
         &'a self,
         bookmark: &BookmarkKey,
     ) -> impl Iterator<Item = &'a str> + Clone + use<'a> {
@@ -291,6 +307,15 @@ impl HookManager {
             }
         }
 
+        for (rule, rule_hooks) in &self.rule_hooks {
+            if rule.matches(bookmark) {
+                hooks.extend(rule_hooks.iter().map(|a| a.as_str()));
+            }
+        }
+
+        // A hook attached by several matching entries runs once.
+        let mut seen = HashSet::new();
+        hooks.retain(|hook| seen.insert(*hook));
         hooks.into_iter()
     }
 

@@ -990,6 +990,8 @@ pub enum BookmarkOrRegex {
     Regex(ComparableRegex),
     /// Matches bookmarks that do NOT match a regex
     InverseRegex(ComparableRegex),
+    /// Matches the bookmarks of a bookmark rule
+    Rule(BookmarkRuleMatcher),
 }
 
 impl BookmarkOrRegex {
@@ -999,7 +1001,55 @@ impl BookmarkOrRegex {
             BookmarkOrRegex::Bookmark(bm) => bm.eq(bookmark),
             BookmarkOrRegex::Regex(re) => re.is_match(&bookmark.to_string()),
             BookmarkOrRegex::InverseRegex(re) => !re.is_match(&bookmark.to_string()),
+            BookmarkOrRegex::Rule(rule) => rule.matches(bookmark),
         }
+    }
+}
+
+/// A bookmark name, or a regex that matches whole names.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum BookmarkPattern {
+    /// Matches a single bookmark
+    Name(BookmarkKey),
+    /// Matches the bookmarks whose whole name matches the regex
+    Regex(ComparableRegex),
+}
+
+impl BookmarkPattern {
+    /// A pattern for the bookmarks whose whole name matches `regex`.
+    pub fn full_match_regex(regex: &str) -> Result<Self> {
+        Ok(Self::Regex(ComparableRegex::new(format!("^(?:{regex})$"))?))
+    }
+
+    /// Whether `bookmark` matches the pattern.
+    pub fn matches(&self, bookmark: &BookmarkKey) -> bool {
+        match self {
+            Self::Name(name) => name == bookmark,
+            Self::Regex(regex) => regex.is_match(bookmark.as_str()),
+        }
+    }
+}
+
+/// The bookmarks a bookmark rule applies to: those that match any of
+/// `includes` and none of `excludes`.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct BookmarkRuleMatcher {
+    /// A bookmark must match one of these.
+    pub includes: Vec<BookmarkPattern>,
+    /// A bookmark must match none of these.
+    pub excludes: Vec<BookmarkPattern>,
+}
+
+impl BookmarkRuleMatcher {
+    /// Whether the rule applies to `bookmark`.
+    pub fn matches(&self, bookmark: &BookmarkKey) -> bool {
+        self.includes
+            .iter()
+            .any(|pattern| pattern.matches(bookmark))
+            && !self
+                .excludes
+                .iter()
+                .any(|pattern| pattern.matches(bookmark))
     }
 }
 

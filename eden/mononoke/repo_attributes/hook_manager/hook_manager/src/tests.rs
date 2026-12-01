@@ -21,6 +21,9 @@ use context::CoreContext;
 use fbinit::FacebookInit;
 use maplit::hashmap;
 use maplit::hashset;
+use metaconfig_types::BookmarkOrRegex;
+use metaconfig_types::BookmarkPattern;
+use metaconfig_types::BookmarkRuleMatcher;
 use metaconfig_types::ComparableRegex;
 use metaconfig_types::HookBypassActor;
 use metaconfig_types::HookBypassCondition;
@@ -449,6 +452,36 @@ async fn run_file_hooks(
             m
         });
     assert_eq!(expected, map);
+}
+
+#[mononoke::fbinit_test]
+async fn test_bookmark_rules(fb: FacebookInit) {
+    let mut hook_manager = setup_hook_manager(
+        fb,
+        hashmap! {"master".to_string() => vec!["shared".to_string()]},
+        hashmap! {},
+    )
+    .await;
+    hook_manager.set_hooks_for_bookmark(
+        BookmarkOrRegex::Rule(BookmarkRuleMatcher {
+            includes: vec![BookmarkPattern::full_match_regex(".*").unwrap()],
+            excludes: vec![BookmarkPattern::full_match_regex("scratch/.*").unwrap()],
+        }),
+        vec!["shared".to_string(), "protected".to_string()],
+    );
+    let hooks = |name: &str| {
+        hook_manager
+            .hooks_for_bookmark(&BookmarkKey::new(name).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(hooks("master"), vec!["shared", "protected"]);
+    assert_eq!(hooks("release"), vec!["shared", "protected"]);
+    assert!(hooks("scratch/x").is_empty());
+    // Exclude regexes match whole names too.
+    assert_eq!(hooks("my/scratch/x"), vec!["shared", "protected"]);
+    assert!(hook_manager.hooks_exist_for_bookmark(&BookmarkKey::new("release").unwrap()));
+    assert!(!hook_manager.hooks_exist_for_bookmark(&BookmarkKey::new("scratch/x").unwrap()));
 }
 
 #[mononoke::fbinit_test]
