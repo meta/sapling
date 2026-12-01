@@ -214,6 +214,10 @@ class InodeBase {
       const ObjectFetchContextPtr& fetchContext) = 0;
 
 #ifndef _WIN32
+  // Stat with online fsck's fallback for unreadable materialized overlay files.
+  ImmediateFuture<struct stat> statWithOverlayFallback(
+      const ObjectFetchContextPtr& context);
+
   /**
    * Return type-only attributes to let clients address and remove an inode
    * whose overlay data is unreadable. Permission bits are omitted to prevent

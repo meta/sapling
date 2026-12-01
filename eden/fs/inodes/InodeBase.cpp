@@ -144,6 +144,28 @@ bool InodeBase::isOnFSKitMount(const EdenMount& mount) {
 }
 
 #ifndef _WIN32
+ImmediateFuture<struct stat> InodeBase::statWithOverlayFallback(
+    const ObjectFetchContextPtr& context) {
+  return makeImmediateFutureWith([&] { return stat(context); })
+      .thenTry([inode = inodePtrFromThis()](folly::Try<struct stat> result) {
+        if (result.hasValue() ||
+            !inode->getMount()->getOverlay()->usesOnlineFsck() ||
+            inode->isDir() || !inode->isMaterialized()) {
+          return std::move(result).value();
+        }
+        // Only materialized non-directories read their payload from the
+        // overlay during stat. Let clients address and remove one whose
+        // payload is unreadable, but propagate backing-store failures.
+        XLOGF(
+            WARN,
+            "error getting attributes for inode {} ({}): {}",
+            inode->getNodeId(),
+            inode->getLogPath(),
+            result.exception().what());
+        return inode->getStatForCorruptOverlay();
+      });
+}
+
 struct stat InodeBase::getStatForCorruptOverlay() const noexcept {
   struct stat st = {};
   st.st_ino = getNodeId().get();
