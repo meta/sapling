@@ -2040,59 +2040,6 @@ impl<Store: IdDagStore> Debug for IdDag<Store> {
     }
 }
 
-/// Lazily answer `any(...)`, `all(...)`.
-struct LazyPredicate<P> {
-    ids: Vec<Id>,
-    predicate: P,
-    true_count: usize,
-    false_count: usize,
-}
-
-impl<P: Fn(Id) -> Result<bool>> LazyPredicate<P> {
-    pub fn new(ids: Vec<Id>, predicate: P) -> Self {
-        Self {
-            ids,
-            predicate,
-            true_count: 0,
-            false_count: 0,
-        }
-    }
-
-    pub fn any(&mut self) -> Result<bool> {
-        loop {
-            if self.true_count > 0 {
-                return Ok(true);
-            }
-            if self.true_count + self.false_count == self.ids.len() {
-                return Ok(false);
-            }
-            self.test_one()?;
-        }
-    }
-
-    pub fn all(&mut self) -> Result<bool> {
-        loop {
-            if self.true_count == self.ids.len() {
-                return Ok(true);
-            }
-            if self.false_count > 0 {
-                return Ok(false);
-            }
-            self.test_one()?;
-        }
-    }
-
-    fn test_one(&mut self) -> Result<()> {
-        let i = self.true_count + self.false_count;
-        if (self.predicate)(self.ids[i])? {
-            self.true_count += 1;
-        } else {
-            self.false_count += 1;
-        }
-        Ok(())
-    }
-}
-
 impl<S: StorageVersion> StorageVersion for IdDag<S> {
     fn storage_version(&self) -> (u64, u64) {
         self.store.storage_version()

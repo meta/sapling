@@ -2797,13 +2797,6 @@ fn find_free_span(covered: &IdSet, low: Id, reserve_size: u64, shrink_to_fit: bo
     span
 }
 
-fn is_ok_some<T>(value: Result<Option<T>>) -> bool {
-    match value {
-        Ok(Some(_)) => true,
-        _ => false,
-    }
-}
-
 impl<IS, M, P, S> IdMapSnapshot for AbstractDag<IdDag<IS>, M, P, S>
 where
     IS: IdDagStore,
