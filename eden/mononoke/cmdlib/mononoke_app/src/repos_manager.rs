@@ -128,15 +128,10 @@ pub struct MononokeReposManager<Repo> {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
-    // Tier-wide list of enabled repos (name -> default identity scheme).
-    // Shared with Mononoke<R> (read by list_repos) and with
-    // MononokeConfigUpdateReceiver (which refreshes it on each config update).
+    // Every repo of the manifest (name -> default identity scheme). Shared
+    // with Mononoke<R> (read by list_repos) and with
+    // MononokeConfigUpdateReceiver (which rebuilds it on each config update).
     repo_names_in_tier: Arc<ArcSwap<HashMap<String, CommitIdentityScheme>>>,
-    // True when `repo_names_in_tier` is a pure function of the tier manifest
-    // (manifest mode with the knob on). Then the receiver's manifest refresh is
-    // its only writer: `make_mononoke_api` does not seed it from the per-task
-    // config cache and per-repo updates do not patch it.
-    names_from_manifest: bool,
     // Holds all state a reconcile pass needs (per-repo state, spec-hash cache,
     // single-flight lock). Shared with the background loop.
     reconcile_driver: Arc<ReconcileDriver<Repo>>,
@@ -313,7 +308,11 @@ impl<Repo> MononokeReposManager<Repo> {
             redaction_disabled,
             build_permits: Arc::new(Semaphore::new(build_concurrency)),
         })));
-        let repo_names_in_tier = Arc::new(ArcSwap::from_pointee(HashMap::new()));
+        let repo_names_in_tier = Arc::new(ArcSwap::from_pointee(match configs.manifest() {
+            Some(manifest) => repo_names_from_manifest(&manifest),
+            // Static configs, which never change.
+            None => build_repo_names_in_tier(configs.repo_configs().iter()),
+        }));
         let reconcile_driver = Arc::new(ReconcileDriver {
             configs: configs.clone(),
             repo_factory: repo_factory.clone(),
@@ -325,39 +324,24 @@ impl<Repo> MononokeReposManager<Repo> {
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
             managed,
         });
-        // Decided once per task. In manifest mode with the knob on, the tier-wide
-        // names map is a pure function of the manifest: seeded here, rebuilt on
-        // every manifest change, written by nothing else.
-        let manifest_source = match (configs.tier_name(), configs.manifest()) {
-            (Some(tier), Some(manifest)) => {
-                let on = justknobs::eval(TIER_NAMES_FROM_MANIFEST_KNOB, None, Some(tier));
-                debug!("tier_repo_names_from_manifest={on} for tier {tier}");
-                if on {
-                    repo_names_in_tier.store(Arc::new(repo_names_from_manifest(&manifest)));
-                }
-                on.then(|| Arc::downgrade(&configs))
-            }
-            _ => None,
-        };
-        let names_from_manifest = manifest_source.is_some();
         let mut mgr = MononokeReposManager {
             repos,
             configs,
             repo_factory,
             redaction_disabled,
             repo_names_in_tier: repo_names_in_tier.clone(),
-            names_from_manifest,
             reconcile_driver,
             reconcile_loop_handle: None,
         };
         mgr.populate_repos(repo_names).await?;
-        let update_receiver = MononokeConfigUpdateReceiver::new(
+        let update_receiver = Arc::new(MononokeConfigUpdateReceiver::new(
             repo_names_in_tier,
-            manifest_source,
             Arc::downgrade(&mgr.configs),
-        );
+        ));
         mgr.configs
-            .register_for_update(Arc::new(update_receiver) as Arc<dyn ConfigUpdateReceiver>);
+            .register_for_update(update_receiver.clone() as Arc<dyn ConfigUpdateReceiver>);
+        // A manifest change while the repos were built notified no receiver.
+        update_receiver.refresh();
 
         // Split-loaded services drive reconcile from a background loop, woken by
         // a receiver on every config change plus a periodic backstop.
@@ -1142,34 +1126,12 @@ impl<Repo> Drop for MononokeReposManager<Repo> {
 
 impl<R> MononokeReposManager<R> {
     pub fn make_mononoke_api(&self) -> Result<Mononoke<R>> {
-        // Legacy seed from the per-task config cache. Skipped when the map is
-        // manifest-derived: that map was seeded at construction and a cache-
-        // derived store here would be a second writer with different contents
-        // (`read_all_repo_configs` leaves out repos whose spec fails to parse).
-        //
-        // Note: the watcher receiver is already registered by the time we
-        // run, so in principle a configerator update fired between
-        // registration and this call could land a fresher snapshot that
-        // this store() overwrites. In practice make_mononoke_api runs
-        // milliseconds after registration during startup, before any
-        // notification is plausible; subsequent apply_update calls will
-        // correct any drift within one config refresh cycle.
-        if !self.names_from_manifest {
-            // Every repo of the manifest, without subscribing to any.
-            let configs = self.configs.read_all_repo_configs()?;
-            self.repo_names_in_tier
-                .store(Arc::new(build_repo_names_in_tier(
-                    configs.iter().map(|(name, config)| (name, config)),
-                )));
-        }
         Mononoke::new(self.repos.clone(), self.repo_names_in_tier.clone())
     }
 }
 
-/// Build the tier-wide (name -> default identity scheme) map from an iterator
-/// of borrowed (repo_name, RepoConfig) pairs, dropping disabled repos. Takes
-/// borrows to avoid cloning the heavy RepoConfig struct just to read two
-/// fields.
+/// The (name -> default identity scheme) map of static configs, which have no
+/// manifest, leaving out disabled repos.
 fn build_repo_names_in_tier<'a, I>(configs: I) -> HashMap<String, CommitIdentityScheme>
 where
     I: IntoIterator<Item = (&'a String, &'a RepoConfig)>,
@@ -1180,8 +1142,6 @@ where
         .map(|(name, config)| (name.clone(), config.default_commit_identity_scheme.clone()))
         .collect()
 }
-
-const TIER_NAMES_FROM_MANIFEST_KNOB: &str = "scm/mononoke:tier_repo_names_from_manifest";
 
 const GIT_SPEC_PATH_SEGMENT: &str = "/repos/git/";
 const HG_SPEC_PATH_SEGMENT: &str = "/repos/hg/";
@@ -1222,105 +1182,51 @@ fn repo_names_from_manifest(manifest: &ServiceManifest) -> HashMap<String, Commi
         .collect()
 }
 
-/// A `ConfigUpdateReceiver` that keeps the tier-wide repo names map fresh on
-/// every config change. Repo (re)building is owned by the reconcile loop;
-/// reconcile does not maintain this map, so it lives here.
+/// A `ConfigUpdateReceiver` that rebuilds the tier-wide repo names map from the
+/// manifest on every config change. Repo (re)building is owned by the
+/// reconcile loop; reconcile does not maintain this map, so it lives here.
 pub struct MononokeConfigUpdateReceiver {
-    // Shared with MononokeReposManager and Mononoke<R>. Updated on every
-    // config change so `list_repos` sees newly-added repos without waiting
-    // for a process restart.
+    // Shared with MononokeReposManager and Mononoke<R>, so `list_repos` sees
+    // newly-added repos without waiting for a process restart.
     repo_names_in_tier: Arc<ArcSwap<HashMap<String, CommitIdentityScheme>>>,
-    // Some only in manifest mode with the knob on, decided once at construction.
     // Weak: MononokeConfigs owns the receiver list.
-    manifest_source: Option<Weak<MononokeConfigs>>,
-    // The configs, for the manifest when the map is rebuilt from the cache.
     configs: Weak<MononokeConfigs>,
+    // Held while the map is rebuilt, so an older manifest can't be stored over a
+    // newer one.
+    refresh_lock: Mutex<()>,
 }
 
 impl MononokeConfigUpdateReceiver {
     fn new(
         repo_names_in_tier: Arc<ArcSwap<HashMap<String, CommitIdentityScheme>>>,
-        manifest_source: Option<Weak<MononokeConfigs>>,
         configs: Weak<MononokeConfigs>,
     ) -> Self {
         Self {
             repo_names_in_tier,
-            manifest_source,
             configs,
+            refresh_lock: Mutex::new(()),
         }
     }
 
-    /// Rebuild the tier-wide repo names map from `repo_configs`, the configs of
-    /// the repos this task has subscribed, and atomically swap it in. A repo of
-    /// the manifest that is not among them, because it is deep-sharded and not
-    /// held here, keeps the entry it has.
-    fn refresh_repo_names_in_tier(&self, repo_configs: &RepoConfigs) {
-        let mut names = build_repo_names_in_tier(repo_configs.iter());
-        if let Some(manifest) = self.configs.upgrade().and_then(|c| c.manifest()) {
-            for (name, scheme) in self.repo_names_in_tier.load().iter() {
-                if manifest.repo(name).is_some() && !repo_configs.repos.contains_key(name) {
-                    names.insert(name.clone(), scheme.clone());
-                }
-            }
-        }
-        self.repo_names_in_tier.store(Arc::new(names));
-    }
-
-    /// Rebuild the map from the live manifest snapshot. The handle always holds
-    /// the last good manifest, so this cannot fail once in manifest mode.
-    fn refresh_from_manifest(&self, configs: &MononokeConfigs) {
-        match configs.manifest() {
-            Some(manifest) => {
-                STATS::tier_names_manifest_len.add_value(manifest.repos().len() as i64);
-                self.repo_names_in_tier
-                    .store(Arc::new(repo_names_from_manifest(&manifest)));
-            }
-            // Cannot happen: manifest_source is only Some in manifest mode. Keep
-            // the map as it was rather than shrink it to the per-task cache.
-            None => warn!("tier names: manifest source set but no manifest; map left unchanged"),
-        }
+    /// Rebuilds the map from the configs' manifest, and returns its repo count.
+    /// Static configs have no manifest and never change. The handle always
+    /// holds the last good manifest, so a manifest is never lost.
+    fn refresh(&self) -> Option<usize> {
+        let _guard = self.refresh_lock.lock().expect("refresh_lock poisoned");
+        let manifest = self.configs.upgrade().and_then(|c| c.manifest())?;
+        self.repo_names_in_tier
+            .store(Arc::new(repo_names_from_manifest(&manifest)));
+        Some(manifest.repos().len())
     }
 }
 
 #[async_trait]
 impl ConfigUpdateReceiver for MononokeConfigUpdateReceiver {
-    async fn apply_update(
-        &self,
-        repo_configs: Arc<RepoConfigs>,
-        _: Arc<StorageConfigs>,
-    ) -> Result<()> {
-        // Keep the tier-wide names map fresh so `list_repos` reflects the latest
-        // tier config. Repo (re)building is owned by the reconcile loop.
-        match self.manifest_source.as_ref().and_then(Weak::upgrade) {
-            Some(configs) => self.refresh_from_manifest(&configs),
-            None => self.refresh_repo_names_in_tier(&repo_configs),
+    async fn apply_update(&self, _: Arc<RepoConfigs>, _: Arc<StorageConfigs>) -> Result<()> {
+        if let Some(repos) = self.refresh() {
+            STATS::tier_names_manifest_len.add_value(repos as i64);
         }
         STATS::tier_names_len.add_value(self.repo_names_in_tier.load().len() as i64);
-        Ok(())
-    }
-
-    async fn apply_repo_update(&self, repo_name: &str, repo_config: &RepoConfig) -> Result<()> {
-        // Manifest-derived map: membership comes from the manifest alone, so a
-        // repo's own spec changing adds or removes nothing. Patching from
-        // `enabled` here would make this a second writer with other semantics.
-        if self.manifest_source.is_some() {
-            return Ok(());
-        }
-        // Patch the names map from the passed-in arg (authoritative for THIS
-        // repo). rcu() makes the load-mutate-store atomic against concurrent
-        // writers (e.g. apply_update's bulk refresh); idempotent for this shape.
-        self.repo_names_in_tier.rcu(|current| {
-            let mut snapshot = (**current).clone();
-            if repo_config.enabled {
-                snapshot.insert(
-                    repo_name.to_string(),
-                    repo_config.default_commit_identity_scheme.clone(),
-                );
-            } else {
-                snapshot.remove(repo_name);
-            }
-            Arc::new(snapshot)
-        });
         Ok(())
     }
 }
