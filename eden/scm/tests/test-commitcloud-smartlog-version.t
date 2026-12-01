@@ -101,21 +101,22 @@ Tests for sl cloud sl --workspace-version
   Smartlog version 42 
   synced at 2019-07-09 16:46:27
 
-FIXME(T297219741): the version is sent without a check. The local test service
-ignores it, but the Sapling Remote API service crashes on a version that does
-not fit the signed 64-bit field of its request:
-
-  $ sl cloud sl --workspace-version 9223372036854775808
+  $ sl cloud sl --workspace-version 0
   the repository is not connected to any workspace, assuming the 'default' workspace
   commitcloud: searching draft commits for the 'user/test/default' workspace for the 'server' repo
   Smartlog version 42 
   synced at 2019-07-09 16:46:27
 
-FIXME(T297219741): `cloud rollback` crashes on a version that is not a number:
+A version that does not fit the request field, or is not a number, aborts
+before any request:
 
-  $ sl cloud rollback -w other --to-version abc 2>&1 | grep -E 'has crashed|ValueError'
-  ** Sapling SCM (version *) has crashed: (glob)
-  ValueError: invalid literal for int() with base 10: 'abc'
+  $ sl cloud sl --workspace-version 9223372036854775808
+  the repository is not connected to any workspace, assuming the 'default' workspace
+  abort: invalid workspace version '9223372036854775808' (expected an integer from 0 to 9223372036854775807)
+  [255]
+  $ sl cloud rollback -w other --to-version abc
+  abort: invalid workspace version 'abc' (expected an integer from 0 to 18446744073709551615)
+  [255]
 
   $ cat > $TESTTMP/usersmartlogbyversiondata << EOF
   > {

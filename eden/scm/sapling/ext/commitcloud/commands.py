@@ -569,6 +569,25 @@ def cloudlog(ui, repo, **opts):
     displayer.close()
 
 
+def _parseworkspaceversion(version, limit=2**63):
+    """Parse a workspace version given on the command line.
+
+    The server rejects negative versions but serves version 0. Smartlog
+    requests carry the version as a signed 64-bit integer, hence the default
+    `limit`; rollback requests carry it as an unsigned one.
+    """
+    try:
+        parsed = int(version)
+    except ValueError:
+        parsed = None
+    if parsed is None or not 0 <= parsed < limit:
+        raise error.Abort(
+            _("invalid workspace version '%s' (expected an integer from 0 to %d)")
+            % (version, limit - 1)
+        )
+    return parsed
+
+
 @subcmd(
     "smartlog|sl",
     [
@@ -586,6 +605,8 @@ def cloudsmartlog(ui, repo, templatealias="sl_cloud", **opts):
 
     reponame = ccutil.getreponame(repo)
     workspacename = workspace.parseworkspaceordefault(ui, repo, opts)
+    version = opts.get("workspace_version")
+    version = _parseworkspaceversion(version) if version else None
 
     if opts.get("history"):
         interactivehistory.showhistory(
@@ -594,13 +615,12 @@ def cloudsmartlog(ui, repo, templatealias="sl_cloud", **opts):
         return
 
     date = opts.get("date")
-    version = opts.get("workspace_version")
     if date:
         parseddate = util.parsedate(date)
     else:
         parseddate = None
 
-    if version and date:
+    if version is not None and date:
         raise error.Abort(
             "'--workspace-version' and '--date' options can't be both provided"
         )
@@ -619,7 +639,7 @@ def cloudsmartlog(ui, repo, templatealias="sl_cloud", **opts):
     if ui.configbool("commitcloud", "sl_showallbookmarks"):
         flags.append("ADD_ALL_BOOKMARKS")
 
-    if parseddate is None and not version:
+    if parseddate is None and version is None:
         with progress.spinner(ui, _("fetching")):
             slinfo = serv.getsmartlog(reponame, workspacename, repo, 0, flags)
     else:
@@ -627,7 +647,7 @@ def cloudsmartlog(ui, repo, templatealias="sl_cloud", **opts):
             slinfo = serv.getsmartlogbyversion(
                 reponame, workspacename, repo, parseddate, version, 0, flags
             )
-    if parseddate or version:
+    if parseddate or version is not None:
         formatteddate = time.strftime(
             "%Y-%m-%d %H:%M:%S", time.localtime(slinfo.timestamp)
         )
@@ -870,7 +890,7 @@ def cloudrollback(ui, repo, *revs, **opts):
     if not version:
         raise error.Abort(_("workspace version must be specified"))
 
-    version = int(version)
+    version = _parseworkspaceversion(version, 2**64)
     serv = service.get(ui, repo)
     reponame = ccutil.getreponame(repo)
 
