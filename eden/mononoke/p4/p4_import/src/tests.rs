@@ -63,6 +63,7 @@ mod built_files;
 mod commit_before_failure;
 mod content_reuse;
 mod copy_sources_with_uploads;
+mod dropped_revisions;
 mod fetch_during_build;
 mod listing_window;
 mod log_changelist;

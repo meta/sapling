@@ -388,7 +388,7 @@ async fn test_an_unreadable_first_revision_and_its_deletion_import(fb: FacebookI
 }
 
 /// The file in the content manifest of `cs_id` at `path`, if there is one.
-async fn file_at(
+pub(super) async fn file_at(
     ctx: &CoreContext,
     repo: &TestRepo,
     cs_id: ChangesetId,

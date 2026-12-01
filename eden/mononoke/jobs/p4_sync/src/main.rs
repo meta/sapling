@@ -111,6 +111,18 @@ struct P4SyncArgs {
     )]
     unreadable_revisions: Vec<UnreadableRevisionFlag>,
 
+    /// A revision to leave out of its changelist entirely, readable or not, in the same form
+    /// as `--unreadable-revision`: it gets no file change, not even a deletion. For a revision
+    /// that cannot be imported as Perforce has it, e.g. a file under a path that is a file.
+    /// Logged to Scuba with skip_reason `dropped_approved`. Once per revision
+    #[clap(
+        long = "drop-revision",
+        value_name = "ALIAS:CHANGE:DEPOT-PATH#REV",
+        value_parser = parse_drop_revision,
+        help_heading = "PERFORCE OPTIONS"
+    )]
+    drop_revisions: Vec<UnreadableRevisionFlag>,
+
     /// A server, by alias, on which any revision the server says it has no archive of (the
     /// file, or the revision in it, is not there) is imported as a deletion of its path, once
     /// `--unreadable-retries` more prints of it have failed the same way. Each is recorded in
@@ -384,33 +396,38 @@ struct UnreadableRevisionFlag {
 /// `<alias>:<change>:<depot path>#<rev>`: the alias up to the first `:`, the changelist up to
 /// the next, the depot path up to the last `#`, taken as given. The path must start with `//`.
 fn parse_unreadable_revision(arg: &str) -> Result<UnreadableRevisionFlag> {
+    parse_revision_flag("--unreadable-revision", arg)
+}
+
+fn parse_drop_revision(arg: &str) -> Result<UnreadableRevisionFlag> {
+    parse_revision_flag("--drop-revision", arg)
+}
+
+fn parse_revision_flag(flag: &str, arg: &str) -> Result<UnreadableRevisionFlag> {
     const SHAPE: &str = "<alias>:<change>:<depot path>#<rev>";
     let Some((alias, rest)) = arg.split_once(':') else {
-        bail!("--unreadable-revision {arg:?} is not {SHAPE}");
+        bail!("{flag} {arg:?} is not {SHAPE}");
     };
     let Some((change, rest)) = rest.split_once(':') else {
-        bail!("--unreadable-revision {arg:?} is not {SHAPE}");
+        bail!("{flag} {arg:?} is not {SHAPE}");
     };
     let Some((depot_path, revision)) = rest.rsplit_once('#') else {
-        bail!("--unreadable-revision {arg:?} is not {SHAPE}");
+        bail!("{flag} {arg:?} is not {SHAPE}");
     };
-    ensure!(
-        !alias.is_empty(),
-        "--unreadable-revision {arg:?} has no server alias"
-    );
+    ensure!(!alias.is_empty(), "{flag} {arg:?} has no server alias");
     ensure!(
         depot_path.starts_with("//") && depot_path.len() > 2,
-        "--unreadable-revision {arg:?}: {depot_path:?} is not a depot path"
+        "{flag} {arg:?}: {depot_path:?} is not a depot path"
     );
     let change: u64 = change
         .parse()
-        .with_context(|| format!("--unreadable-revision {arg:?}: bad changelist {change:?}"))?;
+        .with_context(|| format!("{flag} {arg:?}: bad changelist {change:?}"))?;
     let revision: u32 = revision
         .parse()
-        .with_context(|| format!("--unreadable-revision {arg:?}: bad revision {revision:?}"))?;
+        .with_context(|| format!("{flag} {arg:?}: bad revision {revision:?}"))?;
     ensure!(
         change > 0 && revision > 0,
-        "--unreadable-revision {arg:?}: changelists and revisions start at 1"
+        "{flag} {arg:?}: changelists and revisions start at 1"
     );
     Ok(UnreadableRevisionFlag {
         alias: alias.to_owned(),
@@ -505,6 +522,7 @@ async fn async_main(app: MononokeApp) -> Result<()> {
         &app.environment().scuba_sample_builder,
     )?;
     let unreadable_revisions = unreadable_by_server(args.unreadable_revisions);
+    let dropped_revisions = unreadable_by_server(args.drop_revisions);
     // Not fatal: a mistyped alias must not stop the other servers' imports.
     let tier = &app.repo_configs().common.p4_servers;
     for alias in aliases_without_a_server(&args.skip_unreadable_servers, &servers, tier) {
@@ -522,6 +540,7 @@ async fn async_main(app: MononokeApp) -> Result<()> {
         servers,
         p4_binary: args.p4_binary,
         unreadable_revisions,
+        dropped_revisions,
         skip_unreadable_servers: args.skip_unreadable_servers.into_iter().collect(),
         skip_unreadable: SkipUnreadable {
             retries: args.unreadable_retries,

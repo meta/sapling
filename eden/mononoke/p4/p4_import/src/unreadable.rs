@@ -15,6 +15,7 @@ use std::time::Duration;
 use anyhow::Result;
 use p4_transform::WithoutContent;
 use p4_types::ArchiveUnreadable;
+use p4_types::Changelist;
 use p4_types::FileRevision;
 use p4_types::SizeAndDigest;
 use thiserror::Error;
@@ -61,6 +62,8 @@ pub enum SkipReason {
         described: SizeAndDigest,
         printed: SizeAndDigest,
     },
+    /// It is one of `ImportOptions::dropped_revisions`.
+    Dropped,
 }
 
 impl SkipReason {
@@ -70,16 +73,18 @@ impl SkipReason {
             SkipReason::Approved => "approved",
             SkipReason::RetriesFailed => "retries_failed",
             SkipReason::Mismatched { .. } => "content_mismatch",
+            SkipReason::Dropped => "dropped_approved",
         }
     }
 
-    /// As the changeset records it.
-    pub(crate) fn without_content(self) -> WithoutContent {
+    /// As the changeset records it. A dropped revision has no file change at all.
+    pub(crate) fn without_content(self) -> Option<WithoutContent> {
         match self {
-            SkipReason::Approved | SkipReason::RetriesFailed => WithoutContent::Unreadable,
+            SkipReason::Approved | SkipReason::RetriesFailed => Some(WithoutContent::Unreadable),
             SkipReason::Mismatched { described, printed } => {
-                WithoutContent::Mismatched { described, printed }
+                Some(WithoutContent::Mismatched { described, printed })
             }
+            SkipReason::Dropped => None,
         }
     }
 }
@@ -153,6 +158,33 @@ pub(crate) fn is_approved(
             depot_path: revision.depot_path.clone(),
             revision: revision.revision,
         })
+}
+
+/// Takes the revisions in `dropped` out of `changelist`, before anything is printed. Not
+/// deletions: a deletion under a path the parent has as a file fails manifest derivation.
+pub(crate) fn take_dropped(
+    changelist: &mut Changelist,
+    dropped: &HashSet<UnreadableRevision>,
+) -> Vec<SkippedRevision> {
+    let mut taken = Vec::new();
+    let change = changelist.number;
+    changelist.files.retain(|revision| {
+        if !is_approved(dropped, change, revision) {
+            return true;
+        }
+        tracing::info!(
+            "dropped approved revision: changelist={change} revision={} path={}",
+            revision.revision,
+            revision.depot_path
+        );
+        taken.push(SkippedRevision {
+            depot_path: revision.depot_path.clone(),
+            revision: revision.revision,
+            reason: SkipReason::Dropped,
+        });
+        false
+    });
+    taken
 }
 
 /// Collects a changelist's unapproved unreadable revisions.

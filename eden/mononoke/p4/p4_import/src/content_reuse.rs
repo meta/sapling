@@ -391,7 +391,7 @@ pub(crate) async fn upload_changelist_contents_reusing(
             SkipReason::Approved => true,
             SkipReason::RetriesFailed => unreadable::is_archive_missing(&error, &revision),
             // Never `skip`, which is the reason an unreadable revision would be skipped for.
-            SkipReason::Mismatched { .. } => false,
+            SkipReason::Mismatched { .. } | SkipReason::Dropped => false,
         });
         match skip {
             Some(reason) => {

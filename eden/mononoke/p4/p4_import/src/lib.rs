@@ -309,6 +309,8 @@ pub struct ImportOptions {
     /// Whether any other revision the server cannot read is imported as a deletion too, once
     /// its retries have failed. `None` fails its changelist.
     pub skip_unreadable: Option<SkipUnreadable>,
+    /// Revisions left out of their changelist entirely, readable or not, with no file change.
+    pub dropped_revisions: Arc<HashSet<UnreadableRevision>>,
     /// Whether a revision whose print runs clean but returns other content than describe's
     /// digest is of is imported as a deletion too, once every other print of it has returned
     /// that same content. `None` fails its changelist.
@@ -342,6 +344,7 @@ impl Default for ImportOptions {
             content_reuse: ContentReuse::Off,
             unreadable_revisions: Arc::default(),
             skip_unreadable: None,
+            dropped_revisions: Arc::default(),
             skip_mismatched: None,
             fetch_during_build: false,
             index_built_files: false,
@@ -450,7 +453,8 @@ pub struct BuiltChangeset {
     /// Several sources, so none is used.
     pub ambiguous_copy_sources: usize,
     /// The revisions imported as deletions: the server cannot read their archive, or prints
-    /// other content than describe's digest is of.
+    /// other content than describe's digest is of. And the dropped ones, which have no file
+    /// change.
     pub skipped_revisions: Vec<SkippedRevision>,
     pub timings: ChangelistTimings,
 }
@@ -617,7 +621,8 @@ async fn fetch_changelist(
     change: u64,
     options: &ImportOptions,
 ) -> Result<FetchedChangelist> {
-    let (describe, changelist) = source.describe(change).try_timed().await?;
+    let (describe, mut changelist) = source.describe(change).try_timed().await?;
+    let dropped = unreadable::take_dropped(&mut changelist, &options.dropped_revisions);
     let upload = async {
         let concurrency = options.file_concurrency.max(1);
         let mode = match options.content_reuse {
@@ -687,7 +692,7 @@ async fn fetch_changelist(
         copy_sources,
         ambiguous_copy_sources,
         reused: uploaded.reused,
-        skipped: uploaded.skipped,
+        skipped: dropped.into_iter().chain(uploaded.skipped).collect(),
     })
 }
 
@@ -712,7 +717,12 @@ async fn build_changeset(
     } = fetched;
     let without_content: HashMap<String, WithoutContent> = skipped
         .iter()
-        .map(|skipped| (skipped.depot_path.clone(), skipped.reason.without_content()))
+        .filter_map(|skipped| {
+            Some((
+                skipped.depot_path.clone(),
+                skipped.reason.without_content()?,
+            ))
+        })
         .collect();
     // Revisions without content are deletions, so have no copy source to check.
     copy_sources.retain(|target, _| !without_content.contains_key(target));
@@ -1384,6 +1394,16 @@ async fn commit_built(
                 .iter()
                 .filter(|skipped| matches!(skipped.reason, SkipReason::Mismatched { .. }))
                 .count();
+            let unreadable_revisions = built
+                .skipped_revisions
+                .iter()
+                .filter(|skipped| {
+                    matches!(
+                        skipped.reason,
+                        SkipReason::Approved | SkipReason::RetriesFailed
+                    )
+                })
+                .count();
             let imported = ImportedChangelist {
                 change: built.change,
                 cs_id,
@@ -1392,7 +1412,7 @@ async fn commit_built(
                 shadowed_deletions: built.shadowed_deletions,
                 dropped_copy_sources: built.dropped_copy_sources,
                 ambiguous_copy_sources: built.ambiguous_copy_sources,
-                unreadable_revisions: built.skipped_revisions.len() - mismatched_revisions,
+                unreadable_revisions,
                 mismatched_revisions,
                 timings: built.timings,
             };

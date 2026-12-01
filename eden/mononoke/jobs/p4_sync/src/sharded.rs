@@ -88,6 +88,8 @@ pub(crate) struct Settings {
     pub(crate) p4_binary: PathBuf,
     /// The revisions imported without content if their server cannot read them, by alias.
     pub(crate) unreadable_revisions: HashMap<String, Arc<HashSet<UnreadableRevision>>>,
+    /// The `--drop-revision`s, by alias.
+    pub(crate) dropped_revisions: HashMap<String, Arc<HashSet<UnreadableRevision>>>,
     /// The servers, by alias, whose other unreadable revisions are skipped after retries.
     pub(crate) skip_unreadable_servers: HashSet<String>,
     /// How those servers' revisions are retried.
@@ -374,6 +376,8 @@ pub(crate) struct Source {
     p4: P4Cli,
     /// Its server's `--unreadable-revision`s in its depot only.
     unreadable_revisions: Arc<HashSet<UnreadableRevision>>,
+    /// Its server's `--drop-revision`s in its depot only.
+    dropped_revisions: Arc<HashSet<UnreadableRevision>>,
     /// Set if its server is one of the `--skip-unreadable-revisions`.
     skip_unreadable: Option<SkipUnreadable>,
     /// Set if its server is one of the `--skip-mismatched-revisions`.
@@ -435,6 +439,10 @@ impl RepoShardedProcess for P4SyncProcess {
                 Ok(Source {
                     unreadable_revisions: unreadable_in_depot(
                         self.settings.unreadable_revisions.get(alias),
+                        &depot,
+                    ),
+                    dropped_revisions: unreadable_in_depot(
+                        self.settings.dropped_revisions.get(alias),
                         &depot,
                     ),
                     skip_unreadable: self
@@ -548,6 +556,11 @@ impl P4SyncProcessExecutor {
                 .source
                 .as_ref()
                 .map(|source| source.unreadable_revisions.clone())
+                .unwrap_or_default(),
+            dropped_revisions: self
+                .source
+                .as_ref()
+                .map(|source| source.dropped_revisions.clone())
                 .unwrap_or_default(),
             skip_unreadable: self
                 .source
