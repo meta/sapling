@@ -122,12 +122,6 @@ impl GlobalGit {
         BareGit::new(git_dir, self)
     }
 
-    /// Associate with a regular repo.
-    pub fn with_repo(self, root: PathBuf) -> RepoGit {
-        let git_dir = root.join(".git");
-        self.with_bare(git_dir).with_working_copy(root)
-    }
-
     /// Set default config. Affects constructors without `config` like `GlobalGit::default`.
     pub fn set_default_config(config: &dyn Config) {
         *DEFAULT_CONFIG.write().unwrap() = Some(RunGitConfig::from_config(config));

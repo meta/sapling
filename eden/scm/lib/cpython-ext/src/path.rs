@@ -32,10 +32,6 @@ pub enum Error {
 }
 
 impl PyPathBuf {
-    pub fn as_pypath(&self) -> &PyPath {
-        self
-    }
-
     pub fn as_path(&self) -> &Path {
         self.0.as_ref()
     }

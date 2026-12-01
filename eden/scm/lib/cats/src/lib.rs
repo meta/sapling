@@ -64,13 +64,6 @@ impl CatTokenType {
             other => anyhow::bail!("unknown CAT token type: {other}"),
         }
     }
-
-    pub fn header_name(&self) -> &'static str {
-        match self {
-            Self::Forwarded => cats_constants::X_FORWARDED_CATS_HEADER,
-            Self::Auth => cats_constants::X_AUTH_CATS_HEADER,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

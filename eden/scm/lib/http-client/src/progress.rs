@@ -66,15 +66,6 @@ impl Progress {
             ultotal as usize,
         )
     }
-
-    pub fn as_tuple(&self) -> (usize, usize, usize, usize) {
-        (
-            self.downloaded,
-            self.total_downloaded,
-            self.uploaded,
-            self.total_uploaded,
-        )
-    }
 }
 
 impl MutableProgress {

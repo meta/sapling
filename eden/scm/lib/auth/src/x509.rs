@@ -62,13 +62,6 @@ impl X509ErrorKind {
         }
     }
 
-    pub fn is_unreadable(&self) -> bool {
-        match self {
-            Self::Unreadable(..) => true,
-            _ => false,
-        }
-    }
-
     pub fn is_malformed(&self) -> bool {
         match self {
             Self::Malformed(..) => true,

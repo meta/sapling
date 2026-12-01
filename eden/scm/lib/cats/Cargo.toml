@@ -16,7 +16,6 @@ name = "cats"
 [dependencies]
 anyhow = "1.0.104"
 indexmap = "2.14.2"
-sapling-cats-constants = { version = "0.1.0", path = "constants" }
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-util = { version = "0.2.0", path = "../util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
