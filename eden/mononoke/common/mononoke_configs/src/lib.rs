@@ -629,80 +629,23 @@ impl MononokeConfigs {
         Ok(names)
     }
 
-    /// Create a per-repo ConfigHandle on-demand. Reached from ShardManager
-    /// on_add_shard via `repos_manager::add_repo` ->
-    /// `get_or_load_repo_config_and_source`;
-    /// nothing in the sharding layer calls it directly.
+    /// Subscribes to a repo's spec, as [`Self::ensure_repo_config_handle`]
+    /// does, failing if the repo is not in the manifest. Reached from
+    /// ShardManager on_add_shard via `repos_manager::add_repo` ->
+    /// `get_or_load_repo_config_and_source`; nothing in the sharding layer
+    /// calls it directly.
     pub fn load_repo_config_handle(&self, repo_name: &str) -> Result<()> {
-        // Fast path: already loaded
-        if self
-            .repo_handles
-            .read()
-            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
-            .contains_key(repo_name)
-        {
-            return Ok(());
-        }
-
-        let manifest = self
-            .manifest_source
+        self.manifest_source
             .as_ref()
-            .context("No manifest handle available")?
-            .get();
-
-        let entry = manifest
-            .repo(repo_name)
-            .ok_or_else(|| anyhow!("Repo {repo_name} not found in manifest"))?;
-
-        let config_store = self
-            .repo_config_store
-            .as_ref()
-            .context("No config store available")?;
-
-        let handle = configerator_repo_spec_handle(&entry.config_path, config_store)?;
-        // Derive the watcher BEFORE moving the handle into repo_handles —
-        // the watcher only requires &self on ConfigHandle, but we hand off
-        // ownership of the handle to the HashMap below.
-        //
-        // Subscription is live from `handle.watcher()` onwards: any
-        // configerator updates between here and when the unified_config_watcher
-        // loop processes the `Added` event get buffered in the
-        // `tokio::sync::watch::Receiver` (latest-value semantics) and are
-        // delivered on the first `wait_for_next` call. No update can be
-        // dropped.
-        let watcher = handle.watcher();
-        self.repo_handles
-            .write()
-            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
-            .insert(
-                repo_name.to_owned(),
-                RepoSpecHandle {
-                    config_path: entry.config_path.clone(),
-                    handle,
-                },
-            );
-        // Notify unified_config_watcher to start watching this repo for
-        // per-repo content updates. Send AFTER the handle is in the map so
-        // the `still_present` check in `handle_per_repo_fire` passes on
-        // dispatch.
-        match watcher {
-            Ok(w) => {
-                if let Some(tx) = self.repo_handle_event_tx.as_ref() {
-                    if let Err(e) = tx.send(RepoHandleEvent::Added(repo_name.to_owned(), w)) {
-                        warn!(
-                            "Failed to send Added event for repo {repo_name} \
-                             (watcher loop gone?): {e}",
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                warn!(
-                    "load_repo_config_handle: failed to create watcher for {repo_name}, \
-                     per-repo hot-reload disabled for this repo until restart: {e:?}",
-                );
-            }
-        }
+            .context("No manifest handle available")?;
+        self.ensure_repo_config_handle(repo_name)?;
+        anyhow::ensure!(
+            self.repo_handles
+                .read()
+                .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
+                .contains_key(repo_name),
+            "Repo {repo_name} is not in the manifest, or its subscription was removed concurrently"
+        );
         Ok(())
     }
 
