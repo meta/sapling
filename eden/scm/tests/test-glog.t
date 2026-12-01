@@ -2660,12 +2660,12 @@
   │
   o  0 (0) root
 
-# FIXME(T297806675): a negative minimum row height crashes graph views
+# A negative minimum row height is met by every row, so it renders like 0
 
-  $ sl log -G -r '::2' -T '{rev} {desc}\n' --config experimental.graph.min-row-height=-1 2>&1 | grep -v '^  '
-  ** Sapling SCM (version *) has crashed: (glob)
-  Traceback (most recent call last):
-  OverflowError: can't convert negative int to unsigned
+  $ sl log -G -r '::2' -T '{rev} {desc}\n' --config experimental.graph.min-row-height=-1
+  o  2 (2) collapse
+  o  1 (1) collapse
+  o  0 (0) root
   $ cd ..
 
 # When inserting extra line nodes to handle more than 2 parents, ensure that

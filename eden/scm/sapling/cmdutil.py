@@ -3595,7 +3595,8 @@ def displaygraph(
     renderer = renderers.get(renderername, renderdag.ascii)
     minheight = 1 if ui.configbool("experimental", "graphshorten") else 2
     minheight = ui.configint("experimental", "graph.min-row-height", minheight)
-    renderer = renderer(minheight)
+    # Every row meets a negative minimum, and the renderer takes an unsigned height.
+    renderer = renderer(max(minheight, 0))
 
     if reserved:
         for graphnodeid in reserved:
