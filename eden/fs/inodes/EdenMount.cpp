@@ -70,6 +70,7 @@
 #include "eden/fs/utils/EdenError.h"
 #include "eden/fs/utils/FsChannelTypes.h"
 #include "eden/fs/utils/NfsSocket.h"
+#include "eden/fs/utils/ProcUtil.h"
 
 #ifdef _WIN32
 #include "eden/fs/utils/NotImplemented.h"
@@ -1787,6 +1788,7 @@ folly::Try<CheckoutResult> EdenMount::finalizeCheckout(
     CheckoutMode checkoutMode,
     const CheckoutTimes& checkoutTimes,
     const folly::stop_watch<>& stopWatch,
+    const proc_util::BlockIoStats& blockIoAtStart,
     const RootId& oldParent,
     const RootId& snapshotId,
     JournalDiffCallback* journalDiffCallback,
@@ -1966,6 +1968,9 @@ folly::Try<CheckoutResult> EdenMount::finalizeCheckout(
       inodeCounts.periodicLinkedUnloadInodeCount,
       inodeCounts.periodicUnlinkedUnloadInodeCount};
   finishedCheckout.populateError(numErrors, std::move(firstError));
+  finishedCheckout.populateBlockIo(
+      blockIoAtStart,
+      proc_util::readBlockIoStats(serverState_->getBlockIoCgroup()));
   if (result.hasValue()) {
     finishedCheckout.populateCheckoutDurations(
         std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2002,6 +2007,8 @@ folly::coro::now_task<CheckoutResult> EdenMount::co_checkout(
   }
   auto setup = std::move(setupTry).value();
   folly::stop_watch<> stopWatch{};
+  auto blockIoAtStart =
+      proc_util::readBlockIoStats(serverState_->getBlockIoCgroup());
   CheckoutTimes checkoutTimes{};
 
   std::shared_ptr<CheckoutContext> ctx = std::move(setup.ctx);
@@ -2114,6 +2121,7 @@ folly::coro::now_task<CheckoutResult> EdenMount::co_checkout(
       checkoutMode,
       checkoutTimes,
       stopWatch,
+      blockIoAtStart,
       oldParent,
       snapshotId,
       journalDiffCallback.get(),

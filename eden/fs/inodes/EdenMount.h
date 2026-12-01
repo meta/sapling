@@ -102,6 +102,9 @@ class UnboundedQueueExecutor;
 template <typename T>
 class ImmediateFuture;
 class TreeEntry;
+namespace proc_util {
+struct BlockIoStats;
+} // namespace proc_util
 
 class RenameLock;
 class SharedRenameLock;
@@ -899,6 +902,7 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
       CheckoutMode checkoutMode,
       const CheckoutTimes& checkoutTimes,
       const folly::stop_watch<>& stopWatch,
+      const proc_util::BlockIoStats& blockIoAtStart,
       const RootId& oldParent,
       const RootId& snapshotId,
       JournalDiffCallback* journalDiffCallback,

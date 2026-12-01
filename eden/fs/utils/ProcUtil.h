@@ -158,6 +158,10 @@ struct CgroupIoStats {
   /// Total time every non-idle task in the cgroup was stalled on I/O, in
   /// microseconds, or std::nullopt when pressure accounting is unavailable.
   std::optional<uint64_t> stallFullUs;
+  /// The devices the requests and bytes are summed over, as io.stat names
+  /// them ("major:minor"), sorted. io.stat lists a device from the cgroup's
+  /// first I/O on it until the device goes away.
+  std::vector<std::string> devices;
 };
 
 /**

@@ -76,6 +76,7 @@ cpp_library(
         "//eden/common/os:os",
         "//eden/common/telemetry:log_info",
         "//eden/common/utils:process_info_cache",
+        "//eden/fs/utils:proc_util",
     ],
 )
 

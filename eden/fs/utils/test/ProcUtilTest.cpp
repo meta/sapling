@@ -204,8 +204,8 @@ bool anyDevice(folly::StringPiece) {
 
 TEST(procUtil, parseCgroupIoStatsSumsDevices) {
   auto stats = proc_util::parseCgroupIoStats(
-      "7:1 rbytes=100 wbytes=10 rios=3 wios=1 dbytes=0 dios=0\n"
-      "7:2 rbytes=200 wbytes=20 rios=5 wios=2 dbytes=0 dios=0\n",
+      "7:2 rbytes=200 wbytes=20 rios=5 wios=2 dbytes=0 dios=0\n"
+      "7:1 rbytes=100 wbytes=10 rios=3 wios=1 dbytes=0 dios=0\n",
       "some avg10=0.00 avg60=0.00 avg300=0.00 total=142267\n"
       "full avg10=0.00 avg60=0.00 avg300=0.00 total=140000\n",
       anyDevice);
@@ -215,6 +215,7 @@ TEST(procUtil, parseCgroupIoStatsSumsDevices) {
   EXPECT_EQ(stats.writeBytes, 30);
   EXPECT_EQ(stats.stallSomeUs, 142267);
   EXPECT_EQ(stats.stallFullUs, 140000);
+  EXPECT_EQ(stats.devices, (std::vector<std::string>{"7:1", "7:2"}));
 }
 
 TEST(procUtil, parseCgroupIoStatsSkipsExcludedDevices) {
@@ -226,6 +227,7 @@ TEST(procUtil, parseCgroupIoStatsSkipsExcludedDevices) {
       [](folly::StringPiece device) { return device == "7:2"; });
   EXPECT_EQ(stats.readRequests, 5);
   EXPECT_EQ(stats.readBytes, 200);
+  EXPECT_EQ(stats.devices, std::vector<std::string>{"7:2"});
 }
 
 TEST(procUtil, parseCgroupIoStatsWithoutDevicesOrPressure) {

@@ -8,6 +8,7 @@
 #pragma once
 
 #include <folly/portability/SysTypes.h>
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@
 #include "eden/common/telemetry/LogEvent.h"
 #include "eden/common/utils/ProcessInfo.h"
 #include "eden/fs/telemetry/XplatKeys.h"
+#include "eden/fs/utils/ProcUtil.h"
 
 namespace facebook::eden {
 
@@ -345,6 +347,15 @@ struct FinishedCheckout : public EdenFSEvent {
   std::optional<uint64_t> durationAcquireRenameLock = std::nullopt;
   std::optional<uint64_t> durationCheckout = std::nullopt;
   std::optional<uint64_t> durationFinish = std::nullopt;
+  // Block device I/O the daemon caused and time it was stalled on I/O while
+  // the checkout ran, see proc_util::BlockIoStats. Daemon-wide: other
+  // requests served at the same time count too.
+  std::optional<uint64_t> blockReadBytes = std::nullopt;
+  std::optional<uint64_t> blockWriteBytes = std::nullopt;
+  std::optional<uint64_t> blockReadRequests = std::nullopt;
+  std::optional<uint64_t> blockWriteRequests = std::nullopt;
+  std::optional<uint64_t> ioStallSomeUs = std::nullopt;
+  std::optional<uint64_t> ioStallFullUs = std::nullopt;
 
   FinishedCheckout(
       std::string mode,
@@ -394,6 +405,50 @@ struct FinishedCheckout : public EdenFSEvent {
     error = std::move(error_);
   }
 
+  void populateBlockIo(
+      const proc_util::BlockIoStats& atStart,
+      const proc_util::BlockIoStats& atEnd) {
+    // A counter that is missing at either end, or that went backwards, has
+    // no meaningful difference.
+    const auto increase =
+        [](std::optional<uint64_t> start,
+           std::optional<uint64_t> end) -> std::optional<uint64_t> {
+      return start && end && *end >= *start
+          ? std::optional<uint64_t>{*end - *start}
+          : std::nullopt;
+    };
+    if (atStart.process && atEnd.process) {
+      blockReadBytes =
+          increase(atStart.process->readBytes, atEnd.process->readBytes);
+      blockWriteBytes =
+          increase(atStart.process->writeBytes, atEnd.process->writeBytes);
+    }
+    if (atStart.cgroup && atEnd.cgroup) {
+      // The requests are sums over the devices the cgroup's io.stat lists.
+      // The two sums cover the same requests only when every device counted
+      // at the start is still counted at the end; a device first listed
+      // during the checkout counted from zero. A device replaced under the
+      // same number during the checkout cannot be told from one that stayed,
+      // so the requests logged for such a checkout are too low.
+      const auto& startDevices = atStart.cgroup->devices;
+      const auto& endDevices = atEnd.cgroup->devices;
+      if (std::includes(
+              endDevices.begin(),
+              endDevices.end(),
+              startDevices.begin(),
+              startDevices.end())) {
+        blockReadRequests =
+            increase(atStart.cgroup->readRequests, atEnd.cgroup->readRequests);
+        blockWriteRequests = increase(
+            atStart.cgroup->writeRequests, atEnd.cgroup->writeRequests);
+      }
+      ioStallSomeUs =
+          increase(atStart.cgroup->stallSomeUs, atEnd.cgroup->stallSomeUs);
+      ioStallFullUs =
+          increase(atStart.cgroup->stallFullUs, atEnd.cgroup->stallFullUs);
+    }
+  }
+
   void populate(DynamicEvent& event) const override {
     event.addString("mode", mode);
     event.addDouble("duration", duration);
@@ -428,6 +483,24 @@ struct FinishedCheckout : public EdenFSEvent {
     }
     if (durationFinish) {
       event.addInt("duration_finish", durationFinish.value());
+    }
+    if (blockReadBytes) {
+      event.addInt("block_read_bytes", blockReadBytes.value());
+    }
+    if (blockWriteBytes) {
+      event.addInt("block_write_bytes", blockWriteBytes.value());
+    }
+    if (blockReadRequests) {
+      event.addInt("block_read_requests", blockReadRequests.value());
+    }
+    if (blockWriteRequests) {
+      event.addInt("block_write_requests", blockWriteRequests.value());
+    }
+    if (ioStallSomeUs) {
+      event.addInt("io_stall_some_us", ioStallSomeUs.value());
+    }
+    if (ioStallFullUs) {
+      event.addInt("io_stall_full_us", ioStallFullUs.value());
     }
   }
 

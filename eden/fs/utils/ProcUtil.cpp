@@ -7,6 +7,7 @@
 
 #include "eden/fs/utils/ProcUtil.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -325,6 +326,7 @@ CgroupIoStats parseCgroupIoStats(
     if (!includeDevice(device)) {
       continue;
     }
+    stats.devices.emplace_back(device.str());
     parseKeyValueFields(line, [&](StringPiece key, uint64_t value) {
       if (key == "rios") {
         stats.readRequests += value;
@@ -337,6 +339,7 @@ CgroupIoStats parseCgroupIoStats(
       }
     });
   }
+  std::sort(stats.devices.begin(), stats.devices.end());
 
   lines.clear();
   folly::split('\n', ioPressure, lines, /*ignoreEmpty=*/true);

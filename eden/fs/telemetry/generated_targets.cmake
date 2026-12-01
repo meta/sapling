@@ -41,6 +41,7 @@ eden_add_library(eden_fs_telemetry_log_info
   EXPORTED_DEPS
     Folly::folly_portability_sys_types
     eden_fs_telemetry_xplat_keys
+    eden_fs_utils_proc_util
     edencommon::edencommon_os
     edencommon::edencommon_telemetry
     edencommon::edencommon_utils

@@ -123,6 +123,12 @@ inline constexpr std::string_view kDurationAcquireRenameLock =
     "duration_acquire_rename_lock";
 inline constexpr std::string_view kDurationCheckout = "duration_checkout";
 inline constexpr std::string_view kDurationFinish = "duration_finish";
+inline constexpr std::string_view kBlockReadBytes = "block_read_bytes";
+inline constexpr std::string_view kBlockWriteBytes = "block_write_bytes";
+inline constexpr std::string_view kBlockReadRequests = "block_read_requests";
+inline constexpr std::string_view kBlockWriteRequests = "block_write_requests";
+inline constexpr std::string_view kIoStallSomeUs = "io_stall_some_us";
+inline constexpr std::string_view kIoStallFullUs = "io_stall_full_us";
 
 // --- ThriftCancellation ---
 inline constexpr std::string_view kEndpoint = "endpoint";
