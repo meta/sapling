@@ -248,7 +248,7 @@ where
             let mut scuba = repo_factory.env.scuba_sample_builder.clone();
             scuba
                 .add("repo", repo_name.as_str())
-                .add("duration_ms", elapsed.as_millis() as i64);
+                .add("repo_build_duration_ms", elapsed.as_millis() as i64);
             match &result {
                 Ok(_) => {
                     STATS::lazy_repo_build_duration_ms.add_value(elapsed.as_millis() as i64);
