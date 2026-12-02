@@ -1,85 +1,75 @@
 # Local Development Testing with Mononoke
 
 This guide covers running a local Mononoke instance for testing server-side
-features. It uses the `mononoke-bootstrap` scripts and optionally sets up
-tmux for a convenient multi-pane workflow.
+features. It uses **Monolode**, which creates and manages a complete local
+deployment (Mononoke server, SCS and git server) in one directory, with production-format config.
 
 ## Prerequisites
 
 - A devserver (OnDemand may not work)
 - Buck2 for building binaries
-- tmux (optional, for the multi-pane setup)
 
 ## Quick Start
 
-### 1. Bootstrap
+### 1. Create a local deployment
 
-Pick a directory for your local Mononoke data. This guide uses `~/local/mymononoke`:
+Pick a directory for your local Mononoke deployment. This guide uses
+`~/local/mymononoke`:
 
 ```bash
-./eden/mononoke/facebook/mononoke-bootstrap/bootstrap.sh ~/local/mymononoke
+buck2 run @fbcode//mode/opt fbcode//eden/mononoke/tools/monolode:monolode -- \
+  init ~/local/mymononoke --buck
 ```
 
-### 2. Build Binaries
+`init` builds the server binaries with Buck, records their paths in
+`~/local/mymononoke/binaries.txt`, and writes the config: a Deployment
+and per-repo RepoSpecs under `~/local/mymononoke/config`, plus
+certificates, JustKnobs, ACLs and data directories. Other binary sources are available:
+`--save` (copy stripped binaries into the local deployment, stable across rebuilds),
+`--prod` (fetch the production fbpkg packages and mount them with
+squashfuse), `--bin-dir DIR` and `--binaries-file FILE`. Run
+`monolode binaries refresh` to rebuild or refetch later.
 
-Build all bootstrap binaries in opt mode (dev mode is too slow):
+### 2. Create a repo and start the servers
 
 ```bash
-buck2 build @mode/opt //eden/mononoke/facebook/mononoke-bootstrap:binaries --num-threads 4
+export MONOLODE_DIR=~/local/mymononoke
+monolode create-repo mymononoke --hg
+monolode start
+monolode status
 ```
 
-`--num-threads 4` avoids OOM during linking. Skip it on jumbo devservers.
+`create-repo --hg` creates a Mercurial-personality repo (`--git` for a Git
+repo). `start` starts the Mononoke server, SCS and the git server, and
+blocks until each one is actually answering; ports are chosen freely the
+first time and reused on later restarts, so client config stays valid. Use
+`monolode logs slapi -f` to follow a server's log, and `monolode stop`
+when you are done.
 
-### 3. Configure
-
-The repo config lives at `~/local/mymononoke/config/repos/mymononoke/server.toml`.
-Edit it to enable features you want to test (e.g. additional derived data types,
-hooks, pushrebase settings).
-
-### 4. Start the Servers
-
-```bash
-cd ~/local/mymononoke
-./bin/mononoke.sh
-```
-
-The Mononoke server runs in the foreground. In a separate terminal (or tmux
-pane), start the SCS server for Thrift access:
+### 3. Clone and create test commits
 
 ```bash
-cd ~/local/mymononoke
-./bin/scs-server.sh
-```
+monolode clone mymononoke ~/local/hg
+cd ~/local/hg
 
-You can verify SCS is running with:
-
-```bash
-scsc -H localhost:8367 repos
-```
-
-See the [Tmux Setup](#tmux-setup) section below for a convenient multi-pane
-layout.
-
-### 5. Clone and Create Test Commits
-
-```bash
-./bin/hg-clone.sh
-cd hg
-
-# First commit needs --create
 echo "base" > base.txt
-hg add base.txt
-hg commit -m "Base commit"
-hg push --to main --force --create
-
-# Subsequent commits
-echo "hello" > hello.txt
-hg add hello.txt
-hg commit -m "Add hello.txt"
-hg push --to main --force
+sl add base.txt
+sl commit -m "Base commit"
+sl push --to main
 ```
 
-### 6. Creating Merge Commits
+`monolode clone` generates the Sapling config for the repo
+(`monolode saplingrc mymononoke` prints where it is) and clones with it.
+For a Git repo, `monolode clone <repo> <dir>` uses `git clone` with the
+local deployment's certificates instead. To make some commits without a client,
+`monolode testtool drawdag -R mymononoke --derive-all` accepts the usual
+drawdag input on stdin.
+
+Useful client wiring is printable at any time: `eval "$(monolode env)"`
+exports the server ports and the `scsc` certificate variables, after which
+`scsc --host "::1:$SCS_PORT" log --repo mymononoke -B main` works directly.
+
+### 4. Creating merge commits
 
 Client-side merges are disabled by default. Enable them with
 `--config ui.allowmerge=True`:
@@ -87,152 +77,86 @@ Client-side merges are disabled by default. Enable them with
 ```bash
 # Create branch A
 echo "a" > branch_a.txt
-hg add branch_a.txt
-hg commit -m "Branch A"
+sl add branch_a.txt
+sl commit -m "Branch A"
 
 # Create branch B from main
-hg checkout remote/main
+sl goto remote/main
 echo "b" > branch_b.txt
-hg add branch_b.txt
-hg commit -m "Branch B"
+sl add branch_b.txt
+sl commit -m "Branch B"
 
 # Merge
-hg merge -r <branch-a-hash> --config ui.allowmerge=True
-hg commit -m "Merge A and B"
-hg push --to main --force
+sl merge -r <branch-a-hash> --config ui.allowmerge=True
+sl commit -m "Merge A and B"
+sl push --to main
 ```
 
-### 7. Admin CLI
+### 5. Admin CLI
 
-The admin CLI can be used for inspecting and operating on the local repo:
+The admin CLI and testtool run against the local deployment with its config flags
+added automatically:
 
 ```bash
-cd ~/local/mymononoke
+# Derive data for the main bookmark
+monolode admin derived-data -R mymononoke derive -B main -T <type>
 
-# Example: derive data for the main bookmark
-./bin/admin.sh derived-data -R mymononoke derive -B main -T <type>
+# Check if derived data exists
+monolode admin derived-data -R mymononoke exists -B main -T <type>
 
-# Example: check if derived data exists
-./bin/admin.sh derived-data -R mymononoke exists -B main -T <type>
-
-# Example: list manifest contents
-./bin/admin.sh derived-data -R mymononoke list-manifest -B main \
+# List manifest contents
+monolode admin derived-data -R mymononoke list-manifest -B main \
   --manifest-type <manifest-type> -r
 ```
 
 The `-i <hash>` flag accepts full 40-character hg hashes as an alternative
 to `-B <bookmark>`.
 
-### 8. Starting Fresh
+### 6. Editing repo config
 
-To wipe everything and start over:
+The Deployment is at `$MONOLODE_DIR/config/deployments/<name>.json`
+and each repo's `RepoSpec` is at
+`$MONOLODE_DIR/config/repos/local/<repo>.json`. These are the
+production config formats, and running servers pick RepoSpec changes
+up live through the repos-manager reconcile loop. JustKnobs edits
+take effect on the next start.
+
+### 7. Starting fresh
 
 ```bash
-# Stop the servers (Ctrl-C in their terminals)
+monolode stop
 rm -rf ~/local/mymononoke
-./eden/mononoke/facebook/mononoke-bootstrap/bootstrap.sh ~/local/mymononoke
-# Re-apply config changes, restart servers, re-clone
+# Then re-run init and create-repo as above.
 ```
 
-## Tmux Setup
+## Watching the servers
 
-A tmux-based workflow lets you run servers, the hg client, and admin CLI
-side by side. There are two approaches:
-
-### Option A: Separate Windows
-
-Each service gets its own full-screen window. Switch between them with
-`Ctrl-b <number>` or `Ctrl-b n`/`Ctrl-b p`.
+There is no foreground server process to keep in a tmux pane; servers run
+detached and write logs under `$MONOLODE_DIR/logs/`. To watch one, follow
+its log in a pane:
 
 ```bash
-tmux new-window -a -n "mononoke-srv" -c "$HOME/local/mymononoke"
-tmux new-window -a -n "scs-srv"      -c "$HOME/local/mymononoke"
-tmux new-window -a -n "admin"        -c "$HOME/local/mymononoke"
-tmux new-window -a -n "hg-client"    -c "$HOME/local/mymononoke/hg"
+tmux new-window -a -n "mononoke-log" -c "$HOME/local/mymononoke"
+monolode logs slapi -f
 ```
-
-### Option B: Panes in a Single Window
-
-Everything visible at once in a split layout. Useful for watching server logs
-while running commands.
-
-```bash
-# Create a new window for the workspace
-tmux new-window -a -n "mononoke-dev" -c "$HOME/local/mymononoke"
-
-# Split into a 2x2 grid
-tmux split-window -h -c "$HOME/local/mymononoke"       # right pane
-tmux split-window -v -c "$HOME/local/mymononoke/hg"    # bottom-right
-tmux select-pane -t 0
-tmux split-window -v -c "$HOME/local/mymononoke"       # bottom-left
-
-# Result:
-# ┌──────────────────┬──────────────────┐
-# │ mononoke server  │ scs server       │
-# ├──────────────────┼──────────────────┤
-# │ admin CLI        │ hg client        │
-# └──────────────────┴──────────────────┘
-
-# Navigate between panes with Ctrl-b <arrow key>
-```
-
-### Start the Servers
-
-In the Mononoke server pane/window:
-
-```bash
-export MONONOKE_HOME=$HOME/local/mymononoke
-cd $MONONOKE_HOME
-./bin/mononoke.sh
-```
-
-In the SCS server pane/window:
-
-```bash
-export MONONOKE_HOME=$HOME/local/mymononoke
-cd $MONONOKE_HOME
-./bin/scs-server.sh
-```
-
-### Use the Other Panes/Windows
-
-- **hg-client**: create commits, push, view smartlog (`hg sl`)
-- **admin**: inspect repo state, derive data, run admin commands
 
 ## Troubleshooting
 
-### `env.txt: No such file or directory`
+### Stale config after editing a RepoSpec
 
-You need to build the bootstrap binaries target:
-
-```bash
-buck2 build @mode/opt //eden/mononoke/facebook/mononoke-bootstrap:binaries --num-threads 4
-```
-
-### `Invalid commit id` from admin CLI
-
-The `-i` flag requires full 40-character hg hashes. Get them with:
-
-```bash
-hg log -r 'all()' -T '{node} {desc|firstline}\n'
-```
-
-### `abort: could not find remote bookmark 'main'`
-
-Use `--create` on the first push:
-
-```bash
-hg push --to main --force --create
-```
+RepoSpec edits are picked up live; if a change does not seem to apply,
+check the service log for a config-parse error (an invalid edit is
+kept on disk but rejected by the server) and confirm the edit went to
+the repo's RepoSpec under `config/repos/local/`. JustKnobs changes
+need `monolode restart`.
 
 ### Permission errors with `scsc`
 
-Edit `~/local/mymononoke/config/common/common.toml` and set
-`[internal_identity]` to match `[[global_allowlist]]`. See the
-[Running Locally wiki](https://www.internalfb.com/wiki/Source_Control/Mononoke/Development/Running_Locally_for_Development)
-for details.
+Make sure you ran `eval "$(monolode env)"` so the `THRIFT_TLS_*` variables
+point at the local deployment's certificates, and pass `--host "::1:$SCS_PORT"`.
 
 ### Stale data after code changes
 
-The local blobstore caches data. To start clean after changing server code,
-wipe the mononoke home directory and re-bootstrap (see "Starting Fresh" above).
+The local deployment's blobstore and databases live under `$MONOLODE_DIR/data/`.
+Rebuild the binaries (`monolode binaries refresh` in buck mode), restart,
+or start fresh as above if you need a clean deployment.

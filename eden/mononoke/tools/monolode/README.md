@@ -1,0 +1,123 @@
+# Monolode — local Mononoke deployments
+
+Monolode runs a complete Mononoke deployment from one directory on a
+dev machine, using the production config format: a Deployment with
+named presets plus one RepoSpec per repo under a local `--config`
+root. It replaces the old `mononoke-bootstrap` scripts, which
+generated TOML config and used fixed ports.
+
+A local deployment holds, under one directory: `deployment.json`
+(deployment name, binary mode, last-bound ports), `binaries.txt`
+(`name=path` per binary — the shape the integration tests already
+use), `config/`, `configerator/`, `certs/`, `data/`, `run/` (pid and
+bound-address files), `logs/`, and `bin/` for saved binaries.
+`deployment.json` is only a pointer file: the Deployment and RepoSpecs
+are the source of truth for repos.
+
+## Quick start
+
+```sh
+# From an fbsource checkout (Meta builds):
+monolode init ~/local/my-deployment --buck
+cd ~/local/my-deployment
+monolode create-repo repo --hg        # Mercurial-personality repo
+monolode create-repo gitrepo --git    # Git-personality repo
+monolode start                        # core services; waits until each answers
+monolode clone repo ~/local/my-clone
+monolode status
+monolode stop
+```
+
+`start` with no arguments starts the core services; named services
+start on request. `start` blocks until each service passes a real
+readiness probe (Mononoke `/health_check`, LFS `/health_check`, TCP
+for the rest) and fails with the service log tail otherwise — pass
+`--no-wait` to skip that. The first start binds port 0; the bound port
+is recorded in `deployment.json` and reused on restart (with a fresh-port
+fallback), so client configs do not go stale.
+
+## Services
+
+| Service | Started by default | Binary | Notes |
+|---|---|---|---|
+| `slapi` | yes | `mononoke` | The SLAPI (EdenAPI/Mononoke) server |
+| `scs` | yes | `scs_server` | Source Control Service (Thrift) |
+| `git` | yes | `git_server` | Serves git repos (`heads/*` bookmarks) |
+| `lfs` | on request | `lfs_server` | Git LFS, plain HTTP |
+| `land_service` | on request | `land_service` | Land service (fbcode builds only) |
+
+## Where the binaries come from
+
+One of these at `init` time, recorded in `binaries.txt`:
+
+- `--buck` — build with `buck2` (Meta builds; see below) and record
+  the output paths. `monolode binaries refresh` rebuilds and
+  regenerates `binaries.txt`.
+- `--save` — build with Buck, then copy stripped binaries into
+  `bin/` (`objcopy --strip-debug`); stable until the next
+  `binaries refresh`. `monolode binaries save` does the same copy for
+  the current binaries without rebuilding.
+- `--prod` — fetch the production `fbpkg` packages and mount them
+  with squashfuse under `fbpkg/<name>/mnt`; the one-shot tools are
+  still Buck-built (they have no packages).
+- `--bin-dir DIR` — use binaries already in a directory. `lfs_server`
+  and `land_service` may be absent (the land service does not exist
+  in open-source builds).
+- `--binaries-file FILE` — read `name=path` lines from a file, as the
+  integration tests provide.
+
+Buck builds default to `@fbcode//mode/opt`. `--oss` selects
+`@fbcode//mode/dev-rust-oss`, `--dev` selects `@fbcode//mode/dev`,
+and `--mode MODE` passes any other Buck mode through (applied at
+`init --buck/--save/--prod` and `binaries refresh`).
+
+## Repos, config, knobs
+
+```sh
+monolode create-repo repo --hg          # or --git; --id N to pick the numeric id
+monolode config get [REPO] [--key dotted.path]
+monolode config set REPO dotted.path VALUE   # JSON value, or a bare word
+monolode config edit REPO               # $EDITOR, revalidated on save
+monolode knobs list|get|set ...
+```
+
+RepoSpec edits are validated (parsed as the generated thrift types
+and through the metaconfig parser) before anything is written, and
+the running servers pick them up live through the repos-manager
+reconcile loop. Knobs in `configerator/just_knobs.json` take effect
+on the next start.
+
+## Clients and one-shot tools
+
+```sh
+monolode saplingrc REPO      # writes client/<repo>.saplingrc, prints its path
+monolode clone REPO [DIR]    # Sapling for --hg repos, git clone for --git repos
+eval "$(monolode env)"       # SLAPI/SCS/GIT/LFS/LAND_SERVICE ports + scsc env
+monolode admin ...           # mononoke_admin with the local deployment's config flags
+monolode testtool drawdag -R repo --derive-all
+monolode logs [-f] SERVICE
+```
+
+`--hg` names the Mononoke commit-identity scheme (RawCommitIdentity
+HG), the same HG as the production config; there is deliberately no
+`--sapling` flag. Generated Sapling client configs are named
+`<repo>.saplingrc`.
+
+## Tests
+
+```sh
+buck2 test fbcode//eden/mononoke/tools/monolode:monolode     # unit tests
+buck2 test fbcode//eden/mononoke/tools/monolode:smoke_test   # Cram smoke test
+```
+
+The smoke test (`smoke/test-smoke.t`) creates a local deployment, derives all
+data for one repo of each personality, and pushes/clones through the
+real clients. It is the drift detector for the derived-data preset in
+`src/config.rs`: if a type stops deriving, `drawdag --derive-all`
+fails. Use `@fbcode//mode/dev-nosan` for the server binaries on a
+devserver (the dev/ASAN `git_server` build crashes at startup there)
+and `@fbcode//mode/dev-rust-oss` to check the open-source build
+(same services, OSS certificates and caching).
+
+Design notes: https://artifacts.internalmeta.com/a/1742450446811999
+Task: T294800426

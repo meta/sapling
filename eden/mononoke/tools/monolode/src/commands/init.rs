@@ -32,6 +32,12 @@ pub(crate) struct Args {
     /// Build binaries with Buck and record their paths
     #[arg(long, group = "binary_mode")]
     pub(crate) buck: bool,
+    /// Build with Buck, then copy stripped binaries into the deployment
+    #[arg(long, group = "binary_mode")]
+    pub(crate) save: bool,
+    /// Fetch production packages for the servers (tools still Buck-built)
+    #[arg(long, group = "binary_mode")]
+    pub(crate) prod: bool,
     /// Use binaries from this directory (mononoke, scs_server, admin, testtool, scsc)
     #[arg(long, group = "binary_mode")]
     pub(crate) bin_dir: Option<PathBuf>,
@@ -63,6 +69,8 @@ pub(crate) fn run(
     Args {
         path,
         buck,
+        save,
+        prod,
         bin_dir,
         binaries_file,
         deployment,
@@ -193,6 +201,19 @@ pub(crate) fn run(
     let (mode, binaries) = if buck {
         let root = find_fbsource_root()?;
         ("buck", buck_build_binaries(&root, &buck_mode)?)
+    } else if save {
+        let root = find_fbsource_root()?;
+        (
+            "save",
+            crate::facebook::buck::save_binaries(&root, &dir, &buck_mode)?,
+        )
+    } else if prod {
+        let root = find_fbsource_root()?;
+        let tools = crate::facebook::buck::buck_build_tools(&root, &buck_mode)?;
+        (
+            "prod",
+            crate::facebook::prod::prod_binaries(&dir, tools, false)?,
+        )
     } else if let Some(bin_dir) = bin_dir {
         // Absolute, so services start from it whatever the caller's cwd.
         let bin_dir = std::path::absolute(&bin_dir)
@@ -233,7 +254,7 @@ pub(crate) fn run(
         }
         ("file", binaries)
     } else {
-        bail!("one of --buck, --bin-dir or --binaries-file is required");
+        bail!("one of --buck, --save, --prod, --bin-dir or --binaries-file is required");
     };
     write_binaries_file(&dir, &binaries)?;
 
@@ -241,7 +262,7 @@ pub(crate) fn run(
         version: 1,
         deployment: deployment.clone(),
         binary_mode: mode.to_owned(),
-        buck_mode: (mode == "buck").then_some(buck_mode),
+        buck_mode: matches!(mode, "buck" | "save" | "prod").then_some(buck_mode),
         ports: BTreeMap::new(),
     };
     let local = LocalDeployment { dir, state };

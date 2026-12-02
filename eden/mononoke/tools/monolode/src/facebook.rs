@@ -15,6 +15,8 @@
 
 #[cfg(fbcode_build)]
 pub(crate) mod buck;
+#[cfg(fbcode_build)]
+pub(crate) mod prod;
 
 #[cfg(not(fbcode_build))]
 pub(crate) mod buck {
@@ -38,5 +40,38 @@ pub(crate) mod buck {
         _mode: &str,
     ) -> Result<BTreeMap<String, PathBuf>> {
         bail!("buck mode is only available in Meta builds; use --bin-dir or --binaries-file")
+    }
+
+    pub(crate) fn buck_build_tools(
+        _fbsource_root: &Path,
+        _mode: &str,
+    ) -> Result<BTreeMap<String, PathBuf>> {
+        bail!("buck mode is only available in Meta builds; use --bin-dir or --binaries-file")
+    }
+
+    pub(crate) fn save_binaries(
+        _fbsource_root: &Path,
+        _deployment_dir: &Path,
+        _mode: &str,
+    ) -> Result<BTreeMap<String, PathBuf>> {
+        bail!("save mode is only available in Meta builds; use --bin-dir or --binaries-file")
+    }
+}
+
+#[cfg(not(fbcode_build))]
+pub(crate) mod prod {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::path::PathBuf;
+
+    use anyhow::Result;
+    use anyhow::bail;
+
+    pub(crate) fn prod_binaries(
+        _lode_dir: &Path,
+        _tools: BTreeMap<String, PathBuf>,
+        _force_refetch: bool,
+    ) -> Result<BTreeMap<String, PathBuf>> {
+        bail!("prod mode is only available in Meta builds; use --bin-dir or --binaries-file")
     }
 }

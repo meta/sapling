@@ -100,6 +100,8 @@ mod tests {
         init::run(init::Args {
             path: lode_dir.clone(),
             buck: false,
+            save: false,
+            prod: false,
             bin_dir: Some(bin_dir),
             binaries_file: None,
             deployment: Some("test".to_owned()),
