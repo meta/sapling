@@ -468,6 +468,7 @@ folly::CPUThreadPoolExecutor* getCgroupFileCacheReclaimThreadPool() {
 struct ConfigManagerRunOptions {
   AbsolutePath edenDir;
   std::string username;
+  std::string localCfgrRoot;
   bool dryRun;
   uint32_t successLoggingDenominator;
   std::chrono::nanoseconds slowRunThreshold;
@@ -497,8 +498,8 @@ void runConfigManagerAndRecord(
     EdenStats& stats,
     const EdenFsEventsLogger& eventsLogger) {
   folly::stop_watch<std::chrono::microseconds> runWatch;
-  const auto result =
-      runConfigManager(options.edenDir, options.username, options.dryRun);
+  const auto result = runConfigManager(
+      options.edenDir, options.username, options.localCfgrRoot, options.dryRun);
   const bool success = result.error.empty();
   stats.increment(
       success ? &ConfigManagerStats::success : &ConfigManagerStats::failure);
@@ -4411,6 +4412,7 @@ void EdenServer::scheduleConfigManagerRun() {
            ConfigManagerRunOptions{
                .edenDir = getEdenDir().copy(),
                .username = serverState_->getUserInfo().getUsername(),
+               .localCfgrRoot = config->configManagerLocalCfgrRoot.getValue(),
                .dryRun = config->configManagerDryRun.getValue(),
                .successLoggingDenominator =
                    config->configManagerSuccessLoggingDenominator.getValue(),

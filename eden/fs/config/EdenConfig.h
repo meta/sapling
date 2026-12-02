@@ -514,6 +514,16 @@ class EdenConfig : private ConfigSettingManager {
       std::chrono::seconds(30),
       this};
 
+  /**
+   * The root of a local Configerator repo. The config manager reads the
+   * config from this repo. If the value is empty, the config manager fetches
+   * the config from Configerator.
+   */
+  ConfigSetting<std::string> configManagerLocalCfgrRoot{
+      "config:config-manager-local-cfgr-root",
+      "",
+      this};
+
   // [thrift]
 
   /**
