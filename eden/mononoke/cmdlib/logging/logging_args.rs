@@ -17,6 +17,7 @@ use clap::builder::PossibleValuesParser;
 use fbinit::FacebookInit;
 use observability::ObservabilityContext;
 use panichandler::Fate;
+use tracing::Dispatch;
 use tracing::Event;
 use tracing::Subscriber;
 use tracing_glog::FormatLevelChars;
@@ -206,10 +207,11 @@ impl LoggingArgs {
                 .with_ansi(false)
                 .with_filter(filter);
 
-            let subscriber = tracing_subscriber::registry()
-                .with(log_layer)
-                .with(artillery_http_ext::tracing_layer(fb));
-            tracing::subscriber::set_global_default(subscriber)?;
+            let subscriber = tracing_subscriber::registry().with(log_layer);
+            tracing::dispatcher::set_global_default(dispatch_with_optional_layer(
+                subscriber,
+                artillery_http_ext::tracing_layer(fb),
+            ))?;
         } else {
             let event_format = Glog::default()
                 .with_timer(tracing_glog::LocalTime::default())
@@ -223,10 +225,11 @@ impl LoggingArgs {
                 .with_ansi(std::io::stderr().is_terminal())
                 .with_filter(filter);
 
-            let subscriber = tracing_subscriber::registry()
-                .with(log_layer)
-                .with(artillery_http_ext::tracing_layer(fb));
-            tracing::subscriber::set_global_default(subscriber)?;
+            let subscriber = tracing_subscriber::registry().with(log_layer);
+            tracing::dispatcher::set_global_default(dispatch_with_optional_layer(
+                subscriber,
+                artillery_http_ext::tracing_layer(fb),
+            ))?;
         }
 
         // Configure legacy logging (at ERROR or above) to go to tracing.
@@ -252,6 +255,20 @@ impl LoggingArgs {
 
     pub fn setup_logging(&self, fb: FacebookInit) -> Result<()> {
         self.setup_tracing(fb)
+    }
+}
+
+/// Adds `layer` only when present; a `None` layer breaks the per-layer filtering beneath it.
+fn dispatch_with_optional_layer<S>(
+    subscriber: S,
+    layer: Option<Box<dyn Layer<S> + Send + Sync>>,
+) -> Dispatch
+where
+    S: Subscriber + Send + Sync + 'static,
+{
+    match layer {
+        Some(layer) => Dispatch::new(subscriber.with(layer)),
+        None => Dispatch::new(subscriber),
     }
 }
 
@@ -298,8 +315,16 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
     use clap::Parser;
     use mononoke_macros::mononoke;
+    use tracing_subscriber::Registry;
+    use tracing_subscriber::filter::Filtered;
+    use tracing_subscriber::layer::Context;
+    use tracing_subscriber::layer::Layered;
 
     use super::*;
 
@@ -322,5 +347,50 @@ mod tests {
             TestCli::try_parse_from(["test", "--cxx-log-level", "INFO", "--cxx-log-level", "OFF"])
                 .expect("repeated --cxx-log-level should parse");
         assert_eq!(cli.logging.cxx_log_level.as_deref(), Some("OFF"));
+    }
+
+    struct CountEvents(Arc<AtomicUsize>);
+
+    impl<S: Subscriber> Layer<S> for CountEvents {
+        fn on_event(&self, _event: &Event<'_>, _ctx: Context<'_, S>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    type LogSubscriber = Layered<Filtered<CountEvents, EnvFilter, Registry>, Registry>;
+
+    /// Returns whether a rejected INFO check passes, and how many of two later WARNs are logged.
+    fn check_then_warn_twice(
+        layer: Option<Box<dyn Layer<LogSubscriber> + Send + Sync>>,
+    ) -> (bool, usize) {
+        let log_events = Arc::new(AtomicUsize::new(0));
+        let log_layer =
+            CountEvents(log_events.clone()).with_filter(EnvFilter::new("info,quiet=warn"));
+        let dispatch =
+            dispatch_with_optional_layer(tracing_subscriber::registry().with(log_layer), layer);
+        let info_enabled = tracing::dispatcher::with_default(&dispatch, || {
+            let info_enabled = tracing::enabled!(target: "quiet", tracing::Level::INFO);
+            tracing::warn!(target: "quiet", "first");
+            tracing::warn!(target: "quiet", "second");
+            info_enabled
+        });
+        (info_enabled, log_events.load(Ordering::Relaxed))
+    }
+
+    #[mononoke::fbinit_test]
+    fn optional_layer_preserves_log_filtering(fb: FacebookInit) {
+        assert_eq!(check_then_warn_twice(None), (false, 2));
+        assert_eq!(
+            check_then_warn_twice(artillery_http_ext::tracing_layer(fb)),
+            (false, 2)
+        );
+
+        let extra_events = Arc::new(AtomicUsize::new(0));
+        let extra_layer = CountEvents(extra_events.clone()).with_filter(filter::LevelFilter::WARN);
+        assert_eq!(
+            check_then_warn_twice(Some(Box::new(extra_layer))),
+            (false, 2)
+        );
+        assert_eq!(extra_events.load(Ordering::Relaxed), 2);
     }
 }
