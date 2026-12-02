@@ -1,0 +1,116 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+//! Monolode: local Mononoke deployments.
+//!
+//! A local deployment is one directory holding a complete Mononoke
+//! deployment: production-format config (a Deployment plus RepoSpecs and
+//! presets) in a local `--config` tree, binaries recorded in
+//! `binaries.txt`, TLS material, data, pidfiles and logs. There is no
+//! resident supervisor: state comes from the local deployment, and
+//! `start` blocks until each service actually answers.
+//!
+//! The binary is a thin dispatcher: argument parsing and dispatch live
+//! here, each subcommand in `commands/`, and the shared domain logic in
+//! `deployment`, `config`, `services`, `clients` and `buck` — the layout the
+//! SCSC client uses, minus its async Thrift machinery.
+
+mod clients;
+mod commands;
+mod config;
+mod deployment;
+mod facebook;
+mod services;
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::Parser;
+use clap::Subcommand;
+
+use crate::deployment::find_deployment;
+
+#[derive(Parser)]
+#[command(name = "monolode", about = "Local Mononoke deployments")]
+struct Cli {
+    /// Local deployment directory (default: $MONOLODE_DIR, else search upwards for deployment.json)
+    #[arg(long, global = true)]
+    deployment_dir: Option<PathBuf>,
+    /// Machine-readable output where supported
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Create a new local deployment
+    Init(commands::init::Args),
+    /// Inspect or rebuild the local deployment's binaries
+    Binaries {
+        #[command(subcommand)]
+        command: commands::binaries::Commands,
+    },
+    /// Create a repo in the local deployment
+    CreateRepo(commands::create_repo::Args),
+    /// Start services (all of them by default); waits until each is up
+    Start(commands::start::StartArgs),
+    /// Stop services (all of them by default)
+    Stop(commands::start::ServicesArgs),
+    /// Restart services (reuses the previous ports where possible)
+    Restart(commands::start::ServicesArgs),
+    /// Show service status
+    Status,
+    /// Print a service's log (last 100 lines, or follow with -f)
+    Logs(commands::logs::Args),
+    /// Print shell exports for clients (ports, scsc variables)
+    Env,
+    /// Write the Sapling config for a repo and print its path
+    Saplingrc(commands::client::SaplingrcArgs),
+    /// Clone a repo from the local deployment with Sapling
+    Clone(commands::client::CloneArgs),
+    /// Run mononoke_admin with the local deployment's config flags
+    Admin(commands::passthrough::Args),
+    /// Run testtool with the local deployment's config flags
+    Testtool(commands::passthrough::Args),
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Init(args) => commands::init::run(args),
+        Commands::Binaries { command } => {
+            commands::binaries::run(&mut find_deployment(cli.deployment_dir)?, command, cli.json)
+        }
+        Commands::CreateRepo(args) => {
+            commands::create_repo::run(&find_deployment(cli.deployment_dir)?, &args)
+        }
+        Commands::Start(args) => {
+            commands::start::start(&mut find_deployment(cli.deployment_dir)?, args)
+        }
+        Commands::Stop(args) => commands::start::stop(&find_deployment(cli.deployment_dir)?, args),
+        Commands::Restart(args) => {
+            commands::start::restart(&mut find_deployment(cli.deployment_dir)?, args)
+        }
+        Commands::Status => commands::status::run(&find_deployment(cli.deployment_dir)?, cli.json),
+        Commands::Logs(args) => commands::logs::run(&find_deployment(cli.deployment_dir)?, args),
+        Commands::Env => commands::env::run(&find_deployment(cli.deployment_dir)?, cli.json),
+        Commands::Saplingrc(args) => {
+            commands::client::saplingrc(&find_deployment(cli.deployment_dir)?, args)
+        }
+        Commands::Clone(args) => {
+            commands::client::clone(&find_deployment(cli.deployment_dir)?, args)
+        }
+        Commands::Admin(args) => {
+            commands::passthrough::admin(&find_deployment(cli.deployment_dir)?, args)
+        }
+        Commands::Testtool(args) => {
+            commands::passthrough::testtool(&find_deployment(cli.deployment_dir)?, args)
+        }
+    }
+}

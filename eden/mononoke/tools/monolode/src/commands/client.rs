@@ -1,0 +1,63 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+//! Client setup commands: `saplingrc` (write the Sapling config for a repo)
+//! and `clone`.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+
+use crate::clients;
+use crate::deployment::LocalDeployment;
+use crate::deployment::write_atomic;
+use crate::services;
+
+#[derive(clap::Args)]
+pub(crate) struct SaplingrcArgs {
+    pub(crate) repo: String,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct CloneArgs {
+    pub(crate) repo: String,
+    pub(crate) dir: PathBuf,
+}
+
+pub(crate) fn saplingrc(deployment: &LocalDeployment, args: SaplingrcArgs) -> Result<()> {
+    let content = clients::sapling_config(deployment, &args.repo)?;
+    let path = deployment
+        .dir
+        .join("client")
+        .join(format!("{}.saplingrc", args.repo));
+    write_atomic(&path, &content)?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<()> {
+    let content = clients::sapling_config(deployment, &args.repo)?;
+    let saplingrc = deployment
+        .dir
+        .join("client")
+        .join(format!("{}.saplingrc", args.repo));
+    write_atomic(&saplingrc, &content)?;
+    let addr = services::read_addr(deployment, "slapi").unwrap_or_default();
+    let port = services::parse_port(&addr).ok_or_else(|| anyhow!("slapi server is not running"))?;
+    let status = Command::new("sl")
+        .arg("--configfile")
+        .arg(&saplingrc)
+        .arg("clone")
+        .arg(format!("mononoke://localhost:{port}/{}", args.repo))
+        .arg(&args.dir)
+        .status()
+        .context("running sl clone")?;
+    std::process::exit(status.code().unwrap_or(1));
+}

@@ -435,6 +435,7 @@ members = [
   "tools/example",
   "tools/executor",
   "tools/import",
+  "tools/monolode",
   "tools/packer",
   "tools/repo_import",
   "tools/repo_spec_writer",
