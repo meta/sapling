@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use fbinit::FacebookInit;
@@ -11,9 +12,12 @@ use metaconfig_parser::StorageConfigs;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::MetadataCacheConfig;
 use metaconfig_types::MetadataCacheUpdateMode;
+use metaconfig_types::RepoConfig;
 use mononoke_configs::MononokeConfigs;
 use mononoke_macros::mononoke;
 use repo_event_publisher::AllBookmarksFilter;
+use repo_event_publisher::BookmarkEventNotification;
+use repo_event_publisher::FanoutListener;
 use repo_event_publisher::RepoEventPublisher;
 use repo_event_publisher::ScribeListener;
 use repo_event_publisher::ScribeRepoEventPublisher;
@@ -34,19 +38,44 @@ fn mononoke_configs() -> Arc<MononokeConfigs> {
     ))
 }
 
-#[mononoke::fbinit_test]
-async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> anyhow::Result<()> {
-    unsafe {
-        std::env::set_var("MONONOKE_TEST_SCRIBE_LOGGING_DIRECTORY", "log");
-    }
-    let metadata_cache_config = MetadataCacheConfig {
+fn event_router_metadata() -> MetadataCacheConfig {
+    MetadataCacheConfig {
         wbc_event_router_update_mode: Some(MetadataCacheUpdateMode::Tailing {
             category: "event_router_bookmark_events".to_owned(),
         }),
         ..Default::default()
-    };
-    let publisher =
-        ScribeRepoEventPublisher::new(fb, mononoke_configs(), Some(&metadata_cache_config))?;
+    }
+}
+
+#[mononoke::fbinit_test]
+async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> anyhow::Result<()> {
+    let (consumer, _producer) = create_consumer_producer_pair(
+        fb,
+        "bookmark_events_test",
+        ScribeConsumerOptions::builder().backlog(100).build(),
+        ScribeProducerOptions::builder()
+            .name("test_producer")
+            .build(),
+    )?;
+    let reader: FanoutListener<BookmarkEventNotification, AllBookmarksFilter> = FanoutListener::new(
+        Arc::new(consumer),
+        "bookmark_events_test",
+        AllBookmarksFilter {},
+    );
+    let configs = Arc::new(MononokeConfigs::new_static(
+        RepoConfigs::new(
+            HashMap::from([("test_repo".to_owned(), RepoConfig::default())]),
+            CommonConfig {
+                bookmark_events_category: Some("bookmark_events_test".to_owned()),
+                ..Default::default()
+            },
+        ),
+        StorageConfigs {
+            storage: HashMap::new(),
+        },
+    ));
+    let publisher = ScribeRepoEventPublisher::new(fb, configs, Some(&event_router_metadata()))?
+        .with_bookmark_event_fanout_listener(Arc::new(OnceLock::from(reader)));
 
     let _receiver =
         publisher.subscribe_for_bookmark_event_notifications(&"test_repo".to_owned())?;
@@ -55,12 +84,13 @@ async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> a
 
 #[mononoke::fbinit_test]
 async fn missing_eventrouter_stream_returns_error(fb: FacebookInit) -> anyhow::Result<()> {
-    let publisher = ScribeRepoEventPublisher::new(fb, mononoke_configs(), None)?;
+    let publisher =
+        ScribeRepoEventPublisher::new(fb, mononoke_configs(), Some(&event_router_metadata()))?;
     assert!(
         publisher
             .subscribe_for_bookmark_event_notifications(&"test_repo".to_owned())
             .is_err(),
-        "a publisher without an EventRouter stream has nothing to subscribe to"
+        "a repository's own EventRouter category is not a stream without the common category"
     );
     Ok(())
 }
