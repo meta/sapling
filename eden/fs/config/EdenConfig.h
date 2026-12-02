@@ -505,6 +505,15 @@ class EdenConfig : private ConfigSettingManager {
       0,
       this};
 
+  /**
+   * A config manager run that takes longer than this value is a slow run. The
+   * daemon logs each slow run to `edenfs_events`.
+   */
+  ConfigSetting<std::chrono::nanoseconds> configManagerSlowRunThreshold{
+      "config:config-manager-slow-run-threshold",
+      std::chrono::seconds(30),
+      this};
+
   // [thrift]
 
   /**

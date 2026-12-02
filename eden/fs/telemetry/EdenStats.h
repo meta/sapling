@@ -918,6 +918,7 @@ struct MountHealthCheckStats : StatsGroup<MountHealthCheckStats> {
 struct ConfigManagerStats : StatsGroup<ConfigManagerStats> {
   Counter success{"config_manager.success"};
   Counter failure{"config_manager.failure"};
+  Counter slow{"config_manager.slow"};
   Duration run{"config_manager.run_us"};
 };
 

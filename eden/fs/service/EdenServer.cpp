@@ -470,13 +470,27 @@ struct ConfigManagerRunOptions {
   std::string username;
   bool dryRun;
   uint32_t successLoggingDenominator;
+  std::chrono::nanoseconds slowRunThreshold;
 };
 
 /**
+ * Returns true for a failed run and for a slow run. Returns true for 1 of
+ * `successLoggingDenominator` other runs. The value 0 returns true for no
+ * other run.
+ */
+bool shouldLogConfigManagerRun(
+    const ConfigManagerRunOptions& options,
+    bool success,
+    bool slow) {
+  return !success || slow ||
+      (options.successLoggingDenominator > 0 &&
+       folly::Random::oneIn(options.successLoggingDenominator));
+}
+
+/**
  * Runs the config manager once. Counts the run and writes it to the daemon
- * log. Sends each failed run to `edenfs_events`. Sends 1 of
- * `successLoggingDenominator` successful runs to `edenfs_events`. The value 0
- * sends no successful run.
+ * log. Sends the run to `edenfs_events` if `shouldLogConfigManagerRun()`
+ * returns true.
  */
 void runConfigManagerAndRecord(
     const ConfigManagerRunOptions& options,
@@ -490,9 +504,17 @@ void runConfigManagerAndRecord(
       success ? &ConfigManagerStats::success : &ConfigManagerStats::failure);
   const auto runDuration = runWatch.elapsed();
   stats.addDuration(&ConfigManagerStats::run, runDuration);
-  if (!success ||
-      (options.successLoggingDenominator > 0 &&
-       folly::Random::oneIn(options.successLoggingDenominator))) {
+  const bool slow = runDuration > options.slowRunThreshold;
+  if (slow) {
+    stats.increment(&ConfigManagerStats::slow);
+    XLOGF(
+        WARN,
+        "The config manager run was slow: it took {:.3f} s. "
+        "The threshold is {:.3f} s",
+        std::chrono::duration<double>{runDuration}.count(),
+        std::chrono::duration<double>{options.slowRunThreshold}.count());
+  }
+  if (shouldLogConfigManagerRun(options, success, slow)) {
     eventsLogger.logEvent(
         ConfigManagerRun{
             success,
@@ -4360,6 +4382,8 @@ void EdenServer::scheduleConfigManagerRun() {
                .dryRun = config->configManagerDryRun.getValue(),
                .successLoggingDenominator =
                    config->configManagerSuccessLoggingDenominator.getValue(),
+               .slowRunThreshold =
+                   config->configManagerSlowRunThreshold.getValue(),
            },
        stats = serverState_->getStats().copy(),
        eventsLogger = serverState_->getEdenFsEventsLogger(),
