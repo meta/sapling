@@ -13,6 +13,9 @@ use staticconfig::static_config;
 /// Windows keeps `abort-on-eden-conflict-error` off: files held open by other
 /// processes routinely make EdenFS report a removal failure there, and aborting
 /// those checkouts would regress the warning that non-EdenFS checkout prints.
+///
+/// EdenFS leaves git submodules out of checkouts, so `git.submodules` is off:
+/// otherwise status reports every submodule as removed.
 #[cfg(not(windows))]
 pub static EDEN_CONFIG: StaticConfig = static_config!("builtin:eden" => r###"
 [experimental]
@@ -21,6 +24,9 @@ abort-on-eden-directory-conflict = true
 
 [fsmonitor]
 timeout = 1
+
+[git]
+submodules = false
 "###);
 
 #[cfg(windows)]
@@ -30,4 +36,7 @@ abort-on-eden-directory-conflict = true
 
 [fsmonitor]
 timeout = 1
+
+[git]
+submodules = false
 "###);
