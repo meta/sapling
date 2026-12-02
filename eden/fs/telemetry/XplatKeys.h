@@ -62,6 +62,7 @@ inline constexpr std::string_view kClientPid = "client_pid";
 inline constexpr std::string_view kIsTakeover = "is_takeover";
 inline constexpr std::string_view kRepoSource = "repo_source";
 inline constexpr std::string_view kError = "error";
+inline constexpr std::string_view kException = "exception";
 inline constexpr std::string_view kInterface = "interface";
 inline constexpr std::string_view kActionType = "action_type";
 inline constexpr std::string_view kLoggedBy = "logged_by";

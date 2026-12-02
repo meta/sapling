@@ -50,6 +50,7 @@
 #include "eden/fs/service/CgroupFileCacheReclaimer.h"
 #include "eden/fs/utils/MountInfoTable.h"
 #endif
+#include <folly/Random.h>
 #include <folly/chrono/Conv.h>
 #include <folly/coro/Invoke.h>
 #include <folly/coro/Sleep.h>
@@ -468,22 +469,37 @@ struct ConfigManagerRunOptions {
   AbsolutePath edenDir;
   std::string username;
   bool dryRun;
+  uint32_t successLoggingDenominator;
 };
 
 /**
  * Runs the config manager once. Counts the run and writes it to the daemon
- * log.
+ * log. Sends each failed run to `edenfs_events`. Sends 1 of
+ * `successLoggingDenominator` successful runs to `edenfs_events`. The value 0
+ * sends no successful run.
  */
 void runConfigManagerAndRecord(
     const ConfigManagerRunOptions& options,
-    EdenStats& stats) {
+    EdenStats& stats,
+    const EdenFsEventsLogger& eventsLogger) {
   folly::stop_watch<std::chrono::microseconds> runWatch;
   const auto result =
       runConfigManager(options.edenDir, options.username, options.dryRun);
   const bool success = result.error.empty();
   stats.increment(
       success ? &ConfigManagerStats::success : &ConfigManagerStats::failure);
-  stats.addDuration(&ConfigManagerStats::run, runWatch.elapsed());
+  const auto runDuration = runWatch.elapsed();
+  stats.addDuration(&ConfigManagerStats::run, runDuration);
+  if (!success ||
+      (options.successLoggingDenominator > 0 &&
+       folly::Random::oneIn(options.successLoggingDenominator))) {
+    eventsLogger.logEvent(
+        ConfigManagerRun{
+            success,
+            std::chrono::duration<double>{runDuration}.count(),
+            options.dryRun,
+            result.error});
+  }
 
   if (!success) {
     XLOGF(
@@ -4342,13 +4358,16 @@ void EdenServer::scheduleConfigManagerRun() {
                .edenDir = getEdenDir().copy(),
                .username = serverState_->getUserInfo().getUsername(),
                .dryRun = config->configManagerDryRun.getValue(),
+               .successLoggingDenominator =
+                   config->configManagerSuccessLoggingDenominator.getValue(),
            },
        stats = serverState_->getStats().copy(),
+       eventsLogger = serverState_->getEdenFsEventsLogger(),
        releaseInFlight = std::move(releaseInFlight)] {
         if (!state->enabled.load(std::memory_order_acquire)) {
           return;
         }
-        runConfigManagerAndRecord(options, *stats);
+        runConfigManagerAndRecord(options, *stats, *eventsLogger);
       });
 }
 #endif

@@ -52,6 +52,41 @@ struct Fsck : public EdenFSEvent {
   }
 };
 
+/** One run of the EdenFS config manager in the daemon. */
+struct ConfigManagerRun : public EdenFSEvent {
+  bool success = false;
+  /** The duration of the run, in seconds. */
+  double duration = 0.0;
+  /** If true, the run did not write the dynamic config. */
+  bool dryRun = false;
+  /** The error of the run. It is empty if the run succeeded. */
+  std::string exception;
+
+  ConfigManagerRun(
+      bool success,
+      double duration,
+      bool dryRun,
+      std::string exception)
+      : success(success),
+        duration(duration),
+        dryRun(dryRun),
+        exception(std::move(exception)) {}
+
+  void populate(DynamicEvent& event) const override {
+    event.addString("logged_by", "edenfs_daemon");
+    event.addBool("success", success);
+    event.addDouble("duration", duration);
+    event.addString("mode", dryRun ? "dry_run" : "write");
+    if (!exception.empty()) {
+      event.addString("exception", exception);
+    }
+  }
+
+  const char* getType() const override {
+    return "edenfs_config_manager";
+  }
+};
+
 struct StarGlob : public EdenFSEvent {
   std::string glob_request;
   std::string client_cmdline;

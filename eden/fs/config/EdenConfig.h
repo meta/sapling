@@ -495,6 +495,16 @@ class EdenConfig : private ConfigSettingManager {
       true,
       this};
 
+  /**
+   * The daemon logs 1 of N successful config manager runs to
+   * `edenfs_events`. N is this value. The value 0 logs no successful run. The
+   * daemon logs each failed run.
+   */
+  ConfigSetting<uint32_t> configManagerSuccessLoggingDenominator{
+      "config:config-manager-success-logging-denominator",
+      0,
+      this};
+
   // [thrift]
 
   /**
