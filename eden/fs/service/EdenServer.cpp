@@ -928,7 +928,35 @@ class ConfigManagerState {
  public:
   std::atomic_bool enabled{false};
   std::atomic_bool inFlight{false};
+  // Only the ticks of `configManagerTask_` use the fields below. All ticks
+  // run on the main EventBase thread.
+  std::chrono::steady_clock::time_point runStart;
+  bool stillRunningLogged{false};
 };
+
+namespace {
+/**
+ * Logs the run in flight to the daemon log and to `edenfs_events`. Logs each
+ * run one time only.
+ */
+void logConfigManagerRunStillRunning(
+    ConfigManagerState& state,
+    const EdenFsEventsLogger& eventsLogger) {
+  if (state.stillRunningLogged) {
+    return;
+  }
+  state.stillRunningLogged = true;
+  const auto elapsed = std::chrono::steady_clock::now() - state.runStart;
+  XLOGF(
+      WARN,
+      "The config manager run started {} s ago and did not end. "
+      "The daemon skips the next runs until it ends",
+      std::chrono::duration_cast<std::chrono::seconds>(elapsed).count());
+  eventsLogger.logEvent(
+      ConfigManagerRunStillRunning{
+          std::chrono::duration<double>{elapsed}.count()});
+}
+} // namespace
 #endif
 
 class EdenServer::ThriftServerEventHandler
@@ -4367,8 +4395,12 @@ void EdenServer::scheduleConfigManagerRun() {
   // A run can take longer than the interval. Then the next runs must not
   // wait in the queue.
   if (state->inFlight.exchange(true, std::memory_order_acq_rel)) {
+    logConfigManagerRunStillRunning(
+        *state, *serverState_->getEdenFsEventsLogger());
     return;
   }
+  state->runStart = std::chrono::steady_clock::now();
+  state->stillRunningLogged = false;
   auto releaseInFlight = folly::makeGuard(
       [state] { state->inFlight.store(false, std::memory_order_release); });
 

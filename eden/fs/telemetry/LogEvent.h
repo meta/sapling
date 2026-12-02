@@ -87,6 +87,26 @@ struct ConfigManagerRun : public EdenFSEvent {
   }
 };
 
+/**
+ * A config manager run in the daemon that did not end before the next tick of
+ * the periodic task.
+ */
+struct ConfigManagerRunStillRunning : public EdenFSEvent {
+  /** The time from the start of the run to the tick, in seconds. */
+  double duration = 0.0;
+
+  explicit ConfigManagerRunStillRunning(double duration) : duration(duration) {}
+
+  void populate(DynamicEvent& event) const override {
+    event.addString("logged_by", "edenfs_daemon");
+    event.addDouble("duration", duration);
+  }
+
+  const char* getType() const override {
+    return "edenfs_config_manager_still_running";
+  }
+};
+
 struct StarGlob : public EdenFSEvent {
   std::string glob_request;
   std::string client_cmdline;
