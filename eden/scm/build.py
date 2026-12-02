@@ -7,12 +7,11 @@
 """Script to build Sapling (sl) and ISL
 
 Currently support:
-- facebook/sapling (github) cargo build (without edenfs).
+- facebook/sapling (github) cargo build (with edenfs only with --eden, which
+  requires fbthrift).
 - facebook/sapling (github) getdeps cargo build (with edenfs, requires fbthrift).
 - fbsource (monorepo) cargo build with fb-internal features.
 - fbsource (monorepo) cargo build without fb-internal features (--oss).
-
-Does not support EdenFS related features yet.
 """
 
 import argparse
@@ -386,13 +385,15 @@ def link_config_file(cargo_dir, config_path):
         shutil.copy2(config_path, link_path)
 
 
-def cargo_features(mode):
+def cargo_features(mode, eden):
     # sl_oss: disable ".hg" support
     # eden: edenfs related features, requires Thrift
     # fb: (fbsource-only) fb-only features
     features = []
     if mode == "oss":
         features.append("sl_oss")
+        if eden:
+            features.append("eden")
     elif mode == "fbsource":
         features.extend(["fb", "eden"])
     elif mode == "getdeps":
@@ -591,7 +592,7 @@ def build_sl_with_cargo(args):
         cmd.append(f"--target={args.rust_target}")
     if not args.debug:
         cmd.append("--release")
-    features = cargo_features(args.mode)
+    features = cargo_features(args.mode, args.eden)
     if features:
         cmd.extend(["--features", features])
 
@@ -718,6 +719,14 @@ def add_common_options(parser):
         "--getdeps",
         action="store_true",
         help="Shortcut for --mode getdeps.",
+    )
+    parser.add_argument(
+        "--eden",
+        action="store_true",
+        help=(
+            "Build EdenFS support in oss mode, which the other modes always "
+            "build. Needs fbthrift's thrift1 compiler, from THRIFT or PATH."
+        ),
     )
     parser.add_argument(
         "--rust-build-tool",

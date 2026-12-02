@@ -37,7 +37,7 @@ PYTHON_MINOR_VERSION=$(shell $(PYTHON_SYS_EXECUTABLE) -c "import sys; print(sys.
 
 BUILD_PY = $(PYTHON_SYS_EXECUTABLE) ./build.py
 BUILD_MODE_FLAG = $(if $(OSS),--oss,)
-BUILD_ARGS = $(BUILD_MODE_FLAG) --with-python $(PYTHON_SYS_EXECUTABLE)
+BUILD_ARGS = $(BUILD_MODE_FLAG) $(if $(EDEN),--eden,) --with-python $(PYTHON_SYS_EXECUTABLE)
 
 $(eval HGROOT := $(shell pwd))
 HGPYTHONS ?= $(HGROOT)/build/pythons
