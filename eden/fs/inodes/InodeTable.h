@@ -92,16 +92,23 @@ class InodeTable {
   InodeTable& operator=(InodeTable&&) = delete;
 
   /**
-   * Create or open an InodeTable at the specified path.
+   * Create or open an InodeTable at the specified path. If an exclusive inode
+   * limit is given, remove records at or above it from the backing table.
    */
   template <typename... OldRecords>
   static std::unique_ptr<InodeTable> open(
       folly::StringPiece path,
-      EdenStatsPtr stats) {
+      EdenStatsPtr stats,
+      std::optional<InodeNumber> inodeLimit = std::nullopt) {
     return std::unique_ptr<InodeTable>{new InodeTable{
         MappedDiskVector<Entry>::template open<
             detail::InodeTableEntry<OldRecords>...>(path),
-        std::move(stats)}};
+        std::move(stats),
+        inodeLimit}};
+  }
+
+  size_t getNumPrunedRecordsAtOpen() const {
+    return state_.rlock()->numPrunedRecordsAtOpen;
   }
 
   /**
@@ -232,30 +239,6 @@ class InodeTable {
   }
 
   /**
-   * Free every record whose inode number is `first` or greater, and return
-   * how many were freed.
-   *
-   * Used when the next inode number has been rediscovered by scanning the
-   * overlay: records at or above it belong to inodes that no longer exist,
-   * and a new inode given one of those numbers must not inherit them.
-   */
-  size_t freeInodesFrom(InodeNumber first) {
-    std::vector<InodeNumber> stale;
-    {
-      auto state = state_.rlock();
-      for (const auto& entry : state->indices) {
-        if (entry.first >= first) {
-          stale.push_back(entry.first);
-        }
-      }
-    }
-    for (auto ino : stale) {
-      freeInode(ino);
-    }
-    return stale.size();
-  }
-
-  /**
    * Iterate over all entries of the table and call fn with the inode
    * and record
    *
@@ -274,8 +257,12 @@ class InodeTable {
   }
 
  private:
-  explicit InodeTable(MappedDiskVector<Entry>&& storage, EdenStatsPtr stats)
-      : state_{std::in_place, std::move(storage)}, stats_{std::move(stats)} {}
+  explicit InodeTable(
+      MappedDiskVector<Entry>&& storage,
+      EdenStatsPtr stats,
+      std::optional<InodeNumber> inodeLimit)
+      : state_{std::in_place, std::move(storage), inodeLimit},
+        stats_{std::move(stats)} {}
 
   /**
    * Helper function that, in the common case that this inode number
@@ -348,13 +335,18 @@ class InodeTable {
   }
 
   struct State {
-    State(MappedDiskVector<Entry>&& mdv) : storage{std::move(mdv)} {
+    State(MappedDiskVector<Entry>&& mdv, std::optional<InodeNumber> inodeLimit)
+        : storage{std::move(mdv)} {
       size_t kept = 0;
       for (size_t i = 0; i < storage.size(); ++i) {
         auto entry = storage.get(i);
         if (entry.inode.empty()) {
           // Buffers probably weren't flushed to disk, leaving
           // zeroes. Don't pretend this entry is valid.
+          continue;
+        }
+        if (inodeLimit && entry.inode >= *inodeLimit) {
+          ++numPrunedRecordsAtOpen;
           continue;
         }
         auto ret = indices.insert({entry.inode, kept});
@@ -392,6 +384,7 @@ class InodeTable {
 
     /// Maintains an index from inode number to index in storage_.
     std::unordered_map<InodeNumber, size_t> indices;
+    size_t numPrunedRecordsAtOpen{0};
   };
 
   folly::Synchronized<State> state_;

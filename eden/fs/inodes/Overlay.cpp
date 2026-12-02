@@ -527,22 +527,17 @@ void Overlay::initOverlay(
   inodeMetadataTable_ = InodeMetadataTable::open(
       (localDir_ + PathComponentPiece{FsFileContentStore::kMetadataFile})
           .c_str(),
-      stats_.copy());
-  if (!hadCleanStartup_) {
-    // The next inode number came from either scanning the overlay or the end
-    // of the durable reservation. Numbers at or above it may be handed out
-    // again, so records for them cannot describe a live inode.
-    auto freed =
-        inodeMetadataTable_->freeInodesFrom(InodeNumber{nextInodeNumber});
-    if (freed > 0) {
-      XLOGF(
-          INFO,
-          "Overlay {}: dropped {} inode metadata records at or above the "
-          "recovered next inode number {}",
-          localDir_,
-          freed,
-          nextInodeNumber);
-    }
+      stats_.copy(),
+      hadCleanStartup_ ? std::nullopt : optNextInodeNumber);
+  const auto freed = inodeMetadataTable_->getNumPrunedRecordsAtOpen();
+  if (freed > 0) {
+    XLOGF(
+        INFO,
+        "Overlay {}: dropped {} inode metadata records at or above the "
+        "recovered next inode number {}",
+        localDir_,
+        freed,
+        nextInodeNumber);
   }
 #endif // !_WIN32
 }

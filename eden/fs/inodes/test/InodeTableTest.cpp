@@ -42,6 +42,30 @@ struct Int {
 
 } // namespace
 
+TEST_F(InodeTableTest, prunesRecordsAtOrAboveInodeLimitOnOpen) {
+  {
+    auto inodeTable = InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>());
+    inodeTable->set(9_ino, 90);
+    inodeTable->set(2_ino, 20);
+    inodeTable->set(5_ino, 50);
+    inodeTable->set(4_ino, 40);
+  }
+  {
+    auto inodeTable =
+        InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>(), 5_ino);
+    EXPECT_EQ(2, inodeTable->getNumPrunedRecordsAtOpen());
+    EXPECT_EQ(20, inodeTable->getOrThrow(2_ino));
+    EXPECT_EQ(40, inodeTable->getOrThrow(4_ino));
+    EXPECT_FALSE(inodeTable->getOptional(5_ino).has_value());
+    EXPECT_FALSE(inodeTable->getOptional(9_ino).has_value());
+  }
+
+  auto storage = MappedDiskVector<InodeTable<Int>::Entry>::open(tablePath);
+  ASSERT_EQ(2, storage.size());
+  EXPECT_EQ(2_ino, storage.get(0).inode);
+  EXPECT_EQ(4_ino, storage.get(1).inode);
+}
+
 TEST_F(InodeTableTest, persists_record) {
   {
     auto inodeTable = InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>());
@@ -284,10 +308,11 @@ void writeTableLeftByCrashInFreeInode(const std::string& tablePath) {
 }
 } // namespace
 
-TEST_F(InodeTableTest, freeInodesFromAfterCrashInFreeInode) {
+TEST_F(InodeTableTest, prunesRecordsOnOpenAfterCrashInFreeInode) {
   writeTableLeftByCrashInFreeInode(tablePath);
-  auto inodeTable = InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>());
-  EXPECT_EQ(1, inodeTable->freeInodesFrom(2_ino));
+  auto inodeTable =
+      InodeTable<Int>::open(tablePath, makeRefPtr<EdenStats>(), 2_ino);
+  EXPECT_EQ(0, inodeTable->getOrThrow(1_ino));
   EXPECT_FALSE(inodeTable->getOptional(3_ino).has_value());
 }
 
