@@ -1172,8 +1172,8 @@ TEST(FileInode, loadSkipsParentDirEntryCountsWhenDisabled) {
 namespace {
 int64_t getFileHashesComputed(TestMount& mount) {
   mount.getServerState()->getStats()->flush();
-  return facebook::fb303::ServiceData::get()
-      ->getCounterIfExists("overlay.file_hash_computed.sum")
+  return facebook::fb303::ServiceData::getRef()
+      .getCounterIfExists("overlay.file_hash_computed.sum")
       .value_or(0);
 }
 } // namespace
