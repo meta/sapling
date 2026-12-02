@@ -19,6 +19,8 @@ rust_library(
     test_deps = [
         "//common/rust/shed/fbinit:fbinit-tokio",
         "//configerator/structs/scm/mononoke/ratelimiting:rate_limiting_config-rust",
+        "//eden/mononoke/blobstore:memblob",
+        "//eden/mononoke/blobstore:samplingblob",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/repo_attributes/restricted_paths:restricted_paths",
         "//eden/mononoke/repo_factory:test_repo_factory",

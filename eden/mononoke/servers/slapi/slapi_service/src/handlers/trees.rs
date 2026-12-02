@@ -117,6 +117,7 @@ define_stats! {
     upload_augmented_manifests_failed: timeseries(Rate, Sum),
     upload_augmented_manifests_failed_missing_child: timeseries(Rate, Sum),
     upload_augmented_manifests_failed_child_not_derived: timeseries(Rate, Sum),
+    upload_augmented_manifests_failed_child_built_concurrently: timeseries(Rate, Sum),
     upload_augmented_manifests_build_ms: dynamic_histogram(
         "{}.upload_augmented_manifests_build_ms", (repo: String);
         20, 0, 10_000, Average, Count; P 50; P 90; P 99),
@@ -566,13 +567,25 @@ fn verification_error(err: Error) -> HttpError {
 /// Why a batch did not build, as counted in ODS and logged as `failure_kind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BuildFailureKind {
-    /// The client's fault: a child the batch names is neither in it nor
-    /// stored, or the batch could not be ordered.
+    /// A child the batch names is neither in it nor stored, or the batch could
+    /// not be ordered: the client's fault. At stage 2 of
+    /// `scm/mononoke:hgmanifest_retirement_stage` it is used for every child
+    /// that still has no augmented manifest, so it is no longer only the
+    /// client's fault there: it includes a child whose concurrent upload is
+    /// still building, one whose own upload failed to build, and one stored as
+    /// an Hg tree before stage 2.
     MissingChild,
     /// The child tree is stored, typically by a concurrent upload of the same
     /// commit whose changeset has not arrived yet, but its augmented manifest
-    /// is not derived. Expected, and not the client's fault.
+    /// is not derived. Expected, and not the client's fault. Only before stage
+    /// 2, where uploaded trees are stored as Hg trees.
     ChildNotDerived,
+    /// The child's augmented manifest is stored by the time the failure is
+    /// labelled: a concurrent upload built it after this batch looked for it.
+    /// Before stage 2 that upload ran at stage 2, as during a rollback to 1,
+    /// which hosts see at different times. Expected, and not the client's
+    /// fault.
+    ChildBuiltConcurrently,
     Server,
 }
 
@@ -581,10 +594,16 @@ impl BuildFailureKind {
         match self {
             Self::MissingChild => "missing_child",
             Self::ChildNotDerived => "child_not_derived",
+            Self::ChildBuiltConcurrently => "child_built_concurrently",
             Self::Server => "server",
         }
     }
 }
+
+/// The access label of the check that tells a child left underived from one
+/// the client never sent, so the Hg manifest read check counts its read as
+/// expected.
+const TREE_UPLOAD_FAILURE_LABEL: &str = "tree_upload_failure_label";
 
 fn missing_child(err: &Error) -> Option<&UploadTreeBuildError> {
     err.chain()
@@ -599,6 +618,7 @@ async fn classify_build_failure<R: MononokeRepo>(
     err: &Error,
     batch: &HashSet<HgNodeHash>,
     complete_batch: bool,
+    stage: HgManifestRetirementStage,
 ) -> BuildFailureKind {
     let Some(UploadTreeBuildError::MissingChild { child, .. }) = missing_child(err) else {
         return BuildFailureKind::Server;
@@ -609,16 +629,67 @@ async fn classify_build_failure<R: MononokeRepo>(
     if batch.contains(child) {
         return BuildFailureKind::MissingChild;
     }
+    // Once Hg writes stop, uploaded trees are stored only as augmented
+    // manifests, so only those can show that the child was uploaded.
+    if !stage.writes_hg_manifests() {
+        // Not `tree_exists`: it reads the stage again, and after a rollback
+        // in between it would check the Hg key.
+        let key = HgAugmentedManifestId::new(*child).blobstore_key();
+        return match repo
+            .repo()
+            .repo_blobstore()
+            .is_present(repo.ctx(), &key)
+            .await
+        {
+            Ok(BlobstoreIsPresent::Present) => BuildFailureKind::ChildBuiltConcurrently,
+            Ok(BlobstoreIsPresent::Absent) => BuildFailureKind::MissingChild,
+            Ok(BlobstoreIsPresent::ProbablyNotPresent(_)) => BuildFailureKind::Server,
+            Err(err) => failed_child_check(repo, child, err),
+        };
+    }
+    let blobstore = repo.repo().repo_blobstore();
     let key = HgManifestId::new(*child).blobstore_key();
-    match repo
-        .repo()
-        .repo_blobstore()
-        .is_present(repo.ctx(), &key)
+    match blobstore
+        .is_present(
+            &repo.ctx().with_access_label(TREE_UPLOAD_FAILURE_LABEL),
+            &key,
+        )
         .await
     {
         Ok(BlobstoreIsPresent::Present) => BuildFailureKind::ChildNotDerived,
-        _ => BuildFailureKind::MissingChild,
+        // A concurrent request at stage 2 stores the child only as an
+        // augmented manifest.
+        Ok(BlobstoreIsPresent::Absent) => {
+            let key = HgAugmentedManifestId::new(*child).blobstore_key();
+            match blobstore.is_present(repo.ctx(), &key).await {
+                Ok(BlobstoreIsPresent::Present) => BuildFailureKind::ChildBuiltConcurrently,
+                Ok(BlobstoreIsPresent::Absent) => BuildFailureKind::MissingChild,
+                Ok(BlobstoreIsPresent::ProbablyNotPresent(_)) => BuildFailureKind::Server,
+                Err(err) => failed_child_check(repo, child, err),
+            }
+        }
+        Ok(BlobstoreIsPresent::ProbablyNotPresent(_)) => BuildFailureKind::Server,
+        Err(err) => failed_child_check(repo, child, err),
     }
+}
+
+/// A failed check of a missing child does not show what the client sent, so
+/// the failure counts as the server's. The failure's own row shows only the
+/// build's error, so the check's is logged here.
+fn failed_child_check<R: MononokeRepo>(
+    repo: &HgRepoContext<R>,
+    child: &HgNodeHash,
+    err: Error,
+) -> BuildFailureKind {
+    repo.ctx()
+        .scuba()
+        .clone()
+        .add("repo", repo.repo().repo_identity().name())
+        .log_with_msg(
+            "Failed to check a missing child at tree upload",
+            Some(format!("{child}: {err:#}")),
+        );
+    BuildFailureKind::Server
 }
 
 /// Bump the counters for one batch of augmented-manifest builds.
@@ -679,18 +750,23 @@ async fn build_and_record_augmented_manifests<R: MononokeRepo>(
             STATS::upload_augmented_manifests_failed.add_value(0);
             STATS::upload_augmented_manifests_failed_missing_child.add_value(0);
             STATS::upload_augmented_manifests_failed_child_not_derived.add_value(0);
+            STATS::upload_augmented_manifests_failed_child_built_concurrently.add_value(0);
             let levels = built.iter().map(|tree| tree.level + 1).max().unwrap_or(0);
             STATS::upload_augmented_manifests_batch_levels.add_value(levels as i64, (repo_name,));
             Ok(())
         }
         Err(err) => {
-            let failure_kind = classify_build_failure(repo, &err, &batch, complete_batch).await;
+            let failure_kind =
+                classify_build_failure(repo, &err, &batch, complete_batch, stage).await;
             match failure_kind {
                 BuildFailureKind::MissingChild => {
                     STATS::upload_augmented_manifests_failed_missing_child.add_value(1)
                 }
                 BuildFailureKind::ChildNotDerived => {
                     STATS::upload_augmented_manifests_failed_child_not_derived.add_value(1)
+                }
+                BuildFailureKind::ChildBuiltConcurrently => {
+                    STATS::upload_augmented_manifests_failed_child_built_concurrently.add_value(1)
                 }
                 BuildFailureKind::Server => STATS::upload_augmented_manifests_failed.add_value(1),
             }
@@ -1001,8 +1077,11 @@ impl SaplingRemoteApiHandler for CheckPathPermissionHandler {
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::Mutex;
 
     use anyhow::Result;
+    use blobstore::BlobstoreBytes;
+    use blobstore::BlobstoreGetData;
     use context::CoreContext;
     use edenapi_types::Parents;
     use edenapi_types::UploadTreeEntry;
@@ -1010,6 +1089,7 @@ mod tests {
     use justknobs::test_helpers::JustKnobsInMemory;
     use justknobs::test_helpers::KnobVal;
     use justknobs::test_helpers::with_just_knobs_async;
+    use memblob::Memblob;
     use mercurial_types::HgParents;
     use mercurial_types::NULL_HASH;
     use mercurial_types::calculate_hg_node_id;
@@ -1017,12 +1097,16 @@ mod tests {
     use mononoke_api::RepoContext;
     use mononoke_api_hg::RepoContextHgExt;
     use mononoke_macros::mononoke;
+    use mononoke_types::MPathElement;
     use mononoke_types::NonRootMPath;
     use restricted_paths::DenyingRestriction;
     use restricted_paths::PermissionRequestGroup;
     use restricted_paths::RestrictedManifestId;
     use restricted_paths::RestrictedPathAccess;
     use restricted_paths::RestrictedPathsAuthorizationError;
+    use samplingblob::SamplingBlobstore;
+    use samplingblob::SamplingHandler;
+    use test_repo_factory::TestRepoFactory;
     use types::HgId;
 
     use super::*;
@@ -1383,5 +1467,387 @@ mod tests {
             anyhow::Ok(())
         };
         with_just_knobs_async(upload_knobs(2), upload.boxed()).await
+    }
+
+    /// The access label of every read or presence check of an Hg manifest.
+    #[derive(Debug, Default)]
+    struct HgManifestCheckLabels(Mutex<Vec<Option<&'static str>>>);
+
+    impl SamplingHandler for HgManifestCheckLabels {
+        fn sample_get(
+            &self,
+            ctx: &CoreContext,
+            key: &str,
+            _value: Option<&BlobstoreGetData>,
+        ) -> Result<()> {
+            if key.contains("hgmanifest.sha1.") {
+                self.0
+                    .lock()
+                    .expect("should not be poisoned")
+                    .push(ctx.access_label());
+            }
+            Ok(())
+        }
+
+        fn sample_is_present(
+            &self,
+            ctx: &CoreContext,
+            key: &str,
+            _value: &BlobstoreIsPresent,
+        ) -> Result<()> {
+            if key.contains("hgmanifest.sha1.") {
+                self.0
+                    .lock()
+                    .expect("should not be poisoned")
+                    .push(ctx.access_label());
+            }
+            Ok(())
+        }
+    }
+
+    struct Classified {
+        kind: BuildFailureKind,
+        hg_manifest_check_labels: Vec<Option<&'static str>>,
+    }
+
+    /// What is stored for the missing child before the failure is labelled.
+    struct StoredChild {
+        hg_tree: bool,
+        augmented_manifest: bool,
+    }
+
+    /// Classifies a failed build whose missing child is not in the batch, for a
+    /// request at `stage` while the stage knob holds `knob`, with `stored` for
+    /// the child.
+    async fn classify_missing_child(
+        fb: FacebookInit,
+        stage: HgManifestRetirementStage,
+        knob: i64,
+        stored: StoredChild,
+    ) -> Result<Classified> {
+        let ctx = CoreContext::test_mock(fb);
+        let labels = Arc::new(HgManifestCheckLabels::default());
+        let repo: Repo = TestRepoFactory::new(fb)?
+            .with_blobstore(Arc::new(SamplingBlobstore::new(
+                Memblob::default(),
+                labels.clone(),
+            )))
+            .build()
+            .await?;
+        let child = HgNodeHash::from_static_str("1111111111111111111111111111111111111111")?;
+        if stored.hg_tree {
+            repo.repo_blobstore()
+                .put(
+                    &ctx,
+                    HgManifestId::new(child).blobstore_key(),
+                    BlobstoreBytes::from_bytes("tree"),
+                )
+                .await?;
+        }
+        if stored.augmented_manifest {
+            repo.repo_blobstore()
+                .put(
+                    &ctx,
+                    HgAugmentedManifestId::new(child).blobstore_key(),
+                    BlobstoreBytes::from_bytes("augmented manifest"),
+                )
+                .await?;
+        }
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let err = Error::from(UploadTreeBuildError::MissingChild {
+            tree: HgNodeHash::from_static_str("2222222222222222222222222222222222222222")?,
+            name: MPathElement::new_from_slice(b"dir")?,
+            child,
+        });
+
+        let kind = with_just_knobs_async(
+            JustKnobsInMemory::new(HashMap::from([(
+                HGMANIFEST_RETIREMENT_STAGE.to_string(),
+                KnobVal::Int(knob),
+            )])),
+            classify_build_failure(&hg, &err, &HashSet::new(), true, stage).boxed(),
+        )
+        .await;
+        let hg_manifest_check_labels =
+            std::mem::take(&mut *labels.0.lock().expect("should not be poisoned"));
+        Ok(Classified {
+            kind,
+            hg_manifest_check_labels,
+        })
+    }
+
+    /// Fails every presence check of a key ending in the given suffix, as a
+    /// failed blobstore read does.
+    #[derive(Debug)]
+    struct FailPresenceCheck(String);
+
+    impl SamplingHandler for FailPresenceCheck {
+        fn sample_get(
+            &self,
+            _ctx: &CoreContext,
+            _key: &str,
+            _value: Option<&BlobstoreGetData>,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        fn sample_is_present(
+            &self,
+            _ctx: &CoreContext,
+            key: &str,
+            _value: &BlobstoreIsPresent,
+        ) -> Result<()> {
+            if key.ends_with(&self.0) {
+                anyhow::bail!("failed to check {key}");
+            }
+            Ok(())
+        }
+    }
+
+    /// The label of a missing child failure in a complete batch at `stage`,
+    /// with every presence check of `failing_key(child)` failing.
+    async fn label_with_failing_check(
+        fb: FacebookInit,
+        stage: HgManifestRetirementStage,
+        knob: i64,
+        failing_key: fn(HgNodeHash) -> String,
+    ) -> Result<BuildFailureKind> {
+        let ctx = CoreContext::test_mock(fb);
+        let child = HgNodeHash::from_static_str("1111111111111111111111111111111111111111")?;
+        let repo: Repo = TestRepoFactory::new(fb)?
+            .with_blobstore(Arc::new(SamplingBlobstore::new(
+                Memblob::default(),
+                Arc::new(FailPresenceCheck(failing_key(child))),
+            )))
+            .build()
+            .await?;
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let err = Error::from(UploadTreeBuildError::MissingChild {
+            tree: HgNodeHash::from_static_str("2222222222222222222222222222222222222222")?,
+            name: MPathElement::new_from_slice(b"dir")?,
+            child,
+        });
+        Ok(with_just_knobs_async(
+            upload_knobs(knob),
+            classify_build_failure(&hg, &err, &HashSet::new(), true, stage).boxed(),
+        )
+        .await)
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_counts_a_failed_augmented_check_as_server(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // At stage 1 the child's Hg tree is absent, so the augmented manifest
+        // is checked after it.
+        for (stage, knob) in [
+            (HgManifestRetirementStage::DeriveFromAugmented, 1),
+            (HgManifestRetirementStage::StopHgWrites, 2),
+        ] {
+            let kind = label_with_failing_check(fb, stage, knob, |child| {
+                HgAugmentedManifestId::new(child).blobstore_key()
+            })
+            .await?;
+            assert_eq!(
+                kind,
+                BuildFailureKind::Server,
+                "stage {knob}: a storage error while looking for the child's augmented manifest \
+                 does not show that the client left it out"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_counts_a_failed_hg_tree_check_as_server(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        for (stage, knob) in [
+            (HgManifestRetirementStage::DeriveFromHg, 0),
+            (HgManifestRetirementStage::DeriveFromAugmented, 1),
+        ] {
+            let kind = label_with_failing_check(fb, stage, knob, |child| {
+                HgManifestId::new(child).blobstore_key()
+            })
+            .await?;
+            assert_eq!(
+                kind,
+                BuildFailureKind::Server,
+                "stage {knob}: a storage error while looking for the child's Hg tree does not \
+                 show that the client left it out"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_checks_the_hg_tree_with_a_label(fb: FacebookInit) -> Result<()> {
+        for (stage, knob) in [
+            (HgManifestRetirementStage::DeriveFromHg, 0),
+            (HgManifestRetirementStage::DeriveFromAugmented, 1),
+        ] {
+            for (stored, expected) in [
+                (true, BuildFailureKind::ChildNotDerived),
+                (false, BuildFailureKind::MissingChild),
+            ] {
+                let classified = classify_missing_child(
+                    fb,
+                    stage,
+                    knob,
+                    StoredChild {
+                        hg_tree: stored,
+                        augmented_manifest: false,
+                    },
+                )
+                .await?;
+                assert_eq!(
+                    classified.kind, expected,
+                    "stage {stage:?}, child Hg tree stored: {stored}"
+                );
+                assert_eq!(
+                    classified.hg_manifest_check_labels,
+                    vec![Some(TREE_UPLOAD_FAILURE_LABEL)],
+                    "stage {stage:?}: the one Hg manifest check carries its label, so the Hg \
+                     manifest read check counts it as expected"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_before_stage_2_finds_a_child_built_concurrently(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        for (stage, knob) in [
+            (HgManifestRetirementStage::DeriveFromHg, 0),
+            (HgManifestRetirementStage::DeriveFromAugmented, 1),
+        ] {
+            // A child stored only as an augmented manifest, as a concurrent
+            // request at stage 2 stores it while a rollback to 1 reaches the
+            // hosts.
+            let classified = classify_missing_child(
+                fb,
+                stage,
+                knob,
+                StoredChild {
+                    hg_tree: false,
+                    augmented_manifest: true,
+                },
+            )
+            .await?;
+            assert_eq!(
+                classified.kind,
+                BuildFailureKind::ChildBuiltConcurrently,
+                "stage {stage:?}: the child was uploaded, so it is not missing"
+            );
+            assert_eq!(
+                classified.hg_manifest_check_labels,
+                vec![Some(TREE_UPLOAD_FAILURE_LABEL)],
+                "stage {stage:?}: the only Hg manifest check is the labelled one"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_at_stage_2_finds_a_child_built_concurrently(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let classified = classify_missing_child(
+            fb,
+            HgManifestRetirementStage::StopHgWrites,
+            2,
+            StoredChild {
+                hg_tree: false,
+                augmented_manifest: true,
+            },
+        )
+        .await?;
+        assert_eq!(
+            classified.kind,
+            BuildFailureKind::ChildBuiltConcurrently,
+            "at stage 2 a child whose augmented manifest is stored by the time the failure is \
+             labelled was built by a concurrent upload"
+        );
+        assert_eq!(
+            classified.hg_manifest_check_labels,
+            Vec::<Option<&str>>::new(),
+            "at stage 2 the label reads no Hg manifest"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_at_stage_2_ignores_a_stored_hg_tree(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let classified = classify_missing_child(
+            fb,
+            HgManifestRetirementStage::StopHgWrites,
+            2,
+            StoredChild {
+                hg_tree: true,
+                augmented_manifest: false,
+            },
+        )
+        .await?;
+        assert_eq!(
+            classified.kind,
+            BuildFailureKind::MissingChild,
+            "at stage 2 a child with no augmented manifest is missing, even when its Hg tree is \
+             stored"
+        );
+        assert_eq!(
+            classified.hg_manifest_check_labels,
+            Vec::<Option<&str>>::new(),
+            "at stage 2 the label reads no Hg manifest"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failure_label_keeps_the_request_stage_when_the_knob_moves(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // The child has both copies, so the label shows which one was checked.
+        let both = || StoredChild {
+            hg_tree: true,
+            augmented_manifest: true,
+        };
+
+        // A stage 2 request labelled after a rollback to 1.
+        let classified =
+            classify_missing_child(fb, HgManifestRetirementStage::StopHgWrites, 1, both()).await?;
+        assert_eq!(
+            classified.kind,
+            BuildFailureKind::ChildBuiltConcurrently,
+            "a stage 2 request checks the augmented manifest even after the knob moves to 1"
+        );
+        assert_eq!(
+            classified.hg_manifest_check_labels,
+            Vec::<Option<&str>>::new(),
+            "a stage 2 request reads no Hg manifest even after the knob moves to 1"
+        );
+
+        // A stage 1 request labelled after the knob moves to 2.
+        let classified = classify_missing_child(
+            fb,
+            HgManifestRetirementStage::DeriveFromAugmented,
+            2,
+            both(),
+        )
+        .await?;
+        assert_eq!(
+            classified.kind,
+            BuildFailureKind::ChildNotDerived,
+            "a stage 1 request checks the Hg tree even after the knob moves to 2"
+        );
+        assert_eq!(
+            classified.hg_manifest_check_labels,
+            vec![Some(TREE_UPLOAD_FAILURE_LABEL)],
+            "a stage 1 request's Hg tree check carries its label"
+        );
+        Ok(())
     }
 }
