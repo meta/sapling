@@ -18,6 +18,7 @@ use crate::config;
 use crate::deployment::BINARY_NAMES;
 use crate::deployment::DeploymentState;
 use crate::deployment::LocalDeployment;
+use crate::deployment::OPTIONAL_BINARY_NAMES;
 use crate::deployment::find_checkout_file;
 use crate::deployment::parse_binaries_file;
 use crate::deployment::write_atomic;
@@ -218,16 +219,16 @@ pub(crate) fn run(
         // Absolute, so services start from it whatever the caller's cwd.
         let bin_dir = std::path::absolute(&bin_dir)
             .with_context(|| format!("resolving --bin-dir {}", bin_dir.display()))?;
-        let binaries = BINARY_NAMES
-            .iter()
-            .map(|name| {
-                let p = bin_dir.join(name);
-                if !p.exists() {
-                    bail!("--bin-dir {} has no {name} binary", bin_dir.display());
-                }
-                Ok((name.to_string(), p))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut binaries = BTreeMap::new();
+        for name in BINARY_NAMES {
+            let p = bin_dir.join(name);
+            if p.exists() {
+                binaries.insert(name.to_owned(), p);
+            } else if !OPTIONAL_BINARY_NAMES.contains(&name) {
+                bail!("--bin-dir {} has no {name} binary", bin_dir.display());
+            }
+        }
+        let binaries = binaries;
         ("bin-dir", binaries)
     } else if let Some(file) = binaries_file {
         // As with --bin-dir: record absolute paths (so services start
@@ -265,6 +266,9 @@ pub(crate) fn run(
         buck_mode: matches!(mode, "buck" | "save" | "prod").then_some(buck_mode),
         ports: BTreeMap::new(),
     };
+    if mode == "buck" {
+        crate::deployment::link_self_into_bin(&dir)?;
+    }
     let local = LocalDeployment { dir, state };
     local.save_state()?;
     println!(

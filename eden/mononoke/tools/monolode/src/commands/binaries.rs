@@ -83,6 +83,7 @@ pub(crate) fn run(
                     let root = buck::find_fbsource_root()?;
                     let binaries = buck::buck_build_binaries(&root, &mode)?;
                     write_binaries_file(&deployment.dir, &binaries)?;
+                    crate::deployment::link_self_into_bin(&deployment.dir)?;
                     println!("rebuilt binaries and regenerated binaries.txt");
                     Ok(())
                 }

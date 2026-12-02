@@ -92,6 +92,7 @@ on the next start.
 ```sh
 monolode saplingrc REPO      # writes client/<repo>.saplingrc, prints its path
 monolode clone REPO [DIR]    # Sapling for --hg repos, git clone for --git repos
+monolode scsc log --repo REPO -B main   # scsc with SCS address + cert env set
 eval "$(monolode env)"       # SLAPI/SCS/GIT/LFS/LAND_SERVICE ports + scsc env
 monolode admin ...           # mononoke_admin with the local deployment's config flags
 monolode testtool drawdag -R repo --derive-all

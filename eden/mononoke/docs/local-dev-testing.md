@@ -65,9 +65,11 @@ local deployment's certificates instead. To make some commits without a client,
 `monolode testtool drawdag -R mymononoke --derive-all` accepts the usual
 drawdag input on stdin.
 
-Useful client wiring is printable at any time: `eval "$(monolode env)"`
-exports the server ports and the `scsc` certificate variables, after which
-`scsc --host "::1:$SCS_PORT" log --repo mymononoke -B main` works directly.
+For SCS, `monolode scsc log --repo mymononoke -B main` runs scsc with
+the deployment's bound SCS address and certificate environment set for
+you. Client wiring is also printable: `eval "$(monolode env)"` exports
+the server ports and the `scsc` certificate variables, after which a
+bare `scsc --host "[::1]:$SCS_PORT"` works too.
 
 ### 4. Creating merge commits
 
@@ -152,8 +154,10 @@ need `monolode restart`.
 
 ### Permission errors with `scsc`
 
-Make sure you ran `eval "$(monolode env)"` so the `THRIFT_TLS_*` variables
-point at the local deployment's certificates, and pass `--host "::1:$SCS_PORT"`.
+Use `monolode scsc` (it sets the certificate environment and `--host`
+for you), or run `eval "$(monolode env)"` first so the `THRIFT_TLS_*`
+variables point at the local deployment's certificates and pass
+`--host "[::1]:$SCS_PORT"` yourself.
 
 ### Stale data after code changes
 

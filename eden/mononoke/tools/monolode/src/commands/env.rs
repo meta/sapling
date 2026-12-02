@@ -37,6 +37,18 @@ pub(crate) fn run(deployment: &LocalDeployment, json_output: bool) -> Result<()>
             vars.insert("GIT_PORT".into(), port.to_string());
         }
     }
+    if let Some(addr) = services::read_addr(deployment, "lfs") {
+        vars.insert("LFS_ADDR".into(), addr.clone());
+        if let Some(port) = services::parse_port(&addr) {
+            vars.insert("LFS_PORT".into(), port.to_string());
+        }
+    }
+    if let Some(addr) = services::read_addr(deployment, "land_service") {
+        vars.insert("LAND_SERVICE_ADDR".into(), addr.clone());
+        if let Some(port) = services::parse_port(&addr) {
+            vars.insert("LAND_SERVICE_PORT".into(), port.to_string());
+        }
+    }
     for (k, v) in clients::scsc_env(deployment) {
         vars.insert(k, v);
     }

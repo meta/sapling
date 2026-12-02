@@ -90,12 +90,17 @@ before starting the git server, then clone and check the history:
   B
   A
 
-In fbcode builds, read the commits back through SCS:
+LFS and the land service start on request:
+
+  $ monolode start lfs
+  lfs server is up at * (pid *) (glob)
+
+  $ monolode start land_service
+  land_service server is up at * (pid *) (glob)
 
 Read the commits back through SCS:
 
-  $ eval "$(monolode env)"
-  $ bins/scsc --host "[::1]:$SCS_PORT" log --repo repo -B main
+  $ monolode scsc log --repo repo -B main
   Commit: * (glob)
   Date: * (glob)
   Author: Monolode Smoke <monolode-smoke@example.com>
@@ -123,7 +128,14 @@ Shut everything down:
   $ monolode stop git
   git server stopped
 
+  $ monolode stop lfs
+  lfs server stopped
+
+  $ monolode stop land_service
+  land_service server stopped
   $ monolode status
   slapi server: down
   scs server: down
   git server: down
+  lfs server: down
+  land_service server: down

@@ -25,13 +25,19 @@ use anyhow::bail;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
 
-pub(crate) const SERVICES: [&str; 3] = ["slapi", "scs", "git"];
+pub(crate) const SERVICES: [&str; 5] = ["slapi", "scs", "git", "lfs", "land_service"];
+
+/// The services `start` brings up when none are named. The rest are
+/// started on request.
+pub(crate) const CORE_SERVICES: [&str; 3] = ["slapi", "scs", "git"];
 
 pub(crate) fn service_binary(service: &str) -> &str {
     match service {
         "slapi" => "mononoke",
         "scs" => "scs_server",
         "git" => "git_server",
+        "lfs" => "lfs_server",
+        "land_service" => "land_service",
         other => other,
     }
 }
@@ -42,6 +48,8 @@ fn service_name(service: &str) -> &'static str {
         "slapi" => "SLAPI_SERVER",
         "scs" => "SCS_SERVER",
         "git" => "GIT_SERVER",
+        "land_service" => "LAND_SERVICE",
+        "lfs" => "LFS_SERVER",
         _ => "COMMAND",
     }
 }
@@ -272,6 +280,46 @@ pub(crate) fn spawn_service(deployment: &LocalDeployment, service: &str, port: u
                     "--disable-bookmark-cache-warming",
                 ]);
         }
+        "lfs" => {
+            cmd.args(cache_args());
+            cmd.args([
+                "--runtime-threads",
+                "6",
+                "--listen-port",
+                &port.to_string(),
+                "--bound-address-file",
+                &deployment.run_dir().join("lfs.addr").display().to_string(),
+                "--test-friendly-logging",
+            ]);
+        }
+        "land_service" => {
+            cmd.env("THRIFT_TLS_SRV_CERT", certs.join("localhost.crt"))
+                .env("THRIFT_TLS_SRV_KEY", certs.join("localhost.key"))
+                .env("THRIFT_TLS_CL_CA_PATH", certs.join("root-ca.crt"))
+                .env("THRIFT_TLS_CL_CERT_PATH", certs.join("proxy.crt"))
+                .env("THRIFT_TLS_CL_KEY_PATH", certs.join("proxy.key"))
+                .env("THRIFT_TLS_TICKETS", certs.join("server.pem.seeds"))
+                .args(cache_args())
+                .args([
+                    "--runtime-threads",
+                    "6",
+                    "--host",
+                    "::1",
+                    "--port",
+                    &port.to_string(),
+                    "--log-level",
+                    "DEBUG",
+                    "--scribe-logging-directory",
+                    &deployment.dir.join("scribe").display().to_string(),
+                    "--bound-address-file",
+                    &deployment
+                        .run_dir()
+                        .join("land_service.addr")
+                        .display()
+                        .to_string(),
+                ])
+                .args(boh_opt_out_args());
+        }
         other => bail!("unknown service {other}"),
     }
     let log_path = deployment.dir.join("logs").join(format!("{service}.log"));
@@ -313,6 +361,26 @@ pub(crate) fn probe_ready(deployment: &LocalDeployment, service: &str, addr: &st
     let Some(port) = parse_port(addr) else {
         return false;
     };
+    if service == "lfs" {
+        // --fail: a 5xx from /health_check is not readiness. --max-time:
+        // a server that accepts the connection but stalls must not
+        // block the probe (wait_ready has its own deadline, but each
+        // probe should fail fast inside it).
+        let status = Command::new("curl")
+            .args([
+                "-s",
+                "--fail",
+                "--max-time",
+                "5",
+                &format!("http://127.0.0.1:{port}/health_check"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Ok(status) = status {
+            return status.success();
+        }
+    }
     if service == "slapi" {
         // The server speaks HTTPS with the test certificates; /health_check
         // is the readiness signal the integration tests use too.
@@ -515,7 +583,7 @@ pub(crate) fn stop_one(deployment: &LocalDeployment, service: &str) -> Result<()
 
 pub(crate) fn resolve_services(services: Vec<String>) -> Result<Vec<String>> {
     if services.is_empty() {
-        return Ok(SERVICES.iter().map(|s| s.to_string()).collect());
+        return Ok(CORE_SERVICES.iter().map(|s| s.to_string()).collect());
     }
     for s in &services {
         if !SERVICES.contains(&s.as_str()) {

@@ -88,6 +88,8 @@ enum Commands {
     Admin(commands::passthrough::Args),
     /// Run testtool with the local deployment's config flags
     Testtool(commands::passthrough::Args),
+    /// Run scsc against the local deployment's SCS server
+    Scsc(commands::passthrough::Args),
 }
 
 fn main() -> Result<()> {
@@ -127,6 +129,9 @@ fn main() -> Result<()> {
         }
         Commands::Testtool(args) => {
             commands::passthrough::testtool(&find_deployment(cli.deployment_dir)?, args)
+        }
+        Commands::Scsc(args) => {
+            commands::passthrough::scsc(&find_deployment(cli.deployment_dir)?, args)
         }
     }
 }

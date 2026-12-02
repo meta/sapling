@@ -84,14 +84,19 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
 }
 
 /// The binaries a local deployment runs, by the name recorded in binaries.txt.
-pub(crate) const BINARY_NAMES: [&str; 6] = [
+pub(crate) const BINARY_NAMES: [&str; 8] = [
     "mononoke",
     "scs_server",
     "git_server",
+    "lfs_server",
+    "land_service",
     "admin",
     "testtool",
     "scsc",
 ];
+
+/// Binaries a `--bin-dir` may omit: the on-request-only services.
+pub(crate) const OPTIONAL_BINARY_NAMES: [&str; 2] = ["lfs_server", "land_service"];
 
 pub(crate) fn parse_binaries_file(path: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let text =
@@ -198,6 +203,23 @@ pub(crate) fn find_checkout_file(rel: &str) -> Option<PathBuf> {
     None
 }
 
+/// Point `<deployment>/bin/monolode` at this executable, so a buck-mode
+/// deployment is self-contained: `cd` into it and `./bin/monolode ...`
+/// works without remembering how the tool was invoked.
+#[cfg(unix)]
+pub(crate) fn link_self_into_bin(deployment_dir: &Path) -> Result<()> {
+    let exe = std::env::current_exe().context("locating the monolode executable")?;
+    let bin_dir = deployment_dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).with_context(|| format!("creating {}", bin_dir.display()))?;
+    let link = bin_dir.join("monolode");
+    if link.symlink_metadata().is_ok() {
+        std::fs::remove_file(&link).with_context(|| format!("replacing {}", link.display()))?;
+    }
+    std::os::unix::fs::symlink(&exe, &link)
+        .with_context(|| format!("linking {} to {}", link.display(), exe.display()))?;
+    Ok(())
+}
+
 pub(crate) fn write_binaries_file(
     deployment: &Path,
     binaries: &BTreeMap<String, PathBuf>,
@@ -210,6 +232,19 @@ pub(crate) fn write_binaries_file(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn link_self_into_bin_creates_working_link() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        link_self_into_bin(dir.path()).expect("link self");
+        let link = dir.path().join("bin/monolode");
+        assert_eq!(
+            std::fs::read_link(&link).expect("read link"),
+            std::env::current_exe().expect("current exe")
+        );
+        // Re-linking replaces rather than failing.
+        link_self_into_bin(dir.path()).expect("relink");
+    }
+
     use super::*;
 
     #[test]

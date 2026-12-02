@@ -34,6 +34,8 @@ cram_test(
         else "$(location //eden/mononoke/tests/integration/certs/facebook:test_certs)",
         "MONOLODE_TEST_GIT_SERVER": "$(exe_target //eden/mononoke/servers/git/git_server:git_server)",
         "MONOLODE_TEST_JUST_KNOBS": "$(location //eden/mononoke/common/mononoke_macros:test_just_knobs)",
+        "MONOLODE_TEST_LAND_SERVICE": "$(exe_target //eden/mononoke/servers/land_service:land_service)",
+        "MONOLODE_TEST_LFS_SERVER": "$(exe_target //eden/mononoke/servers/lfs/lfs_server:lfs_server)",
         "MONOLODE_TEST_MONONOKE": "$(exe_target //eden/mononoke:mononoke)",
         "MONOLODE_TEST_SCSC": "$(exe_target //eden/mononoke/clients/scsc:scsc)",
         "MONOLODE_TEST_SCS_SERVER": "$(exe_target //eden/mononoke/servers/scs/scs_server:scs_server)",

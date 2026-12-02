@@ -6,7 +6,8 @@
  */
 
 //! `admin` and `testtool`: run mononoke_admin/testtool with the deployment's
-//! config flags added.
+//! config flags added. `scsc`: run scsc with the deployment's SCS address
+//! and client certificate environment.
 
 use std::process::Command;
 
@@ -14,6 +15,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 
+use crate::clients;
 use crate::deployment::LocalDeployment;
 use crate::services;
 
@@ -44,4 +46,30 @@ pub(crate) fn admin(deployment: &LocalDeployment, args: Args) -> Result<()> {
 
 pub(crate) fn testtool(deployment: &LocalDeployment, args: Args) -> Result<()> {
     run_binary(deployment, "testtool", &args.args)
+}
+
+pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
+    let binaries = deployment.binaries()?;
+    let binary = binaries
+        .get("scsc")
+        .ok_or_else(|| anyhow!("no scsc binary in binaries.txt"))?;
+    let mut cmd = Command::new(binary);
+    // The deployment knows its certs and the port SCS bound; spare the
+    // user the five environment variables and --host by setting both
+    // here (an explicit --host/-H in the args wins).
+    cmd.envs(clients::scsc_env(deployment));
+    if !args
+        .args
+        .iter()
+        .any(|a| a == "--host" || a == "-H" || a.starts_with("--host="))
+    {
+        let addr = services::read_addr(deployment, "scs")
+            .ok_or_else(|| anyhow!("scs is not running (no bound address)"))?;
+        cmd.args(["--host", &addr]);
+    }
+    cmd.args(&args.args);
+    let status = cmd
+        .status()
+        .with_context(|| format!("running {}", binary.display()))?;
+    std::process::exit(status.code().unwrap_or(1));
 }

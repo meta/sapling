@@ -162,7 +162,7 @@ fn preset_config(types: &[&str]) -> Value {
 
 /// The MononokeService values (repos.thrift) a local deployment runs:
 /// COMMAND for one-shot tools, then the servers.
-pub const LOCAL_SERVICES: &[i32] = &[1, 2, 3, 4];
+pub const LOCAL_SERVICES: &[i32] = &[1, 2, 3, 4, 5, 7];
 
 pub fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
     let services: serde_json::Map<String, Value> = LOCAL_SERVICES
