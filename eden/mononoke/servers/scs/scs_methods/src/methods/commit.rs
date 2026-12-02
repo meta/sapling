@@ -2158,16 +2158,6 @@ impl SourceControlServiceImpl {
         commit: thrift::CommitSpecifier,
         params: thrift::CommitRestrictedPathsChangesParams,
     ) -> Result<thrift::CommitRestrictedPathsChangesResponse, scs_errors::ServiceError> {
-        if !commit_restricted_paths::use_new_comparison(&params)? {
-            let (repo, changeset) = self.repo_changeset(ctx.clone(), &commit).await?;
-            if commit_restricted_paths::use_mock_api(repo.name())? {
-                return Err(scs_errors::not_implemented(
-                    "commit_restricted_paths_changes is not mocked yet".to_owned(),
-                )
-                .into());
-            }
-            return commit_restricted_paths::bonsai_changes_response(&changeset).await;
-        }
         let request = commit_restricted_paths::restriction_comparison_request(params)?;
         let (base_id, page) = match request {
             commit_restricted_paths::RestrictionComparisonRequest::Legacy => (None, None),

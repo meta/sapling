@@ -22,46 +22,6 @@ use mononoke_types::path::MPath;
 use source_control as thrift;
 
 pub(crate) mod compact;
-const COMPARISON_KNOB: &str = "scm/mononoke:enable_scs_restricted_paths_changes_comparison";
-
-pub(crate) fn use_new_comparison(
-    params: &thrift::CommitRestrictedPathsChangesParams,
-) -> Result<bool, scs_errors::ServiceError> {
-    // OSS has no runtime knob registry; its comparison remains enabled.
-    let enabled = cfg!(not(fbcode_build)) || justknobs::eval(COMPARISON_KNOB, None, None);
-    if !enabled
-        && (params.format.is_some()
-            || params.ordered_params.is_some()
-            || params.other_commit_id.is_some())
-    {
-        return Err(scs_errors::not_implemented(
-            "restriction comparison is disabled; only original requests are supported".to_owned(),
-        )
-        .into());
-    }
-    Ok(enabled)
-}
-
-/// The rollback response checks only paths recorded in the target Bonsai changeset.
-pub(crate) async fn bonsai_changes_response(
-    changeset: &ChangesetContext<Repo>,
-) -> Result<thrift::CommitRestrictedPathsChangesResponse, scs_errors::ServiceError> {
-    let bonsai = changeset.bonsai_changeset().await?;
-    let changed_paths: BTreeSet<String> = bonsai
-        .file_changes_map()
-        .keys()
-        .map(|path| path.to_string())
-        .collect();
-    let access = restricted_paths_access_impl(changeset, changed_paths.clone(), true).await?;
-    Ok(thrift::CommitRestrictedPathsChangesResponse {
-        are_restricted: access.are_restricted,
-        has_access: access.has_access,
-        restriction_roots: access.restriction_roots,
-        authorized_paths: access.authorized_paths,
-        changed_paths: changed_paths.into_iter().collect(),
-        ..Default::default()
-    })
-}
 
 pub(crate) async fn restricted_paths_access_impl(
     cs_ctx: &ChangesetContext<Repo>,
@@ -474,18 +434,7 @@ mod tests {
     mod content_sides;
     mod conversion;
     mod lookup_modes;
-    #[cfg(fbcode_build)]
-    mod rollback;
     mod root_path;
-
-    #[cfg(not(fbcode_build))]
-    #[mononoke::test]
-    fn oss_comparison_stays_enabled_without_a_runtime_knob() {
-        assert!(
-            use_new_comparison(&thrift::CommitRestrictedPathsChangesParams::default())
-                .expect("OSS uses the new comparison")
-        );
-    }
 
     struct TestAclProvider {
         allow_repo_region_reads: bool,
