@@ -1122,6 +1122,8 @@ def get_edenfs_environment(
         # when starting edenfs with cgroup isolation.
         "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS",
+        # The config manager in EdenFS reads host tiers from this variable.
+        "SMC_TIERS",
     ]
 
     if sys.platform == "win32":

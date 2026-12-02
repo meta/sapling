@@ -58,6 +58,14 @@ class EdenFSEnvironmentTest(unittest.TestCase):
         self.assertNotIn("MALLOC_CONF", environment)
         self.assertNotIn("JE_MALLOC_CONF", environment)
 
+    def test_smc_tiers_is_preserved(self) -> None:
+        self.instance.get_config_strs.side_effect = lambda _key, default: default
+
+        with patch.dict(os.environ, {"SMC_TIERS": "tier1,tier2"}, clear=True):
+            environment = daemon.get_edenfs_environment(self.instance, None)
+
+        self.assertEqual(environment["SMC_TIERS"], "tier1,tier2")
+
     def test_configured_environment_is_applied(self) -> None:
         self.instance.get_config_strs.return_value = configutil.Strs(
             [
