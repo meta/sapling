@@ -1389,6 +1389,9 @@ EdenServer::~EdenServer() {
 #ifdef __linux__
   cgroupFileCacheReclaimState_->enabled.store(false, std::memory_order_release);
 #endif
+#ifdef EDEN_HAVE_CONFIG_MANAGER
+  configManagerState_->enabled.store(false, std::memory_order_release);
+#endif
 
   auto counters = fb303::ServiceData::getRef().getDynamicCounters();
 
@@ -1870,6 +1873,19 @@ void EdenServer::updatePeriodicTaskIntervals(const EdenConfig& config) {
             config.cgroupFileCacheReclaimInterval.getValue()));
   } else {
     cgroupFileCacheReclaimTask_.updateInterval(0s);
+  }
+#endif
+
+#ifdef EDEN_HAVE_CONFIG_MANAGER
+  const auto enableConfigManager = config.enableConfigManager.getValue();
+  configManagerState_->enabled.store(
+      enableConfigManager, std::memory_order_release);
+  if (enableConfigManager) {
+    configManagerTask_.updateInterval(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            config.configManagerInterval.getValue()));
+  } else {
+    configManagerTask_.updateInterval(0s);
   }
 #endif
 
