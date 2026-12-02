@@ -5,6 +5,7 @@
  * GNU General Public License version 2.
  */
 
+use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -32,10 +33,12 @@ use mononoke_types::GitLfs;
 use mononoke_types::path::MPath;
 use mutable_renames::MutableRenameEntry;
 use pretty_assertions::assert_eq;
+use source_control::PartialOptions;
 use test_repo_factory::TestRepoFactory;
 use tests_utils::CreateCommitContext;
 use xdiff::CopyInfo;
 
+use super::test_restricted_paths::create_enforced_test_changeset;
 use crate::ChangesetContext;
 use crate::ChangesetDiffItem;
 use crate::ChangesetFileOrdering;
@@ -43,6 +46,7 @@ use crate::ChangesetPathDiffContext;
 use crate::CoreContext;
 use crate::HgChangesetId;
 use crate::Mononoke;
+use crate::MononokeError;
 use crate::RepoContext;
 use crate::RestrictedPathsPolicy;
 use crate::repo::MononokeRepo;
@@ -646,6 +650,216 @@ async fn test_ordered_diff(fb: FacebookInit) -> Result<(), Error> {
         .await?;
 
     check_diff_paths(&diff, &filtered_changed_files_list[3..]);
+    Ok(())
+}
+
+async fn diff_page(
+    new: &ChangesetContext<Repo>,
+    old: &ChangesetContext<Repo>,
+    (files, trees): (bool, bool),
+    ordering: ChangesetFileOrdering,
+    limit: Option<usize>,
+    policy: &RestrictedPathsPolicy,
+) -> Result<Vec<ChangesetPathDiffContext<Repo>>, Error> {
+    let (f, t) = (ChangesetDiffItem::FILES, ChangesetDiffItem::TREES);
+    let items = [files.then_some(f), trees.then_some(t)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let diff = new.diff(old, false, false, None, items, ordering, limit, policy);
+    Ok(diff.await?)
+}
+
+fn ordered_after(after: Option<MPath>) -> ChangesetFileOrdering {
+    ChangesetFileOrdering::Ordered { after }
+}
+
+fn page_policy(ctx: &CoreContext, retain_omissions: bool) -> RestrictedPathsPolicy {
+    if !retain_omissions {
+        return RestrictedPathsPolicy::Strict;
+    }
+    let options = PartialOptions {
+        include_omitted_paths: Some(true),
+        ..Default::default()
+    };
+    RestrictedPathsPolicy::for_scs_request(ctx, "repo", Some(&options))
+}
+
+fn flat_paths<K>(paths: Option<BTreeMap<K, Vec<MPath>>>) -> Vec<MPath> {
+    paths.unwrap_or_default().into_values().flatten().collect()
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct JoinedPages {
+    entries: Vec<String>,
+    omitted: Vec<MPath>,
+    denials: usize,
+}
+
+// Join ordered pages as an SCS client does: a page's budget covers visible
+// and retained omitted entries, and the next page starts after the last
+// scanned path. Returns whether any page grew past `limit`, which only a page
+// listing files and trees may do, by the second entry at `node`.
+async fn join_pages(
+    new: &ChangesetContext<Repo>,
+    old: &ChangesetContext<Repo>,
+    kinds: (bool, bool),
+    limit: Option<usize>,
+    retain_omissions: bool,
+) -> Result<(JoinedPages, bool), Error> {
+    let budget = limit.unwrap_or(usize::MAX);
+    let (mut joined, mut grown, mut after) = (JoinedPages::default(), false, None);
+    loop {
+        let policy = page_policy(new.ctx(), retain_omissions);
+        let ordering = ordered_after(after.clone());
+        let page = diff_page(new, old, kinds, ordering, limit, &policy).await?;
+        let scanned = page.len() + policy.omitted_entry_count().unwrap_or(0);
+        let visible_last = page.last().map(|entry| entry.path().to_string());
+        let last = policy.last_scanned_path(visible_last.as_deref());
+        let last = last.map(MPath::new).transpose()?;
+        if scanned > budget {
+            assert_eq!(scanned, budget + 1, "a page grows by one entry");
+            assert_eq!(kinds, (true, true), "only mixed pages grow");
+            assert_eq!(last, Some(MPath::new("node")?), "only the pair grows");
+            grown = true;
+        }
+        joined.entries.extend(page.iter().map(diff_test_key));
+        joined.omitted.extend(flat_paths(policy.omitted_paths()));
+        joined.denials += policy.omitted_count().unwrap_or(0);
+        if scanned < budget {
+            break;
+        }
+        assert!(last > after, "the cursor advances");
+        after = last;
+    }
+    joined.omitted.sort();
+    Ok((joined, grown))
+}
+
+// Joined ordered pages must equal the unpaged diff at every limit, in both
+// directions, including where LFS-only entries merge in on either side of the
+// node -> node/x replacement. Only pages listing files and trees grow, and
+// some do. Unordered pages never grow.
+#[mononoke::fbinit_test]
+async fn test_ordered_diff_pages_keep_file_directory_pair(fb: FacebookInit) -> Result<(), Error> {
+    let ctx = CoreContext::test_mock(fb);
+    let repo = build_lfs_enabled_repo(fb).await?;
+    let parent = CreateCommitContext::new_root(&ctx, &repo)
+        .add_file("node", "old file")
+        .add_file_with_type_and_lfs("b_lfs", "b", FileType::Regular, GitLfs::FullContent)
+        .add_file_with_type_and_lfs("z_lfs", "z", FileType::Regular, GitLfs::FullContent)
+        .commit()
+        .await?;
+    let child = CreateCommitContext::new(&ctx, &repo, vec![parent])
+        .delete_file("node")
+        .add_file("node/x", "new child")
+        .add_file_with_type_and_lfs("b_lfs", "b", FileType::Regular, GitLfs::canonical_pointer())
+        .add_file_with_type_and_lfs("z_lfs", "z", FileType::Regular, GitLfs::canonical_pointer())
+        .commit()
+        .await?;
+    let repo_ctx = repo_ctx_for_test(&ctx, repo).await?;
+    let parent = changeset_ctx(&repo_ctx, parent, "parent").await?;
+    let child = changeset_ctx(&repo_ctx, child, "child").await?;
+    let (strict, both) = (RestrictedPathsPolicy::Strict, (true, true));
+    let full = diff_page(&child, &parent, both, ordered_after(None), None, &strict).await?;
+    check_diff_paths(&full, &["", "b_lfs", "node", "node", "node/x", "z_lfs"]);
+    // At limit 3 the ordered page ends on the replaced file and grows.
+    let ordered = diff_page(&child, &parent, both, ordered_after(None), Some(3), &strict).await?;
+    let unordered = ChangesetFileOrdering::Unordered;
+    let unordered = diff_page(&child, &parent, both, unordered, Some(3), &strict).await?;
+    assert_eq!(ordered.len(), 4, "the ordered page keeps the pair together");
+    assert_eq!(
+        unordered.len(),
+        3,
+        "the unordered page keeps its exact limit"
+    );
+
+    for (new, old) in [(&child, &parent), (&parent, &child)] {
+        for kinds in [both, (true, false), (false, true)] {
+            let (full, _) = join_pages(new, old, kinds, None, false).await?;
+            let empty = diff_page(new, old, kinds, ordered_after(None), Some(0), &strict).await?;
+            assert!(empty.is_empty(), "a zero limit returns nothing");
+            let mut grown = false;
+            for limit in 1..=full.entries.len() + 1 {
+                let (joined, page_grew) = join_pages(new, old, kinds, Some(limit), false).await?;
+                assert_eq!(joined, full, "limit={limit}, files/trees={kinds:?}");
+                grown |= page_grew;
+            }
+            assert_eq!(grown, kinds == both, "files/trees={kinds:?}");
+        }
+    }
+    Ok(())
+}
+
+// With omitted paths retained, a visible replaced file and its restricted
+// directory finish on one page, and joined pages report each omission once.
+#[mononoke::fbinit_test]
+async fn test_ordered_diff_pages_retain_omissions(fb: FacebookInit) -> Result<(), Error> {
+    let (repo_ctx, parent) = create_enforced_test_changeset(fb, vec!["node"]).await?;
+    let ctx = repo_ctx.ctx();
+    let child = CreateCommitContext::new(ctx, repo_ctx.repo(), vec![parent.id()])
+        .delete_file("node")
+        .add_file("node/x", "new child")
+        .add_file("node/.slacl", "repo_region_acl = \"REPO_REGION:hidden\"\n")
+        .commit()
+        .await?;
+    let child = changeset_ctx(&repo_ctx, child, "child").await?;
+    let both = (true, true);
+
+    for (new, old) in [(&child, &parent), (&parent, &child)] {
+        let policy = page_policy(ctx, true);
+        let full = diff_page(new, old, both, ordered_after(None), None, &policy).await?;
+        check_diff_paths(&full, &["", "node"]);
+        assert!(!full[1].is_tree(), "only the file side is visible");
+        let scanned = full.len() + policy.omitted_entry_count().expect("partial policy");
+        let (full, _) = join_pages(new, old, both, None, true).await?;
+        assert!(
+            full.omitted.contains(&MPath::new("node")?),
+            "the directory is omitted"
+        );
+        let mut grown = false;
+        for limit in 1..=scanned + 1 {
+            let (joined, page_grew) = join_pages(new, old, both, Some(limit), true).await?;
+            assert_eq!(joined, full, "limit={limit}");
+            grown |= page_grew;
+        }
+        assert!(grown, "some page ends on the visible file");
+    }
+    Ok(())
+}
+
+// A full page reads the next path without authorizing it, so a strict page
+// that stops before a restricted directory succeeds. A page that reaches the
+// directory fails, which shows the restriction is enforced.
+#[mononoke::fbinit_test]
+async fn test_ordered_diff_pages_peek_before_authorizing(fb: FacebookInit) -> Result<(), Error> {
+    let (repo_ctx, seed) = create_enforced_test_changeset(fb, vec![]).await?;
+    let ctx = repo_ctx.ctx();
+    let parent = CreateCommitContext::new(ctx, repo_ctx.repo(), vec![seed.id()])
+        .add_file("m/c", "old")
+        .commit()
+        .await?;
+    let child = CreateCommitContext::new(ctx, repo_ctx.repo(), vec![parent])
+        .add_file("m/.slacl", "repo_region_acl = \"REPO_REGION:hidden\"\n")
+        .add_file("m/c", "new")
+        .commit()
+        .await?;
+    let parent = changeset_ctx(&repo_ctx, parent, "parent").await?;
+    let child = changeset_ctx(&repo_ctx, child, "child").await?;
+    let (strict, both) = (RestrictedPathsPolicy::Strict, (true, true));
+
+    let first = diff_page(&child, &parent, both, ordered_after(None), Some(1), &strict).await?;
+    check_diff_paths(&first, &[""]);
+    let Err(denied) = diff_page(&child, &parent, both, ordered_after(None), Some(2), &strict).await
+    else {
+        panic!("a strict page reaching m must fail");
+    };
+    let error = denied.downcast_ref::<MononokeError>();
+    let denial = error.and_then(MononokeError::restricted_paths_denial);
+    assert!(
+        denial.is_some(),
+        "expected a restricted-path denial: {denied:#}"
+    );
     Ok(())
 }
 

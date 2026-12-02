@@ -363,6 +363,69 @@ mod tests {
         Ok((repo_ctx, base_cs, other_cs))
     }
 
+    // The legacy response must include the pair and its existing path cursor.
+    #[mononoke::fbinit_test]
+    async fn test_ordered_commit_compare_keeps_same_path_records_on_one_page(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        use source_control_thrift::CommitCompareItem;
+
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let old = CreateCommitContext::new_root(&ctx, &repo)
+            .add_file("node", "old")
+            .commit()
+            .await?;
+        let new = CreateCommitContext::new(&ctx, &repo, vec![old])
+            .delete_file("node")
+            .add_file("node/x", "new")
+            .commit()
+            .await?;
+        let mononoke = Mononoke::new_test(vec![("test".to_owned(), repo)]).await?;
+        let repo = mononoke
+            .repo(ctx, "test")
+            .await?
+            .expect("test repo exists")
+            .build()
+            .await?;
+        let before = repo.changeset(old).await?.expect("before changeset");
+        let after = repo.changeset(new).await?.expect("after changeset");
+        let compare = async |after_path| {
+            commit_compare(
+                repo.ctx(),
+                &repo,
+                after.clone(),
+                Some(before.clone()),
+                &source_control_thrift::CommitCompareParams {
+                    compare_items: btreeset! { CommitCompareItem::FILES, CommitCompareItem::TREES },
+                    ordered_params: Some(source_control_thrift::CommitCompareOrderedParams {
+                        after_path,
+                        limit: 1,
+                        ..Default::default()
+                    }),
+                    skip_copies_renames: true,
+                    ..Default::default()
+                },
+                &RestrictedPathsPolicy::Strict,
+            )
+            .await
+            .map(|result| result.response)
+        };
+        let pair = compare(Some(String::new())).await?;
+        assert_eq!((pair.diff_files.len(), pair.diff_trees.len()), (1, 1));
+        assert_eq!(pair.last_path.as_deref(), Some("node"));
+        let descendant = compare(pair.last_path).await?;
+        assert_eq!(
+            (descendant.diff_files.len(), descendant.diff_trees.len()),
+            (1, 0)
+        );
+        assert_eq!(descendant.last_path.as_deref(), Some("node/x"));
+        let eof = compare(descendant.last_path).await?;
+        assert!(eof.diff_files.is_empty() && eof.diff_trees.is_empty());
+        assert!(eof.last_path.is_none());
+        Ok(())
+    }
+
     #[mononoke::fbinit_test]
     async fn test_unordered_diff_rejects_over_limit(fb: FacebookInit) -> Result<()> {
         let (repo_ctx, base_cs, other_cs) = setup_repo_with_diff(fb, 8).await?;

@@ -47,6 +47,7 @@ use derived_data_manager::DerivableType;
 use directory_branch_cluster_manifest::RootDirectoryBranchClusterManifestId;
 use ephemeral_blobstore::RepoEphemeralStoreRef;
 use fsnodes::RootFsnodeId;
+use futures::FutureExt;
 use futures::future::try_join;
 use futures::stream;
 use futures::stream::BoxStream;
@@ -1073,6 +1074,46 @@ pub(crate) fn insert_sorted_results<R>(
         .collect();
 }
 
+/// Take `limit` entries that `counts` accepts. With `keep_pairs`, also take
+/// the next entry if it has the same path as the last one: a file and a
+/// directory can share a path, and a path cursor skips both. The next path is
+/// read before its classification, and so its access checks, run.
+async fn take_diff_page<T, F>(
+    scanned: impl Stream<Item = Result<(MPath, F), MononokeError>>,
+    limit: usize,
+    keep_pairs: bool,
+    mut counts: impl FnMut(&T) -> bool,
+) -> Result<Vec<T>, MononokeError>
+where
+    F: Future<Output = Result<Option<T>, MononokeError>>,
+{
+    let mut scanned = std::pin::pin!(scanned.peekable());
+    let mut page = Vec::new();
+    let mut last_path = None;
+    while page.len() < limit {
+        let Some((path, classify)) = scanned.try_next().await? else {
+            return Ok(page);
+        };
+        if let Some(entry) = classify.await?
+            && counts(&entry)
+        {
+            page.push(entry);
+            last_path = Some(path);
+        }
+    }
+    if keep_pairs
+        && let Some(last_path) = last_path
+        && let Some(next) = scanned.as_mut().peek().await
+        && next.as_ref().map_or(true, |(path, _)| *path == last_path)
+        && let Some((_, classify)) = scanned.try_next().await?
+        && let Some(entry) = classify.await?
+        && counts(&entry)
+    {
+        page.push(entry);
+    }
+    Ok(page)
+}
+
 impl<R: MononokeRepo> ChangesetContext<R> {
     /// Query the root directory in the repository at this changeset revision.
     pub async fn root(&self) -> Result<ChangesetPathContentContext<R>, MononokeError> {
@@ -1650,7 +1691,8 @@ where
     ///
     /// When the policy retains omitted paths, `limit` covers scanned
     /// entries, so omissions count toward it; otherwise pages fill with
-    /// visible entries.
+    /// visible entries. Ordered pages keep a file and a directory at the same
+    /// path together, so a page can hold one entry more than `limit`.
     pub async fn diff(
         &self,
         other: &ChangesetContext<R>,
@@ -1962,8 +2004,13 @@ where
 
         let scanned = diff
             .map_err(MononokeError::from)
-            .try_filter_map(|diff_entry| {
-                async {
+            .map_ok(|diff_entry| {
+                let path = match &diff_entry {
+                    ManifestDiff::Added(path, ..)
+                    | ManifestDiff::Changed(path, ..)
+                    | ManifestDiff::Removed(path, ..) => path.clone(),
+                };
+                let classification = async {
                     let entry = match diff_entry {
                         ManifestDiff::Added(path, entry @ ManifestEntry::Leaf(_)) => {
                             if !diff_files || !within_restrictions(&path, &path_restrictions) {
@@ -2320,6 +2367,8 @@ where
                     };
                     Ok(entry)
                 }
+                .boxed();
+                (path, classification)
             })
             .boxed();
         // Entries noted before this call, so the window below can measure
@@ -2329,27 +2378,19 @@ where
         // scanned entries, so omissions count toward it; otherwise pages
         // fill with visible entries as before. Entry noting stays
         // downstream of the take.
+        let counts =
+            |(_, entry): &(MPath, Option<_>)| entry.is_some() || policy.omitted_path_retention();
         let mut change_contexts: Vec<ChangesetPathDiffContext<R>> =
-            if policy.omitted_path_retention() {
-                scanned
-                    .take(limit.unwrap_or(usize::MAX))
-                    .try_collect::<Vec<_>>()
-                    .await?
-                    .into_iter()
-                    .filter_map(|(path, entry)| {
-                        if entry.is_none() {
-                            policy.note_omitted_entry(Some(&path));
-                        }
-                        entry
-                    })
-                    .collect()
-            } else {
-                scanned
-                    .try_filter_map(|(_, entry)| async move { Ok(entry) })
-                    .take(limit.unwrap_or(usize::MAX))
-                    .try_collect::<Vec<_>>()
-                    .await?
-            };
+            take_diff_page(scanned, limit.unwrap_or(usize::MAX), is_ordered, counts)
+                .await?
+                .into_iter()
+                .filter_map(|(path, entry)| {
+                    if entry.is_none() {
+                        policy.note_omitted_entry(Some(&path));
+                    }
+                    entry
+                })
+                .collect();
 
         let supplement_enabled = first_parent_is_other
             && diff_files
@@ -2375,7 +2416,7 @@ where
             // short, scan to the end so supplement-only tail entries can fill
             // it.
             let supplement_before_or_at = if is_ordered
-                && limit.is_some_and(|l| change_contexts.len() + window_entries() == l)
+                && limit.is_some_and(|l| change_contexts.len() + window_entries() >= l)
             {
                 // Bound the supplement to the window end: the maximum of
                 // the last visible entry and every noted omission, so an
@@ -2413,7 +2454,13 @@ where
                     .await?;
                 insert_sorted_results(&mut change_contexts, supplement, is_ordered);
                 if let Some(l) = limit {
-                    change_contexts.truncate(l);
+                    // As in `take_diff_page`, don't end the page inside a pair.
+                    let pair = is_ordered
+                        && l > 0
+                        && change_contexts
+                            .get(l)
+                            .is_some_and(|next| next.path() == change_contexts[l - 1].path());
+                    change_contexts.truncate(l + usize::from(pair));
                 }
             }
         }
@@ -2839,5 +2886,73 @@ impl<R: MononokeRepo> ChangesetContext<R> {
             .repo()
             .restricted_paths_arc()
             .may_have_restricted_paths()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use futures::future::BoxFuture;
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    type Classification = BoxFuture<'static, Result<Option<&'static str>, MononokeError>>;
+
+    fn scanned(
+        path: &str,
+        classify: Classification,
+    ) -> Result<(MPath, Classification), MononokeError> {
+        Ok((MPath::new(path)?, classify))
+    }
+
+    fn visible(entry: &'static str) -> Classification {
+        async move { Ok(Some(entry)) }.boxed()
+    }
+
+    // A failed read of the record after a full page must fail the page:
+    // ending the page on `node` would let the path cursor skip a directory
+    // at `node`.
+    #[mononoke::test]
+    async fn take_diff_page_fails_on_lookahead_error() -> Result<(), anyhow::Error> {
+        let records = [
+            scanned("node", visible("node file")),
+            Err(MononokeError::from(anyhow!("lookahead failed"))),
+        ];
+        let page = take_diff_page(stream::iter(records), 1, true, |_| true).await;
+        let error = page.expect_err("a lookahead error must fail the page");
+        assert!(
+            error.to_string().contains("lookahead failed"),
+            "unexpected error: {error}"
+        );
+        Ok(())
+    }
+
+    // A record at another path belongs to the next page, so it stays
+    // unclassified and its access checks don't run.
+    #[mononoke::test]
+    async fn take_diff_page_leaves_next_path_unclassified() -> Result<(), anyhow::Error> {
+        let classified = Arc::new(AtomicBool::new(false));
+        let next = {
+            let classified = classified.clone();
+            async move {
+                classified.store(true, Ordering::Relaxed);
+                Ok(Some("other file"))
+            }
+            .boxed()
+        };
+        let records = [
+            scanned("node", visible("node file")),
+            scanned("other", next),
+        ];
+        let page = take_diff_page(stream::iter(records), 1, true, |_| true).await?;
+        assert_eq!(page, ["node file"], "the page ends at its limit");
+        assert!(
+            !classified.load(Ordering::Relaxed),
+            "the next page's record must not be classified"
+        );
+        Ok(())
     }
 }

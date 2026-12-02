@@ -263,7 +263,10 @@ where
     /// Returns ordered differences between two manifests.
     ///
     /// `self` is considered the "old" manifest (so entries missing there are "Added")
-    /// `other` is considered the "new" manifest (so entries missing there are "Removed")
+    /// `other` is considered the "new" manifest (so entries missing there are "Removed").
+    ///
+    /// A file and directory at the same path are adjacent, file first. `after`
+    /// skips both, so callers paging by record count must keep the pair together.
     fn diff_ordered(
         &self,
         ctx: CoreContext,
@@ -305,6 +308,8 @@ where
     /// `output_filter` let's us configure what will be returned from filtered_diff. it accepts
     /// every diff entry and returns `Option<Out>`, so it acts similar to `filter_map()` function
     /// recurse_pruner is a function that allows us to skip iterating over some subtrees
+    /// A file and directory at the same path are adjacent, file first, before filtering.
+    /// `after` skips both, so callers paging by record count must keep the pair together.
     fn filtered_diff_ordered<FilterMap, Out, RecursePruner>(
         &self,
         ctx: CoreContext,

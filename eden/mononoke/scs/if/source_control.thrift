@@ -1654,7 +1654,9 @@ struct CommitCompareOrderedParams {
   // the limit. The end of
   // pagination is signaled by the absence of `last_path` in the response
   // (feed it back as `after_path` to continue): otherwise it names the
-  // last scanned path, whether visible or omitted.
+  // last scanned path, whether visible or omitted. When a file and directory
+  // replace each other at the same path, both entries stay on the same page,
+  // so a page may contain one more entry than this limit.
   2: i64 limit;
 }
 

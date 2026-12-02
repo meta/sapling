@@ -885,6 +885,47 @@ async fn test_find_entries(fb: FacebookInit) -> Result<()> {
     Ok(())
 }
 
+// The legacy path cursor skips both adjacent records, not the subtree.
+#[mononoke::fbinit_test]
+async fn test_ordered_diff_file_directory_pair(fb: FacebookInit) -> Result<()> {
+    let ctx = CoreContext::test_mock(fb);
+    let store: Arc<dyn KeyedBlobstore> = Arc::new(KeyedMemblob::default());
+    let file = derive_test_manifest(&ctx, &store, vec![], btreemap! { "node" => Some("old") })
+        .await?
+        .expect("file fixture");
+    let directory =
+        derive_test_manifest(&ctx, &store, vec![], btreemap! { "node/x" => Some("new") })
+            .await?
+            .expect("directory fixture");
+
+    for (old, new, expected) in [
+        (
+            file,
+            directory,
+            ["C (none)/", "R node", "A node/", "A node/x"],
+        ),
+        (
+            directory,
+            file,
+            ["C (none)/", "A node", "R node/", "R node/x"],
+        ),
+    ] {
+        let full: Vec<_> = old
+            .diff_ordered(ctx.clone(), store.clone(), new, None)
+            .map_ok(describe_diff_item)
+            .try_collect()
+            .await?;
+        assert_eq!(full, expected);
+        let resumed: Vec<_> = old
+            .diff_ordered(ctx.clone(), store.clone(), new, Some(MPath::new("node")?))
+            .map_ok(describe_diff_item)
+            .try_collect()
+            .await?;
+        assert_eq!(resumed, &expected[3..]);
+    }
+    Ok(())
+}
+
 #[mononoke::fbinit_test]
 async fn test_diff(fb: FacebookInit) -> Result<()> {
     let blobstore: Arc<dyn KeyedBlobstore> = Arc::new(KeyedMemblob::default());

@@ -25,7 +25,9 @@ use justknobs::test_helpers::JustKnobsInMemory;
 use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::with_just_knobs_async;
 use metaconfig_types::AclManifestMode;
+use metaconfig_types::EnforcementConditionSet;
 use metaconfig_types::PathRestrictionMetadata;
+use metaconfig_types::RequestMatchers;
 use metaconfig_types::RestrictedPathsConfig;
 use metaconfig_types::RestrictedPathsManifestIdStoreConfig;
 use mononoke_macros::mononoke;
@@ -1370,6 +1372,7 @@ async fn create_permission_aware_both_mode_rollout_test_changeset(
         vec![(root, acl)],
         vec!["shared/file.txt"],
         Arc::new(TestAclProvider),
+        false,
     )
     .await
 }
@@ -1387,6 +1390,22 @@ async fn create_both_mode_test_changeset_with_acl_provider(
         acl_manifest_path_acls,
         file_paths,
         acl_provider,
+        false,
+    )
+    .await
+}
+
+pub(super) async fn create_enforced_test_changeset(
+    fb: FacebookInit,
+    file_paths: Vec<&str>,
+) -> Result<(RepoContext<Repo>, ChangesetContext<Repo>)> {
+    create_both_mode_test_changeset_with_config_metadata(
+        fb,
+        HashMap::new(),
+        vec![],
+        file_paths,
+        Arc::new(TestAclProvider),
+        true,
     )
     .await
 }
@@ -1397,10 +1416,22 @@ async fn create_both_mode_test_changeset_with_config_metadata(
     acl_manifest_path_acls: Vec<(&str, &str)>,
     file_paths: Vec<&str>,
     acl_provider: Arc<dyn AclProvider>,
+    enforce: bool,
 ) -> Result<(RepoContext<Repo>, ChangesetContext<Repo>)> {
     let ctx = CoreContext::test_mock(fb);
     let repo_id = RepositoryId::new(0);
     let config = RestrictedPathsConfig {
+        enforcement_enabled: enforce,
+        enforcement_condition_sets: if enforce {
+            vec![EnforcementConditionSet {
+                always_enabled: true,
+                require_client_request_flag: false,
+                restriction_acls: vec![],
+                matchers: RequestMatchers::default(),
+            }]
+        } else {
+            vec![]
+        },
         path_restriction_metadata,
         manifest_id_store_config: RestrictedPathsManifestIdStoreConfig {
             use_manifest_id_cache: false,
