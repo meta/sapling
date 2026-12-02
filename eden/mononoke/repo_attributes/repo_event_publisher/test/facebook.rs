@@ -50,12 +50,6 @@ async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> a
 
     let _receiver =
         publisher.subscribe_for_bookmark_event_notifications(&"test_repo".to_owned())?;
-    assert!(
-        publisher
-            .subscribe_for_bookmark_updates(&"test_repo".to_owned())
-            .is_err(),
-        "EventRouter configuration should not enable legacy bookmark notifications"
-    );
     Ok(())
 }
 

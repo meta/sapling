@@ -58,12 +58,6 @@ pub(crate) type RepoName = String;
 /// The core Repo Event Publisher facet.
 #[facet::facet]
 pub trait RepoEventPublisher {
-    /// Subscribe to bookmark create/update/delete notifications for the repo.
-    fn subscribe_for_bookmark_updates(
-        &self,
-        repo_name: &RepoName,
-    ) -> Result<broadcast::Receiver<PlainBookmarkInfo>>;
-
     /// Subscribe to EventRouter bookmark notifications for the repo.
     #[cfg(fbcode_build)]
     fn subscribe_for_bookmark_event_notifications(

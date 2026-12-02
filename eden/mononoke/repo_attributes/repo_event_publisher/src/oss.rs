@@ -16,13 +16,6 @@ use crate::RepoName;
 pub struct UnsupportedRepoEventPublisher;
 
 impl RepoEventPublisher for UnsupportedRepoEventPublisher {
-    fn subscribe_for_bookmark_updates(
-        &self,
-        _repo_name: &RepoName,
-    ) -> Result<broadcast::Receiver<PlainBookmarkInfo>> {
-        anyhow::bail!("Subscription to bookmark updates is not supported in OSS mode");
-    }
-
     fn subscribe_for_tag_updates(
         &self,
         _repo_name: &RepoName,
