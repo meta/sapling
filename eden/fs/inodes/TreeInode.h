@@ -1673,6 +1673,14 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
       const ObjectFetchContextPtr& context);
 
   /**
+   * The part of getOrLoadChildIfExists() that consults the entries under the
+   * contents lock. Yields a null InodePtr when `name` has no entry.
+   */
+  ImmediateFuture<InodePtr> findOrLoadChild(
+      PathComponentPiece name,
+      const ObjectFetchContextPtr& context);
+
+  /**
    * Hand the load-time entry counts to the backing store for walk detection.
    */
   void witnessLoadedSize();

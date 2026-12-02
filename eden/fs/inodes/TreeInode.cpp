@@ -1294,6 +1294,12 @@ ImmediateFuture<InodePtr> TreeInode::getOrLoadChildIfExists(
     // path where misses are common.
     return getOrLoadChild(name, context);
   }
+  return findOrLoadChild(name, context);
+}
+
+ImmediateFuture<InodePtr> TreeInode::findOrLoadChild(
+    PathComponentPiece name,
+    const ObjectFetchContextPtr& context) {
   checkAccess();
   return tryRlockCheckBeforeUpdate<ImmediateFuture<InodePtr>>(
       contents_,
