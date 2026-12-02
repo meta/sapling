@@ -48,17 +48,6 @@ type SharedBuild<R> = Shared<oneshot::Receiver<BuildOutcome<R>>>;
 /// One repo's entry in [`crate::MononokeRepos`]: either the built repo, or
 /// nothing yet.
 ///
-/// # Experimental: use at your own risk
-///
-/// This type is part of the inexpensive-repos work (lazy repo loading), which
-/// is still rolling out. Every repo `MononokeReposManager` holds is built
-/// through a slot, eager or lazy, but what an unbuilt repo means for callers
-/// is not settled, and the semantics here (single-flight, failed-build hold,
-/// eviction) may still change.
-///
-/// If you build on `RepoSlot` or its unbuilt state, expect to follow those
-/// changes, and give lmvasquezg a heads-up so the rollout knows about you.
-///
 /// Slots are `Arc`-shared and outlive any individual snapshot of the repo map,
 /// so a caller that resolved a slot from an older snapshot still observes state
 /// transitions made through a newer one.
