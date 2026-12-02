@@ -1641,14 +1641,20 @@ impl MemChecksum {
                 return Err(index.range_error(cur, entry_end - cur));
             }
 
-            for i in start_chunk_index..chunk_needed {
+            for (i, slot) in result
+                .xxhash_list
+                .iter_mut()
+                .enumerate()
+                .take(chunk_needed)
+                .skip(start_chunk_index)
+            {
                 let incomplete_chunk = !offset.is_multiple_of(chunk_size) && i == chunk_needed - 1;
 
                 // Don't record incomplete chunk hashes for previous checksums
                 // since the "next" checksum (i.e. previous loop iteration) will
                 // have already written the complete chunk's hash.
                 if is_initial_checksum || !incomplete_chunk {
-                    result.xxhash_list[i] = (&index.buf()[cur..])
+                    *slot = (&index.buf()[cur..])
                         .read_u64::<LittleEndian>()
                         .context(index.path(), "cannot read xxhash for checksum")?;
                 }
