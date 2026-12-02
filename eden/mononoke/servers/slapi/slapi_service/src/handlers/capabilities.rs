@@ -15,6 +15,7 @@ use gotham_ext::handler::SlapiCommitIdentityScheme;
 use gotham_ext::middleware::request_context::RequestContext;
 use gotham_ext::response::BytesBody;
 use mononoke_api::MononokeError;
+use mononoke_api::MononokeRepo;
 use mononoke_api::Repo;
 use mononoke_api_hg::HgRepoContext;
 use serde::Deserialize;
@@ -36,6 +37,9 @@ static CAP_SAPLING_COMMON: &str = "sapling-common";
 static CAP_COMMIT_GRAPH_SEGMENTS: &str = "commit-graph-segments";
 /// This indicates the commit cloud family of endpoints are available
 static CAP_COMMIT_CLOUD: &str = "commit-cloud";
+/// The repo's config sets an LFS threshold, so clients should store files
+/// above it in LFS
+static CAP_LFS: &str = "lfs";
 
 /// Get capabilities as a vector of static strings.
 ///
@@ -43,14 +47,18 @@ static CAP_COMMIT_CLOUD: &str = "commit-cloud";
 /// feature on, and also valid to have the feature off, for a long time).
 /// Features that are designed to be always on might not qualify as
 /// capabilities.
-async fn get_capabilities_vec<R>(
-    _hg_repo_ctx: &HgRepoContext<R>,
+async fn get_capabilities_vec<R: MononokeRepo>(
+    hg_repo_ctx: &HgRepoContext<R>,
 ) -> Result<Vec<&'static str>, MononokeError> {
     let mut capabilities = Vec::new();
 
     capabilities.push(CAP_SAPLING_COMMON);
     capabilities.push(CAP_COMMIT_GRAPH_SEGMENTS);
     capabilities.push(CAP_COMMIT_CLOUD);
+
+    if hg_repo_ctx.repo_ctx().config().lfs.threshold.is_some() {
+        capabilities.push(CAP_LFS);
+    }
 
     Ok(capabilities)
 }
