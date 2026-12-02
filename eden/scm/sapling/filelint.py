@@ -5,7 +5,6 @@
 
 """Lint and fix file content from commit contexts without checking it out."""
 
-import concurrent.futures
 import contextlib
 import os
 import shutil
@@ -406,7 +405,9 @@ def _lintfiletrees(repo, linter, output_root, fingerprints):
             (treedir, paths[start : start + batch_size])
             for start in range(0, len(paths), batch_size)
         )
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
         futures = [
             executor.submit(
                 _runlinterprocess, linter.name, linter.command, treedir, batch

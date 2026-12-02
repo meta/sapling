@@ -7,7 +7,6 @@ import os
 import os.path
 import shutil
 import sys
-import tarfile
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
@@ -239,6 +238,8 @@ def isl_cmd(ui, repo, **opts):
 
 def untar(tar_path, dest_dir) -> Dict[str, str]:
     """untar to the destination directory, return the tar metadata (dict)"""
+    import tarfile
+
     os.makedirs(dest_dir, exist_ok=True)
     with tarfile.open(tar_path, "r", format=tarfile.PAX_FORMAT) as tar:
         # build-tar.py sets the "source_hash" but if it doesn't, use the file

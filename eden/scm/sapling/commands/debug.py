@@ -40,7 +40,6 @@ from .. import (
     context,
     dagparser,
     detectissues,
-    drawdag,
     edenapi,
     edenfs,
     encoding,
@@ -3136,6 +3135,8 @@ def debugdrawdag(ui, repo, *args, **opts) -> None:
     This command can execute Python logic from input. Therefore, never feed
     it with untrusted input!
     """
+    from .. import drawdag
+
     if args:
         data = b"".join(open(path, "rb").read() for path in args)
     else:
