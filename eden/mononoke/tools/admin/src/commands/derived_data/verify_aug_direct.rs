@@ -45,6 +45,8 @@ use futures::TryStreamExt;
 use futures::future;
 use futures::stream::BoxStream;
 use mercurial_derivation::RootHgAugmentedManifestId;
+use mercurial_derivation::derive_hg_augmented_manifest::CommitTrees;
+use mercurial_derivation::derive_hg_augmented_manifest::UncheckableTree;
 use mercurial_derivation::derive_hg_augmented_manifest::cached_acl_overlay_map;
 use mercurial_derivation::derive_hg_augmented_manifest::derive_augmented_manifest_from_bonsai_changeset;
 use mercurial_derivation::derive_hg_augmented_manifest::normalize_acl_root;
@@ -153,6 +155,9 @@ impl VerifyMismatch {
 pub(crate) enum VerifyOneOutcome {
     Direct,
     FullV2Fallback,
+    /// The commit's root id was chosen by the client and a tree it needs has
+    /// no Hg tree left, so its record could only be compared with itself.
+    Unverifiable,
     Mismatch(VerifyMismatch),
 }
 
@@ -270,14 +275,32 @@ impl<'a> Verifier<'a> {
                 VerifyOneOutcome::Direct,
             )
         } else {
-            (
-                self.derive_v2_source_choice_root(&no_store_derivation_ctx, &bonsai)
-                    .await
-                    .with_context(|| {
-                        format!("deriving no-store v2 source-choice manifest for {cs_id}")
-                    })?,
-                VerifyOneOutcome::FullV2Fallback,
-            )
+            // A tree under a client-chosen id whose Hg tree is gone can only be
+            // read from its own augmented record, so the record is built from
+            // it: what it shows beyond the tree's entries is still checked.
+            let computed = self
+                .derive_v2_source_choice_root(
+                    &no_store_derivation_ctx,
+                    &bonsai,
+                    CommitTrees::CheckableHg,
+                )
+                .await;
+            let (computed, outcome) = match computed {
+                Err(err) if err.chain().any(|cause| cause.is::<UncheckableTree>()) => (
+                    self.derive_v2_source_choice_root(
+                        &no_store_derivation_ctx,
+                        &bonsai,
+                        CommitTrees::PreferHg,
+                    )
+                    .await,
+                    VerifyOneOutcome::Unverifiable,
+                ),
+                computed => (computed, VerifyOneOutcome::FullV2Fallback),
+            };
+            let computed = computed.with_context(|| {
+                format!("deriving no-store v2 source-choice manifest for {cs_id}")
+            })?;
+            (computed, outcome)
         };
 
         match self
@@ -435,6 +458,7 @@ impl<'a> Verifier<'a> {
         &self,
         derivation_ctx: &DerivationContext,
         bonsai: &BonsaiChangeset,
+        trees: CommitTrees,
     ) -> Result<HgAugmentedManifestId> {
         let cs_id = bonsai.get_changeset_id();
         let aug_parents = derivation_ctx
@@ -449,6 +473,7 @@ impl<'a> Verifier<'a> {
             derivation_ctx,
             bonsai,
             aug_parents,
+            trees,
         )
         .await?
         .map(|root| root.hg_augmented_manifest_id())
@@ -868,6 +893,7 @@ struct VerifyBatchCounts {
     processed: u64,
     direct: u64,
     full_v2_fallback: u64,
+    unverifiable: u64,
 }
 
 fn batch_changeset_stream(
@@ -1037,6 +1063,7 @@ async fn verify_aug_direct_batch(
         match verifier.verify_one(cs_id).await? {
             VerifyOneOutcome::Direct => counts.direct += 1,
             VerifyOneOutcome::FullV2Fallback => counts.full_v2_fallback += 1,
+            VerifyOneOutcome::Unverifiable => counts.unverifiable += 1,
             VerifyOneOutcome::Mismatch(m) => {
                 return Err(anyhow!(
                     "MISMATCH at {}: {} diverges: computed={} expected={}",
@@ -1085,6 +1112,7 @@ pub(super) async fn verify_aug_direct(
     let mut processed = 0;
     let mut direct = 0;
     let mut full_v2_fallback = 0;
+    let mut unverifiable = 0;
 
     batches
         .map_ok(|batch| verify_aug_direct_batch(ctx, repo, manager, batch, args.pipeline))
@@ -1093,16 +1121,31 @@ pub(super) async fn verify_aug_direct(
             processed += counts.processed;
             direct += counts.direct;
             full_v2_fallback += counts.full_v2_fallback;
+            unverifiable += counts.unverifiable;
             info!(
-                "progress: batch={batch_index} size={} processed={processed} direct={direct} full-v2-fallback={full_v2_fallback}",
+                "progress: batch={batch_index} size={} processed={processed} direct={direct} full-v2-fallback={full_v2_fallback}{}",
                 counts.processed,
+                unverifiable_suffix(unverifiable),
             );
             future::ready(Ok(()))
         })
         .await?;
 
-    println!("done: processed={processed} direct={direct} full-v2-fallback={full_v2_fallback}");
+    println!(
+        "done: processed={processed} direct={direct} full-v2-fallback={full_v2_fallback}{}",
+        unverifiable_suffix(unverifiable)
+    );
     Ok(())
+}
+
+/// Unverifiable commits are named only when there are some, as they can be
+/// only once Hg trees are deleted.
+fn unverifiable_suffix(unverifiable: u64) -> String {
+    if unverifiable == 0 {
+        String::new()
+    } else {
+        format!(" unverifiable={unverifiable}")
+    }
 }
 
 #[cfg(test)]
@@ -1129,6 +1172,7 @@ mod tests {
     use justknobs::test_helpers::KnobVal;
     use justknobs::test_helpers::override_just_knobs;
     use mercurial_derivation::MappedHgChangesetId;
+    use mercurial_types::HgManifestId;
     use mercurial_types::HgNodeHash;
     use mercurial_types::HgParents;
     use mercurial_types::blobs::ChangesetMetadata;
@@ -1836,6 +1880,7 @@ mod tests {
                 processed: 1,
                 direct: 0,
                 full_v2_fallback: 1,
+                unverifiable: 0,
             }
         );
         Ok(())
@@ -1864,7 +1909,11 @@ mod tests {
         // When computing the second commit's v2 source-choice root with
         // shared parent roots in the no-store derivation context.
         let computed_second = verifier
-            .derive_v2_source_choice_root(&no_store_derivation_ctx, &second_bonsai)
+            .derive_v2_source_choice_root(
+                &no_store_derivation_ctx,
+                &second_bonsai,
+                CommitTrees::CheckableHg,
+            )
             .await?;
 
         // Then the computation is independent of the current stored root
@@ -2180,6 +2229,71 @@ mod tests {
                     return Err(anyhow!("{tamper:?}: expected a mismatch, got {outcome:?}"));
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn verify_one_reports_a_client_chosen_root_whose_hg_tree_is_deleted_as_unverifiable(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given a commit whose root tree id was chosen by the client, so the
+        // verifier builds the record from the commit's Hg manifest, and whose
+        // root Hg tree is deleted, leaving only its augmented tree.
+        override_just_knobs(knob_overrides([]));
+        let ctx = CoreContext::test_mock(fb);
+        let fixture = create_supplied_root_fixture(&ctx).await?;
+        let repo = &fixture.repo.repo;
+        let root = HgManifestId::new(
+            fixture
+                .stored_aug
+                .hg_augmented_manifest_id()
+                .into_nodehash(),
+        );
+        repo.repo_blobstore()
+            .unlink(&ctx, &root.blobstore_key())
+            .await?;
+
+        // When verifying the commit.
+        let outcome = verify(&ctx, repo, fixture.root).await?;
+
+        // Then it reports the commit as unverifiable: the only source left
+        // for the root is its own augmented record, which would only be
+        // compared with itself.
+        assert_eq!(outcome, VerifyOneOutcome::Unverifiable);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn verify_one_still_finds_a_wrong_acl_pointer_on_a_client_chosen_root_whose_hg_tree_is_deleted(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given a commit whose root tree id was chosen by the client, whose
+        // stored root record points at the wrong ACL node, and whose root Hg
+        // tree is deleted.
+        override_just_knobs(knob_overrides([]));
+        let ctx = CoreContext::test_mock(fb);
+        let fixture = create_supplied_root_fixture(&ctx).await?;
+        let repo = &fixture.repo.repo;
+        let root = fixture.stored_aug.hg_augmented_manifest_id();
+        tamper_stored_root(&ctx, repo, root, Tamper::RootAclPointer, true).await?;
+        repo.repo_blobstore()
+            .unlink(
+                &ctx,
+                &HgManifestId::new(root.into_nodehash()).blobstore_key(),
+            )
+            .await?;
+
+        // When verifying the commit.
+        let outcome = verify(&ctx, repo, fixture.root).await?;
+
+        // Then the wrong pointer is still found: only the tree's entries
+        // cannot be checked.
+        match outcome {
+            VerifyOneOutcome::Mismatch(mismatch) => {
+                assert_eq!(mismatch.field, "acl_manifest_directory_id");
+            }
+            outcome => return Err(anyhow!("expected a mismatch, got {outcome:?}")),
         }
         Ok(())
     }

@@ -666,7 +666,7 @@ async fn create_backfill_parity_history(
 /// Loads every directory envelope under `root`, keyed by path. Envelope digests
 /// omit ACL pointers, so comparing only root envelopes would miss a wrong
 /// pointer deeper in the tree.
-async fn load_augmented_directory_envelopes<B: KeyedBlobstore + Clone + 'static>(
+pub(crate) async fn load_augmented_directory_envelopes<B: KeyedBlobstore + Clone + 'static>(
     ctx: &CoreContext,
     store: &B,
     root: HgAugmentedManifestId,

@@ -32,7 +32,6 @@ use filestore::FilestoreFetchError;
 use filestore::RebuildBackmappingError;
 use futures::future;
 use futures::future::FutureExt;
-use futures::future::TryFutureExt;
 use futures::stream;
 use futures::stream::FuturesUnordered;
 use futures::stream::StreamExt;
@@ -40,6 +39,7 @@ use futures::stream::TryStreamExt;
 use manifest::Entry;
 use manifest::KnownEntry;
 use manifest::LeafInfo;
+use manifest::Manifest;
 use manifest::ManifestComparison;
 use manifest::ManifestOps;
 use manifest::PathOrPrefix;
@@ -54,8 +54,10 @@ use mercurial_types::HgFileNodeId;
 use mercurial_types::HgManifestId;
 use mercurial_types::HgNodeHash;
 use mercurial_types::HgParents;
+use mercurial_types::NULL_HASH;
 use mercurial_types::ShardedHgAugmentedManifest;
 use mercurial_types::blobs::ContentBlobMeta;
+use mercurial_types::blobs::HgBlobManifest;
 use mercurial_types::blobs::MononokeHgBlobError;
 use mercurial_types::blobs::UploadHgFileContents;
 use mercurial_types::blobs::UploadHgFileEntry;
@@ -76,12 +78,14 @@ use mononoke_types::MPathElement;
 use mononoke_types::MPathElementPrefix;
 use mononoke_types::NonRootMPath;
 use mononoke_types::RepoPath;
+use mononoke_types::SortedVectorTrieMap;
 use mononoke_types::TrackedFileChange;
 use mononoke_types::TrieMap;
 use mononoke_types::acl_manifest::AclManifest;
 use mononoke_types::acl_manifest::AclManifestEntry;
 use mononoke_types::errors::MononokeTypeError;
 use mononoke_types::hash::Blake3;
+use mononoke_types::prefix_tree::PrefixTree;
 use mononoke_types::sharded_map_v2::LoadableShardedMapV2Node;
 use mononoke_types::sharded_map_v2::LookupKind;
 use mononoke_types::sharded_map_v2::ShardedMapV2Node;
@@ -93,9 +97,12 @@ use restricted_paths_common::ManifestType;
 use restricted_paths_common::RestrictedPathManifestIdEntry;
 use restricted_paths_common::RestrictedPathsConfigBased;
 use restricted_paths_common::maybe_propagate_manifest_id_store_write_error;
+use smallvec::SmallVec;
+use sorted_vector_map::SortedVectorMap;
 use thiserror::Error;
 use thrift_convert::DeserializeError;
 use tracing::error;
+use tracing::warn;
 
 use crate::derive_hg_manifest::ParentIndex;
 use crate::indexed_augmented_manifest::IndexedAugmentedDirectory;
@@ -118,7 +125,9 @@ pub type AclStageOutput = <acl_manifest::RootAclManifestId as PipelineDerivable>
 /// Canonical wrapper around [`derive_from_hg_manifest_and_parents_staged`]:
 /// derives the whole tree starting at the root (always a tree) with no known
 /// entries. With `stage_path == MPath::ROOT` and empty `known_entries`, the
-/// staged core is byte-identical to the original hand-rolled traversal.
+/// staged core is byte-identical to the original hand-rolled traversal. It
+/// reads the commit's trees as [`CommitTrees::PreferAugmented`] says; derivation
+/// itself picks the order by retirement stage.
 pub async fn derive_from_hg_manifest_and_parents(
     ctx: &CoreContext,
     blobstore: &(impl KeyedBlobstore + 'static),
@@ -127,6 +136,60 @@ pub async fn derive_from_hg_manifest_and_parents(
     content_metadata_cache: &HashMap<ContentId, ContentMetadataV2>,
     restricted_paths: &RestrictedPathsConfigBased,
     acl_root_overlay: Option<AclManifestId>,
+) -> Result<HgAugmentedManifestId> {
+    derive_root_from_hg_manifest_and_parents(
+        ctx,
+        blobstore,
+        hg_manifest_id,
+        parents,
+        content_metadata_cache,
+        restricted_paths,
+        acl_root_overlay,
+        CommitTrees::PreferAugmented,
+    )
+    .await
+}
+
+/// Where derivation from Hg reads each tree of the commit's Hg manifest.
+#[derive(Clone, Copy, Debug)]
+pub enum CommitTrees {
+    /// The augmented tree stored under the Hg tree's id when it can be used,
+    /// otherwise the Hg tree, so that derivation works once Hg trees that
+    /// have augmented trees are deleted.
+    PreferAugmented,
+    /// The Hg tree, or the augmented tree only when the Hg tree is not
+    /// stored: cheaper while a repo writes Hg trees.
+    PreferHg,
+    /// As `PreferHg`, but for a check comparing the result with stored
+    /// augmented trees: an augmented tree stands in for a missing Hg tree
+    /// only when its id is the hash of its entries, as a tree under a
+    /// client-chosen id would only be compared with itself, which fails with
+    /// [`UncheckableTree`].
+    CheckableHg,
+}
+
+/// A tree of the commit uploaded under a client-chosen id whose Hg tree is
+/// not stored, so nothing independent of its augmented tree is left to check
+/// that tree against.
+#[derive(Debug, Error)]
+#[error(
+    "tree {id} is stored under a client-chosen id and its Hg tree is not stored, so it cannot be checked"
+)]
+pub struct UncheckableTree {
+    pub id: HgNodeHash,
+}
+
+/// [`derive_from_hg_manifest_and_parents`], reading the commit's trees as
+/// `trees` says.
+pub(crate) async fn derive_root_from_hg_manifest_and_parents(
+    ctx: &CoreContext,
+    blobstore: &(impl KeyedBlobstore + 'static),
+    hg_manifest_id: HgManifestId,
+    parents: Vec<HgAugmentedManifestId>,
+    content_metadata_cache: &HashMap<ContentId, ContentMetadataV2>,
+    restricted_paths: &RestrictedPathsConfigBased,
+    acl_root_overlay: Option<AclManifestId>,
+    trees: CommitTrees,
 ) -> Result<HgAugmentedManifestId> {
     let entry = derive_from_hg_manifest_and_parents_staged(
         ctx,
@@ -138,6 +201,7 @@ pub async fn derive_from_hg_manifest_and_parents(
         content_metadata_cache,
         restricted_paths,
         acl_root_overlay,
+        trees,
     )
     .await?;
     match entry {
@@ -164,6 +228,11 @@ pub async fn derive_from_hg_manifest_and_parents(
 ///
 /// `hg_entry` is the stage-root entry from the hg manifest: a tree to traverse,
 /// or a leaf when the stage path resolves to a file in this commit.
+///
+/// Each rebuilt tree is compared with the parents' augmented manifests,
+/// and read as `trees` says. With [`CommitTrees::PreferAugmented`], the only
+/// Hg trees read are the commit's own trees that have no usable augmented
+/// tree.
 pub async fn derive_from_hg_manifest_and_parents_staged(
     ctx: &CoreContext,
     blobstore: &(impl KeyedBlobstore + 'static),
@@ -174,6 +243,7 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
     content_metadata_cache: &HashMap<ContentId, ContentMetadataV2>,
     restricted_paths: &RestrictedPathsConfigBased,
     acl_overlay: Option<AclManifestId>,
+    trees: CommitTrees,
 ) -> Result<Option<HgAugmentedManifestEntry>> {
     // The stage root may itself be a file (a configured stage path that resolves
     // to a file in this commit). There is no tree to traverse, so build the
@@ -230,18 +300,32 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                     )> = Vec::new();
                     return anyhow::Ok((Either::Left((name, dir.clone())), children));
                 }
-                let (hg_manifest, parents) = future::try_join(
-                    hg_manifest_id
-                        .load(ctx, blobstore)
-                        .map_err(|err| own_record_error(err.into())),
+                let hg_tree = async {
+                    match trees {
+                        CommitTrees::PreferAugmented => {
+                            load_hg_tree_prefer_augmented(ctx, blobstore, hg_manifest_id).await
+                        }
+                        CommitTrees::PreferHg | CommitTrees::CheckableHg => {
+                            let checkable = matches!(trees, CommitTrees::CheckableHg);
+                            load_hg_tree_first(ctx, blobstore, hg_manifest_id, checkable).await
+                        }
+                    }
+                    .map_err(own_record_error)
+                };
+                let (hg_tree, parents) = future::try_join(
+                    hg_tree,
                     future::try_join_all(parents.iter().map(|p| async move {
                         match p {
                             Some(p) => {
                                 let aug_parent = p.load(ctx, blobstore).await?;
-                                let hg_parent =
-                                    HgManifestId::new(aug_parent.augmented_manifest.hg_node_id)
-                                        .load(ctx, blobstore)
-                                        .await?;
+                                let hg_parent = hg_entries(
+                                    list_augmented_entries(
+                                        ctx,
+                                        blobstore,
+                                        aug_parent.augmented_manifest.subentries.clone(),
+                                    )
+                                    .await?,
+                                );
                                 Ok((Some(aug_parent), Some(hg_parent)))
                             }
                             None => Ok((None, None)),
@@ -268,9 +352,14 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                     Vec<Either<MPathElement, MPathElementPrefix>>,
                 > = vec![vec![]; aug_parents.len()];
 
-                let mut diff =
-                    manifest::compare_manifest(ctx, blobstore, hg_manifest.clone(), hg_parents)
-                        .await?;
+                let mut diff = manifest::compare_tries(
+                    ctx,
+                    blobstore,
+                    blobstore,
+                    Some(hg_tree.entries.clone()),
+                    hg_parents,
+                    PrefixTree::default(),
+                )?;
 
                 while let Some(diff) = diff.try_next().await? {
                     match diff {
@@ -300,42 +389,21 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                                 }
                             }
                         }
-                        ManifestComparison::Changed(elem, entry, _parent_entries) => {
+                        ManifestComparison::Changed(elem, entry, parent_entries) => {
                             match entry {
                             Entry::Tree(id) => {
-                                let child_parents = {
-                                    let elem = &elem;
-                                    let child_parents_futs: Vec<_> =
-                                        aug_parents
-                                            .iter()
-                                            .map(|p| async move {
-                                                match p {
-                                                    Some(p) => match p
-                                                        .augmented_manifest
-                                                        .subentries
-                                                        .lookup(ctx, blobstore, elem.as_ref())
-                                                        .await?
-                                                    {
-                                                        Some(
-                                                            HgAugmentedManifestEntry::DirectoryNode(
-                                                                dir,
-                                                            ),
-                                                        ) => anyhow::Ok(Some(
-                                                            HgAugmentedManifestId::new(
-                                                                dir.treenode,
-                                                            ),
-                                                        )),
-                                                        None
-                                                        | Some(
-                                                            HgAugmentedManifestEntry::FileNode(_),
-                                                        ) => Ok(None),
-                                                    },
-                                                    None => Ok(None),
-                                                }
-                                            })
-                                            .collect();
-                                    future::try_join_all(child_parents_futs).await?
-                                };
+                                // The parents' entries come from their augmented
+                                // manifests, so a tree's id is its
+                                // augmented id.
+                                let child_parents = parent_entries
+                                    .into_iter()
+                                    .map(|entry| match entry {
+                                        Some(Entry::Tree(id)) => {
+                                            Some(HgAugmentedManifestId::new(id.into_nodehash()))
+                                        }
+                                        Some(Entry::Leaf(_)) | None => None,
+                                    })
+                                    .collect();
                                 let child_acl = child_acl_map.get(&elem).copied();
                                 children.push((path.clone(), Some(elem), id, child_parents, child_acl));
                             }
@@ -413,7 +481,7 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                     Either::Right((
                         path,
                         name,
-                        hg_manifest,
+                        hg_tree,
                         new_subentries,
                         reused_subentries_and_partial_maps,
                         child_acl_map,
@@ -435,7 +503,7 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                 // A short-circuited known subtree: emit it directly. The parent
                 // applies its own child_acl_map to the directory pointer, so this
                 // subtree's own acl is not needed here.
-                let (path, name, hg_manifest, new_subentries, reused_subentries_and_partial_maps, child_acl_map, acl_overlay) =
+                let (path, name, hg_tree, new_subentries, reused_subentries_and_partial_maps, child_acl_map, acl_overlay) =
                     match out {
                         Either::Left((name, dir)) => {
                             return Ok((
@@ -498,12 +566,11 @@ pub async fn derive_from_hg_manifest_and_parents_staged(
                     ShardedMapV2Node::from_entries_and_partial_maps(ctx, blobstore, subentries)
                         .await?;
 
-                let hg_node_id = hg_manifest.node_id();
                 let augmented_manifest = ShardedHgAugmentedManifest {
-                    hg_node_id,
-                    p1: hg_manifest.p1(),
-                    p2: hg_manifest.p2(),
-                    computed_node_id: hg_manifest.computed_node_id(),
+                    hg_node_id: hg_tree.node_id,
+                    p1: hg_tree.p1,
+                    p2: hg_tree.p2,
+                    computed_node_id: hg_tree.computed_node_id,
                     subentries,
                     acl_manifest_directory_id: acl_overlay,
                 };
@@ -663,6 +730,194 @@ pub(crate) fn is_corrupt(err: &anyhow::Error) -> bool {
         err.downcast_ref::<LoadableError>(),
         Some(LoadableError::Error(inner)) if is_corrupt(inner)
     )
+}
+
+/// The entries of one Hg tree.
+type HgEntries = SortedVectorTrieMap<Entry<HgManifestId, (FileType, HgFileNodeId)>>;
+
+/// What derivation from Hg needs of one tree of a commit's Hg manifest.
+pub(crate) struct HgTree {
+    pub(crate) node_id: HgNodeHash,
+    pub(crate) p1: Option<HgNodeHash>,
+    pub(crate) p2: Option<HgNodeHash>,
+    pub(crate) computed_node_id: HgNodeHash,
+    pub(crate) entries: HgEntries,
+}
+
+impl HgTree {
+    async fn from_hg_tree(
+        ctx: &CoreContext,
+        blobstore: &impl KeyedBlobstore,
+        manifest: HgBlobManifest,
+    ) -> Result<Self> {
+        Ok(Self {
+            node_id: manifest.node_id(),
+            p1: manifest.p1(),
+            p2: manifest.p2(),
+            computed_node_id: manifest.computed_node_id(),
+            entries: manifest.into_trie_map(ctx, blobstore).await?,
+        })
+    }
+}
+
+/// Loads a tree of the commit's Hg manifest: from the augmented tree stored
+/// under the same id when it can be used, otherwise from the Hg tree, which
+/// deletion keeps only for trees without an augmented tree.
+async fn load_hg_tree_prefer_augmented(
+    ctx: &CoreContext,
+    blobstore: &impl KeyedBlobstore,
+    id: HgManifestId,
+) -> Result<HgTree> {
+    // The null id is the empty tree, which Hg reads without storing it.
+    if id.into_nodehash() == NULL_HASH {
+        let manifest = id.load(ctx, blobstore).await?;
+        return HgTree::from_hg_tree(ctx, blobstore, manifest).await;
+    }
+    let unusable_augmented = match load_augmented_tree(ctx, blobstore, id).await {
+        Ok(Some(tree)) => return Ok(tree),
+        Ok(None) => None,
+        Err(err) => Some(err),
+    };
+    let manifest = match id.load(ctx, blobstore).await {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            let err = anyhow::Error::from(err);
+            return Err(match unusable_augmented {
+                // Once Hg trees are no longer written the augmented tree is
+                // the only one, so a storage error reading it must not be
+                // hidden by the Hg tree being missing or unusable.
+                Some(aug_err) if !is_missing(&aug_err) && !is_corrupt(&aug_err) => {
+                    aug_err.context(format!(
+                        "Hg tree {id} cannot be used ({err:#}), and reading the augmented tree stored under its id failed"
+                    ))
+                }
+                Some(aug_err) => err.context(format!(
+                    "the augmented tree stored under {id} cannot be used: {aug_err:#}"
+                )),
+                None => err,
+            });
+        }
+    };
+    if let Some(aug_err) = unusable_augmented {
+        warn!(
+            "Read Hg tree {id}, because the augmented tree stored under its id cannot be used: {aug_err:#}"
+        );
+    }
+    HgTree::from_hg_tree(ctx, blobstore, manifest).await
+}
+
+/// Loads a tree of a commit's Hg manifest from the Hg tree, or, when that is
+/// not stored, from the augmented tree stored under the same id if it hashes
+/// to the id or to the computed id it records. The full-tree backfill reads Hg trees first, so that while they
+/// exist its result does not depend on stored augmented trees.
+pub(crate) async fn load_hg_tree_prefer_hg(
+    ctx: &CoreContext,
+    blobstore: &impl KeyedBlobstore,
+    id: HgManifestId,
+) -> Result<HgTree> {
+    load_hg_tree_first(ctx, blobstore, id, false).await
+}
+
+async fn load_hg_tree_first(
+    ctx: &CoreContext,
+    blobstore: &impl KeyedBlobstore,
+    id: HgManifestId,
+    checkable: bool,
+) -> Result<HgTree> {
+    match id.load(ctx, blobstore).await {
+        Ok(manifest) => HgTree::from_hg_tree(ctx, blobstore, manifest).await,
+        Err(LoadableError::Missing(_)) => load_augmented_tree(ctx, blobstore, id)
+            .await
+            .with_context(|| {
+                format!(
+                    "Hg tree {id} is not stored, and the augmented tree stored under its id cannot be used"
+                )
+            })?
+            .ok_or_else(|| {
+                anyhow::Error::from(LoadableError::Missing(id.blobstore_key())).context(format!(
+                    "Neither Hg tree {id} nor an augmented tree under its id is stored"
+                ))
+            })
+            .and_then(|tree| {
+                if checkable && tree.node_id != tree.computed_node_id {
+                    Err(UncheckableTree { id: tree.node_id }.into())
+                } else {
+                    Ok(tree)
+                }
+            }),
+        Err(LoadableError::Error(err)) => Err(err),
+    }
+}
+
+/// The augmented tree stored under an Hg tree's id, as that Hg tree's
+/// entries, parents and computed id, which is the hash of its entries and
+/// parents. `None` when none is stored. An error when it cannot be read, or
+/// when its entries and parents hash neither to the id nor to the computed id
+/// it stores, as an Hg tree's would.
+async fn load_augmented_tree(
+    ctx: &CoreContext,
+    blobstore: &impl KeyedBlobstore,
+    id: HgManifestId,
+) -> Result<Option<HgTree>> {
+    // The load rejects a record whose Hg id is not `id`, so the record's
+    // `hg_node_id` is `id`.
+    let manifest = match HgAugmentedManifestId::new(id.into_nodehash())
+        .load(ctx, blobstore)
+        .await
+    {
+        Ok(envelope) => envelope.augmented_manifest,
+        Err(LoadableError::Missing(_)) => return Ok(None),
+        Err(LoadableError::Error(err)) => return Err(err),
+    };
+    let parents = manifest.hg_parents();
+    let entries = list_augmented_entries(ctx, blobstore, manifest.subentries)
+        .await
+        .map_err(own_record_error)?;
+    let lines = entries.iter().map(|(name, entry)| {
+        let name = MPathElement::from_smallvec(name.clone()).context(OwnRecordError::Corrupt)?;
+        serialize_manifest_entry(&name, entry).context(OwnRecordError::Corrupt)
+    });
+    let hash = calculate_hg_node_id_stream(stream::iter(lines), &parents).await?;
+    if hash != manifest.hg_node_id && hash != manifest.computed_node_id {
+        return Err(
+            anyhow!("its entries and parents hash to {hash}").context(OwnRecordError::Corrupt)
+        );
+    }
+    Ok(Some(HgTree {
+        node_id: manifest.hg_node_id,
+        p1: manifest.p1,
+        p2: manifest.p2,
+        computed_node_id: hash,
+        entries: hg_entries(entries),
+    }))
+}
+
+async fn list_augmented_entries(
+    ctx: &CoreContext,
+    blobstore: &impl KeyedBlobstore,
+    subentries: ShardedMapV2Node<HgAugmentedManifestEntry>,
+) -> Result<Vec<(SmallVec<[u8; 24]>, HgAugmentedManifestEntry)>> {
+    subentries.into_entries(ctx, blobstore).try_collect().await
+}
+
+/// The Hg entries that augmented entries describe: the same tree ids, file
+/// types and filenodes.
+fn hg_entries(
+    entries: impl IntoIterator<Item = (SmallVec<[u8; 24]>, HgAugmentedManifestEntry)>,
+) -> HgEntries {
+    let entries: SortedVectorMap<_, _> = entries
+        .into_iter()
+        .map(|(name, entry)| {
+            let entry = match entry {
+                HgAugmentedManifestEntry::DirectoryNode(dir) => {
+                    Entry::Tree(HgManifestId::new(dir.treenode))
+                }
+                HgAugmentedManifestEntry::FileNode(file) => Entry::Leaf(file.hg_leaf()),
+            };
+            (name, entry)
+        })
+        .collect();
+    SortedVectorTrieMap::new(entries)
 }
 
 /// Build the augmented file leaf for a single filenode, attaching content
@@ -2151,12 +2406,219 @@ pub(crate) async fn store_restricted_path_entries(
 
 #[cfg(test)]
 mod tests {
+    use blobstore::BlobstoreBytes;
+    use fbinit::FacebookInit;
     use mononoke_macros::mononoke;
     use mononoke_types::FileType;
     use mononoke_types::hash::Sha1 as ContentSha1;
     use mononoke_types::sha1_hash::Sha1 as NodeSha1;
+    use repo_blobstore::RepoBlobstore;
+    use repo_blobstore::RepoBlobstoreRef;
 
     use super::*;
+
+    #[facet::container]
+    struct TestRepo {
+        #[facet]
+        repo_blobstore: RepoBlobstore,
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_whose_augmented_envelope_does_not_decode_is_missing(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: an id with no Hg tree stored, as at stage 2, whose
+        // augmented tree's envelope does not decode.
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+        let id = HgManifestId::new(HgNodeHash::new(NodeSha1::from_byte_array([0x11; 20])));
+        repo.repo_blobstore()
+            .put(
+                &ctx,
+                HgAugmentedManifestId::new(id.into_nodehash()).blobstore_key(),
+                BlobstoreBytes::from_bytes("garbage"),
+            )
+            .await?;
+
+        // When: loading the tree.
+        let Err(err) = load_hg_tree_prefer_augmented(&ctx, repo.repo_blobstore(), id).await else {
+            bail!("neither the augmented tree nor an Hg tree can be used");
+        };
+
+        // Then: it is missing data, which no retry can fix, not a storage error.
+        assert!(
+            is_missing(&err),
+            "an undecodable augmented tree without an Hg tree is missing data: {err:#}"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_whose_augmented_tree_holds_a_git_submodule_is_missing(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: an id with no Hg tree stored, as at stage 2, whose
+        // augmented tree decodes but holds a Git submodule, which no Hg tree
+        // can hold.
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+        let id = HgNodeHash::new(NodeSha1::from_byte_array([0x11; 20]));
+        let subentries = ShardedMapV2Node::from_entries(
+            &ctx,
+            repo.repo_blobstore(),
+            [(
+                "sub",
+                HgAugmentedManifestEntry::FileNode(leaf(FileType::GitSubmodule, 1, 2, 3)),
+            )],
+        )
+        .await?;
+        let augmented_manifest = ShardedHgAugmentedManifest {
+            hg_node_id: id,
+            p1: None,
+            p2: None,
+            computed_node_id: id,
+            subentries,
+            acl_manifest_directory_id: None,
+        };
+        // No digest can be computed for it, and loading does not check one.
+        HgAugmentedManifestEnvelope {
+            augmented_manifest_id: Blake3::from_byte_array([0; 32]),
+            augmented_manifest_size: 0,
+            augmented_manifest,
+        }
+        .store(&ctx, repo.repo_blobstore())
+        .await?;
+
+        // When: loading the tree.
+        let Err(err) =
+            load_hg_tree_prefer_augmented(&ctx, repo.repo_blobstore(), HgManifestId::new(id)).await
+        else {
+            bail!("neither the augmented tree nor an Hg tree can be used");
+        };
+
+        // Then: it is missing data, which no retry can fix, not a storage error.
+        assert!(
+            is_missing(&err),
+            "an augmented tree that cannot give the tree's hash, without an Hg tree, is missing data: {err:#}"
+        );
+        Ok(())
+    }
+
+    /// Stores, under `id`, an augmented tree holding one file, whose stored
+    /// computed id is `computed_node_id`, and returns the hash of its entries.
+    async fn store_one_file_tree(
+        ctx: &CoreContext,
+        repo: &TestRepo,
+        id: impl FnOnce(HgNodeHash) -> HgNodeHash,
+        computed_node_id: impl FnOnce(HgNodeHash) -> HgNodeHash,
+    ) -> Result<(HgNodeHash, HgNodeHash)> {
+        let subentries = ShardedMapV2Node::from_entries(
+            ctx,
+            repo.repo_blobstore(),
+            [(
+                "file",
+                HgAugmentedManifestEntry::FileNode(leaf(FileType::Regular, 1, 2, 3)),
+            )],
+        )
+        .await?;
+        let hash = compute_hg_node_id(
+            subentries.clone(),
+            ctx,
+            repo.repo_blobstore(),
+            &HgParents::None,
+        )
+        .await?;
+        let id = id(hash);
+        HgAugmentedManifestEnvelope {
+            augmented_manifest_id: Blake3::from_byte_array([0; 32]),
+            augmented_manifest_size: 0,
+            augmented_manifest: ShardedHgAugmentedManifest {
+                hg_node_id: id,
+                p1: None,
+                p2: None,
+                computed_node_id: computed_node_id(hash),
+                subentries,
+                acl_manifest_directory_id: None,
+            },
+        }
+        .store(ctx, repo.repo_blobstore())
+        .await?;
+        Ok((id, hash))
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_null_id_is_the_empty_tree_whatever_is_stored_under_it(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: an augmented record under the null id that holds a file, and
+        // whose entries hash to the computed id it stores.
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+        store_one_file_tree(&ctx, &repo, |_| NULL_HASH, |hash| hash).await?;
+
+        // When: loading the null tree.
+        let tree = load_hg_tree_prefer_augmented(
+            &ctx,
+            repo.repo_blobstore(),
+            HgManifestId::new(NULL_HASH),
+        )
+        .await?;
+
+        // Then: it is the empty tree, as Hg reads the null id.
+        assert_eq!(tree.node_id, NULL_HASH);
+        assert!(
+            tree.entries.into_iter().next().is_none(),
+            "the null tree has no entries"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_augmented_tree_gives_the_computed_id_its_entries_hash_to(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: no Hg tree, and an augmented tree stored under the hash of
+        // its entries whose stored computed id is wrong.
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+        let wrong = HgNodeHash::new(NodeSha1::from_byte_array([0x22; 20]));
+        let (id, hash) = store_one_file_tree(&ctx, &repo, |hash| hash, |_| wrong).await?;
+
+        // When: loading the tree.
+        let tree =
+            load_hg_tree_prefer_augmented(&ctx, repo.repo_blobstore(), HgManifestId::new(id))
+                .await?;
+
+        // Then: its computed id is the hash of its entries, as an Hg tree's
+        // is, not the stored one.
+        assert_eq!(tree.computed_node_id, hash);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_acl_overlay_tree_with_neither_hg_nor_augmented_tree_is_missing(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+        let id = HgManifestId::new(HgNodeHash::new(NodeSha1::from_byte_array([0x33; 20])));
+
+        let loaded = blobstore::Loadable::load(
+            &crate::acl_overlay_manifest::AclOverlayHgManifestId {
+                hg_manifest_id: id,
+                acl_manifest_id: None,
+            },
+            &ctx,
+            repo.repo_blobstore(),
+        )
+        .await;
+
+        assert!(
+            matches!(loaded, Err(LoadableError::Missing(_))),
+            "a tree stored nowhere is missing, not a storage error"
+        );
+        Ok(())
+    }
 
     fn leaf(
         file_type: FileType,

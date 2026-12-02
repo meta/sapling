@@ -31,6 +31,7 @@ use mercurial_types::HgChangesetId;
 use mercurial_types::HgManifestId;
 use mercurial_types::HgNodeHash;
 use mercurial_types::NULL_HASH;
+use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::typed_hash::AclManifestId;
@@ -41,6 +42,7 @@ use thiserror::Error;
 use tracing::warn;
 
 use crate::access_labels;
+use crate::derive_hg_augmented_manifest::CommitTrees;
 use crate::derive_hg_augmented_manifest::OwnRecordError;
 use crate::derive_hg_augmented_manifest::compute_hg_node_id;
 use crate::derive_hg_augmented_manifest::find_restricted_path_entries;
@@ -118,15 +120,17 @@ pub(crate) async fn lookup_mapped_root_hg_manifest_id(
         .map(|root| root.manifest_id))
 }
 
-/// Builds a commit's augmented manifest from its mapped Hg manifest, for
-/// `mononoke_admin derived-data verify-aug-direct`. Its reads carry no access
-/// label, so the Hg manifest read check still reports them.
+/// Builds a commit's augmented manifest from its mapped Hg manifest, reading
+/// its trees as `trees` says, for `mononoke_admin derived-data
+/// verify-aug-direct`. Its reads carry no access label, so the Hg manifest
+/// read check still reports them.
 pub(crate) async fn derive_from_mapped_hg_manifest(
     ctx: &CoreContext,
     derivation_ctx: &DerivationContext,
     bonsai: &BonsaiChangeset,
     hg_manifest_id: HgManifestId,
     aug_parents: Vec<HgAugmentedManifestId>,
+    trees: CommitTrees,
 ) -> Result<HgAugmentedManifestId> {
     let acl_root_overlay = async {
         let acl_root = derivation_ctx
@@ -141,6 +145,7 @@ pub(crate) async fn derive_from_mapped_hg_manifest(
         hg_manifest_id,
         aug_parents,
         acl_root_overlay,
+        trees,
     )
     .await
 }
@@ -152,6 +157,7 @@ async fn derive_from_hg_manifest(
     hg_manifest_id: HgManifestId,
     aug_parents: Vec<HgAugmentedManifestId>,
     acl_root_overlay: impl Future<Output = Result<Option<AclManifestId>>>,
+    trees: CommitTrees,
 ) -> Result<HgAugmentedManifestId> {
     let blobstore = derivation_ctx.blobstore();
     let content_ids = bonsai
@@ -164,7 +170,7 @@ async fn derive_from_hg_manifest(
     )
     .await?;
 
-    crate::derive_hg_augmented_manifest::derive_from_hg_manifest_and_parents(
+    crate::derive_hg_augmented_manifest::derive_root_from_hg_manifest_and_parents(
         ctx,
         blobstore,
         hg_manifest_id,
@@ -172,6 +178,7 @@ async fn derive_from_hg_manifest(
         &content_metadata,
         &derivation_ctx.restricted_paths(),
         acl_root_overlay,
+        trees,
     )
     .await
 }
@@ -642,7 +649,14 @@ async fn derive_from_mapped_hg_root(
     }
     stored.log(csid, root, &next);
 
-    let derive_from_hg = || {
+    let derive_from_hg = || async {
+        // While a repo writes Hg trees they are all stored, so they are read
+        // first.
+        let trees = if HgManifestRetirementStage::for_repo(repo)?.writes_hg_manifests() {
+            CommitTrees::PreferHg
+        } else {
+            CommitTrees::PreferAugmented
+        };
         derive_from_hg_manifest(
             &hg_ctx,
             derivation_ctx,
@@ -650,7 +664,9 @@ async fn derive_from_mapped_hg_root(
             mapped.manifest_id,
             aug_parents,
             future::ok(acl_root_overlay),
+            trees,
         )
+        .await
     };
     match next {
         Next::Map => {}

@@ -42,6 +42,7 @@ use stats::prelude::*;
 use tracing::debug;
 
 use crate::access_labels;
+use crate::derive_hg_augmented_manifest::CommitTrees;
 use crate::derive_hg_from_augmented;
 use crate::derive_hg_from_augmented::HgDerivation;
 use crate::derive_hg_from_augmented::HgTreeWrites;
@@ -462,13 +463,15 @@ impl RootHgAugmentedManifestId {
         self.store_mapping(ctx, derivation_ctx, changeset_id).await
     }
 
-    /// Derives the mapped-Hg source choice from caller-provided parent content.
+    /// Derives the mapped-Hg source choice from caller-provided parent content,
+    /// reading the commit's trees as `trees` says.
     /// This does not fetch or store completion for those parents.
     pub async fn derive_from_mapped_hg_with_parents(
         ctx: &CoreContext,
         derivation_ctx: &DerivationContext,
         bonsai: &BonsaiChangeset,
         aug_parents: Vec<HgAugmentedManifestId>,
+        trees: CommitTrees,
     ) -> Result<Option<Self>> {
         let Some(hg_manifest_id) = crate::augmented_derivation::lookup_mapped_root_hg_manifest_id(
             ctx,
@@ -486,6 +489,7 @@ impl RootHgAugmentedManifestId {
                 bonsai,
                 hg_manifest_id,
                 aug_parents,
+                trees,
             )
             .await?,
         )))

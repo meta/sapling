@@ -42,6 +42,7 @@ use mononoke_types::typed_hash::AclManifestId;
 use crate::access_labels;
 use crate::acl_overlay_manifest::AclOverlayHgManifestId;
 use crate::derive_hg_augmented_manifest::assert_root_acl_pointer_invariant;
+use crate::derive_hg_augmented_manifest::load_hg_tree_prefer_hg;
 use crate::mapping::MappedHgChangesetId;
 use crate::mapping::RootHgAugmentedManifestId;
 
@@ -115,11 +116,12 @@ pub async fn derive_from_full_hg_manifest(
                 cloned!(ctx, blobstore);
                 async move {
                     let acl_manifest_directory_id = tree_info.predecessor.acl_manifest_id;
-                    let hg_manifest = tree_info
-                        .predecessor
-                        .hg_manifest_id
-                        .load(&ctx, &blobstore)
-                        .await?;
+                    let hg_tree = load_hg_tree_prefer_hg(
+                        &ctx,
+                        &blobstore,
+                        tree_info.predecessor.hg_manifest_id,
+                    )
+                    .await?;
                     let entries = tree_info.subentries.into_iter().map(|(elem, ((), entry))| {
                         let entry = match entry {
                             Entry::Tree(tree) => HgAugmentedManifestEntry::DirectoryNode(tree),
@@ -131,9 +133,9 @@ pub async fn derive_from_full_hg_manifest(
                         ShardedMapV2Node::from_entries(&ctx, &blobstore, entries).await?;
                     let augmented_manifest = ShardedHgAugmentedManifest {
                         hg_node_id: tree_info.predecessor.hg_manifest_id.into_nodehash(),
-                        p1: hg_manifest.p1(),
-                        p2: hg_manifest.p2(),
-                        computed_node_id: hg_manifest.computed_node_id(),
+                        p1: hg_tree.p1,
+                        p2: hg_tree.p2,
+                        computed_node_id: hg_tree.computed_node_id,
                         subentries,
                         acl_manifest_directory_id,
                     };

@@ -35,6 +35,7 @@ use mercurial_derivation::DeriveHgChangeset;
 use mercurial_derivation::MappedHgChangesetId;
 use mercurial_derivation::RootHgAugmentedManifestId;
 use mercurial_derivation::access_labels;
+use mercurial_derivation::derive_hg_augmented_manifest::CommitTrees;
 use mercurial_derivation::rebuild_hg_manifests::HgTreeRebuilder;
 use mercurial_derivation::rebuild_hg_manifests::RebuildAction;
 use mercurial_derivation::rebuild_hg_manifests::TreeScope;
@@ -291,6 +292,7 @@ async fn test_building_from_hg_outside_derivation_is_unlabelled(fb: FacebookInit
         &manager.derivation_context(None),
         &bonsai,
         vec![root_aug.hg_augmented_manifest_id()],
+        CommitTrees::CheckableHg,
     )
     .await?
     .expect("the child has an Hg changeset");

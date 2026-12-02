@@ -16,6 +16,7 @@ pub use crate::combined::CombinedId;
 pub use crate::comparison::ManifestComparison;
 pub use crate::comparison::Span;
 pub use crate::comparison::compare_manifest;
+pub use crate::comparison::compare_tries;
 pub use crate::deferred::Deferred;
 pub use crate::derive::KnownEntry;
 pub use crate::derive::LeafInfo;
