@@ -2028,3 +2028,75 @@ TEST(TreeInode, getOrLoadChildIfExists) {
       loaded.get(),
       run(dir->getOrLoadChildIfExists("present.txt"_pc, ctx)).get());
 }
+
+TEST(TreeInode, getOrLoadNamedChildIfExistsReturnsTheStoredName) {
+  FakeTreeBuilder builder;
+  builder.setFile("dir/README", "x");
+  TestMount mount{CaseSensitivity::Insensitive};
+  mount.initialize(builder);
+  auto dir = mount.getTreeInode("dir");
+  auto ctx = ObjectFetchContext::getNullContext();
+  auto run = [&mount](auto&& future) {
+    auto fut = std::forward<decltype(future)>(future).semi().via(
+        mount.getServerExecutor().get());
+    mount.drainServerExecutor();
+    return std::move(fut).get(0ms);
+  };
+
+  EXPECT_FALSE(run(dir->getOrLoadNamedChildIfExists("missing"_pc, ctx)));
+
+  // The first call loads the child; the second finds it loaded.
+  auto loaded = run(dir->getOrLoadNamedChildIfExists("readme"_pc, ctx));
+  ASSERT_TRUE(loaded);
+  EXPECT_EQ("README"_pc, loaded->name);
+  EXPECT_EQ(RelativePath{"dir/README"}, loaded->inode->getPath().value());
+  auto again = run(dir->getOrLoadNamedChildIfExists("ReadMe"_pc, ctx));
+  ASSERT_TRUE(again);
+  EXPECT_EQ("README"_pc, again->name);
+  EXPECT_EQ(loaded->inode.get(), again->inode.get());
+
+#ifndef _WIN32
+  auto dotEden = run(dir->getOrLoadNamedChildIfExists(".eden"_pc, ctx));
+  ASSERT_TRUE(dotEden);
+  EXPECT_EQ(".eden"_pc, dotEden->name);
+#endif
+}
+
+TEST(TreeInode, getOrLoadNamedChildIfExistsRechecksARestrictedDirectory) {
+  FakeTreeBuilder builder;
+  builder.setFile("restricted/secret.txt", "x");
+  builder.setDirIsRestricted("restricted");
+  builder.setFile("other/readme.txt", "x");
+  builder.setDirIsRestricted("other");
+  TestMount mount{builder};
+  mount.updateEdenConfig({{"acl:restricted-tree-ttl-seconds", "0"}});
+  auto ctx = ObjectFetchContext::getNullContext();
+  auto run = [&mount](auto&& future) {
+    auto fut = std::forward<decltype(future)>(future).semi().via(
+        mount.getServerExecutor().get());
+    mount.drainServerExecutor();
+    return std::move(fut).get(0ms);
+  };
+
+  auto restricted = mount.getTreeInode("restricted");
+  ASSERT_TRUE(restricted->isRestricted());
+  auto restrictedTree = restricted->getObjectId().value();
+  mount.getBackingStore()->setCheckPermissionResult(restrictedTree, false);
+  EXPECT_THROW_ERRNO(
+      run(restricted->getOrLoadNamedChildIfExists("secret.txt"_pc, ctx)),
+      EACCES);
+
+  // The recheck passes, and a missing name is then an error instead of an
+  // empty result.
+  mount.getBackingStore()->setCheckPermissionResult(restrictedTree, true);
+  EXPECT_THROW_ERRNO(
+      run(restricted->getOrLoadNamedChildIfExists("missing"_pc, ctx)), ENOENT);
+
+  auto other = mount.getTreeInode("other");
+  ASSERT_TRUE(other->isRestricted());
+  mount.getBackingStore()->setCheckPermissionResult(
+      other->getObjectId().value(), true);
+  auto found = run(other->getOrLoadNamedChildIfExists("readme.txt"_pc, ctx));
+  ASSERT_TRUE(found);
+  EXPECT_EQ("readme.txt"_pc, found->name);
+}

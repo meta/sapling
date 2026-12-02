@@ -344,6 +344,21 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
       PathComponentPiece name,
       const ObjectFetchContextPtr& context);
 
+  struct NamedChild {
+    InodePtr inode;
+    PathComponent name;
+  };
+
+  /**
+   * getOrLoadChildIfExists(), with the name the child's entry is stored
+   * under. The name is read while the lookup holds the contents lock, so it
+   * is the name of the entry that was matched. On a case-insensitive mount it
+   * can differ from `name`.
+   */
+  ImmediateFuture<std::optional<NamedChild>> getOrLoadNamedChildIfExists(
+      PathComponentPiece name,
+      const ObjectFetchContextPtr& context);
+
   folly::coro::now_task<InodePtr> co_getOrLoadChild(
       PathComponentPiece name,
       const ObjectFetchContextPtr& context);
@@ -1653,11 +1668,14 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    * inode load cleanup. loadChildCleanup must be called after the lock has
    * been released, any code between calling this and loadChildCleanUp should
    * be no throw or call loadChildCleanUp despite exceptions.
+   *
+   * `storedName`, when not null, receives the name the entry is stored under.
    */
   std::pair<folly::SemiFuture<InodePtr>, LoadChildCleanUp> loadChild(
       folly::Synchronized<TreeInodeState>::LockedPtr& contents,
       PathComponentPiece name,
-      const ObjectFetchContextPtr& context);
+      const ObjectFetchContextPtr& context,
+      std::optional<PathComponent>* storedName = nullptr);
 
   /**
    * Handles the inode loading related clean up for a wlockGetOrFindChild call.
@@ -1667,20 +1685,25 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
 
   /**
    * Load the child `name`, whose entry is present but not loaded, releasing
-   * the contents lock before the load's clean-up runs.
+   * the contents lock before the load's clean-up runs. `storedName` is as for
+   * loadChild().
    */
   ImmediateFuture<InodePtr> loadChildAndCleanUp(
       folly::Synchronized<TreeInodeState>::LockedPtr& contents,
       PathComponentPiece name,
-      const ObjectFetchContextPtr& context);
+      const ObjectFetchContextPtr& context,
+      std::optional<PathComponent>* storedName = nullptr);
 
   /**
    * The part of getOrLoadChildIfExists() that consults the entries under the
-   * contents lock. Yields a null InodePtr when `name` has no entry.
+   * contents lock. Yields a null InodePtr when `name` has no entry. Otherwise
+   * `storedName`, when not null, receives the name the entry is stored under,
+   * read under that lock.
    */
   ImmediateFuture<InodePtr> findOrLoadChild(
       PathComponentPiece name,
-      const ObjectFetchContextPtr& context);
+      const ObjectFetchContextPtr& context,
+      std::optional<PathComponent>* storedName = nullptr);
 
   /**
    * Hand the load-time entry counts to the backing store for walk detection.

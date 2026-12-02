@@ -839,7 +839,8 @@ std::pair<folly::SemiFuture<InodePtr>, TreeInode::LoadChildCleanUp>
 TreeInode::loadChild(
     folly::Synchronized<TreeInodeState>::LockedPtr& contents,
     PathComponentPiece name,
-    const ObjectFetchContextPtr& context) {
+    const ObjectFetchContextPtr& context,
+    std::optional<PathComponent>* storedName) {
   logAccess(*context);
   auto inodeLoadFuture = Future<unique_ptr<InodeBase>>::makeEmpty();
   InodePtr childInodePtr;
@@ -879,6 +880,9 @@ TreeInode::loadChild(
       inodeLoadFuture = std::move(loadFuture);
     }
   }
+  if (storedName) {
+    *storedName = std::move(inodeName);
+  }
   return std::make_pair(
       std::move(returnFuture),
       LoadChildCleanUp{
@@ -904,8 +908,9 @@ void TreeInode::loadChildCleanUp(
 ImmediateFuture<InodePtr> TreeInode::loadChildAndCleanUp(
     folly::Synchronized<TreeInodeState>::LockedPtr& contents,
     PathComponentPiece name,
-    const ObjectFetchContextPtr& context) {
-  auto result = loadChild(contents, name, context);
+    const ObjectFetchContextPtr& context,
+    std::optional<PathComponent>* storedName) {
+  auto result = loadChild(contents, name, context, storedName);
   // it's important the code between loadChild and loadChildCleanUp is no
   // throw. We need to perform the loadChildCleanUp now regardless of
   // exception.
@@ -1299,7 +1304,8 @@ ImmediateFuture<InodePtr> TreeInode::getOrLoadChildIfExists(
 
 ImmediateFuture<InodePtr> TreeInode::findOrLoadChild(
     PathComponentPiece name,
-    const ObjectFetchContextPtr& context) {
+    const ObjectFetchContextPtr& context,
+    std::optional<PathComponent>* storedName) {
   checkAccess();
   return tryRlockCheckBeforeUpdate<ImmediateFuture<InodePtr>>(
       contents_,
@@ -1310,13 +1316,66 @@ ImmediateFuture<InodePtr> TreeInode::findOrLoadChild(
         }
         if (auto inode = iter->second.getInodePtr()) {
           logAccess(*context);
+          if (storedName) {
+            *storedName = copyCanonicalInodeName(iter);
+          }
           return ImmediateFuture<InodePtr>{std::move(inode)};
         }
         return std::nullopt;
       },
       [&](auto& contents) {
-        return loadChildAndCleanUp(contents, name, context);
+        return loadChildAndCleanUp(contents, name, context, storedName);
       });
+}
+
+ImmediateFuture<std::optional<TreeInode::NamedChild>>
+TreeInode::getOrLoadNamedChildIfExists(
+    PathComponentPiece name,
+    const ObjectFetchContextPtr& context) {
+  using Found = std::optional<NamedChild>;
+#ifndef _WIN32
+  if (name == kDotEdenName && getNodeId() != kRootNodeId) {
+    // getOrFindChild() resolves this name outside the directory's entries,
+    // and only for these exact bytes.
+    return getOrLoadChild(name, context).thenValue([](InodePtr&& inode) {
+      return Found{NamedChild{std::move(inode), PathComponent{kDotEdenName}}};
+    });
+  }
+#endif
+  // Takes its arguments by reference so that an unrestricted directory, the
+  // common case, copies none of them.
+  auto find = [](TreeInode& dir,
+                 PathComponentPiece name,
+                 const ObjectFetchContextPtr& context) {
+    std::optional<PathComponent> storedName;
+    auto child = dir.findOrLoadChild(name, context, &storedName);
+    return std::move(child).thenValue(
+        [storedName =
+             std::move(storedName)](InodePtr&& inode) mutable -> Found {
+          if (!inode) {
+            return std::nullopt;
+          }
+          return NamedChild{std::move(inode), std::move(*storedName)};
+        });
+  };
+  if (isRestricted()) [[unlikely]] {
+    // As getOrLoadChildIfExists() does, report a name missing from a
+    // restricted directory as an ENOENT error.
+    return recheckPermissionIfExpired(context).thenValue(
+        [find,
+         self = inodePtrFromThis(),
+         name = PathComponent{name},
+         context = context.copy()](folly::Unit) {
+          return find(*self, name, context)
+              .thenValue([self, name](Found&& child) {
+                if (!child) {
+                  throw InodeError(ENOENT, self, name);
+                }
+                return std::move(child);
+              });
+        });
+  }
+  return find(*this, name, context);
 }
 
 folly::coro::now_task<InodePtr> TreeInode::co_getOrLoadChild(
