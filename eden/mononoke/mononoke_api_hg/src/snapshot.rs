@@ -11,8 +11,10 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 
+use anyhow::Context;
 use anyhow::anyhow;
 use blobrepo_hg::create_bonsai_changeset_object;
+use blobstore::BlobstoreIsPresent;
 use blobstore::KeyedBlobstore;
 use blobstore::Loadable;
 use blobstore::LoadableError;
@@ -21,6 +23,7 @@ use bonsai_hg_mapping::BonsaiHgMappingError;
 use bonsai_hg_mapping::BonsaiHgMappingRef;
 use bytes::Bytes;
 use context::CoreContext;
+use ephemeral_blobstore::Bubble;
 use ephemeral_blobstore::BubbleId;
 use ephemeral_blobstore::EphemeralBlobstoreError;
 use ephemeral_blobstore::bubble_hg_mapping_enabled;
@@ -33,19 +36,24 @@ use futures::future;
 use futures::stream;
 use manifest::Entry;
 use manifest::ManifestOps;
+use mercurial_types::HgAugmentedManifestId;
 use mercurial_types::HgChangesetId;
 use mercurial_types::HgFileNodeId;
 use mercurial_types::HgManifestEnvelope;
 use mercurial_types::HgManifestId;
 use mercurial_types::HgNodeHash;
+use mercurial_types::NULL_HASH;
 use mercurial_types::blobs::ContentBlobMeta;
 use mercurial_types::blobs::File;
 use mercurial_types::blobs::HgBlobChangeset;
+use mercurial_types::blobs::HgBlobManifest;
 use mercurial_types::blobs::HgChangesetContent;
 use mercurial_types::blobs::MononokeHgBlobError;
 use mercurial_types::blobs::UploadHgFileContents;
 use mercurial_types::blobs::UploadHgFileEntry;
 use mercurial_types::blobs::UploadHgNodeHash;
+use mercurial_types::blobs::fetch_manifest_envelope;
+use mercurial_types::blobs::hg_manifests_read_from_augmented;
 use mercurial_types::blobs::snapshot_state;
 use mercurial_types::blobs::store_manifest_envelope;
 use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
@@ -64,6 +72,7 @@ use repo_identity::RepoIdentityRef;
 use thiserror::Error;
 
 use crate::HgRepoContext;
+use crate::UploadTreeBuildError;
 
 /// An error from turning an uploaded snapshot into Mononoke objects.
 #[derive(Debug, Error)]
@@ -237,19 +246,42 @@ impl<R: MononokeRepo> HgRepoContext<R> {
             .await
             .map_err(SnapshotUploadError::Internal)?;
 
+        // Once Hg writes stop, the parents' trees may exist only as augmented
+        // manifests, so the snapshot's commit is built from augmented
+        // manifests, which needs the snapshot's own built first. Before
+        // stage 2 this follows the reader switch, as commit upload does, so
+        // that after a rollback from stage 2 a snapshot on a commit made there
+        // still works.
+        let read_from_augmented = !stage.writes_hg_manifests()
+            || (hg_manifests_read_from_augmented(repo.repo_identity().name())
+                && self.stores_augmented_manifests_at_tree_upload(stage));
+        let unbuilt_trees = if read_from_augmented {
+            self.build_augmented_manifests(changeset.manifestid(), trees, stage)
+                .await?;
+            None
+        } else {
+            Some(trees)
+        };
+
+        // Once the build has loaded every blob the snapshot names, a blob
+        // missing here is the augmented manifest of a parent, or of a root the
+        // snapshot leaves out that has only an Hg tree, which is not the
+        // client's fault.
         let bonsai = snapshot_bonsai_from_hg(
             ctx,
             blobstore,
             changeset.clone(),
             parent_manifests,
             bonsai_parents,
+            read_from_augmented,
         )
         .await
-        .map_err(|err| match err {
-            SnapshotUploadError::Internal(err) if is_missing_blob(&err) => invalid(err.context(
-                "the snapshot refers to an object that is neither in the request nor stored",
-            )),
-            err => err,
+        .map_err(|err| {
+            if read_from_augmented {
+                err
+            } else {
+                missing_blob_is_invalid(err)
+            }
         })?;
         // A filenode that the request leaves out may come from a failed request
         // that stored it without its contents.
@@ -282,9 +314,10 @@ impl<R: MononokeRepo> HgRepoContext<R> {
             )));
         }
 
-        if let Err(err) = self
-            .build_and_store_augmented_manifests_for_uploaded_trees(trees, stage)
-            .await
+        if let Some(trees) = unbuilt_trees
+            && let Err(err) = self
+                .build_and_store_augmented_manifests_for_uploaded_trees(trees, stage)
+                .await
         {
             ctx.scuba().clone().log_with_msg(
                 "Failed to build augmented Hg manifests for a snapshot",
@@ -393,6 +426,178 @@ async fn store_filenode(
     Ok(content_id)
 }
 
+impl<R: MononokeRepo> HgRepoContext<R> {
+    /// Builds and stores the snapshot's augmented manifests. A tree that the
+    /// snapshot leaves out because an earlier snapshot in the same bubble
+    /// sent it has an augmented manifest only if that snapshot built one,
+    /// which before stage 2 is best effort. Such trees are built from their
+    /// Hg trees in the bubble with the snapshot's: below a root the snapshot
+    /// leaves out, before the build, and otherwise once the build cannot find
+    /// a directory. Trees outside the bubble are never built here.
+    async fn build_augmented_manifests(
+        &self,
+        root: HgManifestId,
+        trees: Vec<HgManifestEnvelope>,
+        stage: HgManifestRetirementStage,
+    ) -> Result<(), SnapshotUploadError> {
+        let ctx = self.ctx();
+        let blobstore = self.repo().repo_blobstore();
+        let root = root.into_nodehash();
+        let trees = if root != NULL_HASH && !trees.iter().any(|tree| tree.node_id() == root) {
+            let unbuilt = self
+                .bubble_trees_without_augmented_manifests(&trees, vec![root])
+                .await
+                .map_err(SnapshotUploadError::Internal)?;
+            if unbuilt.is_empty() {
+                check_omitted_root(ctx, blobstore, root).await?;
+            }
+            trees.into_iter().chain(unbuilt).collect()
+        } else {
+            trees
+        };
+        let Err(err) = self
+            .build_and_store_augmented_manifests_for_uploaded_trees(trees.clone(), stage)
+            .await
+        else {
+            return Ok(());
+        };
+        let err = if matches!(
+            build_failure(&err),
+            Some(UploadTreeBuildError::MissingChild { .. })
+        ) {
+            let subdirectories = trees
+                .iter()
+                .map(subdirectories)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(SnapshotUploadError::Internal)?
+                .concat();
+            let unbuilt = self
+                .bubble_trees_without_augmented_manifests(&trees, subdirectories)
+                .await
+                .map_err(SnapshotUploadError::Internal)?;
+            if unbuilt.is_empty() {
+                err
+            } else {
+                match self
+                    .build_and_store_augmented_manifests_for_uploaded_trees(
+                        trees.into_iter().chain(unbuilt).collect(),
+                        stage,
+                    )
+                    .await
+                {
+                    Ok(_) => return Ok(()),
+                    Err(err) => err,
+                }
+            }
+        } else {
+            err
+        };
+        let err = err.context("building the snapshot's augmented manifests failed");
+        Err(build_error(ctx, blobstore, err).await)
+    }
+
+    /// The Hg trees of the bubble that have no augmented manifest, among
+    /// `ids` and below them, leaving out `trees`.
+    async fn bubble_trees_without_augmented_manifests(
+        &self,
+        trees: &[HgManifestEnvelope],
+        ids: Vec<HgNodeHash>,
+    ) -> Result<Vec<HgManifestEnvelope>, anyhow::Error> {
+        let ctx = self.ctx();
+        let repo = self.repo();
+        let blobstore = repo.repo_blobstore();
+        let bubble_id = repo
+            .repo_derived_data()
+            .manager()
+            .bubble_id()
+            .context("snapshots are stored in a bubble")?;
+        let bubble = self.ephemeral_store().open_bubble(ctx, bubble_id).await?;
+        let prefix = repo.repo_identity().id().prefix();
+        let mut seen: HashSet<HgNodeHash> = trees.iter().map(|tree| tree.node_id()).collect();
+        let mut level = ids;
+        let mut unbuilt = Vec::new();
+        while !level.is_empty() {
+            let new: Vec<HgNodeHash> = level.into_iter().filter(|id| seen.insert(*id)).collect();
+            let found: Vec<HgManifestEnvelope> = stream::iter(new)
+                .map(|id| unbuilt_bubble_tree(ctx, blobstore, &bubble, &prefix, id))
+                .buffer_unordered(MAX_CONCURRENT_BUBBLE_TREE_CHECKS)
+                .try_filter_map(future::ok)
+                .try_collect()
+                .await?;
+            level = found
+                .iter()
+                .map(subdirectories)
+                .collect::<Result<Vec<_>, _>>()?
+                .concat();
+            unbuilt.extend(found);
+        }
+        Ok(unbuilt)
+    }
+}
+
+const MAX_CONCURRENT_BUBBLE_TREE_CHECKS: usize = 100;
+
+/// The Hg tree `id` if it is in the bubble itself and has no augmented
+/// manifest.
+async fn unbuilt_bubble_tree(
+    ctx: &CoreContext,
+    blobstore: &RepoBlobstore,
+    bubble: &Bubble,
+    prefix: &str,
+    id: HgNodeHash,
+) -> Result<Option<HgManifestEnvelope>, anyhow::Error> {
+    let hg_id = HgManifestId::new(id);
+    if !bubble
+        .contains(ctx, &format!("{prefix}{}", hg_id.blobstore_key()))
+        .await?
+        || matches!(
+            blobstore
+                .is_present(ctx, &HgAugmentedManifestId::new(id).blobstore_key())
+                .await?,
+            BlobstoreIsPresent::Present
+        )
+    {
+        return Ok(None);
+    }
+    Ok(Some(fetch_manifest_envelope(ctx, blobstore, hg_id).await?))
+}
+
+/// A root the snapshot leaves out and that has no augmented manifest must at
+/// least have an Hg tree; one stored nowhere is one the client should have
+/// sent.
+async fn check_omitted_root(
+    ctx: &CoreContext,
+    blobstore: &RepoBlobstore,
+    root: HgNodeHash,
+) -> Result<(), SnapshotUploadError> {
+    let augmented = blobstore
+        .is_present(ctx, &HgAugmentedManifestId::new(root).blobstore_key())
+        .await
+        .map_err(SnapshotUploadError::Internal)?;
+    if matches!(augmented, BlobstoreIsPresent::Present) {
+        return Ok(());
+    }
+    match blobstore
+        .is_present(ctx, &HgManifestId::new(root).blobstore_key())
+        .await
+    {
+        Ok(BlobstoreIsPresent::Absent) => Err(invalid(anyhow!(
+            "the snapshot's root tree {root} is neither in the request nor stored"
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) => Err(SnapshotUploadError::Internal(err.context(format!(
+            "checking whether the snapshot's root tree {root} is stored failed"
+        )))),
+    }
+}
+
+/// The error a failed build of augmented manifests for uploaded trees
+/// reports, if it is one the build names.
+fn build_failure(err: &anyhow::Error) -> Option<&UploadTreeBuildError> {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<UploadTreeBuildError>())
+}
+
 /// Classifies a failure to write a snapshot's bonsai<->hg mapping row.
 fn mapping_error(err: anyhow::Error) -> SnapshotUploadError {
     if let Some(EphemeralBlobstoreError::HgChangesetInAnotherBubble(_, bubble_id)) =
@@ -416,6 +621,61 @@ fn mapping_error(err: anyhow::Error) -> SnapshotUploadError {
     }
 }
 
+/// Classifies a failure to build the snapshot's augmented manifests. A
+/// directory or content that is stored nowhere is one the client should have
+/// sent. A directory with an Hg tree, such as a directory of a parent whose
+/// augmented manifests are not derived, or content stored without its
+/// metadata, is not the client's fault.
+async fn build_error(
+    ctx: &CoreContext,
+    blobstore: &impl KeyedBlobstore,
+    err: anyhow::Error,
+) -> SnapshotUploadError {
+    let missing_key = match build_failure(&err) {
+        Some(UploadTreeBuildError::MissingChild { child, .. }) => {
+            HgManifestId::new(*child).blobstore_key()
+        }
+        Some(UploadTreeBuildError::MissingContentMetadata { content_id }) => {
+            content_id.blobstore_key()
+        }
+        None => return missing_blob_is_invalid(SnapshotUploadError::Internal(err)),
+    };
+    match blobstore.is_present(ctx, &missing_key).await {
+        Ok(BlobstoreIsPresent::Absent) => {
+            invalid(err.context(
+                "the snapshot refers to an object that is neither in the request nor stored",
+            ))
+        }
+        _ => SnapshotUploadError::Internal(err),
+    }
+}
+
+/// The directories `envelope` names.
+fn subdirectories(envelope: &HgManifestEnvelope) -> Result<Vec<HgNodeHash>, anyhow::Error> {
+    Ok(HgBlobManifest::parse(envelope.clone())?
+        .content()
+        .files
+        .values()
+        .filter_map(|entry| match entry {
+            Entry::Tree(id) => Some(id.into_nodehash()),
+            Entry::Leaf(_) => None,
+        })
+        .collect())
+}
+
+/// A blob the snapshot needs that is not stored is taken to be one the client
+/// should have sent, though a blob of ours that was lost reads the same.
+fn missing_blob_is_invalid(err: SnapshotUploadError) -> SnapshotUploadError {
+    match err {
+        SnapshotUploadError::Internal(err) if is_missing_blob(&err) => {
+            invalid(err.context(
+                "the snapshot refers to an object that is neither in the request nor stored",
+            ))
+        }
+        err => err,
+    }
+}
+
 /// Whether `err` comes from loading a blob that is not stored.
 fn is_missing_blob(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
@@ -432,13 +692,15 @@ fn is_missing_blob(err: &anyhow::Error) -> bool {
 /// The untracked and missing paths come from the commit's `snapshot` extra and
 /// become untracked changes and untracked deletions. The hg extras, including
 /// `snapshot`, are kept. The commit's trees and filenodes and the parents'
-/// trees must be readable from `blobstore`.
+/// trees must be readable from `blobstore`: as augmented manifests when
+/// `read_from_augmented` is set, and as Hg trees otherwise.
 pub async fn snapshot_bonsai_from_hg(
     ctx: &CoreContext,
     blobstore: &RepoBlobstore,
     hg_cs: HgBlobChangeset,
     parent_manifests: Vec<HgManifestId>,
     bonsai_parents: Vec<ChangesetId>,
+    read_from_augmented: bool,
 ) -> Result<BonsaiChangeset, SnapshotUploadError> {
     let state = snapshot_state(hg_cs.extra())
         .map_err(SnapshotUploadError::InvalidSnapshot)?
@@ -462,8 +724,6 @@ pub async fn snapshot_bonsai_from_hg(
         })?;
     }
     let manifest_id = hg_cs.manifestid();
-    // The snapshot's augmented manifests may not exist yet.
-    let read_from_augmented = false;
     let mut bcs = create_bonsai_changeset_object(
         ctx,
         hg_cs,
@@ -513,14 +773,26 @@ pub async fn snapshot_bonsai_from_hg(
         }
     }
     if !added_then_missing.is_empty() {
-        let present = manifest_id
-            .find_entries(ctx.clone(), blobstore.clone(), added_then_missing.clone())
-            // A directory at a missing path holds untracked files.
-            .try_filter(|(_, entry)| future::ready(matches!(entry, Entry::Leaf(_))))
-            .try_next()
-            .await
-            .map_err(SnapshotUploadError::Internal)?;
-        if let Some((path, _)) = present {
+        // A directory at a missing path holds untracked files. Unchanged
+        // directories are the parents', whose Hg trees may be gone at stage 2.
+        let present = if !read_from_augmented {
+            manifest_id
+                .find_entries(ctx.clone(), blobstore.clone(), added_then_missing.clone())
+                .try_filter_map(|(path, entry)| future::ok(entry.into_leaf().map(|_| path)))
+                .try_next()
+                .await
+        } else if manifest_id.into_nodehash() == NULL_HASH {
+            // The null manifest is empty and has no augmented manifest.
+            Ok(None)
+        } else {
+            HgAugmentedManifestId::new(manifest_id.into_nodehash())
+                .find_entries(ctx.clone(), blobstore.clone(), added_then_missing.clone())
+                .try_filter_map(|(path, entry)| future::ok(entry.into_leaf().map(|_| path)))
+                .try_next()
+                .await
+        }
+        .map_err(SnapshotUploadError::Internal)?;
+        if let Some(path) = present {
             return Err(invalid(anyhow!(
                 "missing file {path} is present in the snapshot's manifest"
             )));
@@ -560,7 +832,9 @@ mod tests {
     use justknobs::test_helpers::JustKnobsInMemory;
     use justknobs::test_helpers::KnobVal;
     use justknobs::test_helpers::with_just_knobs_async;
+    use manifest::Entry;
     use maplit::hashmap;
+    use memblob::Memblob;
     use mercurial_derivation::DeriveHgChangeset;
     use mercurial_derivation::RootHgAugmentedManifestId;
     use mercurial_types::HgAugmentedManifestId;
@@ -571,11 +845,13 @@ mod tests {
     use mercurial_types::blobs::ManifestContent;
     use mercurial_types::blobs::SNAPSHOT_METADATA_KEY;
     use mercurial_types::calculate_hg_node_id;
+    use mercurial_types::hgmanifest_retirement::HGMANIFEST_RETIREMENT_STAGE;
     use mononoke_api::repo::Repo;
     use mononoke_api::repo::RepoContext;
     use mononoke_api::repo::RepoWithBubble;
     use mononoke_macros::mononoke;
     use mononoke_types::BlobstoreKey;
+    use mononoke_types::BlobstoreValue;
     use mononoke_types::DateTime;
     use mononoke_types::FileContents;
     use repo_blobstore::RepoBlobstoreRef;
@@ -700,6 +976,7 @@ mod tests {
             hg_cs,
             vec![fixture.parent_hg.manifestid()],
             vec![fixture.parent],
+            false,
         )
         .await
     }
@@ -906,8 +1183,14 @@ mod tests {
     }
 
     async fn store_fixture(fb: FacebookInit) -> Result<StoreFixture> {
+        store_fixture_on(fb, Arc::new(Memblob::default())).await
+    }
+
+    /// `store_fixture` with `blobstore` as the permanent repo's storage.
+    async fn store_fixture_on(fb: FacebookInit, blobstore: Arc<Memblob>) -> Result<StoreFixture> {
         let ctx = CoreContext::test_mock(fb);
         let repo: Repo = TestRepoFactory::new(fb)?
+            .with_blobstore(blobstore)
             .with_ephemeral_store()
             .build()
             .await?;
@@ -1141,11 +1424,20 @@ mod tests {
     /// `removed` removed and `missing` missing.
     struct FirstSnapshot {
         upload: SnapshotUpload,
+        root: SnapshotTree,
         modified: SnapshotFilenode,
         new: SnapshotTree,
     }
 
     fn first_snapshot(fixture: &StoreFixture) -> Result<FirstSnapshot> {
+        first_snapshot_with_missing(fixture, &["missing"])
+    }
+
+    /// The first snapshot, with `missing` as its missing paths.
+    fn first_snapshot_with_missing(
+        fixture: &StoreFixture,
+        missing: &[&str],
+    ) -> Result<FirstSnapshot> {
         let modified = inline_filenode("new", Some(fixture.parent_filenode("modified")?));
         let untracked = inline_filenode("untracked contents", None);
         let new = tree(vec![("untracked", filenode_entry(&untracked))], None);
@@ -1160,10 +1452,11 @@ mod tests {
             vec![root.clone(), new.clone()],
             vec![modified.clone(), untracked],
             &["new/untracked"],
-            &["missing"],
+            missing,
         )?;
         Ok(FirstSnapshot {
             upload,
+            root,
             modified,
             new,
         })
@@ -1276,24 +1569,8 @@ mod tests {
     async fn assert_store_snapshot_reusing_bubble_objects(fb: FacebookInit) -> Result<()> {
         let fixture = store_fixture(fb).await?;
         let first = first_snapshot(&fixture)?;
-        fixture.store(first.upload).await?;
-        // Refers to the first snapshot's `modified` filenode and `new` tree
-        // without sending them.
-        let another = inline_filenode("another", None);
-        let mut entries = fixture.parent_entries(&["kept", "unchanged"])?;
-        entries.extend([
-            ("another", filenode_entry(&another)),
-            ("modified", filenode_entry(&first.modified)),
-            ("new", tree_entry(&first.new)),
-        ]);
-        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
-        let upload = fixture.upload(
-            &root,
-            vec![root.clone()],
-            vec![another],
-            &["another", "new/untracked"],
-            &["missing"],
-        )?;
+        fixture.store(first.upload.clone()).await?;
+        let upload = reusing_snapshot(&fixture, &first)?;
 
         let stored = fixture.store(upload).await?;
 
@@ -1308,6 +1585,26 @@ mod tests {
         ));
         assert_eq!(changes.len(), 5);
         Ok(())
+    }
+
+    /// A snapshot that refers to the first snapshot's `modified` filenode and
+    /// `new` tree without sending them.
+    fn reusing_snapshot(fixture: &StoreFixture, first: &FirstSnapshot) -> Result<SnapshotUpload> {
+        let another = inline_filenode("another", None);
+        let mut entries = fixture.parent_entries(&["kept", "unchanged"])?;
+        entries.extend([
+            ("another", filenode_entry(&another)),
+            ("modified", filenode_entry(&first.modified)),
+            ("new", tree_entry(&first.new)),
+        ]);
+        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
+        fixture.upload(
+            &root,
+            vec![root.clone()],
+            vec![another],
+            &["another", "new/untracked"],
+            &["missing"],
+        )
     }
 
     #[mononoke::fbinit_test]
@@ -1767,6 +2064,401 @@ mod tests {
     #[mononoke::fbinit_test]
     async fn test_store_snapshot_builds_augmented_manifests(fb: FacebookInit) -> Result<()> {
         with_snapshot_knobs(true, assert_store_snapshot_builds_augmented_manifests(fb)).await
+    }
+
+    /// A fixture whose parent's root and `kept` directory have lost the blob
+    /// `key` names for each: its Hg trees, as for a commit made at stage 2,
+    /// or its augmented manifests, as for a draft that was never derived.
+    async fn store_fixture_without_parent_trees(
+        fb: FacebookInit,
+        key: impl Fn(HgManifestId) -> String,
+    ) -> Result<StoreFixture> {
+        let blobstore = Arc::new(Memblob::default());
+        let fixture = store_fixture_on(fb, blobstore.clone()).await?;
+        fixture
+            .repo
+            .repo_derived_data()
+            .derive::<RootHgAugmentedManifestId>(
+                &fixture.ctx,
+                fixture.parent,
+                DerivationPriority::LOW,
+            )
+            .await?;
+        let Entry::Tree(kept) = fixture.parent_entry("kept")?.1 else {
+            anyhow::bail!("kept is a directory in the parent");
+        };
+        let prefix = fixture.repo.repo_identity().id().prefix();
+        for tree in [fixture.parent_hg.manifestid(), kept] {
+            let key = key(tree);
+            blobstore
+                .unlink(format!("{prefix}{key}"))
+                .await?
+                .ok_or_else(|| anyhow!("the parent's {key} is not stored"))?;
+        }
+        Ok(fixture)
+    }
+
+    async fn store_fixture_without_parent_hg_trees(fb: FacebookInit) -> Result<StoreFixture> {
+        store_fixture_without_parent_trees(fb, |tree| tree.blobstore_key()).await
+    }
+
+    async fn store_fixture_without_parent_augmented_manifests(
+        fb: FacebookInit,
+    ) -> Result<StoreFixture> {
+        store_fixture_without_parent_trees(fb, |tree| {
+            HgAugmentedManifestId::new(tree.into_nodehash()).blobstore_key()
+        })
+        .await
+    }
+
+    /// Stores `upload` with `scm/mononoke:hgmanifest_retirement_stage` at
+    /// `stage`.
+    async fn store_at_stage(
+        fixture: &StoreFixture,
+        upload: SnapshotUpload,
+        stage: i64,
+    ) -> Result<StoredSnapshot, SnapshotUploadError> {
+        store_with_switches(fixture, upload, stage, false, true).await
+    }
+
+    /// As `store_at_stage`, with the reader switch
+    /// `scm/mononoke:hgmanifest_read_from_augmented` and
+    /// `scm/mononoke:store_augmented_manifests_at_tree_upload` as given.
+    async fn store_with_switches(
+        fixture: &StoreFixture,
+        upload: SnapshotUpload,
+        stage: i64,
+        read_from_augmented: bool,
+        store_at_tree_upload: bool,
+    ) -> Result<StoredSnapshot, SnapshotUploadError> {
+        with_just_knobs_async(
+            JustKnobsInMemory::new(hashmap! {
+                "scm/mononoke:enable_bubble_hg_mapping".to_string() => KnobVal::Bool(true),
+                "scm/mononoke:store_augmented_manifests_at_tree_upload".to_string() => KnobVal::Bool(store_at_tree_upload),
+                "scm/mononoke:hgmanifest_read_from_augmented".to_string() => KnobVal::Bool(read_from_augmented),
+                HGMANIFEST_RETIREMENT_STAGE.to_string() => KnobVal::Int(stage),
+            }),
+            fixture.store(upload).boxed(),
+        )
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_missing_reference_at_stage_2(fb: FacebookInit) -> Result<()> {
+        // At stage 2 the augmented manifests are built first, so the build is
+        // what finds the filenode that is neither in the request nor stored.
+        let fixture = store_fixture(fb).await?;
+        let ghost = inline_filenode("ghost", None);
+        let mut entries =
+            fixture.parent_entries(&["kept", "missing", "modified", "removed", "unchanged"])?;
+        entries.push(("ghost", filenode_entry(&ghost)));
+        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
+        let upload = fixture.upload(&root, vec![root.clone()], vec![], &[], &[])?;
+
+        assert_invalid(
+            store_at_stage(&fixture, upload, 2).await,
+            &ghost.node_id.blobstore_key(),
+        );
+        fixture.assert_no_commit().await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_reusing_a_bubble_tree_without_augmented_manifests_at_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: a first snapshot stored at stage 0 while tree upload stores
+        // no augmented manifests, so its `new` tree has none.
+        let fixture = store_fixture(fb).await?;
+        let first = first_snapshot(&fixture)?;
+        store_with_switches(&fixture, first.upload.clone(), 0, false, false).await?;
+        let new_key = HgAugmentedManifestId::new(first.new.node_id).blobstore_key();
+        assert!(
+            !fixture.in_bubble(&new_key).await?,
+            "fixture: `new` has no augmented manifest"
+        );
+
+        // When: a second snapshot at stage 2 refers to `new` without sending
+        // it.
+        let upload = reusing_snapshot(&fixture, &first)?;
+        let stored = store_at_stage(&fixture, upload, 2).await?;
+
+        // Then: it is stored, and `new`'s augmented manifest is built from
+        // its Hg tree in the bubble.
+        assert_eq!(stored.bonsai.file_changes_map().len(), 5);
+        assert!(fixture.in_bubble(&new_key).await?);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_leaving_out_a_root_stored_nowhere_at_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: a snapshot whose root tree is neither in the request nor
+        // stored.
+        let fixture = store_fixture(fb).await?;
+        let ghost = inline_filenode("ghost", None);
+        let mut entries = fixture.parent_entries(&["kept", "unchanged"])?;
+        entries.push(("ghost", filenode_entry(&ghost)));
+        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
+        let upload = fixture.upload(&root, vec![], vec![ghost], &["ghost"], &[])?;
+
+        // When: storing it at stage 2.
+        let result = store_at_stage(&fixture, upload, 2).await;
+
+        // Then: it is refused as invalid.
+        assert_invalid(result, &root.node_id.to_string());
+        fixture.assert_no_commit().await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_reusing_a_bubble_root_without_augmented_manifests_at_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // Given: a first snapshot stored at stage 0 while tree upload stores
+        // no augmented manifests, so its trees have none.
+        let fixture = store_fixture(fb).await?;
+        let first = first_snapshot(&fixture)?;
+        store_with_switches(&fixture, first.upload.clone(), 0, false, false).await?;
+        let augmented_key =
+            |tree: &SnapshotTree| HgAugmentedManifestId::new(tree.node_id).blobstore_key();
+
+        // When: a second snapshot at stage 2 with the same root, which it
+        // does not send, and other missing files.
+        let upload = fixture.upload(&first.root, vec![], vec![], &["new/untracked"], &[])?;
+        let stored = store_at_stage(&fixture, upload, 2).await?;
+
+        // Then: it is stored, and the root's and `new`'s augmented manifests
+        // are built from their Hg trees in the bubble.
+        assert_eq!(
+            stored.hg_changeset.manifestid().into_nodehash(),
+            first.root.node_id
+        );
+        assert!(fixture.in_bubble(&augmented_key(&first.root)).await?);
+        assert!(fixture.in_bubble(&augmented_key(&first.new)).await?);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_missing_directory_or_contents_at_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // A directory neither in the request nor stored.
+        let fixture = store_fixture(fb).await?;
+        let ghost_tree = tree(
+            vec![("x", filenode_entry(&inline_filenode("ghost", None)))],
+            None,
+        );
+        let mut entries =
+            fixture.parent_entries(&["kept", "missing", "modified", "removed", "unchanged"])?;
+        entries.push(("ghost_dir", tree_entry(&ghost_tree)));
+        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
+        let upload = fixture.upload(&root, vec![root.clone()], vec![], &[], &[])?;
+
+        assert_invalid(
+            store_at_stage(&fixture, upload, 2).await,
+            &ghost_tree.node_id.to_string(),
+        );
+        fixture.assert_no_commit().await?;
+
+        // A left-out filenode that a failed request stored without its
+        // contents.
+        let fixture = store_fixture(fb).await?;
+        let content_id = FileContents::content_id_for_bytes(&Bytes::from_static(b"orphan"));
+        let orphan = put_filenode_without_contents(&fixture, content_id).await?;
+        let mut entries =
+            fixture.parent_entries(&["kept", "missing", "modified", "removed", "unchanged"])?;
+        entries.push(("orphan", Entry::Leaf(orphan)));
+        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
+        let upload = fixture.upload(&root, vec![root.clone()], vec![], &[], &[])?;
+
+        assert_invalid(
+            store_at_stage(&fixture, upload.clone(), 2).await,
+            &content_id.to_string(),
+        );
+        fixture.assert_no_commit().await?;
+
+        // The same filenode with its contents stored without their metadata,
+        // which is ours to repair.
+        fixture
+            .hg
+            .repo()
+            .repo_blobstore()
+            .put(
+                &fixture.ctx,
+                content_id.blobstore_key(),
+                FileContents::new_bytes(Bytes::from_static(b"orphan"))
+                    .into_blob()
+                    .into(),
+            )
+            .await?;
+        let result = store_at_stage(&fixture, upload, 2).await;
+        assert!(
+            matches!(result, Err(SnapshotUploadError::Internal(_))),
+            "contents stored without metadata are not the client's fault: {result:?}"
+        );
+        fixture.assert_no_commit().await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_on_a_parent_without_hg_trees_before_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        for stage in [0, 1] {
+            // Reading Hg trees, the snapshot does not find the parent's.
+            for (read_from_augmented, store_at_tree_upload) in [(false, true), (true, false)] {
+                let fixture = store_fixture_without_parent_hg_trees(fb).await?;
+                let first = first_snapshot(&fixture)?;
+
+                let result = store_with_switches(
+                    &fixture,
+                    first.upload,
+                    stage,
+                    read_from_augmented,
+                    store_at_tree_upload,
+                )
+                .await;
+
+                assert_invalid(
+                    result,
+                    "the snapshot refers to an object that is neither in the request nor stored",
+                );
+            }
+
+            // With the repo reading augmented manifests and the snapshot's own
+            // stored, as after a rollback from stage 2, the snapshot is
+            // compared with the parent's augmented manifests.
+            let fixture = store_fixture_without_parent_hg_trees(fb).await?;
+            let first = first_snapshot(&fixture)?;
+
+            let stored = store_with_switches(&fixture, first.upload.clone(), stage, true, true)
+                .await
+                .map_err(|err| anyhow!("stage {stage}: {err:#}"))?;
+
+            assert_eq!(
+                stored.hg_changeset.get_changeset_id(),
+                first.upload.hg_changeset_id
+            );
+            assert_eq!(
+                stored
+                    .bonsai
+                    .file_changes_map()
+                    .get(&NonRootMPath::new("removed")?),
+                Some(&FileChange::Deletion),
+                "stage {stage}: the removed file is found by comparing with the parent's augmented manifest"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_whose_augmented_manifests_cannot_be_built(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        for stage in [0, 1] {
+            let fixture = store_fixture_without_parent_augmented_manifests(fb).await?;
+            let first = first_snapshot(&fixture)?;
+            store_at_stage(&fixture, first.upload, stage)
+                .await
+                .map_err(|err| {
+                    anyhow!("stage {stage}: a failed build only logs, but the upload failed: {err}")
+                })?;
+        }
+
+        let fixture = store_fixture_without_parent_augmented_manifests(fb).await?;
+        let first = first_snapshot(&fixture)?;
+        let err = store_at_stage(&fixture, first.upload, 2)
+            .await
+            .expect_err("at stage 2 the snapshot's commit needs its augmented manifests");
+        assert!(
+            matches!(err, SnapshotUploadError::Internal(_)),
+            "a parent without augmented manifests is not the client's fault: {err:?}"
+        );
+        assert!(
+            format!("{err:#}").contains("augmented"),
+            "the error says the augmented manifests could not be built: {err:#}"
+        );
+        fixture.assert_no_commit().await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_dropping_a_directory_of_a_parent_without_augmented_manifests(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // The snapshot drops `kept` and changes the root, so its build reads
+        // nothing of the parent; comparing with the parent then finds the
+        // parent's augmented root missing.
+        let fixture = store_fixture_without_parent_augmented_manifests(fb).await?;
+        let entries = fixture.parent_entries(&["missing", "modified", "removed", "unchanged"])?;
+        let root = tree(entries, Some(fixture.parent_hg.manifestid()));
+        let upload = fixture.upload(&root, vec![root.clone()], vec![], &[], &[])?;
+
+        let err = store_at_stage(&fixture, upload, 2)
+            .await
+            .expect_err("at stage 2 the snapshot's commit needs its parent's augmented manifests");
+        assert!(
+            matches!(err, SnapshotUploadError::Internal(_)),
+            "a parent without augmented manifests is not the client's fault: {err:?}"
+        );
+        fixture.assert_no_commit().await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_missing_a_file_under_a_directory_without_hg_trees_at_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // `kept` is the parent's, with no Hg tree, and the request leaves it
+        // out; `kept/added` was added and then deleted from disk.
+        let fixture = store_fixture_without_parent_hg_trees(fb).await?;
+        let first = first_snapshot_with_missing(&fixture, &["missing", "kept/added"])?;
+
+        let stored = store_at_stage(&fixture, first.upload, 2).await?;
+
+        assert_eq!(
+            stored
+                .bonsai
+                .file_changes_map()
+                .get(&NonRootMPath::new("kept/added")?),
+            Some(&FileChange::UntrackedDeletion),
+            "a file added and then deleted from disk is an untracked deletion"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_on_a_parent_without_hg_trees_at_stage_2(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let fixture = store_fixture_without_parent_hg_trees(fb).await?;
+        let first = first_snapshot(&fixture)?;
+
+        let stored = store_at_stage(&fixture, first.upload.clone(), 2).await?;
+
+        assert_eq!(
+            stored.hg_changeset.get_changeset_id(),
+            first.upload.hg_changeset_id
+        );
+        let changes = stored.bonsai.file_changes_map();
+        assert_eq!(
+            changes
+                .get(&NonRootMPath::new("modified")?)
+                .and_then(FileChange::simplify)
+                .map(|change| change.content_id()),
+            Some(FileContents::content_id_for_bytes(&Bytes::from_static(
+                b"new"
+            ))),
+            "the changed file is found by comparing with the parent's augmented manifest"
+        );
+        assert_eq!(
+            changes.get(&NonRootMPath::new("removed")?),
+            Some(&FileChange::Deletion),
+            "the removed file is found by comparing with the parent's augmented manifest"
+        );
+        assert!(
+            !changes.contains_key(&NonRootMPath::new("kept/x")?)
+                && !changes.contains_key(&NonRootMPath::new("unchanged")?),
+            "files the snapshot keeps are not changes: {changes:?}"
+        );
+        Ok(())
     }
 
     #[mononoke::fbinit_test]

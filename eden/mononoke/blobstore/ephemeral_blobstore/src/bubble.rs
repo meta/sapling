@@ -486,6 +486,15 @@ impl Bubble {
             .map_err(|e| anyhow!(e))
     }
 
+    /// Whether `key`, with the repo prefix the repo blobstore adds, is stored
+    /// in this bubble itself rather than only in the repo's storage.
+    pub async fn contains(&self, ctx: &CoreContext, key: &str) -> Result<bool> {
+        Ok(matches!(
+            self.is_present(ctx, key).await?,
+            BlobstoreIsPresent::Present
+        ))
+    }
+
     /// Return a blobstore that gives priority to accessing the bubble, but falls back
     /// to the main blobstore.
     pub fn wrap_repo_blobstore(&self, main_blobstore: RepoBlobstore) -> RepoBlobstore {

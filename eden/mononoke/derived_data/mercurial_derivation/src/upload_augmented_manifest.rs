@@ -44,6 +44,7 @@ use mercurial_types::ShardedHgAugmentedManifest;
 use mercurial_types::blobs::HgBlobManifest;
 use mercurial_types::sharded_augmented_manifest::HgAugmentedDirectoryNode;
 use mercurial_types::sharded_augmented_manifest::HgAugmentedFileLeafNode;
+use mononoke_types::ContentId;
 use mononoke_types::FileType;
 use mononoke_types::MPathElement;
 use mononoke_types::TrieMap;
@@ -72,6 +73,11 @@ pub enum UploadTreeBuildError {
         name: MPathElement,
         child: HgNodeHash,
     },
+    /// A file's content metadata is not stored.
+    #[error(
+        "missing content metadata for {content_id}; content must be uploaded before the trees that list it"
+    )]
+    MissingContentMetadata { content_id: ContentId },
 }
 
 #[derive(Debug, Clone)]
@@ -459,11 +465,7 @@ async fn build_uploaded_file_leaf(
         filestore::get_metadata_readonly(blobstore, ctx, &FetchKey::Canonical(content_id))
             .await?
             .flatten()
-            .ok_or_else(|| {
-                anyhow!(
-                    "missing content metadata for {content_id}; content must be uploaded before the trees that list it"
-                )
-            })?;
+            .ok_or(UploadTreeBuildError::MissingContentMetadata { content_id })?;
     Ok(HgAugmentedFileLeafNode {
         file_type,
         filenode: filenode_id.into_nodehash(),
