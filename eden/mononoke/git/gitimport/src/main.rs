@@ -67,6 +67,7 @@ use import_tools::upload_git_tag;
 use import_tools::upload_git_tree_recursively;
 use linked_hash_map::LinkedHashMap;
 use mercurial_derivation::DeriveHgChangeset;
+use mercurial_derivation::access_labels;
 use mercurial_derivation::get_manifest_from_bonsai;
 use metaconfig_types::RepoConfigRef;
 use mononoke_api::BookmarkFreshness;
@@ -143,7 +144,7 @@ async fn derive_hg(
         .await?;
 
         let manifest = get_manifest_from_bonsai(
-            ctx.clone(),
+            ctx.with_access_label(access_labels::GITIMPORT),
             repo.repo_blobstore_arc(),
             repo.restricted_paths_arc().config_based().clone(),
             bcs.clone(),

@@ -36,6 +36,7 @@ use futures::future;
 use futures::stream;
 use manifest::Entry;
 use manifest::ManifestOps;
+use mercurial_derivation::access_labels;
 use mercurial_types::HgAugmentedManifestId;
 use mercurial_types::HgChangesetId;
 use mercurial_types::HgFileNodeId;
@@ -235,8 +236,9 @@ impl<R: MononokeRepo> HgRepoContext<R> {
             .buffer_unordered(100)
             .try_collect()
             .await?;
+        let tree_ctx = &ctx.with_access_label(access_labels::SNAPSHOT_UPLOAD);
         stream::iter(trees.iter().cloned())
-            .map(|envelope| store_manifest_envelope(ctx, blobstore, envelope))
+            .map(|envelope| store_manifest_envelope(tree_ctx, blobstore, envelope))
             .buffer_unordered(100)
             .try_collect::<Vec<_>>()
             .await
@@ -503,7 +505,8 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         trees: &[HgManifestEnvelope],
         ids: Vec<HgNodeHash>,
     ) -> Result<Vec<HgManifestEnvelope>, anyhow::Error> {
-        let ctx = self.ctx();
+        // Reading the bubble's Hg trees, to build their augmented manifests.
+        let ctx = &self.ctx().with_access_label(access_labels::SNAPSHOT_UPLOAD);
         let repo = self.repo();
         let blobstore = repo.repo_blobstore();
         let bubble_id = repo
@@ -578,7 +581,10 @@ async fn check_omitted_root(
         return Ok(());
     }
     match blobstore
-        .is_present(ctx, &HgManifestId::new(root).blobstore_key())
+        .is_present(
+            &ctx.with_access_label(access_labels::SNAPSHOT_UPLOAD),
+            &HgManifestId::new(root).blobstore_key(),
+        )
         .await
     {
         Ok(BlobstoreIsPresent::Absent) => Err(invalid(anyhow!(
@@ -640,7 +646,13 @@ async fn build_error(
         }
         None => return missing_blob_is_invalid(SnapshotUploadError::Internal(err)),
     };
-    match blobstore.is_present(ctx, &missing_key).await {
+    match blobstore
+        .is_present(
+            &ctx.with_access_label(access_labels::SNAPSHOT_UPLOAD),
+            &missing_key,
+        )
+        .await
+    {
         Ok(BlobstoreIsPresent::Absent) => {
             invalid(err.context(
                 "the snapshot refers to an object that is neither in the request nor stored",
@@ -818,6 +830,7 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::Result;
+    use blobstore::BlobstoreEnumerableWithUnlink;
     use blobstore::KeyedBlobstore;
     use blobstore::Loadable;
     use bonsai_hg_mapping::BonsaiHgMappingRef;
@@ -837,6 +850,7 @@ mod tests {
     use memblob::Memblob;
     use mercurial_derivation::DeriveHgChangeset;
     use mercurial_derivation::RootHgAugmentedManifestId;
+    use mercurial_derivation::access_labels;
     use mercurial_types::HgAugmentedManifestId;
     use mercurial_types::HgBlobNode;
     use mercurial_types::HgFileEnvelopeMut;
@@ -857,6 +871,7 @@ mod tests {
     use repo_blobstore::RepoBlobstoreRef;
     use test_repo_factory::TestRepoFactory;
     use tests_utils::CreateCommitContext;
+    use tests_utils::hg_manifest_reads::HgManifestWriteLabels;
 
     use super::*;
     use crate::RepoContextHgExt;
@@ -1183,15 +1198,25 @@ mod tests {
     }
 
     async fn store_fixture(fb: FacebookInit) -> Result<StoreFixture> {
-        store_fixture_on(fb, Arc::new(Memblob::default())).await
+        store_fixture_on(
+            fb,
+            Arc::new(Memblob::default()),
+            Arc::new(Memblob::default()),
+        )
+        .await
     }
 
-    /// `store_fixture` with `blobstore` as the permanent repo's storage.
-    async fn store_fixture_on(fb: FacebookInit, blobstore: Arc<Memblob>) -> Result<StoreFixture> {
+    /// `store_fixture` with `blobstore` as the permanent repo's storage and
+    /// `bubbles` as the bubbles' storage.
+    async fn store_fixture_on(
+        fb: FacebookInit,
+        blobstore: Arc<Memblob>,
+        bubbles: Arc<dyn BlobstoreEnumerableWithUnlink>,
+    ) -> Result<StoreFixture> {
         let ctx = CoreContext::test_mock(fb);
         let repo: Repo = TestRepoFactory::new(fb)?
             .with_blobstore(blobstore)
-            .with_ephemeral_store()
+            .with_ephemeral_blobstore(bubbles)
             .build()
             .await?;
         let parent = CreateCommitContext::new_root(&ctx, &repo)
@@ -2066,6 +2091,28 @@ mod tests {
         with_snapshot_knobs(true, assert_store_snapshot_builds_augmented_manifests(fb)).await
     }
 
+    async fn assert_store_snapshot_labels_hg_tree_writes(fb: FacebookInit) -> Result<()> {
+        let (bubbles, labels) = HgManifestWriteLabels::wrap(Memblob::default());
+        let fixture = store_fixture_on(fb, Arc::new(Memblob::default()), bubbles).await?;
+
+        fixture.store(first_snapshot(&fixture)?.upload).await?;
+
+        let labels = labels.take();
+        assert!(!labels.is_empty(), "the snapshot stores its Hg trees");
+        assert!(
+            labels
+                .iter()
+                .all(|label| *label == Some(access_labels::SNAPSHOT_UPLOAD)),
+            "the read check counts the snapshot's Hg tree writes under its own label: {labels:?}"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_labels_hg_tree_writes(fb: FacebookInit) -> Result<()> {
+        with_snapshot_knobs(true, assert_store_snapshot_labels_hg_tree_writes(fb)).await
+    }
+
     /// A fixture whose parent's root and `kept` directory have lost the blob
     /// `key` names for each: its Hg trees, as for a commit made at stage 2,
     /// or its augmented manifests, as for a draft that was never derived.
@@ -2074,7 +2121,7 @@ mod tests {
         key: impl Fn(HgManifestId) -> String,
     ) -> Result<StoreFixture> {
         let blobstore = Arc::new(Memblob::default());
-        let fixture = store_fixture_on(fb, blobstore.clone()).await?;
+        let fixture = store_fixture_on(fb, blobstore.clone(), Arc::new(Memblob::default())).await?;
         fixture
             .repo
             .repo_derived_data()

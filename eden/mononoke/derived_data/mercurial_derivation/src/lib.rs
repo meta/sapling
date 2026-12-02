@@ -43,6 +43,15 @@ pub mod access_labels {
     /// The walker, whose scrub and validate jobs check stored Hg manifests
     /// until the repo stops writing them.
     pub const WALKER: &str = "walker";
+    /// Snapshot upload, which stores the snapshot's own Hg trees in its
+    /// bubble at every stage, and, when building its augmented manifests
+    /// fails, checks whether a directory the build cannot find has an Hg tree.
+    pub const SNAPSHOT_UPLOAD: &str = "snapshot_upload";
+    /// Wireproto push, which stores the Hg trees the client pushes.
+    pub const WIREPROTO_PUSH: &str = "wireproto_push";
+    /// gitimport's `--derive-hg`, which builds and stores the Hg trees of the
+    /// commits it imports.
+    pub const GITIMPORT: &str = "gitimport";
 }
 
 pub use derive_hg_changeset::DeriveHgChangeset;

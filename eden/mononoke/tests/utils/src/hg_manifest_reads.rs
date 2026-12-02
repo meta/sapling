@@ -6,6 +6,7 @@
  */
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -16,6 +17,7 @@ use blobstore::Blobstore;
 use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
 use context::CoreContext;
+use mononoke_types::BlobstoreBytes;
 use samplingblob::SamplingBlobstore;
 use samplingblob::SamplingHandler;
 
@@ -75,9 +77,48 @@ impl SamplingHandler for HgManifestReadBlocker {
     }
 }
 
+/// Records the access label of every write of a stored Hg manifest, as the
+/// Hg manifest read check counts writes by label.
+#[derive(Debug, Default)]
+pub struct HgManifestWriteLabels(Mutex<Vec<Option<&'static str>>>);
+
+impl HgManifestWriteLabels {
+    /// Wrap `inner` so that its Hg manifest writes are recorded.
+    pub fn wrap<T: Blobstore>(inner: T) -> (Arc<SamplingBlobstore<T>>, Arc<Self>) {
+        let labels = Arc::new(Self::default());
+        let blobstore = Arc::new(SamplingBlobstore::new(inner, labels.clone()));
+        (blobstore, labels)
+    }
+
+    /// The labels of the Hg manifest writes since the last call.
+    pub fn take(&self) -> Vec<Option<&'static str>> {
+        std::mem::take(&mut *self.0.lock().expect("poisoned lock"))
+    }
+}
+
+impl SamplingHandler for HgManifestWriteLabels {
+    fn sample_get(
+        &self,
+        _ctx: &CoreContext,
+        _key: &str,
+        _value: Option<&BlobstoreGetData>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn sample_put(&self, ctx: &CoreContext, key: &str, _value: &BlobstoreBytes) -> Result<()> {
+        if key.contains("hgmanifest.sha1.") {
+            self.0
+                .lock()
+                .expect("poisoned lock")
+                .push(ctx.access_label());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use blobstore::BlobstoreBytes;
     use fbinit::FacebookInit;
     use memblob::Memblob;
     use mononoke_macros::mononoke;

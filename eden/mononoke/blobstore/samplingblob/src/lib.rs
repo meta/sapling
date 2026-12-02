@@ -10,8 +10,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 use blobstore::Blobstore;
+use blobstore::BlobstoreEnumerationData;
 use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
+use blobstore::BlobstoreKeyParam;
+use blobstore::BlobstoreKeySource;
 use blobstore::OverwriteStatus;
 use blobstore::PutBehaviour;
 use context::CoreContext;
@@ -125,6 +128,17 @@ impl<T: Blobstore> Blobstore for SamplingBlobstore<T> {
         self.handler.sample_unlink(ctx, key)?;
 
         Ok(())
+    }
+}
+
+#[async_trait]
+impl<T: BlobstoreKeySource> BlobstoreKeySource for SamplingBlobstore<T> {
+    async fn enumerate<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        range: &'a BlobstoreKeyParam,
+    ) -> Result<BlobstoreEnumerationData> {
+        self.inner.enumerate(ctx, range).await
     }
 }
 

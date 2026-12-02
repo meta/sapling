@@ -432,7 +432,15 @@ impl TestRepoFactory {
 
     /// Give repos built by this factory an in-memory ephemeral store.
     pub fn with_ephemeral_store(&mut self) -> &mut Self {
-        self.ephemeral_blobstore = Some(Arc::new(Memblob::default()));
+        self.with_ephemeral_blobstore(Arc::new(Memblob::default()))
+    }
+
+    /// Give repos built by this factory an ephemeral store kept in `blobstore`.
+    pub fn with_ephemeral_blobstore(
+        &mut self,
+        blobstore: Arc<dyn BlobstoreEnumerableWithUnlink>,
+    ) -> &mut Self {
+        self.ephemeral_blobstore = Some(blobstore);
         self
     }
 
