@@ -18,18 +18,21 @@ use crate::deployment::LocalDeployment;
 pub(crate) struct Args {
     pub(crate) name: String,
     /// Mercurial personality
-    #[arg(long)]
+    #[arg(long, group = "personality")]
     pub(crate) hg: bool,
+    /// Git personality
+    #[arg(long, group = "personality")]
+    pub(crate) git: bool,
     /// Repo id (default: next free id in the local deployment)
     #[arg(long)]
     pub(crate) id: Option<i32>,
 }
 
-pub(crate) fn run(deployment: &LocalDeployment, Args { name, hg, id }: &Args) -> Result<()> {
+pub(crate) fn run(deployment: &LocalDeployment, Args { name, hg, git, id }: &Args) -> Result<()> {
     let name = name.as_str();
     let id = *id;
-    if !*hg {
-        bail!("only --hg repos are supported in this milestone (--git comes next)");
+    if !*hg && !*git {
+        bail!("one of --hg or --git is required");
     }
     let _lock = DeploymentLock::acquire(&deployment.dir)?;
     let mut manifest = config::read_json(&deployment.deployment_path())?;
@@ -37,9 +40,12 @@ pub(crate) fn run(deployment: &LocalDeployment, Args { name, hg, id }: &Args) ->
         bail!("repo {name} already exists in this local deployment");
     }
     let repo_id = config::allocate_repo_id(&manifest, id)?;
-    let spec = config::hg_repo_spec(name, repo_id);
+    let spec = if *git {
+        config::git_repo_spec(name, repo_id)
+    } else {
+        config::hg_repo_spec(name, repo_id)
+    };
     config::validate(&manifest, std::slice::from_ref(&spec))?;
-
     config::write_json_atomic(
         &config::repo_spec_path(&deployment.config_dir(), name),
         &spec,
@@ -117,6 +123,7 @@ mod tests {
         let args = Args {
             name: "repo".to_owned(),
             hg: true,
+            git: false,
             id: None,
         };
         run(&deployment, &args).expect("create repo");

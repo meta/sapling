@@ -25,12 +25,13 @@ use anyhow::bail;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
 
-pub(crate) const SERVICES: [&str; 2] = ["slapi", "scs"];
+pub(crate) const SERVICES: [&str; 3] = ["slapi", "scs", "git"];
 
 pub(crate) fn service_binary(service: &str) -> &str {
     match service {
         "slapi" => "mononoke",
         "scs" => "scs_server",
+        "git" => "git_server",
         other => other,
     }
 }
@@ -40,6 +41,7 @@ fn service_name(service: &str) -> &'static str {
     match service {
         "slapi" => "SLAPI_SERVER",
         "scs" => "SCS_SERVER",
+        "git" => "GIT_SERVER",
         _ => "COMMAND",
     }
 }
@@ -59,11 +61,12 @@ pub(crate) fn common_args(deployment: &LocalDeployment) -> Vec<String> {
     ]
 }
 
-/// Cache arguments shared by servers and one-shot tools. `local-only`
-/// is Cachelib with a local in-process cache and no remote tier: it
-/// works in short-lived processes (this is what the integration tests
-/// pass to mononoke_admin and testtool), and it keeps one-shot tools
-/// consistent with the servers they inspect.
+/// Cache arguments shared by servers and one-shot tools. In fbcode
+/// builds `local-only` is Cachelib with a local in-process cache and no
+/// remote tier: it works in short-lived processes (this is what the
+/// integration tests pass to mononoke_admin and testtool), and it keeps
+/// one-shot tools consistent with the servers they inspect. Cachelib is
+/// not available in open-source builds, which use disabled caching.
 pub(crate) fn cache_args() -> Vec<String> {
     // Cachelib is only available in fbcode builds; the size and
     // cacheadmin arguments are meaningless without it.
@@ -236,6 +239,38 @@ pub(crate) fn spawn_service(deployment: &LocalDeployment, service: &str, port: u
                     "--disable-bookmark-cache-warming",
                 ])
                 .args(boh_opt_out_args());
+        }
+        "git" => {
+            cmd.env("THRIFT_TLS_CL_CERT_PATH", certs.join("client0.crt"))
+                .env("THRIFT_TLS_CL_KEY_PATH", certs.join("client0.key"))
+                .env("THRIFT_TLS_CL_CA_PATH", certs.join("root-ca.crt"))
+                .args(cache_args())
+                .args([
+                    "--runtime-threads",
+                    "6",
+                    "--tls-ca",
+                    &certs.join("root-ca.crt").display().to_string(),
+                    "--tls-private-key",
+                    &certs.join("localhost.key").display().to_string(),
+                    "--tls-certificate",
+                    &certs.join("localhost.crt").display().to_string(),
+                    "--tls-ticket-seeds",
+                    &certs.join("server.pem.seeds").display().to_string(),
+                    "--listen-port",
+                    &port.to_string(),
+                    "--scuba-log-file",
+                    &deployment
+                        .dir
+                        .join("logs/git_scuba.json")
+                        .display()
+                        .to_string(),
+                    "--log-level",
+                    "DEBUG",
+                    "--bound-address-file",
+                    &deployment.run_dir().join("git.addr").display().to_string(),
+                    // External admin/testtool writes must be visible immediately.
+                    "--disable-bookmark-cache-warming",
+                ]);
         }
         other => bail!("unknown service {other}"),
     }

@@ -162,7 +162,7 @@ fn preset_config(types: &[&str]) -> Value {
 
 /// The MononokeService values (repos.thrift) a local deployment runs:
 /// COMMAND for one-shot tools, then the servers.
-pub const LOCAL_SERVICES: &[i32] = &[1, 2, 3];
+pub const LOCAL_SERVICES: &[i32] = &[1, 2, 3, 4];
 
 pub fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
     let services: serde_json::Map<String, Value> = LOCAL_SERVICES
@@ -176,26 +176,79 @@ pub fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
         "repos": [],
         "service_groups": {"local": LOCAL_SERVICES},
         "presets": {
-            "hg": preset_config(DERIVED_DATA_TYPES)
+            "hg": preset_config(DERIVED_DATA_TYPES),
+            "git": preset_config(GIT_DERIVED_DATA_TYPES)
         }
     })
 }
 
-/// A Mercurial-personality RepoSpec. Commit identity scheme 2 is
-/// `RawCommitIdentityScheme::HG`.
-pub fn hg_repo_spec(repo_name: &str, repo_id: i32) -> Value {
+pub const GIT_DERIVED_DATA_TYPES: &[&str] = &[
+    "blame",
+    "blame_v3",
+    "bssm_v3",
+    "changeset_info",
+    "content_manifests",
+    "deleted_manifest",
+    "fastlog",
+    "fastlog_v2",
+    "fsnodes",
+    "git_commits",
+    "git_delta_manifests_v3",
+    "history_manifests",
+    "skeleton_manifests",
+    "unodes",
+    "ccsm",
+    "skeleton_manifests_v2",
+];
+
+fn repo_spec(repo_name: &str, repo_id: i32, scheme: i32, preset: &str) -> Value {
     json!({
         "repo_id": repo_id,
         "repo_name": repo_name,
         "hipster_acl": "default",
         "enabled": true,
         "readonly": false,
-        "default_commit_identity_scheme": 2,
+        "default_commit_identity_scheme": scheme,
         "tiers": [],
         "t_shirt_size": 0,
         "sharding_regions": 1,
-        "preset": "hg"
+        "preset": preset
     })
+}
+
+/// A Mercurial-personality RepoSpec. Commit identity scheme 2 is
+/// `RawCommitIdentityScheme::HG`.
+pub fn hg_repo_spec(repo_name: &str, repo_id: i32) -> Value {
+    repo_spec(repo_name, repo_id, 2, "hg")
+}
+
+/// A Git-personality RepoSpec. Commit identity scheme 3 is
+/// `RawCommitIdentityScheme::GIT`. Bookmarks for git repos live under
+/// `heads/` (the git server serves only `heads/*` as branches).
+pub fn git_repo_spec(repo_name: &str, repo_id: i32) -> Value {
+    repo_spec(repo_name, repo_id, 3, "git")
+}
+
+/// Commit identity scheme of a repo, from its RepoSpec
+/// (`default_commit_identity_scheme`: 2 is Mercurial, 3 is Git).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RepoScheme {
+    Hg,
+    Git,
+}
+
+pub(crate) fn repo_scheme(config_dir: &Path, repo_name: &str) -> Result<RepoScheme> {
+    let spec = read_json(&repo_spec_path(config_dir, repo_name))?;
+    let scheme = spec["default_commit_identity_scheme"]
+        .as_i64()
+        .ok_or_else(|| anyhow::anyhow!("RepoSpec for {repo_name} has no commit identity scheme"))?;
+    match scheme {
+        2 => Ok(RepoScheme::Hg),
+        3 => Ok(RepoScheme::Git),
+        other => {
+            anyhow::bail!("RepoSpec for {repo_name} has unknown commit identity scheme {other}")
+        }
+    }
 }
 
 /// Deserialize into the generated thrift types and run the same parsing the
@@ -304,6 +357,14 @@ mod tests {
         let deployment = empty_deployment(&deployment_dir(), "test");
         let spec = hg_repo_spec("repo", 1);
         validate(&deployment, &[spec]).expect("hg RepoSpec should validate");
+    }
+
+    #[test]
+    fn git_repo_spec_validates() {
+        let deployment = empty_deployment(&deployment_dir(), "test");
+        let spec = git_repo_spec("gitrepo", 1);
+        assert_eq!(spec["default_commit_identity_scheme"], 3);
+        validate(&deployment, &[spec]).expect("git RepoSpec should validate");
     }
 
     #[test]

@@ -22,6 +22,9 @@ Create the local deployment and a Mercurial repo:
   $ monolode create-repo repo --hg
   created repo repo (id 1)
 
+  $ monolode create-repo gitrepo --git
+  created repo gitrepo (id 2)
+
 Start the SLAPI and SCS servers:
 
   $ monolode start slapi
@@ -64,6 +67,31 @@ Clone with Sapling, commit, and pushrebase to main:
   updated remote bookmark main to * (glob)
   $ cd ..
 
+Git: seed the refs (with the HEAD symref a plain clone checks out)
+before starting the git server, then clone and check the history:
+
+  $ monolode testtool drawdag -R gitrepo --derive-all <<'EOF'
+  > A-B
+  > # bookmark: B heads/main
+  > EOF
+  I* Loading the deployment * (glob)
+  A=* (glob)
+  B=* (glob)
+
+  $ monolode admin git-symref -R gitrepo create --symref-name HEAD --ref-name main --ref-type branch
+  Symbolic ref HEAD pointing to branch main has been added
+
+  $ monolode start git
+  git server is up at * (pid *) (glob)
+
+  $ monolode clone gitrepo gitclone 2>/dev/null
+
+  $ git -C gitclone log --format=%s
+  B
+  A
+
+In fbcode builds, read the commits back through SCS:
+
 Read the commits back through SCS:
 
   $ eval "$(monolode env)"
@@ -91,6 +119,11 @@ Shut everything down:
 
   $ monolode stop scs
   scs server stopped
+
+  $ monolode stop git
+  git server stopped
+
   $ monolode status
   slapi server: down
   scs server: down
+  git server: down

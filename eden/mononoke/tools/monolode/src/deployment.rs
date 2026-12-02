@@ -84,7 +84,14 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
 }
 
 /// The binaries a local deployment runs, by the name recorded in binaries.txt.
-pub(crate) const BINARY_NAMES: [&str; 5] = ["mononoke", "scs_server", "admin", "testtool", "scsc"];
+pub(crate) const BINARY_NAMES: [&str; 6] = [
+    "mononoke",
+    "scs_server",
+    "git_server",
+    "admin",
+    "testtool",
+    "scsc",
+];
 
 pub(crate) fn parse_binaries_file(path: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let text =

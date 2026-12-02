@@ -22,6 +22,7 @@ fi
 mkdir -p bins
 ln -sf "$(realpath "$MONOLODE_TEST_MONONOKE")" bins/mononoke
 ln -sf "$(realpath "$MONOLODE_TEST_SCS_SERVER")" bins/scs_server
+ln -sf "$(realpath "$MONOLODE_TEST_GIT_SERVER")" bins/git_server
 ln -sf "$(realpath "$MONOLODE_TEST_ADMIN")" bins/admin
 ln -sf "$(realpath "$MONOLODE_TEST_TESTTOOL")" bins/testtool
 ln -sf "$(realpath "$MONOLODE_TEST_SCSC")" bins/scsc
