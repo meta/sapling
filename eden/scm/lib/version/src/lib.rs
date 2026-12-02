@@ -74,5 +74,6 @@ mod tests {
             20250528
         );
         assert_eq!(scan_date_int("0.2.20250609-151406+89d41e68"), 20250609);
+        assert_eq!(scan_date_int("20261102_001945_fdec5cfa2eef"), 20261102);
     }
 }

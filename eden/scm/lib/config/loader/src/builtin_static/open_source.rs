@@ -35,6 +35,7 @@ singlecolonmsg=':' is deprecated; use '::' instead.
 style=sl_default
 allowmerge=True
 disallowedbrancheshint=use bookmarks instead
+version-age-threshold-days=0
 
 [committemplate]
 defaultadvice=
