@@ -13,6 +13,14 @@ sl_rust_library(
                     "name": "read_obj",
                 },
             ],
+            "dependencies_override": {
+                "dependencies": {
+                    "git2": {
+                        "default-features": False,
+                        "features": ["vendored-libgit2"],
+                    },
+                },
+            },
         },
     },
     crate_root = "src/lib.rs",
