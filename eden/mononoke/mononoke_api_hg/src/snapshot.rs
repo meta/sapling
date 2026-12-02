@@ -161,13 +161,15 @@ impl<R: MononokeRepo> HgRepoContext<R> {
     /// Stores a snapshot in the bubble this context's repo was opened in.
     ///
     /// The hg commit, trees and filenodes are checked against their ids and
-    /// stored. Building the snapshot's bonsai then loads every tree and
-    /// filenode that differs from the parents', so it fails if the request
-    /// leaves out one that is not stored, and, as in `upload/changesets`, the
-    /// contents of every changed file must be stored. The bubble's commit and
-    /// bonsai<->hg mapping row are written last, the row only while
-    /// `scm/mononoke:enable_bubble_hg_mapping` is on for the repo, so a request
-    /// that fails leaves only objects that nothing refers to.
+    /// stored; once the repo writes no Hg manifests, the trees are stored only
+    /// as augmented manifests. Building the snapshot's bonsai then loads every
+    /// tree and filenode that differs from the parents', so it fails if the
+    /// request leaves out one that is not stored, and, as in
+    /// `upload/changesets`, the contents of every changed file must be stored.
+    /// The bubble's commit and bonsai<->hg mapping row are written last, the
+    /// row only while `scm/mononoke:enable_bubble_hg_mapping` is on for the
+    /// repo, so a request that fails leaves only objects that nothing refers
+    /// to.
     pub async fn store_snapshot(
         &self,
         upload: SnapshotUpload,
@@ -236,18 +238,19 @@ impl<R: MononokeRepo> HgRepoContext<R> {
             .buffer_unordered(100)
             .try_collect()
             .await?;
-        let tree_ctx = &ctx.with_access_label(access_labels::SNAPSHOT_UPLOAD);
-        stream::iter(trees.iter().cloned())
-            .map(|envelope| store_manifest_envelope(tree_ctx, blobstore, envelope))
-            .buffer_unordered(100)
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(SnapshotUploadError::Internal)?;
-        changeset
-            .save(ctx, blobstore)
-            .await
-            .map_err(SnapshotUploadError::Internal)?;
-
+        // Once Hg writes stop, the trees' augmented manifests are the only
+        // stored trees, as at tree upload. They are stored before the Hg
+        // changeset, so a failed build leaves no Hg changeset without its
+        // trees.
+        if stage.writes_hg_manifests() {
+            let tree_ctx = &ctx.with_access_label(access_labels::SNAPSHOT_UPLOAD);
+            stream::iter(trees.iter().cloned())
+                .map(|envelope| store_manifest_envelope(tree_ctx, blobstore, envelope))
+                .buffer_unordered(100)
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(SnapshotUploadError::Internal)?;
+        }
         // Once Hg writes stop, the parents' trees may exist only as augmented
         // manifests, so the snapshot's commit is built from augmented
         // manifests, which needs the snapshot's own built first. Before
@@ -264,6 +267,10 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         } else {
             Some(trees)
         };
+        changeset
+            .save(ctx, blobstore)
+            .await
+            .map_err(SnapshotUploadError::Internal)?;
 
         // Once the build has loaded every blob the snapshot names, a blob
         // missing here is the augmented manifest of a parent, or of a root the
@@ -2113,6 +2120,57 @@ mod tests {
         with_snapshot_knobs(true, assert_store_snapshot_labels_hg_tree_writes(fb)).await
     }
 
+    #[mononoke::fbinit_test]
+    async fn test_store_snapshot_writes_no_hg_trees_at_stage_2(fb: FacebookInit) -> Result<()> {
+        let (bubbles, labels) = HgManifestWriteLabels::wrap(Memblob::default());
+        let fixture = store_fixture_on(fb, Arc::new(Memblob::default()), bubbles).await?;
+        fixture
+            .repo
+            .repo_derived_data()
+            .derive::<RootHgAugmentedManifestId>(
+                &fixture.ctx,
+                fixture.parent,
+                DerivationPriority::LOW,
+            )
+            .await?;
+        let first = first_snapshot(&fixture)?;
+
+        let stored = store_at_stage(&fixture, first.upload.clone(), 2).await?;
+
+        assert_eq!(
+            labels.take(),
+            Vec::<Option<&str>>::new(),
+            "at stage 2 a snapshot writes no Hg manifests"
+        );
+        for tree in &first.upload.trees {
+            let hg_key = HgManifestId::new(tree.node_id).blobstore_key();
+            assert!(!fixture.in_bubble(&hg_key).await?, "{hg_key} is not stored");
+            let augmented_key = HgAugmentedManifestId::new(tree.node_id).blobstore_key();
+            assert!(
+                fixture.in_bubble(&augmented_key).await?,
+                "{augmented_key} is in the bubble"
+            );
+        }
+        let blobstore = fixture.hg.repo().repo_blobstore();
+        let bonsai = stored
+            .bonsai
+            .get_changeset_id()
+            .load(&fixture.ctx, blobstore)
+            .await?;
+        assert_eq!(bonsai, stored.bonsai, "the snapshot can be fetched");
+        let hg_changeset = first
+            .upload
+            .hg_changeset_id
+            .load(&fixture.ctx, blobstore)
+            .await?;
+        assert_eq!(
+            hg_changeset.get_changeset_id(),
+            first.upload.hg_changeset_id,
+            "the snapshot's Hg changeset is still stored"
+        );
+        Ok(())
+    }
+
     /// A fixture whose parent's root and `kept` directory have lost the blob
     /// `key` names for each: its Hg trees, as for a commit made at stage 2,
     /// or its augmented manifests, as for a draft that was never derived.
@@ -2413,6 +2471,7 @@ mod tests {
 
         let fixture = store_fixture_without_parent_augmented_manifests(fb).await?;
         let first = first_snapshot(&fixture)?;
+        let hg_changeset_key = first.upload.hg_changeset_id.blobstore_key();
         let err = store_at_stage(&fixture, first.upload, 2)
             .await
             .expect_err("at stage 2 the snapshot's commit needs its augmented manifests");
@@ -2423,6 +2482,10 @@ mod tests {
         assert!(
             format!("{err:#}").contains("augmented"),
             "the error says the augmented manifests could not be built: {err:#}"
+        );
+        assert!(
+            !fixture.in_bubble(&hg_changeset_key).await?,
+            "at stage 2 a failed build leaves no Hg changeset without its trees"
         );
         fixture.assert_no_commit().await
     }
