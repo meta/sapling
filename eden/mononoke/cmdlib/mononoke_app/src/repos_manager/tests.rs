@@ -70,10 +70,12 @@ use super::ReconcileDriver;
 use super::ReconcileTrigger;
 use super::SharedInputs;
 use super::SplayState;
+use super::build_within;
 use super::get_or_load_repo_in;
 use super::lazy_for_service;
 use super::memoized_spec_hash;
 use super::next_wake;
+use super::poll_traced;
 use super::reconcile_loop;
 use super::repo_names_from_manifest;
 use super::retain_live_cache_entries;
@@ -1437,4 +1439,56 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
         entries,
         vec![("other".to_string(), false), ("served".to_string(), true)]
     );
+}
+
+// --- build_within ----------------------------------------------------------
+
+#[mononoke::test]
+async fn test_build_within_returns_the_build() {
+    let result = build_within("repo", Duration::from_secs(60), async { anyhow::Ok(42) }).await;
+    assert_eq!(
+        result.expect("the build succeeds"),
+        42,
+        "a build that finishes in time returns its result",
+    );
+}
+
+#[mononoke::test]
+async fn test_build_within_gives_up_on_a_stuck_build() {
+    tokio::time::pause();
+    let never = Notify::new();
+    let result = build_within("repo", Duration::from_secs(60), async {
+        never.notified().await;
+        anyhow::Ok(())
+    })
+    .await;
+    let err = result.expect_err("a build that never finishes must time out");
+    assert!(
+        err.to_string()
+            .contains("building repo took longer than 60s"),
+        "the error names the repo and the timeout: {err}",
+    );
+}
+
+#[mononoke::test]
+async fn test_poll_traced_shows_where_a_future_waits() {
+    let never = Notify::new();
+    let mut fut = std::pin::pin!(async { never.notified().await });
+    // As in `build_within`, the future has started waiting before it is traced.
+    assert!(
+        futures::poll!(fut.as_mut()).is_pending(),
+        "the future waits"
+    );
+    let (poll, waiting_at) = poll_traced(fut.as_mut()).await;
+    assert!(poll.is_pending(), "the future is still waiting");
+    if cfg!(all(
+        fbcode_build,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        assert!(
+            waiting_at.contains("notify"),
+            "the trace names the Notify the future waits on:\n{waiting_at}",
+        );
+    }
 }

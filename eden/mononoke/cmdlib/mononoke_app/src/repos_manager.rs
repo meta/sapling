@@ -11,11 +11,13 @@ use std::future::Future;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -105,6 +107,8 @@ define_stats! {
     reconcile_unchanged: timeseries(Average, Sum, Count),
     reconcile_dropped: timeseries(Average, Sum, Count),
     reconcile_failed_repos: timeseries(Average, Sum, Count),
+    // Repo builds a reconcile pass gave up on after the build timeout.
+    reconcile_build_timeouts: timeseries(Sum, Count),
     reconcile_tick_duration_ms: timeseries(Average, Sum, Count),
     // Loaded repos waiting for their splay offset after a shared-config change.
     // Sampled every pass, repeating the last count when a pass fails, so an
@@ -764,6 +768,8 @@ struct ReconcileRepoManager<Repo> {
     tier: String,
     shared: Arc<SharedInputs>,
     redaction_disabled: bool,
+    /// How long one repo build may take before the pass gives up on it.
+    build_timeout: Duration,
     /// Rebuilds skipped this pass because the config was unchanged.
     unchanged: AtomicUsize,
 }
@@ -807,15 +813,13 @@ where
             true
         } else {
             let repo_id = repo_config.repoid.id();
-            let repo = self
-                .repo_factory
-                .build(
-                    name.to_string(),
-                    repo_config,
-                    self.shared.common.clone(),
-                    source,
-                )
-                .await?;
+            let build = self.repo_factory.build(
+                name.to_string(),
+                repo_config,
+                self.shared.common.clone(),
+                source,
+            );
+            let repo = build_within(name, self.build_timeout, build).await?;
             // The build (async) is done; the insert below is synchronous and takes
             // the MononokeRepos update lock internally — no lock across an await.
             if deep {
@@ -953,6 +957,10 @@ where
                 tier,
                 shared,
                 redaction_disabled: self.redaction_disabled,
+                build_timeout: Duration::from_secs(justknobs::get_as::<u64>(
+                    RECONCILE_BUILD_TIMEOUT_KNOB,
+                    None,
+                )),
                 unchanged: AtomicUsize::new(0),
             };
             let current = self.reconcile_state.load_full();
@@ -1080,6 +1088,67 @@ const LAZY_REPO_IDLE_UNLOAD_KNOB: &str = "scm/mononoke:lazy_repo_idle_unload_sec
 
 /// Spreads rebuilds after a shared-config change over this many seconds.
 const RELOAD_SPLAY_KNOB: &str = "scm/mononoke:common_config_reload_splay_secs";
+
+/// Seconds a reconcile pass waits for one repo build.
+const RECONCILE_BUILD_TIMEOUT_KNOB: &str = "scm/mononoke:config_reconcile_build_timeout_secs";
+
+/// Awaits a repo build for at most `timeout`, so a build that never finishes
+/// can't stop the reconcile loop. A build given up on is dropped, which is safe
+/// because nothing is applied until it finishes; the next pass retries it.
+async fn build_within<T, E: Into<anyhow::Error>>(
+    name: &str,
+    timeout: Duration,
+    build: impl Future<Output = Result<T, E>>,
+) -> Result<T> {
+    let mut build = std::pin::pin!(build);
+    if let Ok(result) = tokio::time::timeout(timeout, build.as_mut()).await {
+        return result.map_err(Into::into);
+    }
+    let (poll, waiting_at) = poll_traced(build.as_mut()).await;
+    if let Poll::Ready(result) = poll {
+        return result.map_err(Into::into);
+    }
+    STATS::reconcile_build_timeouts.add_value(1);
+    warn!(
+        "reconcile: gave up building {name} after {timeout:?}; the next pass retries it. \
+         The build was waiting at:\n{waiting_at}"
+    );
+    Err(anyhow!(
+        "reconcile: building {name} took longer than {timeout:?}"
+    ))
+}
+
+/// Polls `fut` once, and returns the poll with where `fut` waits.
+#[cfg(all(
+    fbcode_build,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+async fn poll_traced<F: Future>(mut fut: Pin<&mut F>) -> (Poll<F::Output>, String) {
+    use tokio::runtime::dump::Trace;
+
+    let (poll, trace) = Trace::root(std::future::poll_fn(|cx| {
+        Poll::Ready(Trace::capture(|| fut.as_mut().poll(cx)))
+    }))
+    .await;
+    // Resolving symbols parses debuginfo, which can take seconds.
+    let waiting_at = mononoke::spawn_blocking(move || trace.to_string())
+        .await
+        .unwrap_or_else(|e| format!("(could not resolve the trace: {e})"));
+    (poll, waiting_at)
+}
+
+/// Polls `fut` once. Tracing where it waits needs Tokio's task dumps, which
+/// only fbcode builds for Linux on x86_64 and aarch64 have.
+#[cfg(not(all(
+    fbcode_build,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+async fn poll_traced<F: Future>(mut fut: Pin<&mut F>) -> (Poll<F::Output>, String) {
+    let poll = std::future::poll_fn(|cx| Poll::Ready(fut.as_mut().poll(cx))).await;
+    (poll, "(no task trace in this build)".to_string())
+}
 
 /// Wake policy (pure): the backstop, or sooner if a splayed rebuild comes due.
 /// Floored at 1s: a failed or skipped pass leaves `next_due` as it was, so a due
