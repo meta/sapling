@@ -9,6 +9,7 @@
 import binascii
 import unittest
 from typing import Tuple
+from unittest.mock import patch
 
 import eden.dirstate
 import eden.fs.cli.doctor as doctor
@@ -20,6 +21,19 @@ from eden.test_support.temporary_directory import TemporaryDirectoryMixin
 
 
 class DoctorTestBase(unittest.TestCase, TemporaryDirectoryMixin):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # The x509 check reads the certificate of the user who runs the test.
+        # So its result depends on the host. The tests replace it with a no-op.
+        patcher = patch("eden.fs.cli.doctor.facebook.check_x509.check_x509")
+        try:
+            patcher.start()
+        except ImportError:
+            # Builds without the `facebook` package have no x509 check.
+            return
+        cls.addClassCleanup(patcher.stop)
+
     def create_fixer(self, dry_run: bool) -> Tuple[doctor.ProblemFixer, TestOutput]:
         out = TestOutput()
         instance = FakeEdenInstance(self.make_temporary_directory())
