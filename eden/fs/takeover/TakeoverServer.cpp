@@ -80,6 +80,11 @@ TakeoverRecoveryFiles duplicateTakeoverRecoveryFiles(const TakeoverData& data) {
         auto nfsData = std::get_if<NfsChannelData>(&mountPoint.channelInfo)) {
       recoveryFiles.mountPointSockets.emplace_back(duplicateRecoveryFile(
           nfsData->nfsdSocketFd, "takeover mount point nfs socket fd"));
+    } else if (
+        auto fskitData =
+            std::get_if<FSKitChannelData>(&mountPoint.channelInfo)) {
+      recoveryFiles.mountPointSockets.emplace_back(duplicateRecoveryFile(
+          fskitData->fd, "takeover mount point fskit socket fd"));
     } else {
       throw std::runtime_error("Unexpected Channel Type");
     }
@@ -104,6 +109,10 @@ void restoreTakeoverRecoveryFiles(
     } else if (
         auto nfsData = std::get_if<NfsChannelData>(&mountPoint.channelInfo)) {
       nfsData->nfsdSocketFd = std::move(*recoverySocket);
+    } else if (
+        auto fskitData =
+            std::get_if<FSKitChannelData>(&mountPoint.channelInfo)) {
+      fskitData->fd = std::move(*recoverySocket);
     } else {
       throw std::runtime_error("Unexpected Channel Type");
     }

@@ -41,6 +41,17 @@ struct ProjFsChannelData {
 };
 
 /**
+ * FSKit mounts (MountProtocol::FSKIT): the daemon end of the extension's
+ * connected unix socket plus the negotiated RPC protocol version and feature
+ * set, transferred like a FUSE mount's device fd.
+ */
+struct FSKitChannelData {
+  folly::File fd;
+  uint32_t protocolVersion;
+  uint64_t features;
+};
+
+/**
  * This header is platform- and FS-independent, implying we don't necessarily
  * know at the type level which filesystem type we're serializing in the
  * takeover protocol.
@@ -48,7 +59,10 @@ struct ProjFsChannelData {
  * FsChannel supports extracting and reconstructing from a generic
  * FsChannelInfo.
  */
-using FsChannelInfo =
-    std::variant<FuseChannelData, NfsChannelData, ProjFsChannelData>;
+using FsChannelInfo = std::variant<
+    FuseChannelData,
+    NfsChannelData,
+    ProjFsChannelData,
+    FSKitChannelData>;
 
 } // namespace facebook::eden

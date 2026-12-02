@@ -260,6 +260,73 @@ TEST(Takeover, rejectsLegacyFuseConnectionInfoSize) {
       "invalid FUSE connection info size");
 }
 
+TEST(Takeover, rejectsInvalidFSKitRpcState) {
+  const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
+  auto makeMessage = [&](SerializedMountInfo serializedMount) {
+    serializedMount.mountPath() = "/mount";
+    serializedMount.stateDirectory() = "/state";
+    serializedMount.inodeMap() = SerializedInodeMap{};
+    serializedMount.mountProtocol() = TakeoverMountProtocol::FSKIT;
+
+    SerializedTakeoverInfo serializedInfo;
+    serializedInfo.mounts() = {std::move(serializedMount)};
+    SerializedTakeoverResult serializedResult;
+    serializedResult.takeoverData() = std::move(serializedInfo);
+
+    folly::IOBufQueue buffer;
+    folly::io::QueueAppender appender(&buffer, 0);
+    appender.writeBE<uint32_t>(TakeoverData::kTakeoverProtocolVersionSeven);
+    appender.writeBE<uint32_t>(sizeof(uint64_t));
+    appender.writeBE<uint64_t>(withFsKit);
+    apache::thrift::CompactSerializer::serialize(serializedResult, &buffer);
+
+    auto serialized = buffer.move();
+    serialized->coalesce();
+    return UnixSocket::Message{std::move(*serialized)};
+  };
+
+  {
+    SerializedMountInfo missingVersion;
+    missingVersion.fskitRpcFeatures() = 0;
+    auto message = makeMessage(std::move(missingVersion));
+    EXPECT_THROW_RE(
+        TakeoverData::deserialize(message),
+        std::runtime_error,
+        "invalid FSKit RPC takeover state");
+  }
+  {
+    SerializedMountInfo missingFeatures;
+    missingFeatures.fskitRpcVersion() = 1;
+    auto message = makeMessage(std::move(missingFeatures));
+    EXPECT_THROW_RE(
+        TakeoverData::deserialize(message),
+        std::runtime_error,
+        "invalid FSKit RPC takeover state");
+  }
+  {
+    SerializedMountInfo zeroVersion;
+    zeroVersion.fskitRpcVersion() = 0;
+    zeroVersion.fskitRpcFeatures() = 0;
+    auto message = makeMessage(std::move(zeroVersion));
+    EXPECT_THROW_RE(
+        TakeoverData::deserialize(message),
+        std::runtime_error,
+        "invalid FSKit RPC takeover state");
+  }
+
+  TakeoverData invalidData;
+  invalidData.mountPoints.emplace_back(
+      canonicalPath("/mount"),
+      canonicalPath("/state"),
+      FSKitChannelData{folly::File{}, /*protocolVersion=*/0, /*features=*/0},
+      SerializedInodeMap{});
+  UnixSocket::Message message;
+  EXPECT_THROW_RE(
+      invalidData.serialize(withFsKit, message),
+      std::runtime_error,
+      "invalid FSKit RPC takeover state");
+}
+
 TEST(Takeover, simple) {
   TemporaryDirectory tmpDir("eden_takeover_test");
   AbsolutePath tmpDirPath = canonicalPath(tmpDir.path().string());
@@ -827,11 +894,10 @@ TEST(Takeover, errorVersionMismatch) {
       "takeover protocol implementation.");
 }
 
-TEST(Takeover, nfs) {
+TEST(Takeover, mixedMountTypes) {
   TemporaryDirectory tmpDir("eden_takeover_test");
   AbsolutePath tmpDirPath = canonicalPath(tmpDir.path().string());
 
-  // Build the TakeoverData object to send
   TakeoverData serverData;
 
   auto lockFilePath = tmpDirPath + "lock"_pc;
@@ -845,6 +911,7 @@ TEST(Takeover, nfs) {
   serverData.mountdServerSocket =
       folly::File{mountdSocketPath.view(), O_RDWR | O_CREAT};
 
+  // Mix all three unix channel types in one takeover.
   auto mount1Path = tmpDirPath + "mount1"_pc;
   auto client1Path = tmpDirPath + "client1"_pc;
   auto mount1FusePath = tmpDirPath + "fuse1"_pc;
@@ -865,33 +932,134 @@ TEST(Takeover, nfs) {
       NfsChannelData{folly::File{mount2NfsPath.view(), O_RDWR | O_CREAT}},
       SerializedInodeMap{});
 
-  // Perform the takeover
+  auto mount3Path = tmpDirPath + "mount3"_pc;
+  auto client3Path = tmpDirPath + "client3"_pc;
+  auto mount3SocketPath = tmpDirPath + "fskit"_pc;
+  serverData.mountPoints.emplace_back(
+      mount3Path,
+      client3Path,
+      FSKitChannelData{
+          folly::File{mount3SocketPath.view(), O_RDWR | O_CREAT},
+          /*protocolVersion=*/1,
+          /*features=*/0x5},
+      SerializedInodeMap{});
+
+  const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
   auto serverSendFuture = serverData.takeoverComplete.getFuture();
   TestHandler handler{std::move(serverData)};
-  auto result = runTakeover(tmpDir, &handler);
+  auto result = runTakeover(
+      tmpDir,
+      &handler,
+      kSupportedTakeoverVersions,
+      kSupportedTakeoverVersions,
+      withFsKit,
+      withFsKit);
   ASSERT_TRUE(serverSendFuture.hasValue());
-  EXPECT_TRUE(result.hasValue());
+  ASSERT_TRUE(result.hasValue());
   const auto& clientData = result.value();
 
-  // Make sure the received lock file refers to the expected file.
   checkExpectedFile(clientData.lockFile.fd(), lockFilePath);
-  // And the thrift socket FD
   checkExpectedFile(clientData.thriftSocket.fd(), thriftSocketPath);
   checkExpectedFile(clientData.mountdServerSocket->fd(), mountdSocketPath);
 
-  // Make sure the received mount information is correct
-  ASSERT_EQ(2, clientData.mountPoints.size());
-  EXPECT_EQ(mount1Path, clientData.mountPoints.at(0).mountPath);
-  EXPECT_EQ(client1Path, clientData.mountPoints.at(0).stateDirectory);
-  auto& fuseChannelData =
-      std::get<FuseChannelData>(clientData.mountPoints.at(0).channelInfo);
+  ASSERT_EQ(3, clientData.mountPoints.size());
+
+  const auto& fuseMount = clientData.mountPoints.at(0);
+  EXPECT_EQ(mount1Path, fuseMount.mountPath);
+  EXPECT_EQ(client1Path, fuseMount.stateDirectory);
+  auto& fuseChannelData = std::get<FuseChannelData>(fuseMount.channelInfo);
   checkExpectedFile(fuseChannelData.fd.fd(), mount1FusePath);
 
-  EXPECT_EQ(mount2Path, clientData.mountPoints.at(1).mountPath);
-  EXPECT_EQ(client2Path, clientData.mountPoints.at(1).stateDirectory);
-  auto& nfsChannelData =
-      std::get<NfsChannelData>(clientData.mountPoints.at(1).channelInfo);
+  const auto& nfsMount = clientData.mountPoints.at(1);
+  EXPECT_EQ(mount2Path, nfsMount.mountPath);
+  EXPECT_EQ(client2Path, nfsMount.stateDirectory);
+  auto& nfsChannelData = std::get<NfsChannelData>(nfsMount.channelInfo);
   checkExpectedFile(nfsChannelData.nfsdSocketFd.fd(), mount2NfsPath);
+
+  const auto& fskitMount = clientData.mountPoints.at(2);
+  EXPECT_EQ(mount3Path, fskitMount.mountPath);
+  EXPECT_EQ(client3Path, fskitMount.stateDirectory);
+  auto& fskitChannelData = std::get<FSKitChannelData>(fskitMount.channelInfo);
+  checkExpectedFile(fskitChannelData.fd.fd(), mount3SocketPath);
+  EXPECT_EQ(1, fskitChannelData.protocolVersion);
+  EXPECT_EQ(0x5, fskitChannelData.features);
+}
+
+TEST(Takeover, fskitWithoutClientSupport) {
+  // Refusing the transfer must return the mount and its fds to the old daemon.
+  TemporaryDirectory tmpDir("eden_takeover_test");
+  AbsolutePath tmpDirPath = canonicalPath(tmpDir.path().string());
+
+  TakeoverData serverData;
+
+  auto lockFilePath = tmpDirPath + "lock"_pc;
+  serverData.lockFile = folly::File{lockFilePath.view(), O_RDWR | O_CREAT};
+  auto thriftSocketPath = tmpDirPath + "thrift"_pc;
+  serverData.thriftSocket =
+      folly::File{thriftSocketPath.view(), O_RDWR | O_CREAT};
+  auto mountdSocketPath = tmpDirPath + "mountd"_pc;
+  serverData.mountdServerSocket =
+      folly::File{mountdSocketPath.view(), O_RDWR | O_CREAT};
+
+  auto mountPath = tmpDirPath + "mount1"_pc;
+  auto clientPath = tmpDirPath + "client1"_pc;
+  auto socketPath = tmpDirPath + "fskit"_pc;
+  serverData.mountPoints.emplace_back(
+      mountPath,
+      clientPath,
+      FSKitChannelData{
+          folly::File{socketPath.view(), O_RDWR | O_CREAT},
+          /*protocolVersion=*/1,
+          /*features=*/0},
+      SerializedInodeMap{});
+
+  auto serverSendFuture = serverData.takeoverComplete.getFuture();
+  TestHandler handler{std::move(serverData)};
+  auto result = runTakeover(
+      tmpDir,
+      &handler,
+      kSupportedTakeoverVersions,
+      kSupportedTakeoverVersions,
+      kSupportedCapabilities & ~TakeoverCapabilities::FSKIT,
+      kSupportedCapabilities | TakeoverCapabilities::FSKIT);
+  ASSERT_TRUE(result.hasException());
+  EXPECT_THROW_RE(
+      result.value(),
+      std::runtime_error,
+      "the takeover peer does not support FSKit mounts");
+
+  ASSERT_TRUE(serverSendFuture.hasValue());
+  auto serverResult = std::move(serverSendFuture).get();
+  ASSERT_TRUE(serverResult.has_value());
+  auto recoveryData = std::move(serverResult).value();
+
+  ASSERT_TRUE(recoveryData.mountdServerSocket.has_value());
+  ASSERT_EQ(recoveryData.mountPoints.size(), 1);
+  const auto& recoveredMount = recoveryData.mountPoints[0];
+  EXPECT_EQ(recoveredMount.mountPath, mountPath);
+  EXPECT_EQ(recoveredMount.stateDirectory, clientPath);
+
+  checkExpectedFile(recoveryData.lockFile.fd(), lockFilePath);
+  checkExpectedFile(recoveryData.thriftSocket.fd(), thriftSocketPath);
+  checkExpectedFile(recoveryData.mountdServerSocket->fd(), mountdSocketPath);
+
+  auto* fskitData = std::get_if<FSKitChannelData>(&recoveredMount.channelInfo);
+  ASSERT_NE(fskitData, nullptr);
+  checkExpectedFile(fskitData->fd.fd(), socketPath);
+}
+
+TEST(Takeover, fskitCapabilityIsOptional) {
+  // FSKIT was introduced after version seven, so a peer without it still
+  // negotiates a takeover; only FSKit mounts are refused.
+  const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
+  const auto withoutFsKit =
+      kSupportedCapabilities & ~TakeoverCapabilities::FSKIT;
+  EXPECT_EQ(
+      TakeoverData::computeCompatibleCapabilities(withoutFsKit, withFsKit),
+      withoutFsKit);
+  EXPECT_EQ(
+      TakeoverData::computeCompatibleCapabilities(withFsKit, withoutFsKit),
+      withoutFsKit);
 }
 
 TEST(Takeover, mixedupFdOrder) {

@@ -100,6 +100,11 @@ class TakeoverCapabilities {
     // Indicates that we chunk the takeover data into multiple messages. This
     // allows us to send larger amounts of data in a single takeover.
     CHUNKED_MESSAGE = 1 << 11,
+
+    // Indicates this version of the protocol is able to serialize FSKit
+    // (rendezvous socket) mount points. Optional: a peer without it can
+    // still take over a daemon that has no FSKit mounts.
+    FSKIT = 1 << 12,
   };
 };
 

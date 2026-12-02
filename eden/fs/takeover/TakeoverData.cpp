@@ -59,6 +59,8 @@ TakeoverMountProtocol getTakeoverMountProtocol(
     return TakeoverMountProtocol::FUSE;
   } else if (std::holds_alternative<NfsChannelData>(mountInfo.channelInfo)) {
     return TakeoverMountProtocol::NFS;
+  } else if (std::holds_alternative<FSKitChannelData>(mountInfo.channelInfo)) {
+    return TakeoverMountProtocol::FSKIT;
   }
   throwf<std::runtime_error>(
       "unrecognized mount protocol {} for mount: {}",
@@ -76,6 +78,8 @@ MountProtocol TakeoverData::MountInfo::getMountProtocol() const {
     return MountProtocol::NFS;
   } else if (std::holds_alternative<ProjFsChannelData>(channelInfo)) {
     return MountProtocol::PRJFS;
+  } else if (std::holds_alternative<FSKitChannelData>(channelInfo)) {
+    return MountProtocol::FSKIT;
   }
 
   throwf<std::runtime_error>(
@@ -212,6 +216,9 @@ void TakeoverData::serialize(
       msg.files.push_back(std::move(fuseData->fd));
     } else if (auto nfsData = std::get_if<NfsChannelData>(&mount.channelInfo)) {
       msg.files.push_back(std::move(nfsData->nfsdSocketFd));
+    } else if (
+        auto fskitData = std::get_if<FSKitChannelData>(&mount.channelInfo)) {
+      msg.files.push_back(std::move(fskitData->fd));
     } else {
       throw std::runtime_error("Unexpected Channel Type");
     }
@@ -307,6 +314,10 @@ TakeoverData TakeoverData::deserialize(UnixSocket::Message& msg) {
     } else if (
         auto nfsData = std::get_if<NfsChannelData>(&mountInfo.channelInfo)) {
       nfsData->nfsdSocketFd = std::move(msg.files[n + mountPointFilesOffset]);
+    } else if (
+        auto fskitData =
+            std::get_if<FSKitChannelData>(&mountInfo.channelInfo)) {
+      fskitData->fd = std::move(msg.files[n + mountPointFilesOffset]);
     } else {
       throw std::runtime_error("Unexpected Channel Type");
     }
@@ -411,6 +422,22 @@ IOBuf TakeoverData::serializeThrift(uint64_t protocolCapabilities) {
       serializedMount.connInfo() = std::string{
           reinterpret_cast<const char*>(&fuseChannelInfo->connInfo),
           sizeof(fuseChannelInfo->connInfo)};
+    } else if (
+        auto fskitChannelInfo =
+            std::get_if<FSKitChannelData>(&mount.channelInfo)) {
+      if (!(protocolCapabilities & TakeoverCapabilities::FSKIT)) {
+        throwf<std::runtime_error>(
+            "the takeover peer does not support FSKit mounts. protocol "
+            "capabilities: {}. problem mount: {}",
+            protocolCapabilities,
+            mount.mountPath);
+      }
+      if (fskitChannelInfo->protocolVersion == 0) {
+        throwf<std::runtime_error>(
+            "invalid FSKit RPC takeover state for mount {}", mount.mountPath);
+      }
+      serializedMount.fskitRpcVersion() = fskitChannelInfo->protocolVersion;
+      serializedMount.fskitRpcFeatures() = fskitChannelInfo->features;
     }
 
     serializedMount.inodeMap() = mount.inodeMap;
@@ -528,6 +555,24 @@ TakeoverData TakeoverData::deserializeThriftMounts(
             NfsChannelData{folly::File{}},
             std::move(*serializedMount.inodeMap()));
         break;
+      case TakeoverMountProtocol::FSKIT: {
+        if (!serializedMount.fskitRpcVersion().has_value() ||
+            !serializedMount.fskitRpcFeatures().has_value() ||
+            *serializedMount.fskitRpcVersion() == 0) {
+          throwf<std::runtime_error>(
+              "invalid FSKit RPC takeover state for mount {}",
+              *serializedMount.mountPath());
+        }
+        data.mountPoints.emplace_back(
+            canonicalPath(*serializedMount.mountPath()),
+            canonicalPath(*serializedMount.stateDirectory()),
+            FSKitChannelData{
+                folly::File{},
+                *serializedMount.fskitRpcVersion(),
+                *serializedMount.fskitRpcFeatures()},
+            std::move(*serializedMount.inodeMap()));
+        break;
+      }
       default:
         throw std::runtime_error(
             "impossible enum variant for TakeoverMountProtocol");

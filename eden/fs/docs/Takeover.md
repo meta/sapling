@@ -73,9 +73,13 @@ The thrift file defines the message types exchanged over the takeover socket:
   - `stateDirectory` - The directory containing EdenFS state for this mount
   - `bindMountPaths` - Legacy field, no longer used
   - `connInfo` - For FUSE mounts, a binary blob containing the `fuse_init_out`
-    structure (left empty for NFS mounts)
+    structure (left empty for NFS and FSKit mounts)
   - `inodeMap` - A `SerializedInodeMap` containing unloaded inode information
-  - `mountProtocol` - The type of mount (FUSE, NFS, or UNKNOWN)
+  - `mountProtocol` - The type of mount (FUSE, NFS, FSKIT, or UNKNOWN)
+  - `fskitRpcVersion` - For FSKit mounts, the negotiated RPC protocol version
+    (unset otherwise)
+  - `fskitRpcFeatures` - For FSKit mounts, the negotiated RPC feature set
+    (unset otherwise)
 
 - `struct SerializedInodeMap` - Contains:
   - `unloadedInodes` - A list of `SerializedInodeMapEntry`
@@ -99,6 +103,7 @@ The thrift file defines the message types exchanged over the takeover socket:
   - `UNKNOWN` - Unknown/unspecified (rejected)
   - `FUSE` - FUSE mount
   - `NFS` - NFS mount
+  - `FSKIT` - FSKit mount
 
 ### Client (`TakeoverClient.cpp`)
 
@@ -203,8 +208,9 @@ The `TakeoverData` class contains all information needed for takeover:
 | `CAPABILITY_MATCHING`       | 1 << 9  | Uses capability-based protocol negotiation        |
 | `INCLUDE_HEADER_SIZE`       | 1 << 10 | Header includes its size for future extensibility |
 | `CHUNKED_MESSAGE`           | 1 << 11 | Supports chunked message transfer for large data  |
+| `FSKIT`                     | 1 << 12 | Supports FSKit mount serialization (optional)     |
 
-**Supported Capabilities (current build):**
+**Required Capabilities:**
 
 ```cpp
 FUSE | MOUNT_TYPES | PING | THRIFT_SERIALIZATION | NFS |
@@ -240,8 +246,8 @@ falls back to a full restart.
 
 - `mountPath` - Absolute path where filesystem is mounted
 - `stateDirectory` - Path to EdenFS state directory for this mount
-- `channelInfo` - Variant containing either `FuseChannelData`, `NfsChannelData`,
-  or `ProjFsChannelData`
+- `channelInfo` - Variant containing one of `FuseChannelData`,
+  `NfsChannelData`, `ProjFsChannelData`, or `FSKitChannelData`
 - `inodeMap` - Serialized inode map data
 
 **Serialization Format:**
