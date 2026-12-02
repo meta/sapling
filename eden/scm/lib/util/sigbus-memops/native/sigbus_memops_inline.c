@@ -75,6 +75,96 @@ SIGBUS_MEMOPS_NOINLINE bool sigbus_try_store_u64(void* dst, uint64_t value) {
   return result;
 }
 
+SIGBUS_MEMOPS_NOINLINE bool sigbus_try_memcmp(
+    const void* lhs,
+    const void* rhs,
+    size_t len,
+    int* result_out) {
+  int success;
+  int comparison;
+  const void* lhs_cursor = lhs;
+  const void* rhs_cursor = rhs;
+  size_t count = len;
+
+  __asm__ volatile(
+      "xorl %k[comparison], %k[comparison]\n"
+      "testq %[count], %[count]\n"
+      "je 1f\n"
+      ".globl sigbus_try_memcmp_fault_pc\n"
+      ".hidden sigbus_try_memcmp_fault_pc\n"
+      "sigbus_try_memcmp_fault_pc:\n"
+      "repe cmpsb\n"
+      "je 1f\n"
+      "movl $-1, %k[comparison]\n"
+      "jb 1f\n"
+      "movl $1, %k[comparison]\n"
+      "1:\n"
+      "movl $1, %k[success]\n"
+      "jmp 2f\n"
+      ".globl sigbus_try_memcmp_recover_pc\n"
+      ".hidden sigbus_try_memcmp_recover_pc\n"
+      "sigbus_try_memcmp_recover_pc:\n"
+      "xorl %k[success], %k[success]\n"
+      "2:\n"
+      : [success] "=&a"(success),
+        [comparison] "=&d"(comparison),
+        [lhs] "+S"(lhs_cursor),
+        [rhs] "+D"(rhs_cursor),
+        [count] "+c"(count)
+      :
+      : "cc", "memory");
+  if (success) {
+    *result_out = comparison;
+  }
+  return success;
+}
+
+SIGBUS_MEMOPS_NOINLINE bool
+sigbus_try_strcmp(const char* lhs, const char* rhs, int* result_out) {
+  int success;
+  int comparison;
+  const void* lhs_cursor = lhs;
+  const void* rhs_cursor = rhs;
+
+  __asm__ volatile(
+      "1:\n"
+      ".globl sigbus_try_strcmp_fault_pc\n"
+      ".hidden sigbus_try_strcmp_fault_pc\n"
+      "sigbus_try_strcmp_fault_pc:\n"
+      "lodsb\n"
+      ".globl sigbus_try_strcmp_rhs_fault_pc\n"
+      ".hidden sigbus_try_strcmp_rhs_fault_pc\n"
+      "sigbus_try_strcmp_rhs_fault_pc:\n"
+      "scasb\n"
+      "jne 2f\n"
+      "testb %%al, %%al\n"
+      "jne 1b\n"
+      "xorl %k[comparison], %k[comparison]\n"
+      "jmp 3f\n"
+      "2:\n"
+      "movl $-1, %k[comparison]\n"
+      "jb 3f\n"
+      "movl $1, %k[comparison]\n"
+      "3:\n"
+      "movl $1, %k[success]\n"
+      "jmp 4f\n"
+      ".globl sigbus_try_strcmp_recover_pc\n"
+      ".hidden sigbus_try_strcmp_recover_pc\n"
+      "sigbus_try_strcmp_recover_pc:\n"
+      "xorl %k[success], %k[success]\n"
+      "4:\n"
+      : [success] "=&c"(success),
+        [comparison] "=&d"(comparison),
+        [lhs] "+S"(lhs_cursor),
+        [rhs] "+D"(rhs_cursor)
+      :
+      : "rax", "cc", "memory");
+  if (success) {
+    *result_out = comparison;
+  }
+  return success;
+}
+
 SIGBUS_MEMOPS_NOINLINE bool sigbus_try_read(const void* src, size_t len) {
   int result;
   const void* src_cursor = src;
@@ -159,6 +249,93 @@ SIGBUS_MEMOPS_NOINLINE bool sigbus_try_store_u64(void* dst, uint64_t value) {
       : [dst] "r"(dst), [value] "r"(value)
       : "memory");
   return (bool)result;
+}
+
+SIGBUS_MEMOPS_NOINLINE bool sigbus_try_memcmp(
+    const void* lhs,
+    const void* rhs,
+    size_t len,
+    int* result_out) {
+  int success;
+  int comparison;
+  uintptr_t lhs_cursor = (uintptr_t)lhs;
+  uintptr_t rhs_cursor = (uintptr_t)rhs;
+  size_t count = len;
+
+  __asm__ volatile(
+      "mov %w[comparison], wzr\n"
+      "cbz %[count], 3f\n"
+      "1:\n"
+      SIGBUS_MEMOPS_ASM_LABEL(sigbus_try_memcmp_fault_pc)
+      "ldrb w3, [%[lhs]], 1\n"
+      SIGBUS_MEMOPS_ASM_LABEL(sigbus_try_memcmp_rhs_fault_pc)
+      "ldrb w4, [%[rhs]], 1\n"
+      "cmp w3, w4\n"
+      "b.ne 2f\n"
+      "subs %[count], %[count], 1\n"
+      "b.ne 1b\n"
+      "b 3f\n"
+      "2:\n"
+      "cset w5, hi\n"
+      "cset w6, lo\n"
+      "sub %w[comparison], w5, w6\n"
+      "3:\n"
+      "mov %w[success], 1\n"
+      "b 4f\n"
+      SIGBUS_MEMOPS_ASM_LABEL(sigbus_try_memcmp_recover_pc)
+      "mov %w[success], wzr\n"
+      "4:\n"
+      : [success] "=&r"(success),
+        [comparison] "=&r"(comparison),
+        [lhs] "+&r"(lhs_cursor),
+        [rhs] "+&r"(rhs_cursor),
+        [count] "+&r"(count)
+      :
+      : "x3", "x4", "x5", "x6", "cc", "memory");
+  if (success) {
+    *result_out = comparison;
+  }
+  return success;
+}
+
+SIGBUS_MEMOPS_NOINLINE bool
+sigbus_try_strcmp(const char* lhs, const char* rhs, int* result_out) {
+  int success;
+  int comparison;
+  uintptr_t lhs_cursor = (uintptr_t)lhs;
+  uintptr_t rhs_cursor = (uintptr_t)rhs;
+
+  __asm__ volatile(
+      "1:\n"
+      SIGBUS_MEMOPS_ASM_LABEL(sigbus_try_strcmp_fault_pc)
+      "ldrb w3, [%[lhs]], 1\n"
+      SIGBUS_MEMOPS_ASM_LABEL(sigbus_try_strcmp_rhs_fault_pc)
+      "ldrb w4, [%[rhs]], 1\n"
+      "cmp w3, w4\n"
+      "b.ne 2f\n"
+      "cbnz w3, 1b\n"
+      "mov %w[comparison], wzr\n"
+      "b 3f\n"
+      "2:\n"
+      "cset w5, hi\n"
+      "cset w6, lo\n"
+      "sub %w[comparison], w5, w6\n"
+      "3:\n"
+      "mov %w[success], 1\n"
+      "b 4f\n"
+      SIGBUS_MEMOPS_ASM_LABEL(sigbus_try_strcmp_recover_pc)
+      "mov %w[success], wzr\n"
+      "4:\n"
+      : [success] "=&r"(success),
+        [comparison] "=&r"(comparison),
+        [lhs] "+&r"(lhs_cursor),
+        [rhs] "+&r"(rhs_cursor)
+      :
+      : "x3", "x4", "x5", "x6", "cc", "memory");
+  if (success) {
+    *result_out = comparison;
+  }
+  return success;
 }
 
 SIGBUS_MEMOPS_NOINLINE bool sigbus_try_read(const void* src, size_t len) {

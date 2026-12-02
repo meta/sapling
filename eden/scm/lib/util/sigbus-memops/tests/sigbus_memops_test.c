@@ -90,6 +90,12 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  const char high[] = {(char)0x80, '\0'};
+  const char low[] = {(char)0x7f, '\0'};
+  int signedness_comparison;
+  CHECK(sigbus_try_strcmp(high, low, &signedness_comparison));
+  CHECK(signedness_comparison == 1);
+
 #ifdef _WIN32
   uint8_t source[32];
   uint8_t destination[sizeof(source)] = {0};
@@ -99,6 +105,22 @@ int main(int argc, char** argv) {
 
   CHECK(sigbus_try_memcpy(destination, source, sizeof(source)));
   CHECK(memcmp(destination, source, sizeof(source)) == 0);
+  int comparison = 42;
+  CHECK(sigbus_try_memcmp(source, destination, sizeof(source), &comparison));
+  CHECK(comparison == 0);
+  --destination[sizeof(destination) - 1];
+  CHECK(sigbus_try_memcmp(source, destination, sizeof(source), &comparison));
+  CHECK(comparison == 1);
+  CHECK(sigbus_try_memcmp(destination, source, sizeof(source), &comparison));
+  CHECK(comparison == -1);
+  CHECK(sigbus_try_memcmp(NULL, NULL, 0, &comparison));
+  CHECK(comparison == 0);
+  CHECK(sigbus_try_strcmp("apple", "apple", &comparison));
+  CHECK(comparison == 0);
+  CHECK(sigbus_try_strcmp("apple", "apricot", &comparison));
+  CHECK(comparison == -1);
+  CHECK(sigbus_try_strcmp("apricot", "apple", &comparison));
+  CHECK(comparison == 1);
   CHECK(sigbus_try_read(destination, sizeof(destination)));
   CHECK(sigbus_try_read(NULL, 0));
   uint64_t slot = 0;
@@ -173,15 +195,49 @@ int main(int argc, char** argv) {
 
   CHECK(sigbus_try_memcpy(mapping, source, sizeof(source)));
   CHECK(memcmp(mapping, source, sizeof(source)) == 0);
+  int comparison = 42;
+  CHECK(sigbus_try_memcmp(mapping, source, sizeof(source), &comparison));
+  CHECK(comparison == 0);
+  --mapping[sizeof(source) - 1];
+  CHECK(sigbus_try_memcmp(mapping, source, sizeof(source), &comparison));
+  CHECK(comparison == -1);
+  CHECK(sigbus_try_memcmp(source, mapping, sizeof(source), &comparison));
+  CHECK(comparison == 1);
+  CHECK(sigbus_try_memcmp(NULL, NULL, 0, &comparison));
+  CHECK(comparison == 0);
+  CHECK(sigbus_try_strcmp("apple", "apple", &comparison));
+  CHECK(comparison == 0);
+  CHECK(sigbus_try_strcmp("apple", "apricot", &comparison));
+  CHECK(comparison == -1);
+  CHECK(sigbus_try_strcmp("apricot", "apple", &comparison));
+  CHECK(comparison == 1);
+  ++mapping[sizeof(source) - 1];
   CHECK(sigbus_try_read(mapping, sizeof(source)));
   CHECK(sigbus_try_read(NULL, 0));
 
   uint8_t* crossing = mapping + page_size - 8;
   CHECK(!sigbus_try_memcpy(crossing, source, 16));
   CHECK(memcmp(crossing, source, 8) == 0);
+  comparison = 42;
+  CHECK(!sigbus_try_memcmp(crossing, source, 16, &comparison));
+  CHECK(comparison == 42);
 
   uint8_t source_fault_destination = 0;
   CHECK(!sigbus_try_memcpy(&source_fault_destination, mapping + page_size, 1));
+  CHECK(!sigbus_try_memcmp(mapping + page_size, source, 1, &comparison));
+  CHECK(comparison == 42);
+  CHECK(!sigbus_try_memcmp(source, mapping + page_size, 1, &comparison));
+  CHECK(comparison == 42);
+  memset(mapping, 'a', page_size);
+  char* terminated = malloc(page_size + 1);
+  CHECK(terminated != NULL);
+  memset(terminated, 'a', page_size);
+  terminated[page_size] = '\0';
+  CHECK(!sigbus_try_strcmp((char*)mapping, terminated, &comparison));
+  CHECK(comparison == 42);
+  CHECK(!sigbus_try_strcmp(terminated, (char*)mapping, &comparison));
+  CHECK(comparison == 42);
+  free(terminated);
   CHECK(!sigbus_try_read(mapping + page_size, 1));
   CHECK(!sigbus_try_read(mapping + page_size - 8, 16));
 

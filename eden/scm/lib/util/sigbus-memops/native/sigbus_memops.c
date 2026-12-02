@@ -58,6 +58,30 @@ bool sigbus_try_memcpy(void* dst, const void* src, size_t len) {
   }
 }
 
+bool sigbus_try_memcmp(
+    const void* lhs,
+    const void* rhs,
+    size_t len,
+    int* result) {
+  __try {
+    int comparison = len == 0 ? 0 : memcmp(lhs, rhs, len);
+    *result = (comparison > 0) - (comparison < 0);
+    return true;
+  } __except (sigbus_memops_filter(GetExceptionCode())) {
+    return false;
+  }
+}
+
+bool sigbus_try_strcmp(const char* lhs, const char* rhs, int* result) {
+  __try {
+    int comparison = strcmp(lhs, rhs);
+    *result = (comparison > 0) - (comparison < 0);
+    return true;
+  } __except (sigbus_memops_filter(GetExceptionCode())) {
+    return false;
+  }
+}
+
 bool sigbus_try_read(const void* src, size_t len) {
   __try {
     const volatile unsigned char* bytes = src;
@@ -97,6 +121,11 @@ bool sigbus_try_store_u64(void* dst, uint64_t value) {
 // Defined by labels in the protected functions' inline assembly.
 extern void sigbus_try_memcpy_fault_pc(void);
 extern void sigbus_try_memcpy_recover_pc(void);
+extern void sigbus_try_memcmp_fault_pc(void);
+extern void sigbus_try_memcmp_recover_pc(void);
+extern void sigbus_try_strcmp_fault_pc(void);
+extern void sigbus_try_strcmp_rhs_fault_pc(void);
+extern void sigbus_try_strcmp_recover_pc(void);
 extern void sigbus_try_read_fault_pc(void);
 extern void sigbus_try_read_recover_pc(void);
 extern void sigbus_try_store_u64_fault_pc(void);
@@ -105,6 +134,7 @@ extern void sigbus_try_store_u64_recover_pc(void);
 // Only AArch64 splits the destination write into its own protected
 // instruction; x86-64 faults on the same `rep movsb` for both accesses.
 extern void sigbus_try_memcpy_store_fault_pc(void);
+extern void sigbus_try_memcmp_rhs_fault_pc(void);
 #endif
 
 static struct sigaction sigbus_memops_previous_action;
@@ -202,6 +232,17 @@ bool sigbus_try_handle(int signo, siginfo_t* info, void* opaque) {
     return true;
   }
 
+  if (pc == (uintptr_t)&sigbus_try_memcmp_fault_pc) {
+    registers[REG_RIP] = (greg_t)(uintptr_t)&sigbus_try_memcmp_recover_pc;
+    return true;
+  }
+
+  if (pc == (uintptr_t)&sigbus_try_strcmp_fault_pc ||
+      pc == (uintptr_t)&sigbus_try_strcmp_rhs_fault_pc) {
+    registers[REG_RIP] = (greg_t)(uintptr_t)&sigbus_try_strcmp_recover_pc;
+    return true;
+  }
+
   if (pc == (uintptr_t)&sigbus_try_read_fault_pc) {
     registers[REG_RIP] = (greg_t)(uintptr_t)&sigbus_try_read_recover_pc;
     return true;
@@ -221,6 +262,18 @@ bool sigbus_try_handle(int signo, siginfo_t* info, void* opaque) {
     return true;
   }
 
+  if (pc == &sigbus_try_memcmp_fault_pc ||
+      pc == &sigbus_try_memcmp_rhs_fault_pc) {
+    arm_thread_state64_set_pc_fptr(*registers, &sigbus_try_memcmp_recover_pc);
+    return true;
+  }
+
+  if (pc == &sigbus_try_strcmp_fault_pc ||
+      pc == &sigbus_try_strcmp_rhs_fault_pc) {
+    arm_thread_state64_set_pc_fptr(*registers, &sigbus_try_strcmp_recover_pc);
+    return true;
+  }
+
   if (pc == &sigbus_try_read_fault_pc) {
     arm_thread_state64_set_pc_fptr(*registers, &sigbus_try_read_recover_pc);
     return true;
@@ -236,6 +289,18 @@ bool sigbus_try_handle(int signo, siginfo_t* info, void* opaque) {
   if (pc == (uintptr_t)&sigbus_try_memcpy_fault_pc ||
       pc == (uintptr_t)&sigbus_try_memcpy_store_fault_pc) {
     context->uc_mcontext.pc = (uintptr_t)&sigbus_try_memcpy_recover_pc;
+    return true;
+  }
+
+  if (pc == (uintptr_t)&sigbus_try_memcmp_fault_pc ||
+      pc == (uintptr_t)&sigbus_try_memcmp_rhs_fault_pc) {
+    context->uc_mcontext.pc = (uintptr_t)&sigbus_try_memcmp_recover_pc;
+    return true;
+  }
+
+  if (pc == (uintptr_t)&sigbus_try_strcmp_fault_pc ||
+      pc == (uintptr_t)&sigbus_try_strcmp_rhs_fault_pc) {
+    context->uc_mcontext.pc = (uintptr_t)&sigbus_try_strcmp_recover_pc;
     return true;
   }
 
@@ -288,6 +353,22 @@ bool sigbus_try_memcpy(void* dst, const void* src, size_t len) {
     return true;
   }
   memcpy(dst, src, len);
+  return true;
+}
+
+bool sigbus_try_memcmp(
+    const void* lhs,
+    const void* rhs,
+    size_t len,
+    int* result) {
+  int comparison = len == 0 ? 0 : memcmp(lhs, rhs, len);
+  *result = (comparison > 0) - (comparison < 0);
+  return true;
+}
+
+bool sigbus_try_strcmp(const char* lhs, const char* rhs, int* result) {
+  int comparison = strcmp(lhs, rhs);
+  *result = (comparison > 0) - (comparison < 0);
   return true;
 }
 

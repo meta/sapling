@@ -31,6 +31,26 @@ int main(void) {
 #endif
   CHECK(sigbus_try_memcpy(destination, source, sizeof(source)));
   CHECK(memcmp(destination, source, sizeof(source)) == 0);
+  int comparison = 42;
+  CHECK(sigbus_try_memcmp(source, destination, sizeof(source), &comparison));
+  CHECK(comparison == 0);
+  --destination[sizeof(destination) - 1];
+  CHECK(sigbus_try_memcmp(source, destination, sizeof(source), &comparison));
+  CHECK(comparison == 1);
+  CHECK(sigbus_try_memcmp(destination, source, sizeof(source), &comparison));
+  CHECK(comparison == -1);
+  CHECK(sigbus_try_memcmp(NULL, NULL, 0, &comparison));
+  CHECK(comparison == 0);
+  CHECK(sigbus_try_strcmp("apple", "apple", &comparison));
+  CHECK(comparison == 0);
+  CHECK(sigbus_try_strcmp("apple", "apricot", &comparison));
+  CHECK(comparison == -1);
+  CHECK(sigbus_try_strcmp("apricot", "apple", &comparison));
+  CHECK(comparison == 1);
+  const char high[] = {(char)0x80, '\0'};
+  const char low[] = {(char)0x7f, '\0'};
+  CHECK(sigbus_try_strcmp(high, low, &comparison));
+  CHECK(comparison == 1);
   CHECK(sigbus_try_read(source, sizeof(source)));
   CHECK(sigbus_try_read(NULL, 0));
   uint64_t slot = 0;

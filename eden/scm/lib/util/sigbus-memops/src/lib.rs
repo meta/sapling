@@ -22,6 +22,17 @@ unsafe extern "C" {
     #[link_name = "sigbus_try_memcpy"]
     fn ffi_try_memcpy(dst: *mut c_void, src: *const c_void, len: usize) -> bool;
 
+    #[link_name = "sigbus_try_memcmp"]
+    fn ffi_try_memcmp(
+        lhs: *const c_void,
+        rhs: *const c_void,
+        len: usize,
+        result: *mut c_int,
+    ) -> bool;
+
+    #[link_name = "sigbus_try_strcmp"]
+    fn ffi_try_strcmp(lhs: *const c_void, rhs: *const c_void, result: *mut c_int) -> bool;
+
     #[link_name = "sigbus_try_read"]
     fn ffi_try_read(src: *const c_void, len: usize) -> bool;
 
@@ -78,6 +89,54 @@ pub unsafe fn try_memcpy(dst: *mut u8, src: *const u8, len: usize) -> bool {
     unsafe { ffi_try_memcpy(dst.cast(), src.cast(), len) }
 }
 
+/// Tries to compare `len` bytes at `lhs` and `rhs`.
+///
+/// Returns the ordering of the first differing bytes, or `None` if a
+/// recognized synchronous SIGBUS interrupts the comparison.
+///
+/// # Safety
+///
+/// `lhs` and `rhs` must each identify a mapped range of at least `len` bytes.
+/// On protected platforms, [`install_handler`] must have been called or the
+/// process SIGBUS handler must call [`try_handle`] before delegating to its
+/// fallback handler.
+pub unsafe fn try_memcmp(lhs: *const u8, rhs: *const u8, len: usize) -> Option<std::cmp::Ordering> {
+    let mut result = 0;
+    // SAFETY: By this function's contract, `lhs` and `rhs` identify mapped
+    // ranges of `len` bytes. `result` is valid for the duration of the call.
+    if unsafe { ffi_try_memcmp(lhs.cast(), rhs.cast(), len, &mut result) } {
+        Some(result.cmp(&0))
+    } else {
+        None
+    }
+}
+
+/// Tries to compare the null-terminated strings at `lhs` and `rhs`.
+///
+/// Returns the ordering of the first differing bytes, or `None` if a
+/// recognized synchronous SIGBUS interrupts the comparison.
+///
+/// # Safety
+///
+/// Each input must be null-terminated within readable mapped memory unless the
+/// comparison encounters a differing byte first. On protected platforms,
+/// [`install_handler`] must have been called or the process SIGBUS handler must
+/// call [`try_handle`] before delegating to its fallback handler.
+pub unsafe fn try_strcmp(
+    lhs: *const std::ffi::c_char,
+    rhs: *const std::ffi::c_char,
+) -> Option<std::cmp::Ordering> {
+    let mut result = 0;
+    // SAFETY: By this function's contract, both inputs are readable through
+    // the first differing byte or their null terminators. `result` is valid
+    // for the duration of the call.
+    if unsafe { ffi_try_strcmp(lhs.cast(), rhs.cast(), &mut result) } {
+        Some(result.cmp(&0))
+    } else {
+        None
+    }
+}
+
 /// Tries to read `len` bytes starting at `src`.
 ///
 /// Returns `false` if a recognized synchronous SIGBUS interrupts the read.
@@ -113,8 +172,8 @@ pub unsafe fn try_store_u64(dst: *mut u64, value: u64) -> bool {
 }
 
 /// Tries to handle a synchronous SIGBUS raised by [`try_memcpy`],
-/// [`try_store_u64`] or [`try_read`], or an unhandled BUS_ADRERR when retry
-/// budget remains.
+/// [`try_memcmp`], [`try_strcmp`], [`try_read`], or [`try_store_u64`], or
+/// an unhandled BUS_ADRERR when retry budget remains.
 ///
 /// # Safety
 ///
@@ -144,6 +203,43 @@ mod tests {
         // SAFETY: Both arrays are valid, equally sized, and non-overlapping.
         assert!(unsafe { try_memcpy(destination.as_mut_ptr(), source.as_ptr(), source.len()) });
         assert_eq!(destination, source);
+        assert_eq!(
+            unsafe { try_memcmp(source.as_ptr(), destination.as_ptr(), source.len()) },
+            Some(std::cmp::Ordering::Equal)
+        );
+        destination[7] += 1;
+        assert_eq!(
+            unsafe { try_memcmp(source.as_ptr(), destination.as_ptr(), source.len()) },
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            unsafe { try_memcmp(destination.as_ptr(), source.as_ptr(), source.len()) },
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(
+            unsafe { try_memcmp(std::ptr::null(), std::ptr::null(), 0) },
+            Some(std::cmp::Ordering::Equal)
+        );
+        let apple = b"apple\0";
+        let apricot = b"apricot\0";
+        assert_eq!(
+            unsafe { try_strcmp(apple.as_ptr().cast(), apple.as_ptr().cast()) },
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            unsafe { try_strcmp(apple.as_ptr().cast(), apricot.as_ptr().cast()) },
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            unsafe { try_strcmp(apricot.as_ptr().cast(), apple.as_ptr().cast()) },
+            Some(std::cmp::Ordering::Greater)
+        );
+        let high = [0x80_u8, 0];
+        let low = [0x7f_u8, 0];
+        assert_eq!(
+            unsafe { try_strcmp(high.as_ptr().cast(), low.as_ptr().cast()) },
+            Some(std::cmp::Ordering::Greater)
+        );
         // SAFETY: `source` is readable for its full length.
         assert!(unsafe { try_read(source.as_ptr(), source.len()) });
         // SAFETY: A zero-length read does not access the pointer.
@@ -189,6 +285,33 @@ mod tests {
             )
         });
         assert_eq!(&mapping[page_size - 8..page_size], &source[..8]);
+        // SAFETY: The ranges are mapped, but one comparison operand is beyond
+        // EOF and intentionally faults.
+        assert_eq!(
+            unsafe { try_memcmp(mapping.as_ptr().add(page_size), source.as_ptr(), 1) },
+            None
+        );
+        assert_eq!(
+            unsafe { try_memcmp(source.as_ptr(), mapping.as_ptr().add(page_size), 1) },
+            None
+        );
+        assert_eq!(
+            unsafe { try_memcmp(mapping.as_ptr().add(page_size - 8), source.as_ptr(), 16) },
+            None
+        );
+        mapping[..page_size].fill(b'a');
+        let mut terminated = vec![b'a'; page_size + 1];
+        terminated[page_size] = 0;
+        // SAFETY: One input is null-terminated. The mapped input intentionally
+        // reaches a SIGBUS page before a differing byte or null terminator.
+        assert_eq!(
+            unsafe { try_strcmp(mapping.as_ptr().cast(), terminated.as_ptr().cast()) },
+            None
+        );
+        assert_eq!(
+            unsafe { try_strcmp(terminated.as_ptr().cast(), mapping.as_ptr().cast()) },
+            None
+        );
         // SAFETY: The ranges are mapped, but accessing bytes beyond EOF
         // intentionally faults.
         assert!(!unsafe { try_read(mapping.as_ptr().add(page_size), 1) });

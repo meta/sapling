@@ -39,8 +39,9 @@ void sigbus_set_retry_budget(unsigned int retry_budget);
 
 #ifndef _WIN32
 /*
- * Try to handle a synchronous SIGBUS raised by `sigbus_try_memcpy` or
- * `sigbus_try_read`, or an unhandled BUS_ADRERR when retry budget remains.
+ * Try to handle a synchronous SIGBUS raised by `sigbus_try_memcpy`,
+ * `sigbus_try_memcmp`, `sigbus_try_strcmp`, `sigbus_try_read`, or
+ * `sigbus_try_store_u64`, or an unhandled BUS_ADRERR when retry budget remains.
  *
  * Intended to be called from an SA_SIGINFO signal handler.
  *
@@ -88,6 +89,51 @@ bool sigbus_try_memcpy(void* dst, const void* src, size_t len);
  * On unsupported targets, the store is unprotected.
  */
 bool sigbus_try_store_u64(void* dst, uint64_t value);
+
+/*
+ * Try to compare `len` bytes at `lhs` and `rhs` with SIGBUS protection.
+ *
+ * On success, stores -1, 0, or 1 in `result` according to whether `lhs` is
+ * less than, equal to, or greater than `rhs`, and returns true. If either read
+ * raises a recognized synchronous SIGBUS, returns false without modifying
+ * `result`.
+ *
+ * On Windows, the equivalent exception is `EXCEPTION_IN_PAGE_ERROR`.
+ * `EXCEPTION_ACCESS_VIOLATION` is not handled.
+ *
+ * On unsupported targets, calls libc memcmp and returns true if memcmp returns
+ * normally.
+ *
+ * `result` must point to a writable int.
+ *
+ * If `len` is 0, `lhs` and `rhs` will not be read.
+ */
+bool sigbus_try_memcmp(
+    const void* lhs,
+    const void* rhs,
+    size_t len,
+    int* result);
+
+/*
+ * Try to compare the null-terminated strings at `lhs` and `rhs` with SIGBUS
+ * protection.
+ *
+ * On success, stores -1, 0, or 1 in `result` according to whether `lhs` is
+ * less than, equal to, or greater than `rhs`, and returns true. If either read
+ * raises a recognized synchronous SIGBUS, returns false without modifying
+ * `result`.
+ *
+ * On Windows, the equivalent exception is `EXCEPTION_IN_PAGE_ERROR`.
+ * `EXCEPTION_ACCESS_VIOLATION` is not handled.
+ *
+ * On unsupported targets, calls libc strcmp and returns true if strcmp returns
+ * normally.
+ *
+ * `result` must point to a writable int. Each input must be null-terminated
+ * within readable mapped memory unless the comparison encounters a differing
+ * byte first.
+ */
+bool sigbus_try_strcmp(const char* lhs, const char* rhs, int* result);
 
 /*
  * Read `len` bytes starting at `src` with SIGBUS protection.
