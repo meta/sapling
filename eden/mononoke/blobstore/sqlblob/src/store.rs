@@ -11,6 +11,7 @@ use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::bail;
 use anyhow::format_err;
@@ -135,10 +136,10 @@ mononoke_queries! {
         ) VALUES {values}"
     }
 
-    write UpdateGeneration(id: &str, generation: u64, value_len: u64) {
+    write UpdateGeneration(id: &str, generation: u64) {
         none,
         "UPDATE chunk_generation
-            SET last_seen_generation = {generation}, value_len = {value_len}
+            SET last_seen_generation = {generation}
             WHERE id = {id} AND last_seen_generation < {generation}"
     }
 
@@ -200,6 +201,14 @@ mononoke_queries! {
         "SELECT chunk_generation.last_seen_generation, CAST(SUM(chunk_generation.value_len) AS UNSIGNED), CAST(COUNT(1) AS UNSIGNED)
         FROM chunk_generation
         GROUP BY chunk_generation.last_seen_generation"
+    }
+}
+
+#[cfg(test)]
+mononoke_queries! {
+    write DeleteGeneration(id: &str) {
+        none,
+        "DELETE FROM chunk_generation WHERE id = {id}"
     }
 }
 
@@ -478,11 +487,6 @@ pub struct SqlblobKeyPage {
     pub resume_after: Option<String>,
 }
 
-pub(crate) enum ChunkGenerationState {
-    NeedsInsertToShard(usize),
-    Updated,
-}
-
 #[derive(Clone)]
 pub(crate) struct ChunkSqlStore {
     shard_count: NonZeroUsize,
@@ -551,7 +555,27 @@ impl ChunkSqlStore {
         }
     }
 
-    /// Returns the shard and number of chunk_generation rows updated
+    /// For each shard that holds pieces of a value, the number of the value's
+    /// bytes it holds. That shard's generation row records this length.
+    pub(crate) fn shard_value_lens(
+        &self,
+        key: &str,
+        chunks: &[&[u8]],
+    ) -> Result<HashMap<usize, u64>, Error> {
+        let mut shard_value_lens = HashMap::new();
+        for (chunk_num, chunk_value) in chunks.iter().enumerate() {
+            if let Some(shard_id) = self.shard(
+                key,
+                chunk_num.try_into()?,
+                ChunkingMethod::ByContentHashBlake2,
+            ) {
+                *shard_value_lens.entry(shard_id).or_default() += u64::try_from(chunk_value.len())?;
+            }
+        }
+        Ok(shard_value_lens)
+    }
+
+    /// Returns the piece's shard if it still needs a generation row inserted
     pub(crate) async fn put(
         &self,
         ctx: &CoreContext,
@@ -559,32 +583,21 @@ impl ChunkSqlStore {
         chunk_num: u32,
         chunking_method: ChunkingMethod,
         value: &[u8],
-        full_value_len: u64,
-    ) -> Result<Option<ChunkGenerationState>, Error> {
+    ) -> Result<Option<usize>, Error> {
         if let Some(shard_id) = self.shard(key, chunk_num, chunking_method) {
             self.delay.delay(shard_id).await;
             let generation = self.gc_generations.get().put_generation as u64;
             let conn = &self.write_connection[shard_id];
             // Update generation in case it already exists
-            let updated = UpdateGeneration::query(
-                conn,
-                ctx.sql_query_telemetry(),
-                &key,
-                &generation,
-                &full_value_len,
-            )
-            .await?;
+            let updated =
+                UpdateGeneration::query(conn, ctx.sql_query_telemetry(), &key, &generation).await?;
             InsertChunk::query(
                 conn,
                 ctx.sql_query_telemetry(),
                 &[(&key, &chunk_num, &Binary(value))],
             )
             .await?;
-            if updated.affected_rows() > 0 {
-                Ok(Some(ChunkGenerationState::Updated))
-            } else {
-                Ok(Some(ChunkGenerationState::NeedsInsertToShard(shard_id)))
-            }
+            Ok((updated.affected_rows() == 0).then_some(shard_id))
         } else {
             Ok(None)
         }
@@ -601,16 +614,19 @@ impl ChunkSqlStore {
         ctx: &CoreContext,
         key: &str,
         shard_id: usize,
-        full_value_len: u64,
+        shard_value_len: u64,
     ) -> Result<(), Error> {
         let generation = self.gc_generations.get().put_generation as u64;
         let conn = &self.write_connection[shard_id];
         InsertGeneration::query(
             conn,
             ctx.sql_query_telemetry(),
-            &[(&key, &generation, &full_value_len)],
+            &[(&key, &generation, &shard_value_len)],
         )
-        .await?;
+        .await
+        .with_context(|| {
+            format!("Failed to insert the generation {generation} row for chunk key {key} on shard {shard_id}")
+        })?;
         Ok(())
     }
 
@@ -620,7 +636,6 @@ impl ChunkSqlStore {
         key: &str,
         chunk_num: u32,
         chunking_method: ChunkingMethod,
-        value_len: u64,
     ) -> Result<(), Error> {
         if let Some(shard_id) = self.shard(key, chunk_num, chunking_method) {
             self.delay.delay(shard_id).await;
@@ -629,10 +644,27 @@ impl ChunkSqlStore {
                 ctx.sql_query_telemetry(),
                 &key,
                 &(self.gc_generations.get().put_generation as u64),
-                &value_len,
             )
             .await?;
         }
+        Ok(())
+    }
+
+    /// Deletes the value's generation row on one shard, as on a shard where
+    /// an older put wrote no row.
+    #[cfg(test)]
+    pub(crate) async fn delete_generation(
+        &self,
+        ctx: &CoreContext,
+        key: &str,
+        shard_id: usize,
+    ) -> Result<(), Error> {
+        DeleteGeneration::query(
+            &self.write_connection[shard_id],
+            ctx.sql_query_telemetry(),
+            &key,
+        )
+        .await?;
         Ok(())
     }
 
@@ -769,7 +801,6 @@ impl ChunkSqlStore {
                 ctx.sql_query_telemetry(),
                 &key,
                 &mark_generation,
-                &value_len,
             )
             .await?;
 

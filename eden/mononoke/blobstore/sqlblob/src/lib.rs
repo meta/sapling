@@ -16,7 +16,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -52,9 +54,11 @@ use cached_config::TestSource;
 use context::CoreContext;
 use fbinit::FacebookInit;
 use futures::TryFutureExt;
+use futures::stream;
 use futures::stream::FuturesOrdered;
 use futures::stream::FuturesUnordered;
 use futures::stream::Stream;
+use futures::stream::StreamExt;
 use futures::stream::TryStreamExt;
 use mononoke_types::BlobstoreBytes;
 use mononoke_types::hash::Context as HashContext;
@@ -77,7 +81,6 @@ use crate::delay::BlobDelay;
 use crate::facebook::myadmin_delay;
 #[cfg(not(fbcode_build))]
 use crate::myadmin_delay_dummy as myadmin_delay;
-use crate::store::ChunkGenerationState;
 use crate::store::ChunkSqlStore;
 use crate::store::ChunkingMethod;
 use crate::store::DataSqlStore;
@@ -600,6 +603,30 @@ impl Sqlblob {
     }
 }
 
+/// Most generation rows one put inserts at once. Each goes to a different
+/// shard, so this caps the connections one put holds. The pieces are written
+/// one at a time before these inserts, so ten at once keeps the inserts a small
+/// part of a large put's time.
+const MAX_CONCURRENT_GENERATION_INSERTS: usize = 10;
+
+/// Inserts the generation row for each shard in `inserts`, mapping a shard to
+/// the length its row records, several at once. Every insert runs even if
+/// another fails, so a failed put leaves as few pieces without a row as it
+/// can; the first error is returned.
+async fn insert_generations<F, Fut>(inserts: BTreeMap<usize, u64>, insert: F) -> Result<()>
+where
+    F: Fn(usize, u64) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    stream::iter(inserts)
+        .map(|(shard_id, shard_value_len)| insert(shard_id, shard_value_len))
+        .buffer_unordered(MAX_CONCURRENT_GENERATION_INSERTS)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .collect()
+}
+
 impl fmt::Debug for Sqlblob {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Sqlblob").finish()
@@ -649,52 +676,64 @@ impl Blobstore for Sqlblob {
                     Err(negative) => negative.duration().as_secs().try_into().map(|v: i64| -v),
                 }
             }?;
-            let (chunk_key, chunk_count, chunk_gen_insert_shard_id) = match chunking_method {
+            let (chunk_key, chunk_count, chunk_gen_inserts) = match chunking_method {
                 ChunkingMethod::ByContentHashBlake2 => {
                     let chunk_key = {
                         let mut hash_context = HashContext::new(b"sqlblob");
                         hash_context.update(value.as_bytes());
                         hash_context.finish().to_hex().to_string()
                     };
-                    let chunks = value.as_bytes().chunks(CHUNK_SIZE);
+                    let chunks: Vec<&[u8]> = value.as_bytes().chunks(CHUNK_SIZE).collect();
                     let chunk_count = chunks.len().try_into()?;
-                    let mut updated_gen = false;
-                    let mut chunk_gen_insert_shard_id = None;
-                    for (chunk_num, chunk_value) in chunks.enumerate() {
-                        let chunk_gen_state = self
-                            .chunk_store
-                            .put(
-                                ctx,
-                                chunk_key.as_str(),
-                                chunk_num.try_into()?,
-                                chunking_method,
-                                chunk_value,
-                                value_len,
-                            )
-                            .await?;
-                        #[expect(
-                            clippy::collapsible_match,
-                            reason = "turning the inner `if` into a guard would leave the match non-exhaustive"
-                        )]
-                        match chunk_gen_state {
-                            Some(ChunkGenerationState::Updated) => {
-                                updated_gen = true;
-                                // Seen an update, no need to insert later
-                                chunk_gen_insert_shard_id = None;
-                            }
-                            Some(ChunkGenerationState::NeedsInsertToShard(shard_id)) => {
-                                if !updated_gen {
-                                    chunk_gen_insert_shard_id = Some(shard_id);
-                                }
-                            }
-                            None => {}
-                        };
+                    let gen_rows_on_every_shard = justknobs::eval(
+                        "scm/mononoke:enable_sqlblob_generation_rows_on_every_shard",
+                        None,
+                        None,
+                    );
+                    // For each piece, its shard if that shard still needs a generation row.
+                    let mut needs_insert_shard_ids = Vec::with_capacity(chunks.len());
+                    for (chunk_num, chunk_value) in chunks.iter().enumerate() {
+                        needs_insert_shard_ids.push(
+                            self.chunk_store
+                                .put(
+                                    ctx,
+                                    chunk_key.as_str(),
+                                    chunk_num.try_into()?,
+                                    chunking_method,
+                                    chunk_value,
+                                )
+                                .await?,
+                        );
                     }
-                    (chunk_key, chunk_count, chunk_gen_insert_shard_id)
+                    let chunk_gen_inserts: BTreeMap<usize, u64> = if gen_rows_on_every_shard {
+                        // Every shard holding a piece needs a generation row: the collector
+                        // neither keeps nor erases a piece whose shard has none.
+                        let needs_insert: HashSet<usize> =
+                            needs_insert_shard_ids.into_iter().flatten().collect();
+                        self.chunk_store
+                            .shard_value_lens(&chunk_key, &chunks)?
+                            .into_iter()
+                            .filter(|(shard_id, _)| needs_insert.contains(shard_id))
+                            .collect()
+                    } else {
+                        // The old rule: one row with the whole value's length, on the last
+                        // piece's shard, only if no piece's row was updated. Marking still
+                        // adds a row on every piece's shard.
+                        needs_insert_shard_ids
+                            .into_iter()
+                            .collect::<Option<Vec<usize>>>()
+                            .and_then(|shard_ids| shard_ids.last().copied())
+                            .map(|shard_id| (shard_id, value_len))
+                            .into_iter()
+                            .collect()
+                    };
+                    (chunk_key, chunk_count, chunk_gen_inserts)
                 }
-                ChunkingMethod::InlineBase64 => {
-                    (encode_small_value(value.as_bytes().as_ref()), 0, None)
-                }
+                ChunkingMethod::InlineBase64 => (
+                    encode_small_value(value.as_bytes().as_ref()),
+                    0,
+                    BTreeMap::new(),
+                ),
             };
 
             self.data_store
@@ -710,11 +749,11 @@ impl Blobstore for Sqlblob {
 
             // Called after data_store.put to maintain invariant that chunk and data put complete
             // successfully before a generation is inserted (aka no dangling generations)
-            if let Some(shard_id) = chunk_gen_insert_shard_id {
+            insert_generations(chunk_gen_inserts, |shard_id, shard_value_len| {
                 self.chunk_store
-                    .put_chunk_generation(ctx, &chunk_key, shard_id, value_len)
-                    .await?
-            }
+                    .put_chunk_generation(ctx, &chunk_key, shard_id, shard_value_len)
+            })
+            .await?;
 
             Ok(OverwriteStatus::NotChecked)
         };
@@ -740,7 +779,6 @@ impl Blobstore for Sqlblob {
                                         &chunked.id,
                                         chunk_num,
                                         chunked.chunking_method,
-                                        value_len,
                                     )
                                     .await?;
                             }

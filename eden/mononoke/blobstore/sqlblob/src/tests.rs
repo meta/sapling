@@ -5,12 +5,20 @@
  * GNU General Public License version 2.
  */
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
 use anyhow::Context;
 use anyhow::Error;
 use blobstore::DEFAULT_PUT_BEHAVIOUR;
 use borrowed::borrowed;
 use bytes::Bytes;
 use fbinit::FacebookInit;
+use justknobs::test_helpers::JustKnobsInMemory;
+use justknobs::test_helpers::KnobVal;
+use justknobs::test_helpers::with_just_knobs_async;
 use mononoke_macros::mononoke;
 use rand::Rng as _;
 use rand::RngExt as _;
@@ -390,6 +398,337 @@ async fn generations(fb: FacebookInit) -> Result<(), Error> {
             }
         }
     }
+    Ok(())
+}
+
+/// Sum of `value_len` over the generation rows at `generation` on every shard.
+async fn generation_value_len(
+    ctx: &CoreContext,
+    bs: &Sqlblob,
+    generation: u64,
+) -> Result<u64, Error> {
+    let mut total = 0;
+    for shard in 0..SQLITE_SHARD_NUM.get() {
+        let sizes = bs.get_chunk_sizes_by_generation(ctx, shard).await?;
+        total += sizes
+            .get(&Some(generation))
+            .map_or(0, |(size, _count)| *size);
+    }
+    Ok(total)
+}
+
+/// A value of eight pieces with fixed contents, so the pieces always land on
+/// the same shards; they span both of the test's two shards.
+fn multi_chunk_value() -> BlobstoreBytes {
+    let bytes: Vec<u8> = (0..7 * CHUNK_SIZE + 123).map(|i| (i % 251) as u8).collect();
+    BlobstoreBytes::from_bytes(Bytes::from(bytes))
+}
+
+#[mononoke::fbinit_test]
+async fn generations_multi_chunk(fb: FacebookInit) -> Result<(), Error> {
+    let (test_source, config_store) = get_test_config_store();
+    let bs = Sqlblob::with_sqlite_in_memory(DEFAULT_PUT_BEHAVIOUR, &config_store, true, 0)?;
+    let ctx = CoreContext::test_mock(fb);
+    borrowed!(ctx);
+
+    let value = multi_chunk_value();
+    let value_len: u64 = value.len().try_into()?;
+    let key1 = "generations_multi_chunk_1".to_string();
+    let key2 = "generations_multi_chunk_2".to_string();
+
+    bs.put(ctx, key1.clone(), value.clone()).await?;
+    assert_eq!(
+        bs.get_chunk_generations(ctx, &key1).await?,
+        vec![Some(2); 8],
+        "every piece's shard should have a row at the put generation, 2"
+    );
+    assert_eq!(
+        generation_value_len(ctx, &bs, 2).await?,
+        value_len,
+        "the rows' lengths should add up to the value's length once"
+    );
+
+    let mark_gen = set_test_generations(test_source.as_ref(), 4, 3, 0, INITIAL_VERSION + 1);
+    config_store.force_update_configs();
+    bs.set_generation(ctx, &key1, false, mark_gen).await?;
+    assert_eq!(
+        bs.get_chunk_generations(ctx, &key1).await?,
+        vec![Some(3); 8],
+        "marking should raise every piece to the mark generation, 3"
+    );
+    assert_eq!(
+        generation_value_len(ctx, &bs, 3).await?,
+        value_len,
+        "marking should keep the rows' lengths"
+    );
+
+    // Writing the same contents under another key refreshes the existing rows,
+    // and adds the row missing on a shard, as for a value an older put wrote.
+    let chunk_id = bs
+        .get_data_store()
+        .get(ctx, &key1)
+        .await?
+        .expect("key1 should exist")
+        .id;
+    bs.as_inner()
+        .chunk_store
+        .delete_generation(ctx, &chunk_id, 0)
+        .await?;
+    assert!(
+        bs.get_chunk_generations(ctx, &key1).await?.contains(&None),
+        "some pieces should have lost their row"
+    );
+    set_test_generations(test_source.as_ref(), 5, 4, 2, INITIAL_VERSION + 2);
+    config_store.force_update_configs();
+    bs.put(ctx, key2.clone(), value).await?;
+    assert_eq!(
+        bs.get_chunk_generations(ctx, &key2).await?,
+        vec![Some(5); 8],
+        "a second put should give every piece the new put generation, 5"
+    );
+    assert_eq!(
+        generation_value_len(ctx, &bs, 5).await?,
+        value_len,
+        "a second put should not inflate the rows' lengths"
+    );
+    Ok(())
+}
+
+/// Number of generation rows at `generation` on every shard.
+async fn generation_row_count(
+    ctx: &CoreContext,
+    bs: &Sqlblob,
+    generation: u64,
+) -> Result<u64, Error> {
+    let mut total = 0;
+    for shard in 0..SQLITE_SHARD_NUM.get() {
+        let sizes = bs.get_chunk_sizes_by_generation(ctx, shard).await?;
+        total += sizes
+            .get(&Some(generation))
+            .map_or(0, |(_size, count)| *count);
+    }
+    Ok(total)
+}
+
+/// Puts `multi_chunk_value()` under `key` with the per-shard generation rows
+/// switch set to `enabled`.
+async fn put_with_generation_rows_switch(
+    ctx: &CoreContext,
+    bs: &Sqlblob,
+    key: &str,
+    enabled: bool,
+) -> Result<(), Error> {
+    let knobs = JustKnobsInMemory::new(
+        [(
+            "scm/mononoke:enable_sqlblob_generation_rows_on_every_shard".to_string(),
+            KnobVal::Bool(enabled),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    with_just_knobs_async(
+        knobs,
+        Box::pin(bs.put(ctx, key.to_string(), multi_chunk_value())),
+    )
+    .await
+}
+
+#[mononoke::fbinit_test]
+async fn generation_rows_switch_off(fb: FacebookInit) -> Result<(), Error> {
+    let (test_source, config_store) = get_test_config_store();
+    let bs = Sqlblob::with_sqlite_in_memory(DEFAULT_PUT_BEHAVIOUR, &config_store, true, 0)?;
+    let ctx = CoreContext::test_mock(fb);
+    borrowed!(ctx);
+
+    let value_len: u64 = multi_chunk_value().len().try_into()?;
+    let key1 = "generation_rows_switch_off_1";
+    let key2 = "generation_rows_switch_off_2";
+    let key3 = "generation_rows_switch_off_3";
+
+    // Off is the rule from before every shard got a row: one row, on the last
+    // piece's shard, recording the whole value's length.
+    put_with_generation_rows_switch(ctx, &bs, key1, false).await?;
+    let generations = bs.get_chunk_generations(ctx, key1).await?;
+    assert_eq!(
+        generation_row_count(ctx, &bs, 2).await?,
+        1,
+        "with the switch off, the put should insert one row, got {generations:?}"
+    );
+    assert_eq!(
+        generations.last(),
+        Some(&Some(2)),
+        "the row should be on the last piece's shard, got {generations:?}"
+    );
+    assert!(
+        generations.contains(&None),
+        "pieces on the other shard should have no row, got {generations:?}"
+    );
+    assert_eq!(
+        generation_value_len(ctx, &bs, 2).await?,
+        value_len,
+        "the one row should record the whole value's length"
+    );
+
+    // When a piece's row already exists, the put only updates it.
+    set_test_generations(test_source.as_ref(), 4, 3, 0, INITIAL_VERSION + 1);
+    config_store.force_update_configs();
+    put_with_generation_rows_switch(ctx, &bs, key2, false).await?;
+    assert_eq!(
+        (
+            generation_row_count(ctx, &bs, 2).await?,
+            generation_row_count(ctx, &bs, 4).await?
+        ),
+        (0, 1),
+        "with the switch off, a second put should move the existing row to the put generation, 4, and insert none"
+    );
+
+    // Marking still gives every piece's shard a row, so no piece of a live
+    // value can be erased.
+    bs.set_generation(ctx, key2, false, 3).await?;
+    let generations = bs.get_chunk_generations(ctx, key2).await?;
+    assert!(
+        generations
+            .iter()
+            .all(|generation| generation.is_some_and(|g| g >= 3)),
+        "after marking at 3, every piece should have a row at 3 or above, got {generations:?}"
+    );
+
+    // A row found on a later piece's shard stops the insert an earlier piece
+    // needed, whichever piece comes first.
+    let chunk_id = bs
+        .get_data_store()
+        .get(ctx, key2)
+        .await?
+        .expect("key2 should exist")
+        .id;
+    bs.as_inner()
+        .chunk_store
+        .delete_generation(ctx, &chunk_id, 0)
+        .await?;
+    set_test_generations(test_source.as_ref(), 6, 5, 0, INITIAL_VERSION + 2);
+    config_store.force_update_configs();
+    put_with_generation_rows_switch(ctx, &bs, key3, false).await?;
+    let generations = bs.get_chunk_generations(ctx, key3).await?;
+    assert_eq!(
+        (
+            generations.contains(&None),
+            generation_row_count(ctx, &bs, 6).await?
+        ),
+        (true, 1),
+        "with the switch off, a put should only update the remaining row and leave shard 0 without one, got {generations:?}"
+    );
+    Ok(())
+}
+
+#[mononoke::test]
+async fn generation_inserts_run_concurrently() -> Result<(), Error> {
+    let shard_count = 3 * MAX_CONCURRENT_GENERATION_INSERTS + 1;
+    let inserts: BTreeMap<usize, u64> = (0..shard_count).map(|shard_id| (shard_id, 1)).collect();
+    let in_flight = AtomicUsize::new(0);
+    let max_in_flight = AtomicUsize::new(0);
+    let inserted = Mutex::new(BTreeSet::new());
+    borrowed!(in_flight, max_in_flight, inserted);
+
+    insert_generations(inserts, |shard_id, _| async move {
+        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        max_in_flight.fetch_max(now, Ordering::SeqCst);
+        // Give the other inserts a chance to start before this one ends.
+        tokio::task::yield_now().await;
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+        inserted.lock().unwrap().insert(shard_id);
+        Ok(())
+    })
+    .await?;
+
+    assert_eq!(
+        max_in_flight.load(Ordering::SeqCst),
+        MAX_CONCURRENT_GENERATION_INSERTS,
+        "the inserts should run together, up to the limit"
+    );
+    assert_eq!(
+        inserted.lock().unwrap().len(),
+        shard_count,
+        "every shard should get its row"
+    );
+    Ok(())
+}
+
+#[mononoke::test]
+async fn generation_insert_failure_lets_the_others_finish() -> Result<(), Error> {
+    let inserts: BTreeMap<usize, u64> = (0..5).map(|shard_id| (shard_id, 1)).collect();
+    let inserted = Mutex::new(BTreeSet::new());
+    borrowed!(inserted);
+
+    let result = insert_generations(inserts, |shard_id, _| async move {
+        if shard_id == 3 {
+            bail!("insert on shard {shard_id} failed");
+        }
+        // Still running when shard 3 fails.
+        tokio::task::yield_now().await;
+        inserted.lock().unwrap().insert(shard_id);
+        Ok(())
+    })
+    .await;
+
+    assert_eq!(
+        result
+            .expect_err("one failed insert should fail them all")
+            .to_string(),
+        "insert on shard 3 failed"
+    );
+    assert_eq!(
+        *inserted.lock().unwrap(),
+        BTreeSet::from([0, 1, 2, 4]),
+        "the other shards should still get their rows"
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn failed_generation_insert_fails_put(fb: FacebookInit) -> Result<(), Error> {
+    let (_test_source, config_store) = get_test_config_store();
+    // Shard 0 refuses every new generation row.
+    let bs = Sqlblob::with_sqlite(
+        DEFAULT_PUT_BEHAVIOUR,
+        |shard_id| {
+            let con = open_sqlite_in_memory()?;
+            con.execute_batch(Sqlblob::CREATION_QUERY)?;
+            if shard_id == 0 {
+                con.execute_batch(
+                    "CREATE TRIGGER refuse_generation BEFORE INSERT ON chunk_generation
+                     BEGIN SELECT RAISE(ABORT, 'generation insert refused'); END;",
+                )?;
+            }
+            Ok(con)
+        },
+        &config_store,
+        true,
+        0,
+    )?;
+    let ctx = CoreContext::test_mock(fb);
+    borrowed!(ctx);
+
+    let key = "failed_generation_insert".to_string();
+
+    let err = bs
+        .put(ctx, key.clone(), multi_chunk_value())
+        .await
+        .expect_err("a refused generation row should fail the put");
+    assert!(
+        format!("{err:#}").contains("generation insert refused"),
+        "the put should fail with the insert's error, got: {err:#}"
+    );
+    let chunk_key = bs
+        .get_data_store()
+        .get(ctx, &key)
+        .await?
+        .expect("the data row should already be written when a generation insert fails")
+        .id;
+    let expected = format!("generation 2 row for chunk key {chunk_key} on shard 0");
+    assert!(
+        format!("{err:#}").contains(&expected),
+        "the error should name the put generation, 2, the chunk key and the refusing shard, 0, got: {err:#}"
+    );
     Ok(())
 }
 
