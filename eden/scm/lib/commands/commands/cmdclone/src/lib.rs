@@ -402,10 +402,9 @@ pub fn run(mut ctx: ReqCtx<CloneOpts>) -> Result<u8> {
     let force_rust = config
         .get_or_default::<Vec<String>>("commands", "force-rust")?
         .contains(&"clone".to_owned());
-    let use_rust = force_rust || config.get_or_default("clone", "use-rust")?;
+    // Only the Rust clone can create EdenFS checkouts.
+    let use_rust = use_eden || force_rust || config.get_or_default("clone", "use-rust")?;
     if !use_rust {
-        abort_if!(use_eden, "--eden requires --config clone.use-rust=True");
-
         logger.verbose("Falling back to Python clone (config not enabled)");
         fallback!("clone.use-rust not set to True");
     }

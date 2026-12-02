@@ -179,9 +179,6 @@ Test various --eden errors:
   $ sl clone -Uq test:e1 --eden
   abort: --noupdate is not compatible with --eden
   [255]
-  $ sl clone -q test:e1 --eden --config clone.use-rust=0
-  abort: --eden requires --config clone.use-rust=True
-  [255]
 
 Refuse a mononoke:// URL that puts the repo name where the server goes, even with a
 configured repo name, or with -u (Python clone). The hint only suggests a scheme

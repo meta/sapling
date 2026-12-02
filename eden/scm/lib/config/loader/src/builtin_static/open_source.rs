@@ -13,6 +13,11 @@ pub static CONFIG: StaticConfig = static_config!("builtin:open_source" => r###"
 [annotate]
 default-flags=user short-date
 
+[edenfs]
+command=edenfsctl
+legacy_command=edenfsctl
+backing-repos-dir=~/.eden-backing-repos
+
 [fsmonitor]
 # TODO: T130638905 Update this
 sockpath=/opt/facebook/watchman/var/run/watchman/%i-state/sock
