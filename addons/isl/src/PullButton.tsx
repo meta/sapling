@@ -11,7 +11,7 @@ import {Button} from 'isl-components/Button';
 import {ButtonDropdown} from 'isl-components/ButtonDropdown';
 import {Icon} from 'isl-components/Icon';
 import {Kbd} from 'isl-components/Kbd';
-import {DOCUMENTATION_DELAY, Tooltip} from 'isl-components/Tooltip';
+import {DOCUMENTATION_DELAY} from 'isl-components/Tooltip';
 import {useAtom, useAtomValue} from 'jotai';
 import {useCallback} from 'react';
 import {fetchStableLocations} from './BookmarksData';
@@ -19,6 +19,7 @@ import {t, T} from './i18n';
 import {Internal} from './Internal';
 import {effectiveCommandsAtom, useCommand, useKeyboardShortcutsEnabled} from './ISLShortcuts';
 import {configBackedAtom} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {PullOperation} from './operations/PullOperation';
 import {useRunOperation} from './operationsState';
 import {uncommittedChangesWithPreviews, useMostRecentPendingOperation} from './previews';
@@ -130,8 +131,8 @@ export function PullButton() {
   );
 
   return (
-    <Tooltip placement="bottom" delayMs={DOCUMENTATION_DELAY} title={title}>
-      <div className="pull-info">
+    <div className="pull-info">
+      <OperationLockTooltip placement="bottom" delayMs={DOCUMENTATION_DELAY} title={title}>
         {pullButtonOptions.length > 1 ? (
           <ButtonDropdown
             buttonDisabled={!!isRunningPull || disabledFromUncommittedChanges}
@@ -155,7 +156,7 @@ export function PullButton() {
             <T>Pull</T>
           </Button>
         )}
-      </div>
-    </Tooltip>
+      </OperationLockTooltip>
+    </div>
   );
 }

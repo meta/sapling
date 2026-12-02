@@ -58,6 +58,13 @@ import {
   updateRemoteMessage,
 } from '../messageSyncing';
 import {OperationDisabledButton} from '../OperationDisabledButton';
+import {
+  lockedContextMenuItem,
+  OPERATION_LOCK_REASON_ID,
+  OperationLockTooltip,
+  refuseWhileLocked,
+  useOperationLockReason,
+} from '../operationLock';
 import {AmendMessageOperation} from '../operations/AmendMessageOperation';
 import {getAmendOperation} from '../operations/AmendOperation';
 import {getCommitOperation} from '../operations/CommitOperation';
@@ -204,6 +211,7 @@ function useFetchActiveDiffDetails(diffId?: string) {
 export function CommitInfoDetails({commit}: {commit: CommitInfo}) {
   const [mode, setMode] = useAtom(commitMode);
   const isCommitMode = mode === 'commit';
+  const lockReason = useOperationLockReason();
   const hashOrHead = isCommitMode ? 'head' : commit.hash;
   const [editedMessage, setEditedCommitMessage] = useAtom(editedCommitMessages(hashOrHead));
   const uncommittedChanges = useAtomValue(uncommittedChangesWithPreviews);
@@ -324,11 +332,23 @@ export function CommitInfoDetails({commit}: {commit: CommitInfo}) {
             <RadioGroup
               horizontal
               choices={[
-                {title: t('Commit'), value: 'commit'},
+                {
+                  title: t('Commit'),
+                  value: 'commit',
+                  // Commit mode is a form for a new commit, which can't be made while locked.
+                  ariaDisabled: lockReason != null,
+                  ariaDescribedBy: lockReason != null ? OPERATION_LOCK_REASON_ID : undefined,
+                  tooltip: lockReason,
+                },
                 {title: t('Amend'), value: 'amend'},
               ]}
               current={mode}
-              onChange={setMode}
+              onChange={newMode => {
+                if (newMode === 'commit' && refuseWhileLocked()) {
+                  return;
+                }
+                setMode(newMode);
+              }}
             />
           </Tooltip>
         </div>
@@ -362,7 +382,14 @@ export function CommitInfoDetails({commit}: {commit: CommitInfo}) {
                 field={field}
                 content={parsedFields[field.key as keyof CommitMessageFields]}
                 autofocus={fieldToAutofocus === field.key}
-                readonly={isOptimistic || isAmendDisabled || isObsoleted}
+                readonly={
+                  isOptimistic ||
+                  isAmendDisabled ||
+                  isObsoleted ||
+                  // Editing a message is only for amending it. A field already being edited keeps
+                  // its text while locked; only the buttons that would amend are disabled.
+                  (lockReason != null && !fieldsBeingEdited[field.key])
+                }
                 isBeingEdited={fieldsBeingEdited[field.key]}
                 startEditingField={() => startEditingField(field.key)}
                 editedField={editedFieldValue}
@@ -583,6 +610,7 @@ function ShowingRemoteMessageBanner({
   const runOperation = useRunOperation();
   const syncingEnabled = useAtomValue(messageSyncingEnabledState);
   const syncingOverride = useAtomValue(messageSyncingOverrideState);
+  const lockReason = useOperationLockReason();
 
   const loadLocalMessage = useCallback(() => {
     const originalFields = parseCommitMessageFields(schema, commit.title, commit.description);
@@ -599,17 +627,20 @@ function ShowingRemoteMessageBanner({
         label: <T>Load local commit message instead</T>,
         onClick: loadLocalMessage,
       },
-      {
-        label: <T>Sync local commit to match remote</T>,
-        onClick: () => {
-          runOperation(
-            new AmendMessageOperation(
-              latestSuccessorUnlessExplicitlyObsolete(commit),
-              commitMessageFieldsToString(schema, latestFields),
-            ),
-          );
+      lockedContextMenuItem(
+        {
+          label: <T>Sync local commit to match remote</T>,
+          onClick: () => {
+            runOperation(
+              new AmendMessageOperation(
+                latestSuccessorUnlessExplicitlyObsolete(commit),
+                commitMessageFieldsToString(schema, latestFields),
+              ),
+            );
+          },
         },
-      },
+        lockReason,
+      ),
     ];
   });
 
@@ -806,7 +837,7 @@ function ActionsBar({
         ) : null}
 
         {showCommitOrAmend ? (
-          <Tooltip
+          <OperationLockTooltip
             title={
               areImageUploadsOngoing
                 ? t('Image uploads are still pending')
@@ -860,13 +891,16 @@ function ActionsBar({
                   }
                 }
 
+                if (refuseWhileLocked()) {
+                  return;
+                }
                 return doAmendOrCommit();
               }}>
               {isCommitMode ? <T>Commit</T> : <T>Amend</T>}
             </OperationDisabledButton>
-          </Tooltip>
+          </OperationLockTooltip>
         ) : (
-          <Tooltip
+          <OperationLockTooltip
             title={
               areImageUploadsOngoing
                 ? t('Image uploads are still pending')
@@ -907,6 +941,9 @@ function ActionsBar({
                     ? intendedAuthor
                     : undefined;
 
+                if (refuseWhileLocked()) {
+                  return;
+                }
                 const operation = new AmendMessageOperation(
                   latestSuccessorUnlessExplicitlyObsolete(commit),
                   stringifiedMessage,
@@ -917,7 +954,7 @@ function ActionsBar({
               }}>
               <T>Amend Message</T>
             </OperationDisabledButton>
-          </Tooltip>
+          </OperationLockTooltip>
         )}
         <SubmitButton
           commit={commit}
@@ -1007,13 +1044,13 @@ function SubmitButton({
       return;
     }
 
-    let amendOrCommitOp;
-    if (commit.isDot && anythingToCommit) {
+    // Building the commit or amend clears the edited message, so do it only once nothing else
+    // can stop the submit.
+    const amendOrCommit = () =>
       // TODO: we should also amend if there are pending commit message changes, and change the button
       // to amend message & submit.
       // Or just remove the submit button if you start editing since we'll update the remote message anyway...
-      amendOrCommitOp = getAmendOrCommitOperation();
-    }
+      commit.isDot && anythingToCommit ? getAmendOrCommitOperation() : undefined;
 
     if (
       repoInfo?.type === 'success' &&
@@ -1053,9 +1090,10 @@ function SubmitButton({
         ),
         buttons,
       });
-      if (answer === cancel || answer == null) {
+      if (answer === cancel || answer == null || refuseWhileLocked()) {
         return;
       }
+      const amendOrCommitOp = amendOrCommit();
       const rememberConfigOp = new SetConfigOperation(
         'local',
         'github.preferred_submit_command',
@@ -1083,6 +1121,11 @@ function SubmitButton({
 
       return [amendOrCommitOp, rememberConfigOp, submitOp].filter(notEmpty);
     }
+
+    if (refuseWhileLocked()) {
+      return;
+    }
+    const amendOrCommitOp = amendOrCommit();
 
     // Only do message sync if we're amending the local commit in some way.
     // If we're just doing a submit, we expect the message to have been synced previously
@@ -1115,7 +1158,7 @@ function SubmitButton({
       // For non-head commits, "submit" doesn't update the message, which is confusing.
       // Just hide the submit button so you're encouraged to "amend message" first.
       !isAnythingBeingEdited) ? (
-    <Tooltip
+    <OperationLockTooltip
       title={
         disabledReason ??
         t('Submit for code review with $provider', {
@@ -1179,7 +1222,7 @@ function SubmitButton({
           />
         </OperationDisabledButton>
       )}
-    </Tooltip>
+    </OperationLockTooltip>
   ) : null;
 }
 

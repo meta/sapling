@@ -34,6 +34,7 @@ import {externalMergeToolAtom} from './externalMergeTool';
 import {T, t} from './i18n';
 import {configBackedAtom, readAtom} from './jotaiUtils';
 import {CONFLICT_SIDE_LABELS} from './mergeConflicts/consts';
+import {OperationLockTooltip} from './operationLock';
 import {AddOperation} from './operations/AddOperation';
 import {ForgetOperation} from './operations/ForgetOperation';
 import {PurgeOperation} from './operations/PurgeOperation';
@@ -347,7 +348,7 @@ function FileActions({
     (comparison.type === ComparisonType.HeadChanges && file.status === 'A')
   ) {
     actions.push(
-      <Tooltip
+      <OperationLockTooltip
         title={
           comparison.type === ComparisonType.UncommittedChanges
             ? t('Revert back to last commit')
@@ -390,14 +391,14 @@ function FileActions({
           }}>
           <Icon icon="discard" />
         </Button>
-      </Tooltip>,
+      </OperationLockTooltip>,
     );
   }
 
   if (comparison.type === ComparisonType.UncommittedChanges) {
     if (file.status === 'A') {
       actions.push(
-        <Tooltip
+        <OperationLockTooltip
           title={t('Stop tracking this file, without removing from the filesystem')}
           key="forget"
           delayMs={1000}>
@@ -410,7 +411,7 @@ function FileActions({
             }}>
             <Icon icon="circle-slash" />
           </Button>
-        </Tooltip>,
+        </OperationLockTooltip>,
       );
     } else if (file.status === '?') {
       const removeHint =
@@ -420,7 +421,7 @@ function FileActions({
             )
           : t('Remove file');
       actions.push(
-        <Tooltip title={t('Start tracking this file')} key="add" delayMs={1000}>
+        <OperationLockTooltip title={t('Start tracking this file')} key="add" delayMs={1000}>
           <Button
             className="file-show-on-hover"
             key={file.path}
@@ -428,8 +429,8 @@ function FileActions({
             onClick={() => runOperation(new AddOperation(file.path))}>
             <Icon icon="add" />
           </Button>
-        </Tooltip>,
-        <Tooltip title={removeHint} key="remove" delayMs={1000}>
+        </OperationLockTooltip>,
+        <OperationLockTooltip title={removeHint} key="remove" delayMs={1000}>
           <Button
             className="file-show-on-hover"
             disabled={file.mode === ChangedFileMode.Submodule}
@@ -451,22 +452,22 @@ function FileActions({
             }}>
             <Icon icon="trash" />
           </Button>
-        </Tooltip>,
+        </OperationLockTooltip>,
       );
     } else if (file.status === 'Resolved') {
       actions.push(
-        <Tooltip title={t('Mark as unresolved')} key="unresolve-mark">
+        <OperationLockTooltip title={t('Mark as unresolved')} key="unresolve-mark">
           <Button
             key={file.path}
             icon
             onClick={() => runOperation(new ResolveOperation(file.path, ResolveTool.unmark))}>
             <Icon icon="circle-slash" />
           </Button>
-        </Tooltip>,
+        </OperationLockTooltip>,
       );
     } else if (file.status === 'U') {
       actions.push(
-        <Tooltip title={t('Mark as resolved')} key="resolve-mark">
+        <OperationLockTooltip title={t('Mark as resolved')} key="resolve-mark">
           <Button
             className="file-show-on-hover"
             data-testid="file-action-resolve"
@@ -475,7 +476,7 @@ function FileActions({
             onClick={() => runOperation(new ResolveOperation(file.path, ResolveTool.mark))}>
             <Icon icon="check" />
           </Button>
-        </Tooltip>,
+        </OperationLockTooltip>,
       );
       if (
         conflictData?.conflictType &&
@@ -484,7 +485,7 @@ function FileActions({
         )
       ) {
         actions.push(
-          <Tooltip title={t('Delete file')} key="resolve-delete">
+          <OperationLockTooltip title={t('Delete file')} key="resolve-delete">
             <Button
               className="file-show-on-hover"
               data-testid="file-action-resolve-delete"
@@ -496,11 +497,11 @@ function FileActions({
               }}>
               <Icon icon="trash" />
             </Button>
-          </Tooltip>,
+          </OperationLockTooltip>,
         );
       } else {
         actions.push(
-          <Tooltip
+          <OperationLockTooltip
             title={t('Take $local', {
               replace: {$local: CONFLICT_SIDE_LABELS.local},
             })}
@@ -512,8 +513,8 @@ function FileActions({
               onClick={() => runOperation(new ResolveOperation(file.path, ResolveTool.local))}>
               <Icon icon="fold-up" />
             </Button>
-          </Tooltip>,
-          <Tooltip
+          </OperationLockTooltip>,
+          <OperationLockTooltip
             title={t('Take $incoming', {
               replace: {$incoming: CONFLICT_SIDE_LABELS.incoming},
             })}
@@ -525,8 +526,8 @@ function FileActions({
               onClick={() => runOperation(new ResolveOperation(file.path, ResolveTool.other))}>
               <Icon icon="fold-down" />
             </Button>
-          </Tooltip>,
-          <Tooltip
+          </OperationLockTooltip>,
+          <OperationLockTooltip
             title={t('Combine both $incoming and $local', {
               replace: {
                 $local: CONFLICT_SIDE_LABELS.local,
@@ -541,7 +542,7 @@ function FileActions({
               onClick={() => runOperation(new ResolveOperation(file.path, ResolveTool.both))}>
               <Icon icon="fold" />
             </Button>
-          </Tooltip>,
+          </OperationLockTooltip>,
         );
       }
     }

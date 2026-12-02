@@ -30,6 +30,7 @@ import {Row} from './ComponentUtils';
 import {hiddenMasterFeatureAvailableAtom, shouldHideMasterAtom} from './HiddenMasterData';
 import {T, t} from './i18n';
 import {Internal} from './Internal';
+import {lockedContextMenuItem, OperationLockTooltip, useOperationLockReason} from './operationLock';
 import {BookmarkCreateOperation} from './operations/BookmarkCreateOperation';
 import {BookmarkDeleteOperation} from './operations/BookmarkDeleteOperation';
 import {useRunOperation} from './operationsState';
@@ -98,16 +99,22 @@ export function Bookmark({
   const bookmark = children;
   const contextMenu = useContextMenu(makeBookmarkContextMenuOptions);
   const runOperation = useRunOperation();
+  const lockReason = useOperationLockReason();
 
   function makeBookmarkContextMenuOptions() {
     const items: Array<ContextMenuItem> = [];
     if (kind === 'local') {
-      items.push({
-        label: <T replace={{$book: bookmark}}>Delete Bookmark "$book"</T>,
-        onClick: () => {
-          runOperation(new BookmarkDeleteOperation(bookmark));
-        },
-      });
+      items.push(
+        lockedContextMenuItem(
+          {
+            label: <T replace={{$book: bookmark}}>Delete Bookmark "$book"</T>,
+            onClick: () => {
+              runOperation(new BookmarkDeleteOperation(bookmark));
+            },
+          },
+          lockReason,
+        ),
+      );
     }
     return items;
   }
@@ -272,20 +279,22 @@ function CreateBookmarkAtCommitModal({commit, dismiss}: {commit: CommitInfo; dis
           }}>
           <T>Cancel</T>
         </Button>
-        <Button
-          primary
-          onClick={() => {
-            runOperation(
-              new BookmarkCreateOperation(
-                latestSuccessorUnlessExplicitlyObsolete(commit),
-                bookmark,
-              ),
-            );
-            dismiss();
-          }}
-          disabled={bookmark.trim().length === 0}>
-          <T>Create</T>
-        </Button>
+        <OperationLockTooltip>
+          <Button
+            primary
+            onClick={() => {
+              runOperation(
+                new BookmarkCreateOperation(
+                  latestSuccessorUnlessExplicitlyObsolete(commit),
+                  bookmark,
+                ),
+              );
+              dismiss();
+            }}
+            disabled={bookmark.trim().length === 0}>
+            <T>Create</T>
+          </Button>
+        </OperationLockTooltip>
       </Row>
     </>
   );

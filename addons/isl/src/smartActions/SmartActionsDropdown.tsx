@@ -20,6 +20,7 @@ import serverAPI from '../ClientToServerAPI';
 import {bulkFetchFeatureFlags} from '../featureFlags';
 import {t} from '../i18n';
 import {Internal} from '../Internal';
+import {OperationLockTooltip, refuseWhileLocked, useOperationLockReason} from '../operationLock';
 import platform from '../platform';
 import {optimisticMergeConflicts} from '../previews';
 import {repositoryInfo, useSupportsAgentPrompts} from '../serverAPIState';
@@ -93,6 +94,7 @@ export function SmartActionsDropdown({commit}: {commit?: CommitInfo}) {
   const dropdownButtonRef = useRef<HTMLButtonElement>(null);
   const isMenuOpen = useAtomValue(contextMenuState) != null;
   const wasMenuOpenOnPointerDown = useRef(false);
+  const lockReason = useOperationLockReason();
 
   const featureFlags = useMemo(
     () => (featureFlagsLoadable.state === 'hasData' ? featureFlagsLoadable.data : {}),
@@ -182,6 +184,18 @@ export function SmartActionsDropdown({commit}: {commit?: CommitInfo}) {
     !selectedAction
   ) {
     return null;
+  }
+
+  if (lockReason != null) {
+    // A smart action asks an agent to work in the repository, which may change it.
+    return (
+      <OperationLockTooltip>
+        <Button kind="icon" data-testid="smart-actions-button">
+          <Icon icon="lightbulb-sparkle" />
+          {selectedAction.label}
+        </Button>
+      </OperationLockTooltip>
+    );
   }
 
   let buttonComponent;
@@ -350,6 +364,9 @@ function resolveDescription(config: SmartActionConfig, context: ActionContext): 
 }
 
 function runSmartAction(config: SmartActionConfig, context: ActionContext): void {
+  if (refuseWhileLocked()) {
+    return;
+  }
   tracker.track('SmartActionClicked', {
     extras: {action: config.trackEventName, withUserContext: context.userContext != null},
   });

@@ -24,20 +24,31 @@ export function RadioGroup<T extends string>({
   horizontal,
 }: {
   title?: string;
-  choices: Array<{value: T; title: react.ReactNode; tooltip?: string; disabled?: boolean}>;
+  choices: Array<{
+    value: T;
+    title: react.ReactNode;
+    tooltip?: string;
+    disabled?: boolean;
+    /** Looks and is announced as disabled, but stays focusable and still calls `onChange`. */
+    ariaDisabled?: boolean;
+    /** The id of an element that describes this choice to screen readers. */
+    ariaDescribedBy?: string;
+  }>;
   current: T;
   onChange: (t: T) => unknown;
   horizontal?: boolean;
 }) {
   const inner = (
     <fieldset className={cn(layout.flexCol, css.group, horizontal === true && css.horizontal)}>
-      {choices.map(({value, title, tooltip, disabled}) => (
+      {choices.map(({value, title, tooltip, disabled, ariaDisabled, ariaDescribedBy}) => (
         <Radio
           key={value}
           value={value}
           title={title}
           tooltip={tooltip}
           disabled={disabled}
+          ariaDisabled={ariaDisabled}
+          ariaDescribedBy={ariaDescribedBy}
           checked={current === value}
           onChange={() => onChange(value)}
         />
@@ -61,6 +72,8 @@ function Radio({
   checked,
   onChange,
   disabled,
+  ariaDisabled,
+  ariaDescribedBy,
 }: {
   title: react.ReactNode;
   value: string;
@@ -68,10 +81,14 @@ function Radio({
   checked: boolean;
   onChange: () => unknown;
   disabled?: boolean;
+  ariaDisabled?: boolean;
+  ariaDescribedBy?: string;
 }) {
   const id = useId();
   const inner = (
-    <label htmlFor={id} className={cn(layout.flexRow, css.label, disabled && css.disabled)}>
+    <label
+      htmlFor={id}
+      className={cn(layout.flexRow, css.label, (disabled || ariaDisabled) && css.disabled)}>
       <input
         type="radio"
         id={id}
@@ -81,6 +98,8 @@ function Radio({
         onChange={onChange}
         className="isl-radio"
         disabled={disabled}
+        aria-disabled={ariaDisabled || undefined}
+        aria-describedby={ariaDescribedBy}
       />
       {title}
     </label>

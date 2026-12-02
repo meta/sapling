@@ -7,13 +7,17 @@
 
 import type {EnsureAssignedTogether} from 'shared/EnsureAssignedTogether';
 import type {Operation} from './operations/Operation';
+import type {OperationLock} from './platform';
 import type {Disposable, Hash, ProgressStep, ServerToClientMessage} from './types';
 
-import {useCallback} from 'react';
+import {atom, useAtomValue} from 'jotai';
+import {useCallback, useEffect} from 'react';
 import {defer} from 'shared/utils';
 import serverAPI from './ClientToServerAPI';
 import {tracker} from './analytics';
 import {readAtom, useAtomSelect, writeAtom} from './jotaiUtils';
+import {operationLockAtom, refuseWhileLocked} from './operationLock';
+import platform from './platform';
 import {atomResetOnCwdChange} from './repositoryData';
 import {Timer} from './timer';
 import {registerCleanup, registerDisposable, short} from './utils';
@@ -395,6 +399,42 @@ registerDisposable(
   import.meta.hot,
 );
 
+/** Whether no operation this ISL started is running or queued. */
+const nothingRunningOrQueued = atom(get => {
+  const currentOperation = get(operationList).currentOperation;
+  const somethingRunning = currentOperation != null && currentOperation.exitCode == null;
+  return !somethingRunning && get(queuedOperations).length === 0;
+});
+
+let acknowledgedLock: OperationLock | null = null;
+let lockSeen = false;
+
+/**
+ * Acknowledges the embedding host's lock (`PlatformOperationLock.acknowledge`) once it is set and
+ * nothing this ISL started is running or queued: until then, ISL can still change the repository.
+ * Each new lock is acknowledged once, and lifting a lock ISL had seen right away. Mount once, at
+ * the root.
+ */
+export function useAcknowledgeOperationLock() {
+  const lock = useAtomValue(operationLockAtom);
+  const settled = useAtomValue(nothingRunningOrQueued);
+  useEffect(() => {
+    if (lock == null) {
+      if (lockSeen) {
+        lockSeen = false;
+        acknowledgedLock = null;
+        platform.operationLock?.acknowledge?.(false);
+      }
+      return;
+    }
+    lockSeen = true;
+    if (lock !== acknowledgedLock && settled) {
+      acknowledgedLock = lock;
+      platform.operationLock?.acknowledge?.(true);
+    }
+  }, [lock, settled]);
+}
+
 function saveQueuedOperationsOnError(operationIdThatErrored: string, error: Error) {
   const queued = readAtom(queuedOperations);
   // This may be called twice for the same operation (error, then also exit).
@@ -424,6 +464,9 @@ export function getLatestOperationInfo(operation: Operation): OperationInfo | un
 }
 
 export function runOperation(operation: Operation): Promise<undefined | Error> {
+  if (refuseWhileLocked()) {
+    return Promise.resolve(new Error('Operations are locked'));
+  }
   // TODO: check for hashes in arguments that are known to be obsolete already,
   // and mark those to not be rewritten.
   serverAPI.postMessage({

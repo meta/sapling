@@ -46,6 +46,7 @@ import {useCommandEvent} from './ISLShortcuts';
 import {Internal} from './Internal';
 import {T, t} from './i18n';
 import {readAtom} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {latestDag} from './serverAPIState';
 
 export function BookmarksManagerMenu() {
@@ -155,7 +156,7 @@ function StableLocationsSection() {
         <BookmarksList
           bookmarks={Object.entries(stableLocations.manual)?.map(([name, info]) => {
             const deleteButton = (
-              <Tooltip title={t('Remove this stable location')}>
+              <OperationLockTooltip title={t('Remove this stable location')}>
                 <Button
                   icon
                   onClick={e => {
@@ -164,7 +165,7 @@ function StableLocationsSection() {
                   }}>
                   <Icon icon="trash" />
                 </Button>
-              </Tooltip>
+              </OperationLockTooltip>
             );
             if (info == null) {
               return {
@@ -268,37 +269,41 @@ function AddStableLocation() {
               autoFocus
               maxTokens={1}
             />
-            <Button
-              ref={addRef}
-              primary
-              onClick={e => {
-                // only expect one token
-                const [[token]] = extractTokens(query);
-                const stable = token.trim();
-                if (stable) {
-                  addManualStable(stable);
-                  setQuery('');
-                  setShowingInput(false);
-                }
-                e.stopPropagation();
-              }}>
-              <T>Add</T>
-            </Button>
+            <OperationLockTooltip>
+              <Button
+                ref={addRef}
+                primary
+                onClick={e => {
+                  // only expect one token
+                  const [[token]] = extractTokens(query);
+                  const stable = token.trim();
+                  if (stable) {
+                    addManualStable(stable);
+                    setQuery('');
+                    setShowingInput(false);
+                  }
+                  e.stopPropagation();
+                }}>
+                <T>Add</T>
+              </Button>
+            </OperationLockTooltip>
           </Row>
         </div>
       ) : (
-        <Button
-          icon
-          onClick={e => {
-            e.stopPropagation();
-            setShowingInput(true);
+        <OperationLockTooltip>
+          <Button
+            icon
+            onClick={e => {
+              e.stopPropagation();
+              setShowingInput(true);
 
-            // Start fetching options as soon as we show the typeahead
-            getStableLocationsTypeaheadOptions();
-          }}>
-          <Icon icon="plus" />
-          <T>Add Stable Location</T>
-        </Button>
+              // Start fetching options as soon as we show the typeahead
+              getStableLocationsTypeaheadOptions();
+            }}>
+            <Icon icon="plus" />
+            <T>Add Stable Location</T>
+          </Button>
+        </OperationLockTooltip>
       )}
     </div>
   );

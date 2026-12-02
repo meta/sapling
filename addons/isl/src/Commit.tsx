@@ -68,6 +68,7 @@ import {
   writeAtom,
 } from './jotaiUtils';
 import {CONFLICT_SIDE_LABELS} from './mergeConflicts/consts';
+import {lockedContextMenuItem, operationLockReason, OperationLockTooltip} from './operationLock';
 import {getAmendToOperation, isAmendToAllowedForCommit} from './operationUtils';
 import {CommitCloudMoveCommitsOperation} from './operations/CommitCloudMoveCommitsOperation';
 import {GotoOperation} from './operations/GotoOperation';
@@ -167,6 +168,13 @@ function RepoRelativeCwd() {
   return <pre>{cwd}</pre>;
 }
 
+/** A commit context menu item; one that changes the repository is disabled while locked. */
+type CommitContextMenuItem = ContextMenuItem & {
+  loggingLabel?: string;
+  /** Required, so that every item says whether it is disabled while operations are locked. */
+  changesRepository: boolean;
+};
+
 export const Commit = memo(
   ({
     commit,
@@ -222,7 +230,7 @@ export const Commit = memo(
       const syncStatus = readAtom(syncStatusAtom)?.get(commit.hash);
 
       const copyHashFormat = readAtom(copyCommitHashFormatAtom);
-      const items: Array<ContextMenuItem & {loggingLabel?: string}> = [];
+      const items: Array<CommitContextMenuItem> = [];
 
       const selectedCommitHashes = readAtom(selectedCommitInfos)
         .map(info => (copyHashFormat === 'short' ? short(info.hash) : info.hash))
@@ -242,6 +250,7 @@ export const Commit = memo(
             clipboardCopy(text);
           },
           loggingLabel: 'Copy Selected Commit Hashes',
+          changesRepository: false,
         });
       } else {
         const hashToCopy = copyHashFormat === 'short' ? short(commit.hash) : commit.hash;
@@ -249,6 +258,7 @@ export const Commit = memo(
           label: <T replace={{$hash: short(commit?.hash)}}>Copy Commit Hash "$hash"</T>,
           onClick: () => clipboardCopy(hashToCopy),
           loggingLabel: 'Copy Commit Hash',
+          changesRepository: false,
         });
       }
 
@@ -264,6 +274,7 @@ export const Commit = memo(
             openBrowseUrlForHash(commit.hash);
           },
           loggingLabel: 'Browse Repo At This Commit',
+          changesRepository: false,
         });
       }
       const selectedDiffIDs = readAtom(selectedCommitInfos)
@@ -281,6 +292,7 @@ export const Commit = memo(
             clipboardCopy(text);
           },
           loggingLabel: 'Copy Selected Diff Numbers',
+          changesRepository: false,
         });
       } else if (!isPublic && commit.diffId != null) {
         items.push({
@@ -291,6 +303,7 @@ export const Commit = memo(
             clipboardCopy(commit.diffId ?? '', url);
           },
           loggingLabel: 'Copy Diff Number',
+          changesRepository: false,
         });
       }
       const multiDiffProvider = readAtom(codeReviewProvider);
@@ -306,6 +319,7 @@ export const Commit = memo(
               clipboardCopy(multiDiffUrl);
             },
             loggingLabel: 'Copy Multi-Diff URL',
+            changesRepository: false,
           });
           items.push({
             label: <T>Open Multi-Diff in Phabricator</T>,
@@ -313,6 +327,7 @@ export const Commit = memo(
               platform.openExternalLink(multiDiffUrl);
             },
             loggingLabel: 'Open Multi-Diff in Phabricator',
+            changesRepository: false,
           });
         }
       }
@@ -321,6 +336,7 @@ export const Commit = memo(
           label: <T>View Changes in Commit</T>,
           onClick: () => showComparison({type: ComparisonType.Committed, hash: commit.hash}),
           loggingLabel: 'View Changes in Commit',
+          changesRepository: false,
         });
 
         const commitRangeComparison = readAtom(selectedCommitsRangeComparison);
@@ -330,6 +346,7 @@ export const Commit = memo(
             label: <T>View Changes Across Selected Commits</T>,
             onClick: () => showComparison(commitRangeComparison),
             loggingLabel: 'View Changes Across Selected Commits',
+            changesRepository: false,
           });
         }
 
@@ -362,6 +379,7 @@ export const Commit = memo(
                 );
               },
               loggingLabel: submittable.length > 1 ? 'Submit Multiple Commits' : 'Submit Commit',
+              changesRepository: true,
             });
           }
           // Bulk publish for multi-selected unpublished/draft diffs
@@ -395,6 +413,7 @@ export const Commit = memo(
                   }
                 },
                 loggingLabel: publishActions.length > 1 ? 'Publish Multiple Diffs' : 'Publish Diff',
+                changesRepository: true,
               });
             }
           }
@@ -409,6 +428,7 @@ export const Commit = memo(
               showComparison({type: ComparisonType.SinceLastCodeReviewSubmit, hash: commit.hash});
             },
             loggingLabel: 'Compare with Provider',
+            changesRepository: false,
           });
         }
       }
@@ -422,6 +442,7 @@ export const Commit = memo(
               label: <T replace={{$number: commit.diffId}}>Update Diff $number</T>,
               type: 'submenu',
               children: actions,
+              changesRepository: true,
             });
           }
         }
@@ -431,6 +452,7 @@ export const Commit = memo(
         items.push({
           label: 'Rebase onto',
           type: 'submenu',
+          changesRepository: true,
           children:
             suggestedRebases
               ?.filter(([dest]) => !commit.isDot || !dest.isDot)
@@ -457,6 +479,7 @@ export const Commit = memo(
           items.push({
             label: <T>Amend changes to here</T>,
             onClick: () => runOperation(getAmendToOperation(commit)),
+            changesRepository: true,
           });
         }
         if (!isObsoleted) {
@@ -473,6 +496,7 @@ export const Commit = memo(
             ),
             onClick: hasUncommittedChanges ? () => null : handleSplit,
             loggingLabel: 'Split',
+            changesRepository: true,
           });
         }
         items.push({
@@ -481,6 +505,7 @@ export const Commit = memo(
             createBookmarkAtCommit(commit);
           },
           loggingLabel: 'Create Bookmark',
+          changesRepository: true,
         });
         const hideSelectedInfos = readAtom(selectedCommitInfos);
         const isHideMultiSelect =
@@ -496,6 +521,7 @@ export const Commit = memo(
                 ),
               ),
             loggingLabel: 'Hide Selected Commits',
+            changesRepository: true,
           });
         } else {
           items.push({
@@ -506,6 +532,7 @@ export const Commit = memo(
                 new HideOperation(latestSuccessorUnlessExplicitlyObsolete(commit)),
               ),
             loggingLabel: 'Hide Commit',
+            changesRepository: true,
           });
         }
       }
@@ -570,6 +597,7 @@ export const Commit = memo(
                 <T>Move to workspace</T>
               ),
               type: 'submenu',
+              changesRepository: true,
               children: destinations.map(ws => ({
                 label: ws,
                 onClick: () => {
@@ -587,6 +615,7 @@ export const Commit = memo(
             await gotoAction(runOperation, commit);
           },
           loggingLabel: 'Goto',
+          changesRepository: true,
         });
       }
       if (commit.fullRepoBranch != null) {
@@ -594,7 +623,12 @@ export const Commit = memo(
           commit.fullRepoBranch,
         );
         if (fullRepoBranchItems != null && fullRepoBranchItems instanceof Array) {
-          items.push(...fullRepoBranchItems);
+          items.push(
+            ...fullRepoBranchItems.map((item: ContextMenuItem) => ({
+              ...item,
+              changesRepository: true,
+            })),
+          );
         }
       }
       return items;
@@ -602,20 +636,26 @@ export const Commit = memo(
 
     const contextMenu = useContextMenu(
       (): Array<ContextMenuItem> => {
-        return makeContextMenuOptions().map((item: ContextMenuItem & {loggingLabel?: string}) => {
-          if (item.type == null && notEmpty(item.loggingLabel)) {
-            return {
-              ...item,
-              onClick: () => {
-                tracker.track('CommitContextMenuItemClick', {
-                  extras: {choice: item.loggingLabel},
-                });
-                item.onClick?.();
-              },
-            };
-          }
-          return item;
-        });
+        const lockReason = readAtom(operationLockReason);
+        return makeContextMenuOptions().map(
+          ({changesRepository, ...item}: CommitContextMenuItem): ContextMenuItem => {
+            if (lockReason != null && changesRepository === true) {
+              return lockedContextMenuItem(item, lockReason);
+            }
+            if (item.type == null && notEmpty(item.loggingLabel)) {
+              return {
+                ...item,
+                onClick: () => {
+                  tracker.track('CommitContextMenuItemClick', {
+                    extras: {choice: item.loggingLabel},
+                  });
+                  item.onClick?.();
+                },
+              };
+            }
+            return item;
+          },
+        );
       },
       {onOpen: () => setIsActioning(true), onDismiss: () => setIsActioning(false)},
     );
@@ -629,13 +669,15 @@ export const Commit = memo(
           <Button onClick={() => handlePreviewedOperation(/* cancel */ true)}>
             <T>Cancel</T>
           </Button>
-          <Button
-            primary
-            onClick={() => {
-              return handleRebaseConfirmation(commit, handlePreviewedOperation);
-            }}>
-            <T>Run Rebase</T>
-          </Button>
+          <OperationLockTooltip>
+            <Button
+              primary
+              onClick={() => {
+                return handleRebaseConfirmation(commit, handlePreviewedOperation);
+              }}>
+              <T>Run Rebase</T>
+            </Button>
+          </OperationLockTooltip>
         </React.Fragment>,
       );
     } else if (previewType === CommitPreview.HIDDEN_ROOT) {
@@ -661,7 +703,7 @@ export const Commit = memo(
     if (!actionsPrevented && !commit.isDot) {
       floatingCommitActions.push(
         <span className="goto-button" key="goto-button">
-          <Tooltip
+          <OperationLockTooltip
             title={t(
               'Update files in the working copy to match this commit. Mark this commit as the "current commit".',
             )}
@@ -677,7 +719,7 @@ export const Commit = memo(
               <T>Goto</T>
               <Icon icon="newline" />
             </Button>
-          </Tooltip>
+          </OperationLockTooltip>
         </span>,
       );
     }
@@ -925,7 +967,7 @@ function RenameWorktreeButton({wt, name}: {wt: WorktreeEntry; name: string}) {
   }
   const title = t('Rename worktree $name', {replace: {$name: name}});
   return (
-    <Tooltip title={title} delayMs={250}>
+    <OperationLockTooltip title={title} delayMs={250}>
       <Button
         icon
         aria-label={title}
@@ -951,7 +993,7 @@ function RenameWorktreeButton({wt, name}: {wt: WorktreeEntry; name: string}) {
         }}>
         <Icon icon="edit" />
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }
 
@@ -959,7 +1001,7 @@ function RemoveWorktreeButton({wt, name}: {wt: WorktreeEntry; name: string}) {
   const runOperation = useRunOperation();
   const title = t('Remove worktree $name', {replace: {$name: name}});
   return (
-    <Tooltip title={title} delayMs={250}>
+    <OperationLockTooltip title={title} delayMs={250}>
       <Button
         icon
         aria-label={title}
@@ -995,7 +1037,7 @@ function RemoveWorktreeButton({wt, name}: {wt: WorktreeEntry; name: string}) {
         }}>
         <Icon icon="trash" />
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }
 
@@ -1035,9 +1077,11 @@ function OpenCommitInfoButton({
 function ConfirmHideButton({onClick}: {onClick: () => unknown}) {
   const ref = useAutofocusRef() as React.MutableRefObject<null>;
   return (
-    <Button ref={ref} primary onClick={onClick}>
-      <T>Hide</T>
-    </Button>
+    <OperationLockTooltip>
+      <Button ref={ref} primary onClick={onClick}>
+        <T>Hide</T>
+      </Button>
+    </OperationLockTooltip>
   );
 }
 
@@ -1050,9 +1094,11 @@ function ConfirmCombineButtons() {
       <Button onClick={cancel}>
         <T>Cancel</T>
       </Button>
-      <Button ref={ref} primary onClick={run}>
-        <T>Run Combine</T>
-      </Button>
+      <OperationLockTooltip>
+        <Button ref={ref} primary onClick={run}>
+          <T>Run Combine</T>
+        </Button>
+      </OperationLockTooltip>
     </>
   );
 }

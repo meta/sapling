@@ -21,6 +21,7 @@ import {tracker} from './analytics';
 import {findPublicBaseAncestor} from './getCommitTree';
 import {T} from './i18n';
 import {atomFamilyWeak, readAtom} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {BulkRebaseOperation} from './operations/BulkRebaseOperation';
 import {RebaseAllDraftCommitsOperation} from './operations/RebaseAllDraftCommitsOperation';
 import {RebaseOperation} from './operations/RebaseOperation';
@@ -177,16 +178,18 @@ export function SuggestedRebaseButton({
     );
   });
   return (
-    <Button icon={!isBulk} onClick={showContextMenu}>
-      <Icon icon="git-pull-request" slot="start" />
-      {isAllDraftCommits ? (
-        <T>Rebase all onto&hellip;</T>
-      ) : isBulk ? (
-        <T>Rebase selected commits onto...</T>
-      ) : (
-        <T>Rebase onto&hellip;</T>
-      )}
-    </Button>
+    <OperationLockTooltip>
+      <Button icon={!isBulk} onClick={showContextMenu}>
+        <Icon icon="git-pull-request" slot="start" />
+        {isAllDraftCommits ? (
+          <T>Rebase all onto&hellip;</T>
+        ) : isBulk ? (
+          <T>Rebase selected commits onto...</T>
+        ) : (
+          <T>Rebase onto&hellip;</T>
+        )}
+      </Button>
+    </OperationLockTooltip>
   );
 }
 

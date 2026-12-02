@@ -18,6 +18,7 @@ import {tracker} from '../analytics';
 import {effectiveSchemaForCommit, latestCommitMessageFields} from '../codeReview/CodeReviewInfo';
 import {expandCommitInfoView} from '../drawerState';
 import {atomFamilyWeak, localStorageBackedAtomFamily, readAtom, writeAtom} from '../jotaiUtils';
+import {operationLockReason} from '../operationLock';
 import {AmendMessageOperation} from '../operations/AmendMessageOperation';
 import {AmendOperation, PartialAmendOperation} from '../operations/AmendOperation';
 import {CommitOperation, PartialCommitOperation} from '../operations/CommitOperation';
@@ -336,13 +337,14 @@ const rawCommitMode = atom<CommitInfoMode>('amend');
  * It may only be in the "commit" mode when the commit being viewed is the head commit,
  * though it may be set to "commit" mode even when looking at a non-head commit,
  * and it'll be in commit when when you do look at the head commit.
+ * While operations are locked it is "amend", so the commit form does not show; it comes back
+ * (with its typed message) once they are unlocked.
  */
 export const commitMode = atom(
   get => {
     const commitInfoCommit = get(commitInfoViewCurrentCommits);
     const rawMode = get(rawCommitMode);
-    if (commitInfoCommit == null) {
-      // loading state
+    if (commitInfoCommit == null || get(operationLockReason) != null) {
       return 'amend';
     }
     if (commitInfoCommit.length === 1 && commitInfoCommit[0].isDot) {

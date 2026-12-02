@@ -34,6 +34,26 @@ export type PersistedStateOptions = {
   validate?: (value: Json) => boolean;
 };
 
+/** The embedding host's lock on operations, with its reason for the person when it gave one. */
+export type OperationLock = {reason?: string};
+
+/**
+ * Lets the embedding host stop ISL from changing the repository, for example while another tool
+ * works in it. While locked, ISL runs no operations and disables its actions, but keeps showing
+ * the repository.
+ */
+export interface PlatformOperationLock {
+  /** The current lock, or null when operations may run. */
+  getLock(): OperationLock | null;
+  onDidChangeLock(callback: (lock: OperationLock | null) => unknown): Disposable;
+  /**
+   * Called once ISL has applied a lock (`true`): it is set and no operation ISL started is running
+   * or queued, so ISL can no longer change the repository. Each new lock is acknowledged once. Also
+   * called (`false`) when a lock ISL had seen is lifted.
+   */
+  acknowledge?(locked: boolean): void;
+}
+
 export interface PlatformVisibility {
   getVisibility(): PageVisibility;
   onDidChangeVisibility(callback: (visibility: PageVisibility) => unknown): Disposable;
@@ -103,6 +123,9 @@ export interface Platform {
   /** Optional embedding-host activity. Effective visibility is the least-active
    * value reported by this source and the browser document. */
   visibility?: PlatformVisibility;
+
+  /** Optional lock the embedding host holds on operations. Without one, operations always run. */
+  operationLock?: PlatformOperationLock;
 
   /** If the platform has a notion of pending edits (typically from an AI), methods for listening and resolving them. */
   suggestedEdits?: {

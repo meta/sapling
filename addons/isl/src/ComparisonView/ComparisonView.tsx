@@ -34,6 +34,7 @@ import {EmptyState} from '../EmptyState';
 import {useGeneratedFileStatuses} from '../GeneratedFile';
 import {T, t} from '../i18n';
 import {atomFamilyWeak, atomLoadableWithRefresh, localStorageBackedAtom} from '../jotaiUtils';
+import {OperationLockTooltip} from '../operationLock';
 import {AddOperation} from '../operations/AddOperation';
 import {AddRemoveOperation} from '../operations/AddRemoveOperation';
 import {useRunOperation} from '../operationsState';
@@ -172,18 +173,20 @@ function UntrackedFilesBanner({
       icon={<Icon icon="warning" />}
       alwaysShowButtons
       buttons={
-        <Button
-          data-testid="comparison-track-untracked-files"
-          disabled={isTracking}
-          onClick={async () => {
-            setIsTracking(true);
-            await runOperation(new AddRemoveOperation(paths));
-            setIsTracking(false);
-            onTracked();
-          }}>
-          <Icon icon={isTracking ? 'loading' : 'add'} slot="start" />
-          <T count={paths.length}>trackUntrackedFiles</T>
-        </Button>
+        <OperationLockTooltip>
+          <Button
+            data-testid="comparison-track-untracked-files"
+            disabled={isTracking}
+            onClick={async () => {
+              setIsTracking(true);
+              await runOperation(new AddRemoveOperation(paths));
+              setIsTracking(false);
+              onTracked();
+            }}>
+            <Icon icon={isTracking ? 'loading' : 'add'} slot="start" />
+            <T count={paths.length}>trackUntrackedFiles</T>
+          </Button>
+        </OperationLockTooltip>
       }>
       {paths.length === 1 ? (
         <span data-testid="comparison-untracked-files-banner">
@@ -209,18 +212,20 @@ function UntrackedFileNotice({path, onTracked}: {path: string; onTracked: () => 
       <Subtle>
         <T>Track it to see its changes here and include it in a commit.</T>
       </Subtle>
-      <Button
-        data-testid="comparison-track-untracked-file"
-        disabled={isTracking}
-        onClick={async () => {
-          setIsTracking(true);
-          await runOperation(new AddOperation(path));
-          setIsTracking(false);
-          onTracked();
-        }}>
-        <Icon icon={isTracking ? 'loading' : 'add'} slot="start" />
-        <T>Track file</T>
-      </Button>
+      <OperationLockTooltip>
+        <Button
+          data-testid="comparison-track-untracked-file"
+          disabled={isTracking}
+          onClick={async () => {
+            setIsTracking(true);
+            await runOperation(new AddOperation(path));
+            setIsTracking(false);
+            onTracked();
+          }}>
+          <Icon icon={isTracking ? 'loading' : 'add'} slot="start" />
+          <T>Track file</T>
+        </Button>
+      </OperationLockTooltip>
     </EmptyState>
   );
 }

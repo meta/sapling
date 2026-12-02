@@ -30,6 +30,7 @@ import {DagCommitInfo} from '../dag/dagCommitInfo';
 import {useHeartbeat} from '../heartbeat';
 import {t, T} from '../i18n';
 import {atomWithOnChange} from '../jotaiUtils';
+import {OperationLockTooltip} from '../operationLock';
 import {NopOperation} from '../operations/NopOperation';
 import {useRunOperation} from '../operationsState';
 import platform from '../platform';
@@ -420,11 +421,11 @@ function NopOperationButtons() {
   return (
     <>
       {[2, 5, 20].map(durationSeconds => (
-        <Button
-          key={durationSeconds}
-          onClick={() => runOperation(new NopOperation(durationSeconds))}>
-          <T replace={{$sec: durationSeconds}}>Nop $sec s</T>
-        </Button>
+        <OperationLockTooltip key={durationSeconds}>
+          <Button onClick={() => runOperation(new NopOperation(durationSeconds))}>
+            <T replace={{$sec: durationSeconds}}>Nop $sec s</T>
+          </Button>
+        </OperationLockTooltip>
       ))}
     </>
   );

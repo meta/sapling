@@ -7,18 +7,18 @@
 
 import type {CommitInfo} from './types';
 
-import {Tooltip} from 'isl-components/Tooltip';
 import {atom, useAtomValue} from 'jotai';
-import {HighlightCommitsWhileHovering} from './HighlightedCommits';
-import {OperationDisabledButton} from './OperationDisabledButton';
-import {multiSubmitUpdateMessage} from './SubmitUpdateMessageInput';
 import {allDiffSummaries, codeReviewProvider} from './codeReview/CodeReviewInfo';
 import {submitAsDraft} from './codeReview/DraftCheckbox';
 import {publishWhenReady} from './codeReview/PublishWhenReadyCheckbox';
+import {HighlightCommitsWhileHovering} from './HighlightedCommits';
 import {t, T} from './i18n';
 import {readAtom, writeAtom} from './jotaiUtils';
+import {OperationDisabledButton} from './OperationDisabledButton';
+import {OperationLockTooltip} from './operationLock';
 import {dagWithPreviews} from './previews';
 import {selectedCommits} from './selection';
+import {multiSubmitUpdateMessage} from './SubmitUpdateMessageInput';
 
 /**
  * If the selected commits are submittable by the review provider,
@@ -67,14 +67,14 @@ export function SubmitSelectionButton({commit}: {commit?: CommitInfo}) {
   }
 
   return (
-    <Tooltip
-      title={t('Submit $count selected commits for code review with $provider', {
-        replace: {
-          $count: String(submittable.length),
-          $provider: provider.label ?? 'remote',
-        },
-      })}>
-      <HighlightCommitsWhileHovering toHighlight={submittable}>
+    <HighlightCommitsWhileHovering toHighlight={submittable}>
+      <OperationLockTooltip
+        title={t('Submit $count selected commits for code review with $provider', {
+          replace: {
+            $count: String(submittable.length),
+            $provider: provider.label ?? 'remote',
+          },
+        })}>
         <OperationDisabledButton
           runOperation={() => {
             const updateMessage = readAtom(multiSubmitUpdateMessage(submittable));
@@ -93,7 +93,7 @@ export function SubmitSelectionButton({commit}: {commit?: CommitInfo}) {
             <T replace={{$count: submittable.length}}>Submit $count commits</T>
           )}
         </OperationDisabledButton>
-      </HighlightCommitsWhileHovering>
-    </Tooltip>
+      </OperationLockTooltip>
+    </HighlightCommitsWhileHovering>
   );
 }

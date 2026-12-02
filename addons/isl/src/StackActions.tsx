@@ -10,7 +10,7 @@ import type {Hash} from './types';
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {DOCUMENTATION_DELAY, Tooltip} from 'isl-components/Tooltip';
+import {DOCUMENTATION_DELAY} from 'isl-components/Tooltip';
 import {useAtom, useAtomValue} from 'jotai';
 import {type ContextMenuItem, useContextMenu} from 'shared/ContextMenu';
 import {CleanupButton, isStackEligibleForCleanup} from './Cleanup';
@@ -24,6 +24,7 @@ import {allDiffSummaries, codeReviewProvider} from './codeReview/CodeReviewInfo'
 import {SyncStatus, syncStatusAtom} from './codeReview/syncStatus';
 import {T, t} from './i18n';
 import {IconStack} from './icons/IconStack';
+import {lockedContextMenuItem, OperationLockTooltip, useOperationLockReason} from './operationLock';
 import {useRunOperation} from './operationsState';
 import {useUncommittedSelection} from './partialSelection';
 import {dagWithPreviews} from './previews';
@@ -55,7 +56,10 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
   // Non-empty only when actions is non-empty.
   const moreActions: Array<ContextMenuItem> = [];
   const confirmShouldSubmit = useShowConfirmSubmitStack();
-  const contextMenu = useContextMenu(() => moreActions);
+  const lockReason = useOperationLockReason();
+  const contextMenu = useContextMenu(() =>
+    moreActions.map(item => lockedContextMenuItem(item, lockReason)),
+  );
 
   const isStackEditingActivated =
     stackHashes.size > 0 &&
@@ -126,8 +130,8 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
         );
       }
       actions.push(
-        <Tooltip key="resubmit-stack" component={() => <TooltipContent />} placement="bottom">
-          <HighlightCommitsWhileHovering toHighlight={resubmittableStack}>
+        <HighlightCommitsWhileHovering key="resubmit-stack" toHighlight={resubmittableStack}>
+          <OperationLockTooltip component={() => <TooltipContent />} placement="bottom">
             <OperationDisabledButton
               // Use the diffId in the key so that only this "resubmit stack" button shows the spinner.
               contextKey={`resubmit-stack-on-${info.diffId}`}
@@ -146,8 +150,8 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
               }}>
               <T>Resubmit stack</T>
             </OperationDisabledButton>
-          </HighlightCommitsWhileHovering>
-        </Tooltip>,
+          </OperationLockTooltip>
+        </HighlightCommitsWhileHovering>,
       );
       // any non-submitted diffs -> "submit all commits this stack" in hidden group
       if (
@@ -199,8 +203,8 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
       );
       // NO existing diffs -> show submit stack ()
       actions.push(
-        <Tooltip key="submit-stack" title={tooltip} placement="bottom">
-          <HighlightCommitsWhileHovering toHighlight={submittableStack}>
+        <HighlightCommitsWhileHovering key="submit-stack" toHighlight={submittableStack}>
+          <OperationLockTooltip title={tooltip} placement="bottom">
             <OperationDisabledButton
               contextKey={contextKey}
               kind="icon"
@@ -219,8 +223,8 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
               }}>
               <T>Submit stack</T>
             </OperationDisabledButton>
-          </HighlightCommitsWhileHovering>
-        </Tooltip>,
+          </OperationLockTooltip>
+        </HighlightCommitsWhileHovering>,
       );
     }
   }
@@ -303,7 +307,7 @@ function StackEditButton({info}: {info: DagCommitInfo}): React.ReactElement | nu
 
   return (
     <HighlightCommitsWhileHovering key="submit-stack" toHighlight={highlight}>
-      <Tooltip title={title} delayMs={tooltipDelay} placement="bottom">
+      <OperationLockTooltip title={title} delayMs={tooltipDelay} placement="bottom">
         <Button
           className={`edit-stack-button${disabled ? ' disabled' : ''}`}
           disabled={disabled}
@@ -317,7 +321,7 @@ function StackEditButton({info}: {info: DagCommitInfo}): React.ReactElement | nu
           {icon}
           <T>Edit stack</T>
         </Button>
-      </Tooltip>
+      </OperationLockTooltip>
     </HighlightCommitsWhileHovering>
   );
 }
@@ -351,7 +355,7 @@ export function AbsorbButton() {
     );
 
   return (
-    <Tooltip title={tooltipText}>
+    <OperationLockTooltip title={tooltipText}>
       <Button
         icon
         key="absorb"
@@ -365,6 +369,6 @@ export function AbsorbButton() {
         <Icon slot="start" icon="replace-all" />
         <T>Absorb</T>
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }

@@ -27,6 +27,7 @@ import {tracker} from './analytics';
 import {findPublicBaseAncestor} from './getCommitTree';
 import {t, T} from './i18n';
 import {configBackedAtom, readAtom} from './jotaiUtils';
+import {OperationLockTooltip, refuseWhileLocked, useOperationLockReason} from './operationLock';
 import {GotoOperation} from './operations/GotoOperation';
 import {GraftOperation} from './operations/GraftOperation';
 import {PullRevOperation} from './operations/PullRevOperation';
@@ -41,8 +42,19 @@ import './DownloadCommitsMenu.css';
 
 export function DownloadCommitsTooltipButton() {
   const additionalToggles = useCommandEvent('ToggleDownloadCommitsDropdown');
+  const lockReason = useOperationLockReason();
+  if (lockReason != null) {
+    return (
+      <OperationLockTooltip placement="bottom">
+        <Button icon data-testid="download-commits-tooltip-button">
+          <Icon icon="cloud-download" />
+        </Button>
+      </OperationLockTooltip>
+    );
+  }
   return (
     <Tooltip
+      key="unlocked"
       trigger="click"
       component={dismiss => <DownloadCommitsTooltip dismiss={dismiss} />}
       placement="bottom"
@@ -94,6 +106,9 @@ function DownloadCommitsTooltip({dismiss}: {dismiss: () => unknown}) {
   const [shouldGoto, setShouldGoto] = useAtom(downloadCommitShouldGoto);
 
   const doCommitDownload = async () => {
+    if (refuseWhileLocked()) {
+      return;
+    }
     tracker.track('ClickPullButton', {
       extras: {
         rebaseType,
@@ -206,12 +221,14 @@ function DownloadCommitsTooltip({dismiss}: {dismiss: () => unknown}) {
             }}
             ref={downloadDiffTextArea}
           />
-          <Button
-            data-testid="download-commit-button"
-            disabled={enteredRevset.trim().length === 0}
-            onClick={doCommitDownload}>
-            <T>Pull</T>
-          </Button>
+          <OperationLockTooltip>
+            <Button
+              data-testid="download-commit-button"
+              disabled={enteredRevset.trim().length === 0}
+              onClick={doCommitDownload}>
+              <T>Pull</T>
+            </Button>
+          </OperationLockTooltip>
         </div>
         <div className="download-commits-input-row">
           <Tooltip title={t('After downloading this commit, also go there')}>

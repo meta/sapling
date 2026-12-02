@@ -7,11 +7,12 @@
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {DOCUMENTATION_DELAY, Tooltip} from 'isl-components/Tooltip';
+import {DOCUMENTATION_DELAY} from 'isl-components/Tooltip';
 import {useAtomValue} from 'jotai';
 import {getChangedFilesForHash} from './ChangedFilesWithFetching';
 import {codeReviewProvider, diffSummary} from './codeReview/CodeReviewInfo';
 import {t, T} from './i18n';
+import {OperationLockTooltip} from './operationLock';
 import {UncommitOperation} from './operations/Uncommit';
 import {useRunOperation} from './operationsState';
 import {dagWithPreviews} from './previews';
@@ -36,7 +37,7 @@ export function UncommitButton() {
     return null;
   }
   return (
-    <Tooltip
+    <OperationLockTooltip
       delayMs={DOCUMENTATION_DELAY}
       title={
         hasChildren
@@ -81,6 +82,6 @@ export function UncommitButton() {
         <Icon icon="debug-step-out" slot="start" />
         <T>Uncommit</T>
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }

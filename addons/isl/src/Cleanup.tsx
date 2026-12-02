@@ -10,12 +10,12 @@ import type {CommitInfo, DiffSummary, Hash} from './types';
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {Tooltip} from 'isl-components/Tooltip';
 import {useAtomValue} from 'jotai';
 import {nullthrows} from 'shared/utils';
 import {OperationDisabledButton} from './OperationDisabledButton';
 import {allDiffSummaries, codeReviewProvider} from './codeReview/CodeReviewInfo';
 import {t, T} from './i18n';
+import {OperationLockTooltip} from './operationLock';
 import {HideOperation} from './operations/HideOperation';
 import {useRunOperation} from './operationsState';
 import {type Dag, dagWithPreviews} from './previews';
@@ -55,7 +55,7 @@ export function isStackEligibleForCleanup(
 export function CleanupButton({commit, hasChildren}: {commit: CommitInfo; hasChildren: boolean}) {
   const runOperation = useRunOperation();
   return (
-    <Tooltip
+    <OperationLockTooltip
       title={
         hasChildren
           ? t('You can safely "clean up" by hiding this stack of commits.')
@@ -70,7 +70,7 @@ export function CleanupButton({commit, hasChildren}: {commit: CommitInfo; hasChi
         <Icon icon="eye-closed" slot="start" />
         {hasChildren ? <T>Clean up stack</T> : <T>Clean up</T>}
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }
 
@@ -89,7 +89,7 @@ export function CleanupAllButton() {
 
   const disabled = cleanableStacks.length === 0;
   return (
-    <Tooltip
+    <OperationLockTooltip
       title={
         disabled
           ? t('No landed or closed commits to hide')
@@ -107,6 +107,6 @@ export function CleanupAllButton() {
         disabled={disabled}>
         <T>Clean up all</T>
       </OperationDisabledButton>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }

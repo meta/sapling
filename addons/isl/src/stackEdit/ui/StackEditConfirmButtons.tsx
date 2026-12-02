@@ -21,6 +21,7 @@ import {Internal} from '../../Internal';
 import {tracker} from '../../analytics';
 import {T, t} from '../../i18n';
 import {writeAtom} from '../../jotaiUtils';
+import {OperationLockTooltip, refuseWhileLocked} from '../../operationLock';
 import {ImportStackOperation} from '../../operations/ImportStackOperation';
 import {RebaseOperation} from '../../operations/RebaseOperation';
 import {useRunOperation} from '../../operationsState';
@@ -128,7 +129,7 @@ export function StackEditConfirmButtons(): React.ReactElement {
     startCommit?.originalNodes != null ? [...startCommit.originalNodes][0] : null;
 
   const handleAISplit = () => {
-    if (splitCommitHash == null) {
+    if (splitCommitHash == null || refuseWhileLocked()) {
       return;
     }
     const numFilesInCommit = startCommit?.files?.size ?? 0;
@@ -212,7 +213,7 @@ export function StackEditConfirmButtons(): React.ReactElement {
           <T>Cancel</T>
         </Button>
       </Tooltip>
-      <Tooltip title={confirmTooltip} delayMs={DOCUMENTATION_DELAY} placement="bottom">
+      <OperationLockTooltip title={confirmTooltip} delayMs={DOCUMENTATION_DELAY} placement="bottom">
         <Button
           className="confirm-edit-stack-button"
           data-testid="confirm-edit-stack-button"
@@ -220,7 +221,7 @@ export function StackEditConfirmButtons(): React.ReactElement {
           onClick={handleSaveChanges}>
           {confirmText}
         </Button>
-      </Tooltip>
+      </OperationLockTooltip>
     </>
   );
 }

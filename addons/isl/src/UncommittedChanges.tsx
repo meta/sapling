@@ -72,6 +72,7 @@ import {
   shouldAutoResolveAllBeforeContinue,
   shouldPartialAbort,
 } from './mergeConflicts/state';
+import {OperationLockTooltip, refuseWhileLocked} from './operationLock';
 import {AbortMergeOperation} from './operations/AbortMergeOperation';
 import {AddRemoveOperation} from './operations/AddRemoveOperation';
 import {getAmendOperation} from './operations/AmendOperation';
@@ -435,6 +436,9 @@ export function UncommittedChanges({place}: {place: Place}) {
 
   const openCommitForm = useCallback(
     (which: 'commit' | 'amend') => {
+      if (refuseWhileLocked()) {
+        return;
+      }
       // make sure view is expanded
       expandCommitInfoView();
 
@@ -469,12 +473,18 @@ export function UncommittedChanges({place}: {place: Place}) {
   );
 
   const onConfirmQuickCommit = async () => {
+    if (refuseWhileLocked()) {
+      return;
+    }
     const shouldContinue = await confirmUnsavedFiles();
     if (!shouldContinue) {
       return;
     }
 
     if (!(await confirmSuggestedEditsForFiles('quick-commit', 'accept', selection.selection))) {
+      return;
+    }
+    if (refuseWhileLocked()) {
       return;
     }
 
@@ -511,7 +521,7 @@ export function UncommittedChanges({place}: {place: Place}) {
   const addremoveButton = uncommittedChanges.some(file =>
     UNTRACKED_OR_MISSING.includes(file.status),
   ) ? (
-    <Tooltip
+    <OperationLockTooltip
       delayMs={DOCUMENTATION_DELAY}
       title={t('Add all untracked files and remove all missing files.')}>
       <Button
@@ -531,7 +541,7 @@ export function UncommittedChanges({place}: {place: Place}) {
         <Icon slot="start" icon="expand-all" />
         <T>Add/Remove</T>
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   ) : null;
 
   const onShelve = async () => {
@@ -604,7 +614,7 @@ export function UncommittedChanges({place}: {place: Place}) {
               <T>Deselect All</T>
             </Button>
             {addremoveButton}
-            <Tooltip
+            <OperationLockTooltip
               delayMs={DOCUMENTATION_DELAY}
               title={t(
                 'Discard selected uncommitted changes, including untracked files.\n\nNote: Changes will be irreversibly lost.',
@@ -626,6 +636,9 @@ export function UncommittedChanges({place}: {place: Place}) {
                       confirmLabel: t('Discard'),
                     }))
                   ) {
+                    return;
+                  }
+                  if (refuseWhileLocked()) {
                     return;
                   }
                   if (allFilesSelected) {
@@ -670,7 +683,7 @@ export function UncommittedChanges({place}: {place: Place}) {
                 <Icon slot="start" icon="trashcan" />
                 <T>Discard</T>
               </Button>
-            </Tooltip>
+            </OperationLockTooltip>
             <AbsorbButton />
             <SmartActionsDropdown key="smartActions" />
           </>
@@ -704,14 +717,16 @@ export function UncommittedChanges({place}: {place: Place}) {
           </div>
           <div className="button-row">
             <span className="quick-commit-inputs">
-              <Button
-                icon
-                disabled={noFilesSelected}
-                data-testid="quick-commit-button"
-                onClick={onConfirmQuickCommit}>
-                <Icon slot="start" icon="plus" />
-                <T>Commit</T>
-              </Button>
+              <OperationLockTooltip>
+                <Button
+                  icon
+                  disabled={noFilesSelected}
+                  data-testid="quick-commit-button"
+                  onClick={onConfirmQuickCommit}>
+                  <Icon slot="start" icon="plus" />
+                  <T>Commit</T>
+                </Button>
+              </OperationLockTooltip>
               <HorizontallyGrowingTextField
                 data-testid="quick-commit-title"
                 placeholder="Title"
@@ -723,16 +738,19 @@ export function UncommittedChanges({place}: {place: Place}) {
                 }}
               />
             </span>
-            <Button
-              icon
-              className="show-on-hover"
-              onClick={() => {
-                openCommitForm('commit');
-              }}>
-              <Icon slot="start" icon="edit" />
-              <T>Commit as...</T>
-            </Button>
-            <Tooltip
+            <OperationLockTooltip>
+              <Button
+                icon
+                className="show-on-hover"
+                data-testid="commit-as-button"
+                onClick={() => {
+                  openCommitForm('commit');
+                }}>
+                <Icon slot="start" icon="edit" />
+                <T>Commit as...</T>
+              </Button>
+            </OperationLockTooltip>
+            <OperationLockTooltip
               title={t(
                 'Save selected uncommitted changes for later unshelving. Removes these changes from the working copy.',
               )}>
@@ -740,56 +758,65 @@ export function UncommittedChanges({place}: {place: Place}) {
                 disabled={noFilesSelected || hasChunkSelection}
                 icon
                 className="show-on-hover"
+                data-testid="shelve-button"
                 onClick={onShelve}>
                 <Icon slot="start" icon="archive" />
                 <T>Shelve</T>
               </Button>
-            </Tooltip>
+            </OperationLockTooltip>
           </div>
           {canAmend && (
             <div className="button-row">
-              <Button
-                icon
-                disabled={noFilesSelected || !headCommit}
-                data-testid="uncommitted-changes-quick-amend-button"
-                onClick={async () => {
-                  const shouldContinue = await confirmUnsavedFiles();
-                  if (!shouldContinue) {
-                    return;
-                  }
+              <OperationLockTooltip>
+                <Button
+                  icon
+                  disabled={noFilesSelected || !headCommit}
+                  data-testid="uncommitted-changes-quick-amend-button"
+                  onClick={async () => {
+                    const shouldContinue = await confirmUnsavedFiles();
+                    if (!shouldContinue) {
+                      return;
+                    }
 
-                  if (
-                    !(await confirmSuggestedEditsForFiles(
-                      'quick-amend',
-                      'accept',
+                    if (
+                      !(await confirmSuggestedEditsForFiles(
+                        'quick-amend',
+                        'accept',
+                        selection.selection,
+                      ))
+                    ) {
+                      return;
+                    }
+                    if (refuseWhileLocked()) {
+                      return;
+                    }
+
+                    const allFiles = uncommittedChanges.map(file => file.path);
+                    const operation = getAmendOperation(
+                      undefined,
+                      headCommit,
                       selection.selection,
-                    ))
-                  ) {
-                    return;
-                  }
-
-                  const allFiles = uncommittedChanges.map(file => file.path);
-                  const operation = getAmendOperation(
-                    undefined,
-                    headCommit,
-                    selection.selection,
-                    allFiles,
-                  );
-                  selection.discardPartialSelections();
-                  runOperation(operation);
-                }}>
-                <Icon slot="start" icon="debug-step-into" />
-                <T>Amend</T>
-              </Button>
-              <Button
-                icon
-                className="show-on-hover"
-                onClick={() => {
-                  openCommitForm('amend');
-                }}>
-                <Icon slot="start" icon="edit" />
-                <T>Amend as...</T>
-              </Button>
+                      allFiles,
+                    );
+                    selection.discardPartialSelections();
+                    runOperation(operation);
+                  }}>
+                  <Icon slot="start" icon="debug-step-into" />
+                  <T>Amend</T>
+                </Button>
+              </OperationLockTooltip>
+              <OperationLockTooltip>
+                <Button
+                  icon
+                  className="show-on-hover"
+                  data-testid="amend-as-button"
+                  onClick={() => {
+                    openCommitForm('amend');
+                  }}>
+                  <Icon slot="start" icon="edit" />
+                  <T>Amend as...</T>
+                </Button>
+              </OperationLockTooltip>
             </div>
           )}
         </div>
@@ -856,41 +883,45 @@ function MergeConflictButtons({
 
   return (
     <Row style={{flexWrap: 'wrap', marginBottom: 'var(--pad)'}}>
-      <Button
-        primary
-        key="continue"
-        disabled={!allConflictsResolved || shouldDisableButtons}
-        data-testid="conflict-continue-button"
-        onClick={async () => {
-          const conflictFiles =
-            conflicts.state === 'loaded' ? conflicts.files.map(f => f.path) : [];
-          if (!(await confirmSuggestedEditsForFiles('merge-continue', 'accept', conflictFiles))) {
-            return;
-          }
+      <OperationLockTooltip>
+        <Button
+          primary
+          key="continue"
+          disabled={!allConflictsResolved || shouldDisableButtons}
+          data-testid="conflict-continue-button"
+          onClick={async () => {
+            const conflictFiles =
+              conflicts.state === 'loaded' ? conflicts.files.map(f => f.path) : [];
+            if (!(await confirmSuggestedEditsForFiles('merge-continue', 'accept', conflictFiles))) {
+              return;
+            }
 
-          if (readAtom(shouldAutoResolveAllBeforeContinue)) {
-            runOperation(new RunMergeDriversOperation());
-          }
-          if (branchMerge) {
-            runOperation(branchMerge);
-          } else {
-            runOperation(new ContinueOperation());
-          }
-        }}>
-        <Icon slot="start" icon={isRunningContinue ? 'loading' : 'debug-continue'} />
-        <T>Continue</T>
-      </Button>
-      <Button
-        key="abort"
-        disabled={shouldDisableButtons}
-        onClick={() => {
-          const partialAbortAvailable = conflicts?.command === 'rebase';
-          const isPartialAbort = partialAbortAvailable && readAtom(shouldPartialAbort);
-          runOperation(new AbortMergeOperation(conflicts, isPartialAbort));
-        }}>
-        <Icon slot="start" icon={isRunningAbort ? 'loading' : 'circle-slash'} />
-        <T>Abort</T>
-      </Button>
+            if (readAtom(shouldAutoResolveAllBeforeContinue)) {
+              runOperation(new RunMergeDriversOperation());
+            }
+            if (branchMerge) {
+              runOperation(branchMerge);
+            } else {
+              runOperation(new ContinueOperation());
+            }
+          }}>
+          <Icon slot="start" icon={isRunningContinue ? 'loading' : 'debug-continue'} />
+          <T>Continue</T>
+        </Button>
+      </OperationLockTooltip>
+      <OperationLockTooltip>
+        <Button
+          key="abort"
+          disabled={shouldDisableButtons}
+          onClick={() => {
+            const partialAbortAvailable = conflicts?.command === 'rebase';
+            const isPartialAbort = partialAbortAvailable && readAtom(shouldPartialAbort);
+            runOperation(new AbortMergeOperation(conflicts, isPartialAbort));
+          }}>
+          <Icon slot="start" icon={isRunningAbort ? 'loading' : 'circle-slash'} />
+          <T>Abort</T>
+        </Button>
+      </OperationLockTooltip>
       <SmartActionsDropdown />
       {externalMergeTool == null ? (
         platform.upsellExternalMergeTool ? (
@@ -927,7 +958,7 @@ function MergeConflictButtons({
           </Tooltip>
         ) : null
       ) : (
-        <Tooltip
+        <OperationLockTooltip
           title={
             <div>
               <T replace={{$tool: <code>{externalMergeTool}</code>, $br: <br />}}>
@@ -951,7 +982,7 @@ function MergeConflictButtons({
             <Icon icon="link-external" />
             <T>Open External Merge Tool</T>
           </Button>
-        </Tooltip>
+        </OperationLockTooltip>
       )}
       {Internal.showInlineAutoRunMergeDriversOption === true && (
         <AutoResolveSettingCheckbox subtle />

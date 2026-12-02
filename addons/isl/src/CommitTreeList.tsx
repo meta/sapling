@@ -36,6 +36,7 @@ import {
 } from './dag/virtualCommit';
 import {T, t} from './i18n';
 import {localStorageBackedAtom, useAtomHas, useAtomSelect} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {CreateEmptyInitialCommitOperation} from './operations/CreateEmptyInitialCommitOperation';
 import {useInlineProgress, useRunOperation} from './operationsState';
 import {dagWithPreviews, useMarkOperationsCompleted} from './previews';
@@ -518,13 +519,14 @@ function CommitFetchError({error}: {error: Error}) {
         description={t('If this is a new repository, try adding an initial commit first.')}
         error={error}
         buttons={[
-          <Button
-            key="create-initial-commit"
-            onClick={() => {
-              runOperation(new CreateEmptyInitialCommitOperation());
-            }}>
-            <T>Create empty initial commit</T>
-          </Button>,
+          <OperationLockTooltip key="create-initial-commit">
+            <Button
+              onClick={() => {
+                runOperation(new CreateEmptyInitialCommitOperation());
+              }}>
+              <T>Create empty initial commit</T>
+            </Button>
+          </OperationLockTooltip>,
         ]}
       />
     );

@@ -55,6 +55,7 @@ import {externalMergeToolAtom} from './externalMergeTool';
 import {t, T} from './i18n';
 import {configBackedAtom} from './jotaiUtils';
 import {AutoResolveSettingCheckbox} from './mergeConflicts/state';
+import {OperationLockTooltip, refuseWhileLocked} from './operationLock';
 import {SetConfigOperation} from './operations/SetConfigOperation';
 import {useRunOperation} from './operationsState';
 import platform from './platform';
@@ -179,29 +180,36 @@ function SettingsDropdown({
               </Link>
             </>
           }>
-          <Dropdown
-            value={repoInfo.preferredSubmitCommand ?? 'not set'}
-            options={(repoInfo.preferredSubmitCommand == null
-              ? [{value: 'not set', name: '(not set)'}]
-              : []
-            ).concat([
-              {value: 'ghstack', name: 'sl ghstack (stacked PRs)'},
-              {value: 'pr', name: 'sl pr (stacked PRs)'},
-              ...(branchPRsAreSupported ? [{value: 'push', name: 'sl push (branching PR)'}] : []),
-            ])}
-            onChange={event => {
-              const value = (event as React.FormEvent<HTMLSelectElement>).currentTarget.value as
-                PreferredSubmitCommand | 'not set';
-              if (value === 'not set') {
-                return;
-              }
+          <OperationLockTooltip>
+            <Dropdown
+              value={repoInfo.preferredSubmitCommand ?? 'not set'}
+              options={(repoInfo.preferredSubmitCommand == null
+                ? [{value: 'not set', name: '(not set)'}]
+                : []
+              ).concat([
+                {value: 'ghstack', name: 'sl ghstack (stacked PRs)'},
+                {value: 'pr', name: 'sl pr (stacked PRs)'},
+                ...(branchPRsAreSupported ? [{value: 'push', name: 'sl push (branching PR)'}] : []),
+              ])}
+              onChange={event => {
+                const value = (event as React.FormEvent<HTMLSelectElement>).currentTarget.value as
+                  PreferredSubmitCommand | 'not set';
+                if (value === 'not set') {
+                  return;
+                }
+                if (refuseWhileLocked()) {
+                  // A native select can change without a click (typing a letter, Home/End).
+                  event.currentTarget.value = repoInfo.preferredSubmitCommand ?? 'not set';
+                  return;
+                }
 
-              runOperation(
-                new SetConfigOperation('local', 'github.preferred_submit_command', value),
-              );
-              setRepoInfo(info => ({...nullthrows(info), preferredSubmitCommand: value}));
-            }}
-          />
+                runOperation(
+                  new SetConfigOperation('local', 'github.preferred_submit_command', value),
+                );
+                setRepoInfo(info => ({...nullthrows(info), preferredSubmitCommand: value}));
+              }}
+            />
+          </OperationLockTooltip>
         </Setting>
       ) : null}
       <Setting title={<T>Code Review</T>}>

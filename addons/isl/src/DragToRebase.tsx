@@ -11,6 +11,7 @@ import {Tooltip} from 'isl-components/Tooltip';
 import {useCallback, useEffect, useState} from 'react';
 import {t} from './i18n';
 import {readAtom, writeAtom} from './jotaiUtils';
+import {nudgeOperationLock, operationLockReason} from './operationLock';
 import {REBASE_PREVIEW_HASH_PREFIX, RebaseOperation} from './operations/RebaseOperation';
 import {operationBeingPreviewed} from './operationsState';
 import {CommitPreview, dagWithPreviews, uncommittedChangesWithPreviews} from './previews';
@@ -134,6 +135,13 @@ export function DragToRebase({
 
   const handleDragStart = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
+      const lockReason = readAtom(operationLockReason);
+      if (lockReason != null) {
+        setDragDisabledMessage(lockReason);
+        nudgeOperationLock();
+        event.preventDefault();
+        return;
+      }
       // can't rebase with uncommitted changes
       if (hasUncommittedChanges()) {
         setDragDisabledMessage(t('Cannot drag to rebase with uncommitted changes.'));

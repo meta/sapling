@@ -62,6 +62,10 @@ export type ContextMenuItem =
       label: string | React.ReactNode;
       onClick?: (e?: MouseEvent) => void;
       tooltip?: string | React.ReactNode;
+      /** Shown but not clickable; use `tooltip` to say why. */
+      disabled?: boolean;
+      /** Called instead of `onClick` when a disabled item is clicked; the menu stays open. */
+      onDisabledClick?: () => void;
     }
   | {
       type: 'submenu';
@@ -193,6 +197,10 @@ export function ContextMenus() {
       <ContextMenuList
         items={state.items}
         clickItem={(item, e) => {
+          if (item.type == null && item.disabled === true) {
+            item.onDisabledClick?.();
+            return;
+          }
           if (item.type != null) {
             return;
           }
@@ -288,7 +296,12 @@ function ContextMenuList({
               onClick={e => {
                 clickItem(item, e.nativeEvent);
               }}
-              className={'context-menu-item'}>
+              className={
+                item.disabled === true
+                  ? 'context-menu-item context-menu-disabled-option'
+                  : 'context-menu-item'
+              }
+              aria-disabled={item.disabled === true ? true : undefined}>
               {item.label}
             </div>
           ),

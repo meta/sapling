@@ -12,6 +12,7 @@ import {TextField} from 'isl-components/TextField';
 import {useEffect, useRef, useState} from 'react';
 import {tracker} from './analytics';
 import {t, T} from './i18n';
+import {OperationLockTooltip, refuseWhileLocked} from './operationLock';
 import {GotoOperation} from './operations/GotoOperation';
 import {RebaseOperation} from './operations/RebaseOperation';
 import {useRunOperation} from './operationsState';
@@ -102,6 +103,9 @@ export function GotoTimeContent({dismiss}: {dismiss?: () => unknown}) {
   };
 
   const doGoToCommit = () => {
+    if (refuseWhileLocked()) {
+      return;
+    }
     tracker.track('ClickGotoTimeButton', {
       extras: {
         isHours: hours.trim().length > 0,
@@ -183,13 +187,15 @@ export function GotoTimeContent({dismiss}: {dismiss?: () => unknown}) {
         <Checkbox checked={shouldRebase} onChange={setShouldRebase}>
           <T>Rebase current stack here</T>
         </Checkbox>
-        <Button
-          data-testid="goto-time-button"
-          primary
-          disabled={hours.trim().length === 0 && datetime.trim().length === 0}
-          onClick={doGoToCommit}>
-          <T>Goto</T>
-        </Button>
+        <OperationLockTooltip>
+          <Button
+            data-testid="goto-time-button"
+            primary
+            disabled={hours.trim().length === 0 && datetime.trim().length === 0}
+            onClick={doGoToCommit}>
+            <T>Goto</T>
+          </Button>
+        </OperationLockTooltip>
       </div>
     </div>
   );

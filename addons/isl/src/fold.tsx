@@ -9,7 +9,6 @@ import type {CommitInfo, Hash} from './types';
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {Tooltip} from 'isl-components/Tooltip';
 import {atom, useAtomValue} from 'jotai';
 import {useCallback} from 'react';
 import {editedCommitMessages} from './CommitInfoView/CommitInfoState';
@@ -22,6 +21,7 @@ import {
 } from './CommitInfoView/CommitMessageFields';
 import {T, t} from './i18n';
 import {readAtom, writeAtom} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {
   FOLD_COMMIT_PREVIEW_HASH_PREFIX,
   FoldOperation,
@@ -94,12 +94,12 @@ export function FoldButton({commit}: {commit?: CommitInfo}) {
     return null;
   }
   return (
-    <Tooltip title={t('Combine selected commits into one commit')}>
+    <OperationLockTooltip title={t('Combine selected commits into one commit')}>
       <Button onClick={onClick}>
         <Icon icon="fold" slot="start" />
         <T replace={{$count: foldable.length}}>Combine $count commits</T>
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }
 

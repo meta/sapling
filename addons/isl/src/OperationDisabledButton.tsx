@@ -14,11 +14,13 @@ import {Icon} from 'isl-components/Icon';
 import {atom, useAtom} from 'jotai';
 import {isPromise} from 'shared/utils';
 import {atomFamilyWeak} from './jotaiUtils';
+import {lockedControlProps, refuseWhileLocked, useOperationLockReason} from './operationLock';
 import {useRunOperation} from './operationsState';
 import {useMostRecentPendingOperation} from './previews';
 
 /**
  * Wrapper around VSCodeButton intended for buttons which runOperations.
+ * It is disabled while operations are locked; wrap it in `OperationLockTooltip` to say why.
  * It remembers what Operation it spawns, and leaves the button disabled
  * if that operation is the most recent pending operation (queued or running).
  * If any further operations have been queued, then button will be re-enabled
@@ -51,17 +53,25 @@ export function OperationDisabledButton({
 } & (Omit<ComponentProps<typeof Button>, 'icon' | 'primary'> & {kind?: string})) {
   const actuallyRunOperation = useRunOperation();
   const pendingOperation = useMostRecentPendingOperation();
+  const lockReason = useOperationLockReason();
   const [triggeredOperationId, setTriggeredOperationId] = useAtom(
     operationButtonDisableState(contextKey),
   );
   const isRunningThisOperation =
     pendingOperation != null && triggeredOperationId?.includes(pendingOperation.id);
 
+  // While operations are locked the button stays focusable and is announced as disabled; a click
+  // only nudges the lock banner.
+  const locked = lockReason != null;
   return (
     <Button
       {...rest}
-      disabled={isRunningThisOperation || disabled}
+      {...lockedControlProps(lockReason)}
+      disabled={!locked && (isRunningThisOperation || disabled)}
       onClick={async () => {
+        if (refuseWhileLocked()) {
+          return;
+        }
         const opOrOpsResult = runOperation();
         let opOrOps;
         if (isPromise(opOrOpsResult)) {

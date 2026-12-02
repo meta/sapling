@@ -22,6 +22,7 @@ import {expandCommitInfoView} from './drawerState';
 import {findPublicBaseAncestor} from './getCommitTree';
 import {t} from './i18n';
 import {readAtom, useAtomHas, writeAtom} from './jotaiUtils';
+import {refuseWhileLocked} from './operationLock';
 import {BulkRebaseOperation} from './operations/BulkRebaseOperation';
 import {HideOperation} from './operations/HideOperation';
 import {RebaseOperation} from './operations/RebaseOperation';
@@ -351,7 +352,7 @@ export function useBackspaceToHideSelected(): void {
       return info == null ? [] : [latestSuccessorUnlessExplicitlyObsolete(info)];
     });
 
-    if (sources.length === 0) {
+    if (sources.length === 0 || refuseWhileLocked()) {
       return;
     }
 
@@ -377,7 +378,7 @@ export function useShortcutToRebaseSelected(): void {
       .filter(commitInfo => findPublicBaseAncestor(dag, commitInfo.hash)?.hash !== baseCommit.hash)
       .map(latestSuccessorUnlessExplicitlyObsolete);
 
-    if (selectedRevsets.length === 0) {
+    if (selectedRevsets.length === 0 || refuseWhileLocked()) {
       return;
     } else if (selectedRevsets.length === 1) {
       writeAtom(

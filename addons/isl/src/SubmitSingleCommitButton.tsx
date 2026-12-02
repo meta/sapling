@@ -7,7 +7,7 @@
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {DOCUMENTATION_DELAY, Tooltip} from 'isl-components/Tooltip';
+import {DOCUMENTATION_DELAY} from 'isl-components/Tooltip';
 import {useAtomValue} from 'jotai';
 import {tracker} from './analytics';
 import {codeReviewProvider, diffSummary} from './codeReview/CodeReviewInfo';
@@ -15,6 +15,7 @@ import {submitAsDraft} from './codeReview/DraftCheckbox';
 import {publishWhenReady} from './codeReview/PublishWhenReadyCheckbox';
 import {t, T} from './i18n';
 import {readAtom} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {useRunOperation} from './operationsState';
 import {dagWithPreviews} from './previews';
 
@@ -46,7 +47,7 @@ export function SubmitSingleCommitButton() {
   });
 
   return (
-    <Tooltip delayMs={DOCUMENTATION_DELAY} title={tooltip}>
+    <OperationLockTooltip delayMs={DOCUMENTATION_DELAY} title={tooltip}>
       <Button
         onClick={e => {
           e.stopPropagation();
@@ -64,6 +65,6 @@ export function SubmitSingleCommitButton() {
         <Icon icon="cloud-upload" slot="start" />
         {shouldSubmitAsDraft ? <T>Submit Draft</T> : <T>Submit</T>}
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }

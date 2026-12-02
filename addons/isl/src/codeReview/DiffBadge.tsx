@@ -28,6 +28,7 @@ import {
   useAtomGet,
   useAtomSelect,
 } from '../jotaiUtils';
+import {OperationLockTooltip} from '../operationLock';
 import {PullRevOperation} from '../operations/PullRevOperation';
 import {useRunOperation} from '../operationsState';
 import {inMergeConflicts, repositoryInfo} from '../serverAPIState';
@@ -230,7 +231,7 @@ function DownloadNewVersionButton({
       });
 
   return (
-    <Tooltip title={tooltip}>
+    <OperationLockTooltip title={tooltip}>
       <Button
         icon
         onClick={async () => {
@@ -253,7 +254,7 @@ function DownloadNewVersionButton({
         <Icon icon="cloud-download" slot="start" />
         <T>Download New Version</T>
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }
 
@@ -269,7 +270,7 @@ function ResubmitSyncButton({
   const shouldSubmitAsDraft = useAtomValue(submitAsDraft);
 
   return (
-    <Tooltip
+    <OperationLockTooltip
       title={t('This commit has changed locally since it was last submitted. Click to resubmit.')}>
       <Button
         icon
@@ -290,7 +291,7 @@ function ResubmitSyncButton({
         <Icon icon="cloud-upload" slot="start" />
         {shouldSubmitAsDraft ? <T>Submit Draft</T> : <T>Submit</T>}
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }
 

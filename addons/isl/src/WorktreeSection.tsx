@@ -25,6 +25,7 @@ import {Column, Row} from './ComponentUtils';
 import css from './CwdSelector.module.css';
 import {DropdownField, DropdownFields} from './DropdownFields';
 import {T, t} from './i18n';
+import {OperationLockTooltip} from './operationLock';
 import {AddWorktreeOperation} from './operations/AddWorktreeOperation';
 import {RemoveWorktreeOperation} from './operations/RemoveWorktreeOperation';
 import {RenameWorktreeOperation} from './operations/RenameWorktreeOperation';
@@ -173,7 +174,7 @@ function WorktreeRowWithHover({
       {(!isCurrent || canRename) && (
         <div className={css.worktreeActions}>
           {canRename && (
-            <Tooltip title={t('Rename this worktree')}>
+            <OperationLockTooltip title={t('Rename this worktree')}>
               <Button
                 icon
                 data-testid="worktree-rename-button"
@@ -200,7 +201,7 @@ function WorktreeRowWithHover({
                 }}>
                 <Icon icon="edit" />
               </Button>
-            </Tooltip>
+            </OperationLockTooltip>
           )}
           {!isCurrent && (
             <Tooltip title={t('Switch to this worktree')}>
@@ -259,7 +260,8 @@ function WorktreeRowWithHover({
               </Button>
             </Tooltip>
           ) : (
-            <Tooltip title={t('Remove this worktree at $path', {replace: {$path: wt.path}})}>
+            <OperationLockTooltip
+              title={t('Remove this worktree at $path', {replace: {$path: wt.path}})}>
               <Button
                 icon
                 data-testid="worktree-remove-button"
@@ -294,7 +296,7 @@ function WorktreeRowWithHover({
                 }}>
                 <Icon icon="trash" />
               </Button>
-            </Tooltip>
+            </OperationLockTooltip>
           )}
         </div>
       )}
@@ -386,12 +388,14 @@ function AddWorktreeButton({
   }, [dismiss, showModal, runOperation, defaultDest]);
 
   return (
-    <Button
-      data-testid="add-worktree-button"
-      className={css.addWorktreeButton}
-      onClick={onClickAdd}>
-      <Icon icon="plus" /> <T>Add Worktree</T>
-    </Button>
+    <OperationLockTooltip>
+      <Button
+        data-testid="add-worktree-button"
+        className={css.addWorktreeButton}
+        onClick={onClickAdd}>
+        <Icon icon="plus" /> <T>Add Worktree</T>
+      </Button>
+    </OperationLockTooltip>
   );
 }
 

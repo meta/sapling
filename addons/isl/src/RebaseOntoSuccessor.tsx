@@ -9,12 +9,12 @@ import type {Hash} from './types';
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {Tooltip} from 'isl-components/Tooltip';
 import {atom, useAtomValue} from 'jotai';
 import {HighlightCommitsWhileHovering} from './HighlightedCommits';
 import {tracker} from './analytics';
 import {t, T} from './i18n';
 import {atomFamilyWeak} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {RebaseOperation} from './operations/RebaseOperation';
 import {useRunOperation} from './operationsState';
 import {orphanedChildrenInStack} from './orphanedCommits';
@@ -53,7 +53,7 @@ export function RebaseOrphanedStackButton({hash}: {hash: Hash}) {
 
   return (
     <HighlightCommitsWhileHovering toHighlight={[...allOrphaned, ...allSuccessors]}>
-      <Tooltip
+      <OperationLockTooltip
         title={
           isLanded
             ? t('Rebase orphaned commits onto the landed successors of their obsolete parents')
@@ -64,7 +64,7 @@ export function RebaseOrphanedStackButton({hash}: {hash: Hash}) {
           <Icon icon="git-pull-request" slot="start" />
           <T>{isLanded ? 'Rebase onto landed' : 'Rebase orphaned commits'}</T>
         </Button>
-      </Tooltip>
+      </OperationLockTooltip>
     </HighlightCommitsWhileHovering>
   );
 }

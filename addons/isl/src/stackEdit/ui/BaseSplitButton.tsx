@@ -9,10 +9,10 @@ import type {TrackEventName} from 'isl-server/src/analytics/eventNames';
 import type {CommitInfo} from '../../types';
 
 import {Button} from 'isl-components/Button';
-import {Tooltip} from 'isl-components/Tooltip';
 import {useAtomValue, useSetAtom} from 'jotai';
 import {tracker} from '../../analytics';
 import {t} from '../../i18n';
+import {OperationLockTooltip} from '../../operationLock';
 import {uncommittedChangesWithPreviews} from '../../previews';
 import {useConfirmUnsavedEditsBeforeSplit} from './ConfirmUnsavedEditsBeforeSplit';
 import {bumpStackEditMetric, editingStackIntentionHashes} from './stackEditState';
@@ -61,12 +61,12 @@ export function BaseSplitButton({
   };
 
   return (
-    <Tooltip
+    <OperationLockTooltip
       title={hasUncommittedChanges ? t('Cannot currently split with uncommitted changes') : ''}
       trigger={hasUncommittedChanges ? 'hover' : 'disabled'}>
       <Button onClick={onClick} disabled={hasUncommittedChanges} {...buttonProps}>
         {children}
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }

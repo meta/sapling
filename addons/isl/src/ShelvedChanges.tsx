@@ -26,6 +26,7 @@ import {OperationDisabledButton} from './OperationDisabledButton';
 import {ChangedFiles} from './UncommittedChanges';
 import {T, t} from './i18n';
 import {atomLoadableWithRefresh} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {DeleteShelveOperation} from './operations/DeleteShelveOperation';
 import {UnshelveOperation} from './operations/UnshelveOperation';
 import {RelativeDate} from './relativeDate';
@@ -113,7 +114,7 @@ function ShelvedChangesList({dismiss}: {dismiss: () => void}) {
                     <RelativeDate date={change.date} useShortVariant />
                   </Subtle>
                   <FlexSpacer />
-                  <Tooltip title={t('Remove from the list of shelved changes')}>
+                  <OperationLockTooltip title={t('Remove from the list of shelved changes')}>
                     <OperationDisabledButton
                       kind="icon"
                       contextKey={`delete-shelve-${change.hash}`}
@@ -124,8 +125,8 @@ function ShelvedChangesList({dismiss}: {dismiss: () => void}) {
                         return new DeleteShelveOperation(change);
                       }}
                       icon={<Icon icon="trash" />}></OperationDisabledButton>
-                  </Tooltip>
-                  <Tooltip
+                  </OperationLockTooltip>
+                  <OperationLockTooltip
                     title={t(
                       'Apply these changes without removing this from your list of shelved changes',
                     )}>
@@ -140,8 +141,8 @@ function ShelvedChangesList({dismiss}: {dismiss: () => void}) {
                       icon={<Icon icon="layers-active" slot="start" />}>
                       <T>Apply</T>
                     </OperationDisabledButton>
-                  </Tooltip>
-                  <Tooltip
+                  </OperationLockTooltip>
+                  <OperationLockTooltip
                     title={t(
                       'Apply these changes and remove this from your list of shelved changes',
                     )}>
@@ -155,7 +156,7 @@ function ShelvedChangesList({dismiss}: {dismiss: () => void}) {
                       icon={<Icon icon="layers-active" slot="start" />}>
                       <T>Unshelve</T>
                     </OperationDisabledButton>
-                  </Tooltip>
+                  </OperationLockTooltip>
                 </div>
                 <OpenComparisonViewButton
                   comparison={comparison}

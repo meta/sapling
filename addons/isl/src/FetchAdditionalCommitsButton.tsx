@@ -14,6 +14,7 @@ import serverAPI from './ClientToServerAPI';
 import {commitCloudEnabledAtom} from './CommitCloud';
 import {t, T} from './i18n';
 import {writeAtom} from './jotaiUtils';
+import {OperationLockTooltip} from './operationLock';
 import {CommitCloudSyncOperation} from './operations/CommitCloudSyncOperation';
 import {useRunOperation} from './operationsState';
 import {useIsOperationRunningOrQueued} from './previews';
@@ -77,7 +78,7 @@ function LoadMoreFromCloudButton() {
     return null;
   }
   return (
-    <Tooltip
+    <OperationLockTooltip
       placement="top"
       delayMs={DOCUMENTATION_DELAY}
       title={t('Showing full commit history. Click to fetch all commits from Commit Cloud')}>
@@ -91,6 +92,6 @@ function LoadMoreFromCloudButton() {
         icon>
         <Icon icon={isLoading ? 'spinner' : 'cloud-download'} /> Fetch all cloud commits
       </Button>
-    </Tooltip>
+    </OperationLockTooltip>
   );
 }

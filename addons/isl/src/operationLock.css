@@ -1,0 +1,46 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+/* The lock banner is the shared `Banner`; a nudge pulses it, or under reduced motion highlights it. */
+.operation-lock-banner-nudge {
+  animation: operation-lock-pulse 280ms ease-in-out;
+}
+
+@keyframes operation-lock-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .operation-lock-banner-nudge {
+    animation: none;
+  }
+  .operation-lock-banner-nudge .banner {
+    outline: 1px solid var(--focus-border);
+    background-color: var(--banner-warning-bg);
+  }
+}
+
+/* A locked control's wrapper takes no part in layout. */
+.operation-locked-control {
+  display: contents;
+}
+
+/* A locked control looks disabled while staying focusable (it is not natively disabled). */
+:is(button, vscode-button)[aria-disabled='true'] {
+  opacity: 0.4;
+}
+
+/* While operations are locked, every locked control, menu item and drag handle says so. */
+[data-operation-locked] :is([aria-disabled='true'], .context-menu-disabled-option, .drag-handle) {
+  cursor: not-allowed;
+}

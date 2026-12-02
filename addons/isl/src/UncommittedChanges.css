@@ -247,14 +247,18 @@
 .changed-file:hover .file-show-on-hover {
   opacity: 1;
 }
-.uncommitted-changes:hover vscode-button:disabled.show-on-hover {
+/* a disabled button is drawn dimmed wherever these buttons are shown */
+.uncommitted-changes:hover
+  :is(button, vscode-button).show-on-hover:is(:disabled, [aria-disabled='true']),
+.commit-tree-narrow :is(button, vscode-button).show-on-hover:is(:disabled, [aria-disabled='true']) {
   opacity: 0.4;
 }
 /* make disabled buttons show up on hover for each changed file */
-:is(button, vscode-button).file-show-on-hover:disabled {
+:is(button, vscode-button).file-show-on-hover:is(:disabled, [aria-disabled='true']) {
   opacity: 0 !important;
 }
-.changed-file:hover :is(button, vscode-button).file-show-on-hover:disabled {
+.changed-file:hover
+  :is(button, vscode-button).file-show-on-hover:is(:disabled, [aria-disabled='true']) {
   opacity: 0.4 !important;
 }
 

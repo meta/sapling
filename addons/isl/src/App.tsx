@@ -29,6 +29,8 @@ import {TopLevelErrors} from './TopLevelErrors';
 import {tracker} from './analytics';
 import {effectiveCommitInfoLocationAtom, islDrawerState} from './drawerState';
 import {t, T} from './i18n';
+import {OperationLockBanner} from './operationLock';
+import {useAcknowledgeOperationLock} from './operationsState';
 import platform from './platform';
 import {useMainContentWidth} from './responsive';
 import {repositoryInfoOrError} from './serverAPIState';
@@ -60,6 +62,7 @@ export default function App() {
   return (
     <AllProviders>
       <ApplyKeyboardShortcutOverrides />
+      <AcknowledgeOperationLock />
       {mode.mode === 'isl' ? (
         <>
           <NullStateOrDrawers />
@@ -70,6 +73,12 @@ export default function App() {
       )}
     </AllProviders>
   );
+}
+
+/** Tells the embedding host when its lock on operations has applied. Renders nothing. */
+function AcknowledgeOperationLock() {
+  useAcknowledgeOperationLock();
+  return null;
 }
 
 /** Applies persisted keyboard-shortcut overrides to the dispatcher. Renders nothing. */
@@ -127,6 +136,7 @@ function MainContent() {
   return (
     <div className="main-content-area" ref={ref}>
       <TopBar />
+      <OperationLockBanner />
       <TopLevelErrors />
       <TopLevelAlerts />
       <CommitTreeList />

@@ -23,6 +23,7 @@ import {FlexSpacer} from './ComponentUtils';
 import {EducationInfoTip} from './Education';
 import {T, t} from './i18n';
 import {writeAtom} from './jotaiUtils';
+import {OperationLockTooltip, refuseWhileLocked} from './operationLock';
 import {CommitCloudChangeWorkspaceOperation} from './operations/CommitCloudChangeWorkspaceOperation';
 import {CommitCloudCreateWorkspaceOperation} from './operations/CommitCloudCreateWorkspaceOperation';
 import {CommitCloudSyncOperation} from './operations/CommitCloudSyncOperation';
@@ -163,21 +164,23 @@ export function CommitCloudInfo() {
               </T>
             </Subtle>
             <FlexSpacer />
-            <Button
-              onClick={() => {
-                runOperation(new CommitCloudSyncOperation()).then(() => {
-                  refreshCommitCloudStatus();
-                });
-              }}
-              disabled={isRunningSync}
-              icon>
-              {isRunningSync ? (
-                <Icon icon="loading" slot="start" />
-              ) : (
-                <Icon icon="sync" slot="start" />
-              )}
-              <T>Sync now</T>
-            </Button>
+            <OperationLockTooltip>
+              <Button
+                onClick={() => {
+                  runOperation(new CommitCloudSyncOperation()).then(() => {
+                    refreshCommitCloudStatus();
+                  });
+                }}
+                disabled={isRunningSync}
+                icon>
+                {isRunningSync ? (
+                  <Icon icon="loading" slot="start" />
+                ) : (
+                  <Icon icon="sync" slot="start" />
+                )}
+                <T>Sync now</T>
+              </Button>
+            </OperationLockTooltip>
           </>
         )}
       </div>
@@ -193,26 +196,32 @@ export function CommitCloudInfo() {
               <T>Commit Cloud Workspace</T>
             </label>
             <div className="commit-cloud-workspace-actions">
-              <Dropdown
-                value={cloudSyncState?.value.currentWorkspace}
-                disabled={
-                  pendingOperation?.trackEventName === 'CommitCloudChangeWorkspaceOperation' ||
-                  pendingOperation?.trackEventName === 'CommitCloudCreateWorkspaceOperation'
-                }
-                onChange={event => {
-                  const newChoice = event.currentTarget.value;
-                  runOperation(new CommitCloudChangeWorkspaceOperation(newChoice)).then(() => {
-                    refreshCommitCloudStatus();
-                  });
-                  if (cloudSyncState?.value) {
-                    // optimistically set the workspace choice
-                    setCloudSyncState({
-                      value: {...cloudSyncState?.value, currentWorkspace: newChoice},
-                    });
+              <OperationLockTooltip>
+                <Dropdown
+                  value={cloudSyncState?.value.currentWorkspace}
+                  disabled={
+                    pendingOperation?.trackEventName === 'CommitCloudChangeWorkspaceOperation' ||
+                    pendingOperation?.trackEventName === 'CommitCloudCreateWorkspaceOperation'
                   }
-                }}
-                options={cloudSyncState?.value.workspaceChoices ?? []}
-              />
+                  onChange={event => {
+                    if (refuseWhileLocked()) {
+                      event.currentTarget.value = cloudSyncState?.value?.currentWorkspace ?? '';
+                      return;
+                    }
+                    const newChoice = event.currentTarget.value;
+                    runOperation(new CommitCloudChangeWorkspaceOperation(newChoice)).then(() => {
+                      refreshCommitCloudStatus();
+                    });
+                    if (cloudSyncState?.value) {
+                      // optimistically set the workspace choice
+                      setCloudSyncState({
+                        value: {...cloudSyncState?.value, currentWorkspace: newChoice},
+                      });
+                    }
+                  }}
+                  options={cloudSyncState?.value.workspaceChoices ?? []}
+                />
+              </OperationLockTooltip>
               {enteredWorkspaceName == null ? (
                 <Button
                   icon
@@ -239,35 +248,37 @@ export function CommitCloudInfo() {
                     }}>
                     <T>Cancel</T>
                   </Button>
-                  <Button
-                    primary
-                    disabled={!enteredWorkspaceName}
-                    onClick={e => {
-                      if (!enteredWorkspaceName) {
-                        return;
-                      }
-                      const name = enteredWorkspaceName.trim().replace(' ', '_');
-                      // optimistically update the dropdown
-                      setCloudSyncState(old =>
-                        old?.value != null
-                          ? {
-                              value: {
-                                ...old.value,
-                                workspaceChoices: [...(old.value.workspaceChoices ?? []), name],
-                                currentWorkspace: name,
-                              },
-                            }
-                          : old,
-                      );
-                      runOperation(new CommitCloudCreateWorkspaceOperation(name)).then(() => {
-                        refreshCommitCloudStatus();
-                      });
-                      setEnteredWorkspaceName(null);
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}>
-                    <T>Create</T>
-                  </Button>
+                  <OperationLockTooltip>
+                    <Button
+                      primary
+                      disabled={!enteredWorkspaceName}
+                      onClick={e => {
+                        if (!enteredWorkspaceName || refuseWhileLocked()) {
+                          return;
+                        }
+                        const name = enteredWorkspaceName.trim().replace(' ', '_');
+                        // optimistically update the dropdown
+                        setCloudSyncState(old =>
+                          old?.value != null
+                            ? {
+                                value: {
+                                  ...old.value,
+                                  workspaceChoices: [...(old.value.workspaceChoices ?? []), name],
+                                  currentWorkspace: name,
+                                },
+                              }
+                            : old,
+                        );
+                        runOperation(new CommitCloudCreateWorkspaceOperation(name)).then(() => {
+                          refreshCommitCloudStatus();
+                        });
+                        setEnteredWorkspaceName(null);
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}>
+                      <T>Create</T>
+                    </Button>
+                  </OperationLockTooltip>
                 </div>
               )}
             </div>
