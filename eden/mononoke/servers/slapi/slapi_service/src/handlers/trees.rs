@@ -1592,6 +1592,17 @@ mod tests {
                  with its own error"
             );
         }
+
+        // A tree whose id is not the hash of its contents and that claims no
+        // other hash: the client's mistake.
+        let mut mismatched = tree_request("", None);
+        mismatched.entry.node_id = mirrored.into();
+        let result = upload_at_stage(fb, 2, vec![mismatched]).await?;
+        assert_eq!(
+            result.err(),
+            Some(http::StatusCode::BAD_REQUEST),
+            "at stage 2 a tree that does not match its id fails the request as invalid"
+        );
         Ok(())
     }
 

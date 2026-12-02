@@ -549,7 +549,11 @@ impl<R: MononokeRepo> HgRepoContext<R> {
             path: RepoPath::RootPath, // only used for logging
             computed_node_id,
         };
-        let (envelope, _path) = entry.into_verified_envelope()?;
+        // Its only failures are contents that do not hash to the ids the
+        // client gave.
+        let (envelope, _path) = entry
+            .into_verified_envelope()
+            .map_err(|err| MononokeError::InvalidRequest(format!("{err:#}")))?;
         Ok(envelope)
     }
 
@@ -595,7 +599,11 @@ impl<R: MononokeRepo> HgRepoContext<R> {
     /// envelopes themselves go to an in-memory overlay above the repo
     /// blobstore. Until `scm/mononoke:store_augmented_manifests_at_tree_upload`
     /// is on for the repo the overlay dies with this call; once it is on it is
-    /// written out in one concurrent pass.
+    /// written out in one concurrent pass at stage 0. From stage 1 the shards
+    /// and ACL nodes are written out first, and the envelopes only once they
+    /// are stored: at stage 2 the envelopes are the only stored trees and
+    /// lookup trusts them alone, and a request that read stage 1 can still be
+    /// writing when other servers are at stage 2.
     ///
     /// Once it is on the writes are permanent: the key is the hg manifest id
     /// alone and the put is if-absent, so a wrong envelope cannot be corrected
@@ -622,6 +630,9 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         )
         .await?;
         if store {
+            if !matches!(stage, HgManifestRetirementStage::DeriveFromHg) {
+                overlay.persist(self.ctx()).await?;
+            }
             store_uploaded_tree_envelopes(self.ctx(), &blobstore, &built).await?;
             overlay.persist(self.ctx()).await?;
         }
@@ -1449,8 +1460,12 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use blobstore::Blobstore;
+    use blobstore::BlobstoreBytes;
     use blobstore::BlobstoreGetData;
     use blobstore::BlobstoreIsPresent;
+    use blobstore::OverwriteStatus;
+    use blobstore::PutBehaviour;
     use bonsai_hg_mapping::BonsaiHgMappingEntry;
     use ephemeral_blobstore::RepoEphemeralStoreRef;
     use fbinit::FacebookInit;
@@ -1874,6 +1889,133 @@ mod tests {
                 stored,
                 (hg_stored, augmented_stored),
                 "(Hg manifest stored, augmented manifest stored) at stage {stage}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Fails every put of a key containing `fail`, storing nothing, as a
+    /// failed blobstore write does. It fails late, so that writes made at the
+    /// same time land first.
+    #[derive(Debug)]
+    struct FailPuts {
+        inner: Memblob,
+        fail: &'static str,
+    }
+
+    impl FailPuts {
+        async fn check(&self, key: &str) -> anyhow::Result<()> {
+            if key.contains(self.fail) {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                anyhow::bail!("failed to put {key}");
+            }
+            Ok(())
+        }
+    }
+
+    impl std::fmt::Display for FailPuts {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "FailPuts<{}>", self.inner)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Blobstore for FailPuts {
+        async fn get<'a>(
+            &'a self,
+            ctx: &'a CoreContext,
+            key: &'a str,
+        ) -> anyhow::Result<Option<BlobstoreGetData>> {
+            self.inner.get(ctx, key).await
+        }
+
+        async fn put_explicit<'a>(
+            &'a self,
+            ctx: &'a CoreContext,
+            key: String,
+            value: BlobstoreBytes,
+            put_behaviour: PutBehaviour,
+        ) -> anyhow::Result<OverwriteStatus> {
+            self.check(&key).await?;
+            self.inner
+                .put_explicit(ctx, key, value, put_behaviour)
+                .await
+        }
+
+        async fn put_with_status<'a>(
+            &'a self,
+            ctx: &'a CoreContext,
+            key: String,
+            value: BlobstoreBytes,
+        ) -> anyhow::Result<OverwriteStatus> {
+            self.check(&key).await?;
+            self.inner.put_with_status(ctx, key, value).await
+        }
+
+        async fn unlink<'a>(&'a self, ctx: &'a CoreContext, key: &'a str) -> anyhow::Result<()> {
+            Blobstore::unlink(&self.inner, ctx, key).await
+        }
+    }
+
+    /// Uploads a directory stored in shards whose shard writes fail, and
+    /// returns whether its envelope was stored anyway.
+    async fn envelope_stored_after_failed_shard_write(fb: FacebookInit) -> anyhow::Result<bool> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = TestRepoFactory::new(fb)?
+            .with_blobstore(Arc::new(FailPuts {
+                inner: Memblob::default(),
+                fail: "hgaugmentedmanifest.map2node.",
+            }))
+            .build()
+            .await?;
+        let hg = RepoContext::new_test(ctx.clone(), Arc::new(repo))
+            .await?
+            .hg();
+        let stage = HgManifestRetirementStage::for_repo(hg.repo().repo_identity().name())?;
+
+        // More entries than one augmented manifest blob holds, so the
+        // directory's entries are stored in shards.
+        let child = verify_directory(&hg, String::new()).await?;
+        let contents: String = (0..2500)
+            .map(|i| format!("d{i:04}\0{}t\n", child.node_id()))
+            .collect();
+        let large = verify_directory(&hg, contents).await?;
+
+        let result = hg
+            .build_and_store_augmented_manifests_for_uploaded_trees(
+                vec![child, large.clone()],
+                stage,
+            )
+            .await;
+        assert!(result.is_err(), "a failed shard write fails the upload");
+        let envelope_key = HgAugmentedManifestId::new(large.node_id()).blobstore_key();
+        Ok(hg
+            .repo()
+            .repo_blobstore()
+            .get(&ctx, &envelope_key)
+            .await?
+            .is_some())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failed_shard_write_stores_no_envelope(fb: FacebookInit) -> anyhow::Result<()> {
+        for stage in [0, 1, 2] {
+            let stored = with_just_knobs_async(
+                JustKnobsInMemory::new(hashmap! {
+                    HGMANIFEST_RETIREMENT_STAGE.to_string() => KnobVal::Int(stage),
+                    STORE_AUGMENTED_MANIFESTS_AT_TREE_UPLOAD.to_string() => KnobVal::Bool(true),
+                }),
+                envelope_stored_after_failed_shard_write(fb).boxed(),
+            )
+            .await?;
+            // From stage 1 the envelope is written only once its shards are,
+            // so lookup never trusts an envelope whose shards are missing.
+            // Stage 0 keeps the single pass, which writes the envelope while
+            // the slower shard write fails.
+            assert_eq!(
+                stored,
+                stage == 0,
+                "stage {stage}: the envelope is stored without its shards only at stage 0"
             );
         }
         Ok(())
