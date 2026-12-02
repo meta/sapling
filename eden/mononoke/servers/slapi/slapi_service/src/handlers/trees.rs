@@ -569,16 +569,15 @@ fn verification_error(err: Error) -> HttpError {
 enum BuildFailureKind {
     /// A child the batch names is neither in it nor stored, or the batch could
     /// not be ordered: the client's fault. At stage 2 of
-    /// `scm/mononoke:hgmanifest_retirement_stage` it is used for every child
-    /// that still has no augmented manifest, so it is no longer only the
-    /// client's fault there: it includes a child whose concurrent upload is
-    /// still building, one whose own upload failed to build, and one stored as
-    /// an Hg tree before stage 2.
+    /// `scm/mononoke:hgmanifest_retirement_stage` it is no longer only the
+    /// client's fault: it includes a child whose concurrent upload is still
+    /// building, and one whose own upload failed to build.
     MissingChild,
-    /// The child tree is stored, typically by a concurrent upload of the same
-    /// commit whose changeset has not arrived yet, but its augmented manifest
-    /// is not derived. Expected, and not the client's fault. Only before stage
-    /// 2, where uploaded trees are stored as Hg trees.
+    /// The child's Hg tree is stored but it has no augmented manifest. Before
+    /// stage 2 that is typically a concurrent upload of the same commit whose
+    /// changeset has not arrived yet; at stage 2, where uploads store no Hg
+    /// trees, a directory of a draft uploaded before then and never derived.
+    /// Expected, and not the client's fault.
     ChildNotDerived,
     /// The child's augmented manifest is stored by the time the failure is
     /// labelled: a concurrent upload built it after this batch looked for it.
@@ -630,22 +629,26 @@ async fn classify_build_failure<R: MononokeRepo>(
         return BuildFailureKind::MissingChild;
     }
     // Once Hg writes stop, uploaded trees are stored only as augmented
-    // manifests, so only those can show that the child was uploaded.
+    // manifests, so only those can show that the child was uploaded. Not
+    // `tree_exists`: it reads the stage again, and after a rollback in
+    // between it would check the Hg key. Only a child known to have no
+    // augmented manifest may count as not derived, since that answers the
+    // request with success.
     if !stage.writes_hg_manifests() {
-        // Not `tree_exists`: it reads the stage again, and after a rollback
-        // in between it would check the Hg key.
-        let key = HgAugmentedManifestId::new(*child).blobstore_key();
-        return match repo
+        match repo
             .repo()
             .repo_blobstore()
-            .is_present(repo.ctx(), &key)
+            .is_present(
+                repo.ctx(),
+                &HgAugmentedManifestId::new(*child).blobstore_key(),
+            )
             .await
         {
-            Ok(BlobstoreIsPresent::Present) => BuildFailureKind::ChildBuiltConcurrently,
-            Ok(BlobstoreIsPresent::Absent) => BuildFailureKind::MissingChild,
-            Ok(BlobstoreIsPresent::ProbablyNotPresent(_)) => BuildFailureKind::Server,
-            Err(err) => failed_child_check(repo, child, err),
-        };
+            Ok(BlobstoreIsPresent::Present) => return BuildFailureKind::ChildBuiltConcurrently,
+            Ok(BlobstoreIsPresent::Absent) => {}
+            Ok(BlobstoreIsPresent::ProbablyNotPresent(_)) => return BuildFailureKind::Server,
+            Err(err) => return failed_child_check(repo, child, err),
+        }
     }
     let blobstore = repo.repo().repo_blobstore();
     let key = HgManifestId::new(*child).blobstore_key();
@@ -657,9 +660,9 @@ async fn classify_build_failure<R: MononokeRepo>(
         .await
     {
         Ok(BlobstoreIsPresent::Present) => BuildFailureKind::ChildNotDerived,
-        // A concurrent request at stage 2 stores the child only as an
-        // augmented manifest.
-        Ok(BlobstoreIsPresent::Absent) => {
+        // Before stage 2, a concurrent request at stage 2 stores the child
+        // only as an augmented manifest; at stage 2 that was checked above.
+        Ok(BlobstoreIsPresent::Absent) if stage.writes_hg_manifests() => {
             let key = HgAugmentedManifestId::new(*child).blobstore_key();
             match blobstore.is_present(repo.ctx(), &key).await {
                 Ok(BlobstoreIsPresent::Present) => BuildFailureKind::ChildBuiltConcurrently,
@@ -668,6 +671,7 @@ async fn classify_build_failure<R: MononokeRepo>(
                 Err(err) => failed_child_check(repo, child, err),
             }
         }
+        Ok(BlobstoreIsPresent::Absent) => BuildFailureKind::MissingChild,
         Ok(BlobstoreIsPresent::ProbablyNotPresent(_)) => BuildFailureKind::Server,
         Err(err) => failed_child_check(repo, child, err),
     }
@@ -706,13 +710,13 @@ fn record_augmented_manifest_outcomes(built: &[UploadTreeAugmented]) {
 }
 
 /// Build augmented manifests for the trees one request uploads, counting and
-/// logging the outcome, and return the build's error.
+/// logging the outcome, and return the build's error with its label.
 async fn build_and_record_augmented_manifests<R: MononokeRepo>(
     repo: &HgRepoContext<R>,
     trees: Vec<HgManifestEnvelope>,
     batch_len: usize,
     stage: HgManifestRetirementStage,
-) -> Result<(), Error> {
+) -> Result<(), (BuildFailureKind, Error)> {
     // A tree that failed verification is dropped here, so a parent still in
     // the batch can look like it is missing a child the client did send. Only
     // a complete batch can tell the client's mistake from our own.
@@ -779,7 +783,7 @@ async fn build_and_record_augmented_manifests<R: MononokeRepo>(
                     "Failed to build augmented Hg manifests at tree upload",
                     Some(format!("{err:#}")),
                 );
-            Err(err)
+            Err((failure_kind, err))
         }
     }
 }
@@ -889,11 +893,17 @@ async fn upload_trees<R: MononokeRepo>(
     // Once Hg writes stop, the augmented manifests are the batch's only copy
     // and storing the trees writes nothing, so the request waits for the
     // build and fails with it; an error in the response stream would only be
-    // logged, and the client would first see it at commit upload.
+    // logged, and the client would first see it at commit upload. A batch on
+    // a never-derived draft is answered as before stage 2 instead: commit
+    // upload then fails and derives the draft, and lookup reports these
+    // trees as missing, so the client's retry sends them again. The answer
+    // rests on the error the build reports; any other problem in the same
+    // batch shows up on that retry, once the draft is derived.
     if !stage.writes_hg_manifests() {
-        build_and_record_augmented_manifests(&repo, trees, batch_len, stage)
-            .await
-            .map_err(HttpError::e500)?;
+        match build_and_record_augmented_manifests(&repo, trees, batch_len, stage).await {
+            Ok(()) | Err((BuildFailureKind::ChildNotDerived, _)) => {}
+            Err((_, err)) => return Err(HttpError::e500(err).into()),
+        }
         return Ok(tokens.chain(null_tokens).boxed());
     }
 
@@ -1075,6 +1085,7 @@ impl SaplingRemoteApiHandler for CheckPathPermissionHandler {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -1082,7 +1093,10 @@ mod tests {
     use anyhow::Result;
     use blobstore::BlobstoreBytes;
     use blobstore::BlobstoreGetData;
+    use blobstore::Loadable;
+    use bonsai_hg_mapping::BonsaiHgMappingRef;
     use context::CoreContext;
+    use derivation_queue_thrift::DerivationPriority;
     use edenapi_types::Parents;
     use edenapi_types::UploadTreeEntry;
     use fbinit::FacebookInit;
@@ -1090,15 +1104,23 @@ mod tests {
     use justknobs::test_helpers::KnobVal;
     use justknobs::test_helpers::with_just_knobs_async;
     use memblob::Memblob;
+    use mercurial_derivation::RootHgAugmentedManifestId;
     use mercurial_types::HgParents;
     use mercurial_types::NULL_HASH;
+    use mercurial_types::blobs::HgChangesetContent;
+    use mercurial_types::blobs::RevlogChangeset;
     use mercurial_types::calculate_hg_node_id;
+    use mercurial_types::fetch_manifest_envelope;
     use mercurial_types::hgmanifest_retirement::HGMANIFEST_RETIREMENT_STAGE;
     use mononoke_api::RepoContext;
     use mononoke_api_hg::RepoContextHgExt;
     use mononoke_macros::mononoke;
+    use mononoke_types::ChangesetId;
+    use mononoke_types::DateTime;
+    use mononoke_types::FileContents;
     use mononoke_types::MPathElement;
     use mononoke_types::NonRootMPath;
+    use repo_derived_data::RepoDerivedDataRef;
     use restricted_paths::DenyingRestriction;
     use restricted_paths::PermissionRequestGroup;
     use restricted_paths::RestrictedManifestId;
@@ -1272,6 +1294,282 @@ mod tests {
             fb,
             stage,
             vec![tree_request(&format!("dir\0{child}t\n"), None)],
+        )
+        .await
+    }
+
+    /// An upload of a tree with `data` whose first parent is `p1`.
+    fn tree_request_with_p1(data: Bytes, p1: HgNodeHash) -> UploadTreeRequest {
+        let node_id = calculate_hg_node_id(&data, &HgParents::new(Some(p1), None));
+        UploadTreeRequest {
+            entry: UploadTreeEntry {
+                node_id: node_id.into(),
+                data: data.to_vec(),
+                parents: Parents::One(p1.into()),
+                computed_node_id: None,
+            },
+        }
+    }
+
+    async fn upload(
+        hg: &HgRepoContext<Repo>,
+        batch: Vec<UploadTreeRequest>,
+    ) -> Result<usize, http::StatusCode> {
+        match upload_trees(hg.clone(), batch).await {
+            Ok(tokens) => Ok(tokens
+                .filter_map(|token| future::ready(token.ok()))
+                .count()
+                .await),
+            Err(err) => Err(HttpError::from(err).status_code),
+        }
+    }
+
+    /// Stores a tree with `contents` and no parents only as an Hg tree, as
+    /// tree upload stored trees before augmented manifests, and returns its id.
+    async fn store_hg_tree(hg: &HgRepoContext<Repo>, contents: &str) -> Result<HgNodeHash> {
+        let tree = tree_request(contents, None).entry;
+        let envelope = hg
+            .verify_tree(
+                tree.node_id.into(),
+                None,
+                None,
+                Bytes::from(tree.data),
+                None,
+                HgManifestRetirementStage::DeriveFromHg,
+            )
+            .await?;
+        let id = envelope.node_id();
+        hg.store_verified_tree(envelope, HgManifestRetirementStage::DeriveFromHg)
+            .await?;
+        Ok(id)
+    }
+
+    /// Uploads, at `stage`, a root naming `old`, a directory the request does
+    /// not send that is stored only as an Hg tree, as an old draft's
+    /// directories are. Returns the request's tokens or status, and whether
+    /// lookup then reports the root as uploaded.
+    async fn upload_on_an_underived_child(
+        fb: FacebookInit,
+        repo: Repo,
+        stage: i64,
+    ) -> Result<(Result<usize, http::StatusCode>, bool)> {
+        let ctx = CoreContext::test_mock(fb);
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let check = async move {
+            let old_id = store_hg_tree(&hg, "").await?;
+            let root = tree_request(&format!("old\0{old_id}t\n"), None);
+            let root_id = HgManifestId::new(root.entry.node_id.into());
+            let result = upload(&hg, vec![root]).await;
+            anyhow::Ok((result, hg.is_tree_uploaded(root_id).await?))
+        };
+        with_just_knobs_async(upload_knobs(stage), check.boxed()).await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_upload_on_an_underived_child_succeeds(fb: FacebookInit) -> Result<()> {
+        for stage in [0, 1] {
+            let repo = test_repo_factory::build_empty(fb).await?;
+            assert_eq!(
+                upload_on_an_underived_child(fb, repo, stage).await?,
+                (Ok(1), true),
+                "at stage {stage} the failed build is only logged, and the root's Hg tree is \
+                 stored, as before"
+            );
+        }
+        let repo = test_repo_factory::build_empty(fb).await?;
+        assert_eq!(
+            upload_on_an_underived_child(fb, repo, 2).await?,
+            (Ok(1), false),
+            "at stage 2 the failed build is only logged too, and lookup reports the root as \
+             missing, so the client sends it again"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_upload_at_stage_2_fails_when_the_child_check_fails(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        // The child `upload_on_an_underived_child` stores as an Hg tree.
+        let child = HgNodeHash::from(tree_request("", None).entry.node_id);
+        let repo: Repo = TestRepoFactory::new(fb)?
+            .with_blobstore(Arc::new(SamplingBlobstore::new(
+                Memblob::default(),
+                Arc::new(FailPresenceCheck(
+                    HgAugmentedManifestId::new(child).blobstore_key(),
+                )),
+            )))
+            .build()
+            .await?;
+        let (result, _) = upload_on_an_underived_child(fb, repo, 2).await?;
+        assert_eq!(
+            result,
+            Err(http::StatusCode::INTERNAL_SERVER_ERROR),
+            "at stage 2 a failed check of the child's augmented manifest does not show that the \
+             child has none, so the request fails as for any other build failure"
+        );
+        Ok(())
+    }
+
+    /// The knobs of an upload at `stage`, with commit-time creation off, so
+    /// that storing a draft's Hg changeset does not derive its augmented
+    /// manifest.
+    fn stage_upload_knobs(stage: i64) -> JustKnobsInMemory {
+        JustKnobsInMemory::new(HashMap::from([
+            (HGMANIFEST_RETIREMENT_STAGE.to_string(), KnobVal::Int(stage)),
+            (
+                "scm/mononoke:derive_hg_augmented_manifest_with_hg_changeset".to_string(),
+                KnobVal::Bool(false),
+            ),
+        ]))
+    }
+
+    /// Stores a file with `content` and no parents, as commit upload stores
+    /// one, and returns its Hg filenode id.
+    async fn store_hg_file(hg: &HgRepoContext<Repo>, content: &'static str) -> Result<HgNodeHash> {
+        let content = Bytes::from(content);
+        let size = content.len() as u64;
+        let metadata = hg
+            .store_file(
+                FileContents::content_id_for_bytes(&content),
+                size,
+                stream::once(future::ok(content.clone())),
+                None,
+                false,
+            )
+            .await?;
+        let filenode = calculate_hg_node_id(&content, &HgParents::new(None, None));
+        hg.store_hg_filenode(
+            HgFileNodeId::new(filenode),
+            None,
+            None,
+            metadata.content_id,
+            size,
+            Bytes::new(),
+        )
+        .await?;
+        Ok(filenode)
+    }
+
+    /// A draft uploaded before stage 2, stored as commit upload stores one:
+    /// its files, Hg trees and Hg changeset, and no augmented manifests.
+    async fn old_draft(ctx: &CoreContext, repo: &Repo) -> Result<ChangesetId> {
+        let hg = RepoContext::new_test(ctx.clone(), Arc::new(repo.clone()))
+            .await?
+            .hg();
+        let a = store_hg_file(&hg, "a").await?;
+        let b = store_hg_file(&hg, "b").await?;
+        let dir = store_hg_tree(&hg, &format!("b\0{b}\n")).await?;
+        let root = store_hg_tree(&hg, &format!("a\0{a}\ndir\0{dir}t\n")).await?;
+        let revlog_cs = RevlogChangeset::new_from_parts(
+            HgParents::new(None, None),
+            HgManifestId::new(root),
+            Bytes::from("test"),
+            DateTime::from_timestamp(0, 0)?,
+            BTreeMap::new(),
+            vec![NonRootMPath::new("a")?, NonRootMPath::new("dir/b")?],
+            Bytes::from("old draft"),
+        );
+        let changeset = (
+            HgChangesetContent::from_revlogcs(revlog_cs.clone()).compute_hash()?,
+            revlog_cs,
+            None,
+        );
+        let (_, bonsai) = hg
+            .store_hg_changesets(vec![changeset], vec![])
+            .await?
+            .into_iter()
+            .next()
+            .context("commit upload stores the draft")??;
+        Ok(bonsai.get_changeset_id())
+    }
+
+    async fn assert_commit_on_an_old_draft_uploads_at_stage_2(
+        ctx: CoreContext,
+        repo: Repo,
+        draft: ChangesetId,
+    ) -> Result<()> {
+        let hg = RepoContext::new_test(ctx.clone(), Arc::new(repo.clone()))
+            .await?
+            .hg();
+
+        // A commit on the draft that deletes `a`: the client sends its new
+        // root, which names the draft's `dir`, and not `dir`.
+        let draft_hg = repo
+            .bonsai_hg_mapping()
+            .get_hg_from_bonsai(&ctx, draft)
+            .await?
+            .context("the draft has an Hg changeset")?;
+        let draft_root = draft_hg
+            .load(&ctx, repo.repo_blobstore())
+            .await?
+            .manifestid();
+        let draft_root_contents = fetch_manifest_envelope(&ctx, repo.repo_blobstore(), draft_root)
+            .await?
+            .contents()
+            .clone();
+        let contents: Vec<u8> = draft_root_contents
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| !line.starts_with(b"a\0"))
+            .flatten()
+            .copied()
+            .collect();
+        let root = tree_request_with_p1(Bytes::from(contents), draft_root.into_nodehash());
+        let root_id = HgManifestId::new(root.entry.node_id.into());
+        let revlog_cs = RevlogChangeset::new_from_parts(
+            HgParents::new(Some(draft_hg.into_nodehash()), None),
+            root_id,
+            Bytes::from("test"),
+            DateTime::from_timestamp(0, 0)?,
+            BTreeMap::new(),
+            vec![NonRootMPath::new("a")?],
+            Bytes::from("delete a"),
+        );
+        let changeset = (
+            HgChangesetContent::from_revlogcs(revlog_cs.clone()).compute_hash()?,
+            revlog_cs,
+            None,
+        );
+        let all_uploaded = |stored: &Result<Vec<Result<_, MononokeError>>, MononokeError>| matches!(stored, Ok(results) if !results.is_empty() && results.iter().all(Result::is_ok));
+
+        assert_eq!(
+            upload(&hg, vec![root.clone()]).await,
+            Ok(1),
+            "tree upload answers as before stage 2"
+        );
+        let first = hg
+            .store_hg_changesets(vec![changeset.clone()], vec![])
+            .await;
+        assert!(
+            !all_uploaded(&first),
+            "commit upload fails, because the draft and the new root have no augmented manifests"
+        );
+
+        // What commit upload's derivation of a missing parent does.
+        repo.repo_derived_data()
+            .derive::<RootHgAugmentedManifestId>(&ctx, draft, DerivationPriority::LOW)
+            .await?;
+
+        assert!(
+            !hg.is_tree_uploaded(root_id).await?,
+            "lookup reports the new root as missing, so the client sends it again"
+        );
+        assert_eq!(upload(&hg, vec![root]).await, Ok(1));
+        assert!(hg.is_tree_uploaded(root_id).await?);
+        let second = hg.store_hg_changesets(vec![changeset], vec![]).await;
+        assert!(all_uploaded(&second), "the retry succeeds: {second:?}");
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_commit_on_an_old_draft_uploads_at_stage_2(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let draft =
+            with_just_knobs_async(stage_upload_knobs(0), old_draft(&ctx, &repo).boxed()).await?;
+        with_just_knobs_async(
+            stage_upload_knobs(2),
+            assert_commit_on_an_old_draft_uploads_at_stage_2(ctx, repo, draft).boxed(),
         )
         .await
     }
@@ -1662,9 +1960,12 @@ mod tests {
     async fn test_failure_label_counts_a_failed_hg_tree_check_as_server(
         fb: FacebookInit,
     ) -> Result<()> {
+        // At stage 2 the Hg tree is checked once the child is known to have
+        // no augmented manifest.
         for (stage, knob) in [
             (HgManifestRetirementStage::DeriveFromHg, 0),
             (HgManifestRetirementStage::DeriveFromAugmented, 1),
+            (HgManifestRetirementStage::StopHgWrites, 2),
         ] {
             let kind = label_with_failing_check(fb, stage, knob, |child| {
                 HgManifestId::new(child).blobstore_key()
@@ -1779,30 +2080,34 @@ mod tests {
     }
 
     #[mononoke::fbinit_test]
-    async fn test_failure_label_at_stage_2_ignores_a_stored_hg_tree(
+    async fn test_failure_label_at_stage_2_checks_the_hg_tree_with_a_label(
         fb: FacebookInit,
     ) -> Result<()> {
-        let classified = classify_missing_child(
-            fb,
-            HgManifestRetirementStage::StopHgWrites,
-            2,
-            StoredChild {
-                hg_tree: true,
-                augmented_manifest: false,
-            },
-        )
-        .await?;
-        assert_eq!(
-            classified.kind,
-            BuildFailureKind::MissingChild,
-            "at stage 2 a child with no augmented manifest is missing, even when its Hg tree is \
-             stored"
-        );
-        assert_eq!(
-            classified.hg_manifest_check_labels,
-            Vec::<Option<&str>>::new(),
-            "at stage 2 the label reads no Hg manifest"
-        );
+        for (stored, expected) in [
+            (true, BuildFailureKind::ChildNotDerived),
+            (false, BuildFailureKind::MissingChild),
+        ] {
+            let classified = classify_missing_child(
+                fb,
+                HgManifestRetirementStage::StopHgWrites,
+                2,
+                StoredChild {
+                    hg_tree: stored,
+                    augmented_manifest: false,
+                },
+            )
+            .await?;
+            assert_eq!(
+                classified.kind, expected,
+                "at stage 2, child Hg tree stored: {stored}"
+            );
+            assert_eq!(
+                classified.hg_manifest_check_labels,
+                vec![Some(TREE_UPLOAD_FAILURE_LABEL)],
+                "at stage 2, once the child has no augmented manifest, the one Hg manifest \
+                 check carries its label"
+            );
+        }
         Ok(())
     }
 
