@@ -845,9 +845,6 @@ std::string getCounterNameForFuseRequests(
 // stats the fuse mount root in the filesystem which could call into the FUSE
 // daemon which could cause a deadlock.
 size_t getNumberPendingFuseRequests(const EdenMount* mount) {
-  constexpr StringPiece kFuseInfoDir{"/sys/fs/fuse/connections"};
-  constexpr StringPiece kFusePendingRequestFile{"waiting"};
-
   auto mount_path = mount->getPath().c_str();
   struct stat file_metadata{};
 
@@ -856,17 +853,7 @@ size_t getNumberPendingFuseRequests(const EdenMount* mount) {
       "unable to get FUSE device number for mount ",
       basename(mount->getPath().view()));
 
-  auto pending_request_path = folly::to<std::string>(
-      kFuseInfoDir,
-      kDirSeparator,
-      file_metadata.st_dev,
-      kDirSeparator,
-      kFusePendingRequestFile);
-
-  auto pending_requests = readFile(canonicalPath(pending_request_path));
-  return pending_requests.hasValue()
-      ? folly::to<size_t>(pending_requests.value())
-      : 0;
+  return readFuseConnectionWaiting(file_metadata.st_dev).value_or(0);
 }
 #endif // __linux__
 

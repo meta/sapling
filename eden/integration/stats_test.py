@@ -616,7 +616,6 @@ class FusePendingRequestsStatsTest(testcase.EdenRepoTest):
         self.repo.commit("Initial commit.")
 
     def test_pending_requests_count_includes_a_blocked_lookup(self) -> None:
-        minor = os.minor(os.lstat(self.mount).st_dev)
         counter_name = f"fuse.{PurePath(self.mount).name}.pending_requests.count"
         lookup = threading.Thread(target=(Path(self.mount) / "hello").stat)
         with self.run_with_blocking_fault(
@@ -627,9 +626,4 @@ class FusePendingRequestsStatsTest(testcase.EdenRepoTest):
             pending = self.get_counters()[counter_name]
         lookup.join()
 
-        # FIXME: Assert that `pending` is more than 0 for each minor number.
-        # The counter is 0 when the minor number is 256 or more.
-        if minor >= 256:
-            self.assertEqual(0, pending)
-        else:
-            self.assertGreater(pending, 0)
+        self.assertGreater(pending, 0)
