@@ -60,7 +60,9 @@ cpp_unittest(
     deps = [
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
-        "fbsource//xplat/folly/io/async/test:util",
+        "fbsource//xplat/folly:range",
+        "fbsource//xplat/folly/io/async:async_base",
+        "fbsource//xplat/folly/io/async:event_base_manager",
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/logging/test:test_handler",
         "//eden/fs/service:server",

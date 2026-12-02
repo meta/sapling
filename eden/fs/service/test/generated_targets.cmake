@@ -49,7 +49,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     DEPS
       ${LIBGMOCK_LIBRARIES}
       FBThrift::thriftcpp2
+      Folly::folly_io_async_async_base
+      Folly::folly_io_async_event_base_manager
       Folly::folly_logging_logging
+      Folly::folly_range
       Folly::folly_test_util
       eden_fs_service_server
       eden_fs_testharness_test_server
