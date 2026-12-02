@@ -15,13 +15,11 @@ pub fn init() {
         util::init();
 
         // File, tree stores.
-        #[cfg(feature = "git")]
         gitstore::init();
         eagerepo::init();
 
         // Commit stores.
         commits::init();
-        #[cfg(feature = "git")]
         commits_git::init();
 
         // Remote peers.

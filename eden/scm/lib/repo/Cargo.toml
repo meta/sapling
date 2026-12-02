@@ -25,7 +25,7 @@ sapling-commits = { version = "0.1.0", path = "../commits" }
 sapling-commits-trait = { version = "0.1.0", path = "../commits/trait" }
 sapling-configloader = { version = "0.1.0", path = "../config/loader" }
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
-sapling-constructors = { version = "0.1.0", path = "../constructors", default-features = false }
+sapling-constructors = { version = "0.1.0", path = "../constructors" }
 sapling-context = { version = "0.1.0", path = "../context" }
 sapling-eagerepo = { version = "0.1.0", path = "../eagerepo" }
 sapling-edenapi = { version = "0.1.0", path = "../edenapi" }

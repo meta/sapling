@@ -7,7 +7,6 @@ sl_rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {
         "cargo_toml_config": {
-            "dependencies_override": {"dependencies": {"sapling-constructors": {"default-features": False}}},
             "features": {
                 "default": [],
                 "fb": [

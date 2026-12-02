@@ -5,19 +5,8 @@ oncall("sapling")
 sl_rust_library(
     name = "constructors",
     srcs = glob(["src/**/*.rs"]),
-    autocargo = {
-        "cargo_toml_config": {
-            "features": {
-                "default": ["git"],
-                "git": [
-                    "sapling-gitstore",
-                    "sapling-commits-git",
-                ],
-            },
-        },
-    },
+    autocargo = {},
     crate_root = "src/lib.rs",
-    features = ["git"],
     deps = [
         "//eden/scm/lib/commits:commits",
         "//eden/scm/lib/commits/git:commits-git",
