@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from .config import EdenCheckout, EdenInstance
 
 if sys.platform != "win32":
+    import fcntl
     import pwd
 
 
@@ -261,6 +262,29 @@ def get_pid_using_lockfile(config_dir: Path) -> int:
     with lockfile.open("r") as f:
         lockfile_contents = f.read()
     return int(lockfile_contents.rstrip())
+
+
+def is_lock_held(config_dir: Path) -> bool:
+    """Return True if a process holds the EdenFS lock in `config_dir`.
+
+    Takes the lock for a short time to check it. Returns True if the check
+    cannot run, and on Windows.
+    """
+    if sys.platform == "win32":
+        return True
+    try:
+        fd = os.open(config_dir / LOCK_FILE, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
 
 
 def check_health_using_lockfile(config_dir: Path) -> HealthStatus:

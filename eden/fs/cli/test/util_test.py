@@ -9,6 +9,7 @@
 import errno
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +30,9 @@ from thrift.python.exceptions import (
 )
 
 from .. import util
+
+if sys.platform != "win32":
+    import fcntl
 
 
 class UtilTest(unittest.TestCase):
@@ -320,3 +324,28 @@ class CheckHealthTest(unittest.TestCase):
         fields = self.check_health(get_client).telemetry_fields()
 
         self.assertEqual(fields["error_reason"], "EdenNotRunningError")
+
+
+@unittest.skipIf(sys.platform == "win32", "`is_lock_held()` does no check on Windows")
+class IsLockHeldTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.state_dir = Path(temp_dir.name)
+        self.lock_path: Path = self.state_dir / util.LOCK_FILE
+
+    def test_missing_lock_file_is_not_held(self) -> None:
+        self.assertFalse(util.is_lock_held(self.state_dir))
+
+    def test_free_lock_is_not_held_and_stays_free(self) -> None:
+        self.lock_path.write_text("1234\n")
+
+        self.assertFalse(util.is_lock_held(self.state_dir))
+        with self.lock_path.open("r") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_locked_lock_file_is_held(self) -> None:
+        with self.lock_path.open("w") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            self.assertTrue(util.is_lock_held(self.state_dir))

@@ -500,12 +500,17 @@ class StartWithUnresponsiveLockHolderTest(unittest.TestCase):
         self,
         flags: Tuple[str, ...],
         wait_error: Optional[Exception] = None,
+        health_after_wait: Optional[util.HealthStatus] = None,
+        lock_held: bool = True,
     ) -> Tuple[int, MagicMock, str]:
         """Run `eden start` with `flags`.
 
         Returns the exit code, the mock of `start_edenfs_service`, and stderr.
         `wait_error` is the exception that the mock of `wait_for_instance_healthy`
         raises. When it is None, the mock returns an `ALIVE` status.
+        `health_after_wait` is the result of the second `check_health()` call.
+        When it is None, the second call also returns `STOPPED`.
+        `lock_held` is the result of `is_lock_held()`.
         """
         parser = argparse.ArgumentParser()
         start_cmd = main_mod.StartCmd(parser)
@@ -514,14 +519,16 @@ class StartWithUnresponsiveLockHolderTest(unittest.TestCase):
 
         instance = MagicMock()
         instance.get_mount_paths.return_value = ["/data/users/test/fbsource"]
-        instance.check_health.return_value = util.HealthStatus(
+        stopped = util.HealthStatus(
             fb303_status.STOPPED, pid=1234, uptime=None, detail=""
         )
+        instance.check_health.side_effect = [stopped, health_after_wait or stopped]
         healthy = util.HealthStatus(fb303_status.ALIVE, pid=1234, uptime=1.0, detail="")
         stderr = io.StringIO()
         with (
             patch.object(main_mod, "get_eden_instance", return_value=instance),
             patch.object(main_mod, "remove_legacyephemeral_checkouts"),
+            patch.object(util, "is_lock_held", return_value=lock_held),
             patch.object(
                 main_mod.daemon_util,
                 "find_daemon_binary",
@@ -547,9 +554,14 @@ class StartWithUnresponsiveLockHolderTest(unittest.TestCase):
             ("--if-necessary",)
         )
 
-        # FIXME: The exit code must be 0 and `start_edenfs_service` must not
-        # run. The CLI must wait until the lock holder is healthy.
-        self.assertEqual((1, 1), (exit_code, start_service.call_count))
+        self.assertEqual((0, 0), (exit_code, start_service.call_count))
+
+    def test_if_not_running_waits_for_an_unresponsive_lock_holder(self) -> None:
+        exit_code, start_service, _ = self.run_start_with_unresponsive_lock_holder(
+            ("--if-not-running",)
+        )
+
+        self.assertEqual((0, 0), (exit_code, start_service.call_count))
 
     def test_if_not_running_fails_when_the_lock_holder_stays_unresponsive(
         self,
@@ -561,16 +573,91 @@ class StartWithUnresponsiveLockHolderTest(unittest.TestCase):
             ),
         )
 
-        # FIXME: The exit code must be `EX_DAEMON_UNRESPONSIVE` and
-        # `start_edenfs_service` must not run.
+        self.assertEqual(
+            (main_mod.EX_DAEMON_UNRESPONSIVE, 0),
+            (exit_code, start_service.call_count),
+        )
+
+    def run_if_necessary_with_health_after_timeout(
+        self, health_after_wait: util.HealthStatus
+    ) -> Tuple[int, MagicMock, str]:
+        return self.run_start_with_unresponsive_lock_holder(
+            ("--if-necessary",),
+            wait_error=util.EdenStartError(
+                "timed out waiting for edenfs to become healthy"
+            ),
+            health_after_wait=health_after_wait,
+        )
+
+    def test_if_necessary_starts_a_daemon_when_the_lock_holder_exits(self) -> None:
+        exit_code, start_service, stderr = (
+            self.run_if_necessary_with_health_after_timeout(
+                util.HealthStatus(fb303_status.DEAD, pid=None, uptime=None, detail="")
+            )
+        )
+
         self.assertEqual((1, 1), (exit_code, start_service.call_count))
+        self.assertNotIn("holds the lock", stderr)
+
+    def test_if_necessary_succeeds_when_the_daemon_is_starting(self) -> None:
+        exit_code, start_service, stderr = (
+            self.run_if_necessary_with_health_after_timeout(
+                util.HealthStatus(
+                    fb303_status.STARTING, pid=1234, uptime=1.0, detail=""
+                )
+            )
+        )
+
+        self.assertEqual((0, 0), (exit_code, start_service.call_count))
+        self.assertEqual("", stderr)
+
+    def test_if_necessary_succeeds_when_the_daemon_is_healthy_after_the_wait(
+        self,
+    ) -> None:
+        exit_code, start_service, stderr = (
+            self.run_if_necessary_with_health_after_timeout(
+                util.HealthStatus(fb303_status.ALIVE, pid=1234, uptime=1.0, detail="")
+            )
+        )
+
+        self.assertEqual((0, 0), (exit_code, start_service.call_count))
+        self.assertEqual("", stderr)
 
     def test_start_does_not_launch_a_second_daemon(self) -> None:
         exit_code, start_service, _ = self.run_start_with_unresponsive_lock_holder(())
 
-        # FIXME: The exit code must be `EX_DAEMON_UNRESPONSIVE` and
-        # `start_edenfs_service` must not run.
+        self.assertEqual(
+            (main_mod.EX_DAEMON_UNRESPONSIVE, 0),
+            (exit_code, start_service.call_count),
+        )
+
+    def test_start_launches_a_daemon_when_no_process_holds_the_lock(self) -> None:
+        exit_code, start_service, stderr = self.run_start_with_unresponsive_lock_holder(
+            (), lock_held=False
+        )
+
         self.assertEqual((1, 1), (exit_code, start_service.call_count))
+        self.assertNotIn("holds the lock", stderr)
+
+    def test_start_reports_the_unresponsive_lock_holder_error(self) -> None:
+        with patch.object(main_mod.error_report, "record") as record:
+            self.run_start_with_unresponsive_lock_holder(())
+
+        record.assert_called_once()
+        self.assertIn("pid 1234 holds the lock", record.call_args.args[0])
+
+    def test_takeover_still_starts_a_daemon(self) -> None:
+        exit_code, start_service, _ = self.run_start_with_unresponsive_lock_holder(
+            ("--takeover",)
+        )
+
+        self.assertEqual((1, 1), (exit_code, start_service.call_count))
+
+    def test_start_tells_how_to_restart_an_unresponsive_lock_holder(self) -> None:
+        _, _, stderr = self.run_start_with_unresponsive_lock_holder(())
+
+        self.assertIn("pid 1234 holds the lock", stderr)
+        self.assertIn("eden restart --force", stderr)
 
 
 class ListTest(unittest.TestCase):

@@ -260,6 +260,15 @@ EX_USAGE: int = 64
 # of it. Defined here, like EX_USAGE, so the value is the same on every platform.
 EX_NOINPUT: int = 66
 
+# Exit code for a live edenfs process that holds the lock but does not answer
+# Thrift. This is the value of EX_PROTOCOL in sysexits. Like EX_USAGE, the value
+# is defined here so that it is the same on every platform.
+EX_DAEMON_UNRESPONSIVE: int = 76
+
+# Maximum number of seconds to wait for an unresponsive edenfs process to become
+# healthy.
+UNRESPONSIVE_DAEMON_WAIT_SECONDS: float = 60
+
 
 # We have different mitigations on different platforms due to cmd differences
 def _get_unmount_timeout_suggestions(path: str) -> str:
@@ -2779,6 +2788,11 @@ class StartCmd(Subcmd):
                     return 0
                 raise subcmd_mod.CmdError(msg)
 
+            if health_info.status == fb303_status.STOPPED:
+                result = self._handle_unresponsive_daemon(instance, health_info, args)
+                if result is not None:
+                    return result
+
         if args.foreground:
             return self.start_in_foreground(instance, daemon_binary, args)
 
@@ -2818,6 +2832,50 @@ class StartCmd(Subcmd):
             health_info = instance.check_health()
             sample.add_fields(**health_info.telemetry_fields())
         return health_info
+
+    def _handle_unresponsive_daemon(
+        self,
+        instance: EdenInstance,
+        health_info: util.HealthStatus,
+        args: argparse.Namespace,
+    ) -> Optional[int]:
+        """Handle a live edenfs process that holds the lock but does not answer Thrift.
+
+        Does not start a second daemon. A second daemon cannot get the lock.
+        With `--if-necessary` or `--if-not-running`, waits for the process to
+        become healthy. Returns 0 if EdenFS is healthy or starting after the wait.
+        Returns `None` if no process holds the lock, or if EdenFS is not running
+        after the wait. Otherwise, returns `EX_DAEMON_UNRESPONSIVE`.
+        """
+        if not util.is_lock_held(instance.state_dir):
+            return None
+        if args.if_not_running or args.if_necessary:
+            try:
+                healthy = wait_for_instance_healthy(
+                    instance, UNRESPONSIVE_DAEMON_WAIT_SECONDS
+                )
+            except EdenStartError as ex:
+                latest = instance.check_health()
+                if latest.status == fb303_status.DEAD:
+                    return None
+                if latest.is_healthy():
+                    print(f"EdenFS is running (pid {latest.pid})")
+                    return 0
+                if latest.is_starting():
+                    print(f"EdenFS is already starting (pid {latest.pid})")
+                    return 0
+                health_info = latest
+                print_stderr(f"error: {ex}")
+            else:
+                print(f"EdenFS is running (pid {healthy.pid})")
+                return 0
+        msg = (
+            f"EdenFS pid {health_info.pid} holds the lock but does not answer "
+            "Thrift. Run `eden restart --force` to restart it."
+        )
+        print_stderr(f"error: {msg}")
+        error_report.record(msg)
+        return EX_DAEMON_UNRESPONSIVE
 
     def send_edenfs_notification(self, instance: EdenInstance, result: int) -> None:
         """Send notification for EdenFS health status."""
