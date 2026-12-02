@@ -1105,19 +1105,24 @@ TEST(PrivHelperRollbackTest, legacyFuseMountOmitsNodevAndForwardsTheType) {
       thread.join();
     };
     RawPrivHelperClient client(std::move(clientConn));
-    auto response = client.sendAndRecv(
-        PrivHelperConn::serializeMountRequest(
-            1, dir.path().string(), false, "ramfs"));
-    PrivHelperConn::parseEmptyResponse(
-        PrivHelperConn::REQ_MOUNT_FUSE, response);
-    struct statvfs flags{};
-    checkUnixError(statvfs(dir.path().c_str(), &flags));
-    EXPECT_NE(0, flags.f_flag & ST_NOSUID);
-    EXPECT_EQ(0, flags.f_flag & ST_NODEV);
-    response = client.sendAndRecv(
-        PrivHelperConn::serializeUnmountRequest(2, dir.path().string(), {}));
-    PrivHelperConn::parseEmptyResponse(
-        PrivHelperConn::REQ_UNMOUNT_FUSE, response);
+    for (bool readOnly : {false, true}) {
+      SCOPED_TRACE(readOnly);
+      auto response = client.sendAndRecv(
+          PrivHelperConn::serializeMountRequest(
+              1, dir.path().string(), readOnly, "ramfs"));
+      PrivHelperConn::parseEmptyResponse(
+          PrivHelperConn::REQ_MOUNT_FUSE, response);
+      struct statvfs flags{};
+      checkUnixError(statvfs(dir.path().c_str(), &flags));
+      EXPECT_NE(0, flags.f_flag & ST_NOSUID);
+      EXPECT_EQ(readOnly, (flags.f_flag & ST_RDONLY) != 0);
+      // FIXME: Rollback must not allow device nodes in caller-served mounts.
+      EXPECT_EQ(0, flags.f_flag & ST_NODEV);
+      response = client.sendAndRecv(
+          PrivHelperConn::serializeUnmountRequest(2, dir.path().string(), {}));
+      PrivHelperConn::parseEmptyResponse(
+          PrivHelperConn::REQ_UNMOUNT_FUSE, response);
+    }
   });
 }
 #endif
