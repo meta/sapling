@@ -40,6 +40,9 @@ pub mod access_labels {
     /// The admin check that compares Hg changesets and Hg trees derived from
     /// augmented manifests with the stored ones.
     pub const HG_FROM_AUGMENTED_CHECK: &str = "hg_from_augmented_check";
+    /// The walker, whose scrub and validate jobs check stored Hg manifests
+    /// until the repo stops writing them.
+    pub const WALKER: &str = "walker";
 }
 
 pub use derive_hg_changeset::DeriveHgChangeset;

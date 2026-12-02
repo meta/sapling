@@ -52,11 +52,13 @@ use futures::stream::TryStreamExt;
 use manifest::Entry;
 use manifest::Manifest;
 use mercurial_derivation::MappedHgChangesetId;
+use mercurial_derivation::access_labels;
 use mercurial_types::FileBytes;
 use mercurial_types::HgChangesetId;
 use mercurial_types::HgFileNodeId;
 use mercurial_types::HgManifestId;
 use mercurial_types::RepoPath;
+use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
 use mononoke_macros::mononoke;
 use mononoke_types::BlameV2Id;
 use mononoke_types::ChangesetId;
@@ -1826,6 +1828,28 @@ pub struct RepoWalkTypeParams {
     pub keep_edge_paths: bool,
 }
 
+/// Once a repo stops writing Hg manifests, its new commits have none, so a
+/// walk that includes them neither steps into Hg manifests nor starts from one
+/// there.
+fn skip_hg_manifests_once_unwritten(
+    include_node_types: &HashSet<NodeType>,
+    mut include_edge_types: HashSet<EdgeType>,
+    mut walk_roots: Vec<OutgoingEdge>,
+    repo_name: &str,
+    quiet: bool,
+) -> Result<(HashSet<EdgeType>, Vec<OutgoingEdge>), Error> {
+    if include_node_types.contains(&NodeType::HgManifest)
+        && !HgManifestRetirementStage::for_repo(repo_name)?.writes_hg_manifests()
+    {
+        if !quiet {
+            info!("Repo {repo_name} no longer writes Hg manifests, so they are not walked");
+        }
+        include_edge_types.retain(|edge| edge.outgoing_type() != NodeType::HgManifest);
+        walk_roots.retain(|root| root.target.get_type() != NodeType::HgManifest);
+    }
+    Ok((include_edge_types, walk_roots))
+}
+
 /// Walk the graph from one or more starting points,  providing stream of data for later reduction
 pub fn walk_exact<V, VOut, Route>(
     ctx: CoreContext,
@@ -1839,6 +1863,8 @@ where
     VOut: 'static + Send,
     Route: 'static + Send + Clone + StepRoute,
 {
+    let ctx = ctx.with_access_label(access_labels::WALKER);
+
     // Build lookups
     let published_bookmarks = repo_params
         .repo
@@ -1855,13 +1881,6 @@ where
         .map_ok(|(book, csid)| (book.into_key(), csid))
         .try_collect::<HashMap<_, _>>();
 
-    // Roots were not stepped to from elsewhere, so their Option<Route> is None.
-    let walk_roots: Vec<(Option<Route>, OutgoingEdge)> = repo_params
-        .walk_roots
-        .iter()
-        .map(|e| (None, e.clone()))
-        .collect();
-
     async move {
         let published_bookmarks = Arc::new(published_bookmarks.await?);
         let heads = published_bookmarks.values().copied().collect::<Vec<_>>();
@@ -1873,6 +1892,17 @@ where
             repo_params.include_node_types,
             repo_params.sql_shard_info,
         );
+
+        let (include_edge_types, walk_roots) = skip_hg_manifests_once_unwritten(
+            &include_node_types,
+            include_edge_types,
+            repo_params.walk_roots.clone(),
+            repo.repo_identity().name(),
+            job_params.quiet,
+        )?;
+        // Roots were not stepped to from elsewhere, so their Option<Route> is None.
+        let walk_roots: Vec<(Option<Route>, OutgoingEdge)> =
+            walk_roots.into_iter().map(|e| (None, e)).collect();
 
         let mut required_node_data_types = type_params.required_node_data_types;
         required_node_data_types.extend(hash_validation_node_types.clone());
@@ -2205,3 +2235,6 @@ where
     let next = next.into_iter().map(move |e| (via.clone(), e));
     Ok(Some((vout, next)))
 }
+
+#[cfg(test)]
+mod tests;
