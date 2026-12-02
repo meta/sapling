@@ -607,15 +607,20 @@ pub(crate) fn own_record_error(err: anyhow::Error) -> anyhow::Error {
     }
 }
 
-fn is_undecodable(err: &anyhow::Error) -> bool {
+pub(crate) fn is_undecodable(err: &anyhow::Error) -> bool {
     err.downcast_ref::<DeserializeError>().is_some()
         || matches!(
             err.downcast_ref::<MononokeHgBlobError>(),
             Some(MononokeHgBlobError::ManifestDeserializeFailed(_))
         )
+        // A stored name that no path can have, as in a damaged ACL node.
         || matches!(
             err.downcast_ref::<MononokeTypeError>(),
-            Some(MononokeTypeError::BlobDeserializeError(_) | MononokeTypeError::InvalidThrift(..))
+            Some(
+                MononokeTypeError::BlobDeserializeError(_)
+                    | MononokeTypeError::InvalidThrift(..)
+                    | MononokeTypeError::InvalidPath(..)
+            )
         )
         || matches!(
             err.downcast_ref::<MononokeHgError>(),
@@ -2046,15 +2051,24 @@ pub(crate) async fn track_all_restricted_paths(
 }
 
 /// The first step of `track_all_restricted_paths`: walks to every
-/// non-read-only restricted root under `root_hg_aug_mfid` that is a directory,
-/// as incremental derivation records only directories. Returns nothing when
-/// recording is off.
-pub(crate) async fn find_restricted_path_entries(
+/// non-read-only restricted root under `root` that is a directory, as
+/// incremental derivation records only directories. Returns nothing when
+/// recording is off. `root` is an augmented root or an Hg root: a directory's
+/// augmented id is its Hg id.
+pub(crate) async fn find_restricted_path_entries<Root>(
     ctx: &CoreContext,
     restricted_paths: &ArcRestrictedPathsConfigBased,
-    root_hg_aug_mfid: HgAugmentedManifestId,
+    root: Root,
     blobstore: Arc<dyn KeyedBlobstore>,
-) -> Result<Vec<RestrictedPathManifestIdEntry>> {
+) -> Result<Vec<RestrictedPathManifestIdEntry>>
+where
+    Root: ManifestOps<Arc<dyn KeyedBlobstore>> + Into<HgAugmentedManifestId>,
+    <Root as StoreLoadable<Arc<dyn KeyedBlobstore>>>::Value:
+        manifest::Manifest<Arc<dyn KeyedBlobstore>, TreeId = Root> + Send + Sync,
+    <<Root as StoreLoadable<Arc<dyn KeyedBlobstore>>>::Value as manifest::Manifest<
+        Arc<dyn KeyedBlobstore>,
+    >>::Leaf: Clone + Send + Eq + Unpin,
+{
     // Check if restricted paths tracking is enabled via justknobs
     let restricted_paths_enabled = justknobs::eval(
         "scm/mononoke:enabled_restricted_paths_access_logging",
@@ -2083,12 +2097,12 @@ pub(crate) async fn find_restricted_path_entries(
 
     // Find all directory entries for the restricted paths, to store their
     // HgAugmentedManifest IDs in the manifest id store
-    root_hg_aug_mfid
-        .find_entries(ctx.clone(), blobstore, restricted_dirs)
+    root.find_entries(ctx.clone(), blobstore, restricted_dirs)
         .try_filter_map(|(path, manif_entry)| async move {
             match manif_entry {
-                Entry::Tree(hg_aug_manifest_id) => {
+                Entry::Tree(tree_id) => {
                     let repo_path = RepoPath::dir(path).context("Expected NonRootMPath")?;
+                    let hg_aug_manifest_id: HgAugmentedManifestId = tree_id.into();
 
                     let entry = RestrictedPathManifestIdEntry::new(
                         ManifestType::HgAugmented,

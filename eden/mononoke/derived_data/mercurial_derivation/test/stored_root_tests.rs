@@ -58,8 +58,11 @@ use mononoke_types::MPath;
 use mononoke_types::NonRootMPath;
 use mononoke_types::RepoPath;
 use mononoke_types::RepositoryId;
+use mononoke_types::acl_manifest::AclManifest;
+use mononoke_types::acl_manifest::AclManifestEntry;
 use mononoke_types::hash::Blake2;
 use mononoke_types::sha1_hash::Sha1;
+use mononoke_types::sharded_map_v2::ShardedMapV2Node;
 use mononoke_types::thrift;
 use mononoke_types::typed_hash::AclManifestId;
 use mononoke_types::typed_hash::BlobstoreKey;
@@ -808,6 +811,222 @@ async fn test_transient_repair_failure_fails_derivation(fb: FacebookInit) -> Res
 }
 
 #[mononoke::fbinit_test]
+async fn test_repair_whose_write_fails_fails_derivation(fb: FacebookInit) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a stored root that lacks the record of `dir`, whose write
+        // fails once, which in a batch happens when the write cache is
+        // flushed.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit = MappedCommit::new(&ctx, &repo).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let dir = commit.changed_dir(&ctx, &repo).await?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &dir.blobstore_key())
+            .await?;
+        hg_reads.fail_next_put(dir.blobstore_key());
+
+        // When: deriving the commit, then deriving it again.
+        let (first, _) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+        let (second, _) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+
+        // Then: the failed write fails the repair, as a storage error does,
+        // and the retry repairs and maps the stored root.
+        let Err(err) = first else {
+            bail!("{derive:?}: the first derivation should fail");
+        };
+        assert!(
+            format!("{err:#}").contains("repairing the records root tree"),
+            "{derive:?}: the first derivation should fail in the repair: {err:#}"
+        );
+        assert_eq!(second?, commit.root_id(), "{derive:?}");
+        assert!(
+            dir.load(&ctx, repo.repo_blobstore()).await.is_ok(),
+            "{derive:?}: dir's record should be stored"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_failed_write_of_an_earlier_commit_in_the_batch_is_not_the_repairs(
+    fb: FacebookInit,
+) -> Result<()> {
+    // Given: in one batch, a commit with no stored root, built from Hg, whose
+    // root record fails to be written, and its child, whose stored root lacks
+    // the record of `dir` and so is repaired.
+    let ctx = CoreContext::test_mock(fb);
+    let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+    let commit = MappedCommit::new(&ctx, &repo).await?;
+    let child = commit
+        .child_with_files(&ctx, &repo, &[("dir/c", "c")])
+        .await?;
+    commit.store_root(&ctx, &repo).await?;
+    child.store_root(&ctx, &repo).await?;
+    repo.repo_blobstore()
+        .unlink(&ctx, &commit.root_id().blobstore_key())
+        .await?;
+    let dir = child.changed_dir(&ctx, &repo).await?;
+    repo.repo_blobstore()
+        .unlink(&ctx, &dir.blobstore_key())
+        .await?;
+    hg_reads.fail_next_put(commit.root_id().blobstore_key());
+
+    // When: deriving both in one batch.
+    let result = repo
+        .repo_derived_data()
+        .manager()
+        .derive_exactly_batch::<RootHgAugmentedManifestId>(
+            &ctx,
+            vec![commit.child, child.child],
+            None,
+        )
+        .await;
+
+    // Then: the batch fails on the failed write, which is not the repair's.
+    let Err(err) = result else {
+        bail!("the failed write should fail the batch");
+    };
+    assert!(
+        !format!("{err:#}").contains("repairing the records root tree"),
+        "the earlier commit's failed write is not counted as the repair's: {err:#}"
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_read_error_on_a_root_shard_is_checked_again(fb: FacebookInit) -> Result<()> {
+    let parent_files: Vec<(String, String)> = (0..3000)
+        .map(|i| (format!("f{i}"), format!("{i}")))
+        .collect();
+    for derive in DERIVE_MODES {
+        // Given: a complete stored root, one of whose own shards fails to
+        // read once.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+        let commit =
+            MappedCommit::with_files(&ctx, &repo, &parent_files, &[("dir/b", "b")]).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let shard = stored_shards(&ctx, &repo, &hg_reads, commit.root_id())
+            .await?
+            .into_iter()
+            .next()
+            .context("the child's root has a stored shard")?;
+        hg_reads.fail_next_get(shard);
+
+        // When: deriving the commit.
+        let (root, read) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+
+        // Then: the check is run again, finds the root complete, and maps it
+        // without building from Hg.
+        assert_eq!(root?, commit.root_id(), "{derive:?}");
+        assert_eq!(read, Vec::<String>::new(), "{derive:?}");
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_read_error_on_the_root_record_is_checked_again(fb: FacebookInit) -> Result<()> {
+    for derive in DERIVE_MODES {
+        for failed_reads in [1, 2] {
+            // Given: a complete stored root whose own record fails to read
+            // once, or twice.
+            let case = format!("{derive:?}, {failed_reads} failed reads");
+            let ctx = CoreContext::test_mock(fb);
+            let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
+            let commit = MappedCommit::new(&ctx, &repo).await?;
+            commit.store_root(&ctx, &repo).await?;
+            for _ in 0..failed_reads {
+                hg_reads.fail_next_get(commit.root_id().blobstore_key());
+            }
+
+            // When: deriving the commit.
+            let (root, read) = commit.derive(&ctx, &repo, &hg_reads, derive, true).await?;
+
+            // Then: after one failed read, the check is run again and maps
+            // the stored root without building from Hg. When the second read
+            // fails too, whether a record is stored stays unknown, so the
+            // commit is built from Hg.
+            assert_eq!(root?, commit.root_id(), "{case}");
+            if failed_reads == 1 {
+                assert_eq!(read, Vec::<String>::new(), "{case}");
+            } else {
+                assert!(
+                    read.iter().any(|key| key.ends_with(&commit.hg_root_key())),
+                    "{case}: should build from Hg: {read:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many reads of a key ending in `key` follow the first read of a key
+/// ending in `after`.
+fn reads_after(reads: &[String], key: &str, after: &str) -> usize {
+    reads
+        .iter()
+        .skip_while(|read| !read.ends_with(after))
+        .filter(|read| read.ends_with(key))
+        .count()
+}
+
+#[mononoke::fbinit_test]
+async fn test_read_error_checking_the_repaired_root_is_checked_again(
+    fb: FacebookInit,
+) -> Result<()> {
+    for derive in DERIVE_MODES {
+        let mut root_reads = Vec::new();
+        for fail in [false, true] {
+            // Given: a stored root that lacks the record of `dir`, which the
+            // commit changes, so it is repaired from Hg; in the second case
+            // its root record fails to read once after the repair has read
+            // the root Hg tree.
+            let case = format!("{derive:?}, read error {fail}");
+            let ctx = CoreContext::test_mock(fb);
+            let (repo, tracing) = repo_recording_hg_reads(fb).await?;
+            let commit = MappedCommit::new(&ctx, &repo).await?;
+            commit.store_root(&ctx, &repo).await?;
+            let dir = commit.changed_dir(&ctx, &repo).await?;
+            repo.repo_blobstore()
+                .unlink(&ctx, &dir.blobstore_key())
+                .await?;
+            let root_key = commit.root_id().blobstore_key();
+            if fail {
+                tracing.fail_next_get_after(root_key.clone(), commit.hg_root_key());
+            }
+            tracing.tracing_gets();
+
+            // When: deriving the commit.
+            let root = derive.root(&ctx, &repo, commit.child).await?;
+
+            // Then: the repair stores `dir`'s record and the commit maps to
+            // the stored root.
+            assert_eq!(root, commit.root_id(), "{case}");
+            assert!(
+                dir.load(&ctx, repo.repo_blobstore()).await.is_ok(),
+                "{case}: the repair should store dir's record"
+            );
+            root_reads.push(reads_after(
+                &tracing.tracing_gets(),
+                &root_key,
+                &commit.hg_root_key(),
+            ));
+        }
+
+        // Then: after the read error, the check that follows the repair reads
+        // the root record once more, rather than counting the repaired root
+        // as unverified.
+        assert_eq!(
+            root_reads[1],
+            root_reads[0] + 1,
+            "{derive:?}: root record reads after the repair, without and with the read error"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
 async fn test_unrepairable_missing_record_maps_stored_root(fb: FacebookInit) -> Result<()> {
     for derive in DERIVE_MODES {
         // Given: a stored root that lacks the record of `dir`, whose Hg tree
@@ -1234,14 +1453,56 @@ async fn test_mapped_commit_stored_root_records_restricted_directories(
     Ok(())
 }
 
+/// The augmented restricted-path entries recorded in `repo`.
+async fn recorded_restricted_paths(
+    ctx: &CoreContext,
+    repo: &Repo,
+) -> Result<Vec<RestrictedPathManifestIdEntry>> {
+    let mut recorded: Vec<_> = repo
+        .restricted_paths()
+        .config_based()
+        .manifest_id_store()
+        .get_all_entries(ctx)
+        .await?
+        .into_iter()
+        .filter(|entry| entry.manifest_type == ManifestType::HgAugmented)
+        .collect();
+    recorded.sort();
+    Ok(recorded)
+}
+
+/// The entry that records the directory at `path` of `commit`, found in its
+/// Hg manifest, whose ids are the augmented records' ids.
+async fn restricted_entry(
+    ctx: &CoreContext,
+    repo: &Repo,
+    commit: &MappedCommit,
+    path: &str,
+) -> Result<RestrictedPathManifestIdEntry> {
+    let hg_dir = commit
+        .hg_root
+        .find_entry(
+            ctx.clone(),
+            repo.repo_blobstore().clone(),
+            MPath::new(path)?,
+        )
+        .await?
+        .and_then(Entry::into_tree)
+        .with_context(|| format!("the child's Hg root has {path}"))?;
+    RestrictedPathManifestIdEntry::new(
+        ManifestType::HgAugmented,
+        HgAugmentedManifestId::from(hg_dir).to_string().into(),
+        RepoPath::dir(path)?,
+    )
+}
+
 #[mononoke::fbinit_test]
 async fn test_mapped_commit_whose_shared_restricted_directory_is_damaged(
     fb: FacebookInit,
 ) -> Result<()> {
-    for derive in DERIVE_MODES {
+    for (derive, with_hg) in cases() {
         // Given: a usable stored root whose restricted `shared`, which the
-        // commit shares unchanged with its parent, has lost its record, and
-        // no Hg manifest.
+        // commit shares unchanged with its parent, has lost its record.
         let ctx = CoreContext::test_mock(fb);
         let (repo, hg_reads) = repo_restricting(fb, "shared").await?;
         set_restricted_paths_logging(false);
@@ -1263,19 +1524,217 @@ async fn test_mapped_commit_whose_shared_restricted_directory_is_damaged(
             .await?
             .and_then(Entry::into_tree)
             .context("the child's root has shared")?;
+        let expected = restricted_entry(&ctx, &repo, &commit, "shared").await?;
         repo.repo_blobstore()
             .unlink(&ctx, &shared.blobstore_key())
             .await?;
         set_restricted_paths_knobs(true, true);
 
-        // When: deriving the commit, whose restricted directories cannot all
-        // be recorded, even with failed recordings failing derivation.
-        let (root, read) = commit.derive(&ctx, &repo, &hg_reads, derive, false).await?;
+        // When: deriving the commit, with failed recordings failing
+        // derivation.
+        let (root, read) = commit
+            .derive(&ctx, &repo, &hg_reads, derive, with_hg)
+            .await?;
 
-        // Then: it maps to the stored root anyway, accepted without reading
-        // an Hg manifest.
+        // Then: it maps to the stored root, accepted without building from
+        // Hg: the only Hg manifests it reads are on the way to `shared`.
+        // With them, `shared` is recorded under its Hg id, which is its
+        // augmented id; without them, nothing is recorded.
+        let case = format!("{derive:?}, Hg {with_hg}");
+        assert_eq!(root?, commit.root_id(), "{case}");
+        let walk = [
+            commit.hg_root_key(),
+            HgManifestId::new(shared.into_nodehash()).blobstore_key(),
+        ];
+        assert!(
+            read.iter()
+                .all(|key| walk.iter().any(|walked| key.ends_with(walked))),
+            "{case}: read {read:?}"
+        );
+        let recorded = recorded_restricted_paths(&ctx, &repo).await?;
+        if with_hg {
+            assert_eq!(recorded, vec![expected], "{case}");
+        } else {
+            assert_eq!(recorded, vec![], "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_read_error_finding_restricted_directories_in_hg_fails_when_writes_must_fail(
+    fb: FacebookInit,
+) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a usable stored root whose restricted `shared`, which the
+        // commit shares unchanged with its parent, has lost its record, and
+        // whose root Hg tree fails to read once.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, hg_reads) = repo_restricting(fb, "shared").await?;
+        set_restricted_paths_logging(false);
+        let commit = MappedCommit::with_files(
+            &ctx,
+            &repo,
+            &[("dir/a", "a"), ("shared/s", "s")],
+            &[("dir/b", "b")],
+        )
+        .await?;
+        commit.store_root(&ctx, &repo).await?;
+        let shared = record_at(&ctx, &repo, commit.root_id(), "shared").await?;
+        let expected = restricted_entry(&ctx, &repo, &commit, "shared").await?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &shared.blobstore_key())
+            .await?;
+        set_restricted_paths_knobs(true, true);
+        hg_reads.fail_next_get(commit.hg_root_key());
+
+        // When: deriving the commit, then deriving it again.
+        let first = derive.root(&ctx, &repo, commit.child).await;
+        let second = derive.root(&ctx, &repo, commit.child).await;
+
+        // Then: the read error fails the first derivation, as failed
+        // recordings do with this knob on, and the retry records `shared`.
+        assert!(first.is_err(), "{derive:?}: {first:?}");
+        assert_eq!(second?, commit.root_id(), "{derive:?}");
+        assert_eq!(
+            recorded_restricted_paths(&ctx, &repo).await?,
+            vec![expected],
+            "{derive:?}"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_undecodable_hg_tree_finding_restricted_directories_does_not_fail_derivation(
+    fb: FacebookInit,
+) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a usable stored root whose restricted `shared`, which the
+        // commit shares unchanged with its parent, has lost its record, and
+        // whose root Hg tree does not decode, with failed recordings failing
+        // derivation.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, _) = repo_restricting(fb, "shared").await?;
+        set_restricted_paths_logging(false);
+        let commit = MappedCommit::with_files(
+            &ctx,
+            &repo,
+            &[("dir/a", "a"), ("shared/s", "s")],
+            &[("dir/b", "b")],
+        )
+        .await?;
+        commit.store_root(&ctx, &repo).await?;
+        let shared = record_at(&ctx, &repo, commit.root_id(), "shared").await?;
+        repo.repo_blobstore()
+            .unlink(&ctx, &shared.blobstore_key())
+            .await?;
+        garble(&ctx, &repo, &commit.hg_root_key()).await?;
+        set_restricted_paths_knobs(true, true);
+
+        // When: deriving the commit.
+        let root = derive.root(&ctx, &repo, commit.child).await?;
+
+        // Then: a damaged Hg tree is damage, not a storage error, so the
+        // commit maps to the stored root with nothing recorded rather than
+        // failing on every retry.
+        assert_eq!(root, commit.root_id(), "{derive:?}");
+        assert_eq!(
+            recorded_restricted_paths(&ctx, &repo).await?,
+            vec![],
+            "{derive:?}"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_mapped_commit_with_an_undecodable_root_records_restricted_directories(
+    fb: FacebookInit,
+) -> Result<()> {
+    for derive in DERIVE_MODES {
+        // Given: a stored root that does not decode, for a commit that
+        // changes the restricted `dir`.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, _) = repo_restricting(fb, "dir").await?;
+        set_restricted_paths_logging(false);
+        let commit = MappedCommit::new(&ctx, &repo).await?;
+        commit.store_root(&ctx, &repo).await?;
+        garble(&ctx, &repo, &commit.root_id().blobstore_key()).await?;
+        set_restricted_paths_logging(true);
+
+        // When: deriving the commit.
+        let root = derive.root(&ctx, &repo, commit.child).await?;
+
+        // Then: it maps to the stored root, and records `dir` under the id
+        // of its Hg tree, as derivation from Hg records it.
+        assert_eq!(root, commit.root_id(), "{derive:?}");
+        assert_eq!(
+            recorded_restricted_paths(&ctx, &repo).await?,
+            vec![restricted_entry(&ctx, &repo, &commit, "dir").await?],
+            "{derive:?}"
+        );
+    }
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_undecodable_shard_on_the_walk_to_a_restricted_directory(
+    fb: FacebookInit,
+) -> Result<()> {
+    // `big`'s map inlines its children in byte order up to its weight limit
+    // of 2000 entries, so the 1990 entries under `c` fill it and the child
+    // under `d`, which holds `dir`, is stored as a separate shard.
+    let parent_files: Vec<(String, String)> = (0..1990)
+        .map(|i| (format!("big/c{i}"), format!("{i}")))
+        .chain((0..20).map(|i| (format!("big/d{i}"), format!("{i}"))))
+        .chain([("big/dir/a".to_string(), "a".to_string())])
+        .collect();
+    for derive in DERIVE_MODES {
+        // Given: a usable stored root whose `big`, which the commit shares
+        // unchanged with its parent and which holds the restricted
+        // `big/dir`, has shards that do not decode.
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, tracing) = repo_restricting(fb, "big/dir").await?;
+        set_restricted_paths_logging(false);
+        let commit = MappedCommit::with_files(&ctx, &repo, &parent_files, &[("c", "c")]).await?;
+        commit.store_root(&ctx, &repo).await?;
+        let expected = restricted_entry(&ctx, &repo, &commit, "big/dir").await?;
+        tracing.tracing_gets();
+        commit
+            .root_id()
+            .find_entry(
+                ctx.clone(),
+                repo.repo_blobstore().clone(),
+                MPath::new("big/dir")?,
+            )
+            .await?
+            .context("the child's root has big/dir")?;
+        let shards: Vec<String> = tracing
+            .tracing_gets()
+            .into_iter()
+            .filter(|key| key.contains("map2node"))
+            .filter_map(|key| key.split_once('.').map(|(_repo, key)| key.to_string()))
+            .collect();
+        anyhow::ensure!(!shards.is_empty(), "the walk to big/dir reads a shard");
+        for shard in shards {
+            garble(&ctx, &repo, &shard).await?;
+        }
+        set_restricted_paths_knobs(true, true);
+
+        // When: deriving the commit, with failed recordings failing
+        // derivation.
+        let root = derive.root(&ctx, &repo, commit.child).await;
+
+        // Then: the damage is the stored root's, not a storage error, so it
+        // does not fail derivation; `big/dir` is recorded from the Hg
+        // manifest.
         assert_eq!(root?, commit.root_id(), "{derive:?}");
-        assert_eq!(read, Vec::<String>::new(), "{derive:?}");
+        assert_eq!(
+            recorded_restricted_paths(&ctx, &repo).await?,
+            vec![expected],
+            "{derive:?}"
+        );
     }
     Ok(())
 }
@@ -1942,9 +2401,13 @@ async fn test_unrebuildable_file_or_hg_tree_maps_stored_root(fb: FacebookInit) -
 
 #[mononoke::fbinit_test]
 async fn test_undecodable_acl_node_maps_stored_root(fb: FacebookInit) -> Result<()> {
-    for derive in DERIVE_MODES {
+    for (derive, damage) in DERIVE_MODES
+        .into_iter()
+        .flat_map(|derive| [(derive, "garbage"), (derive, "invalid name")])
+    {
         // Given: a stored root that lacks the record of `dir`, and whose
-        // commit's root ACL manifest node does not decode.
+        // commit's root ACL manifest node does not decode, or decodes but
+        // names `dir` with a name no path can have.
         let ctx = CoreContext::test_mock(fb);
         let (repo, hg_reads) = repo_recording_hg_reads(fb).await?;
         let commit = MappedCommit::with_files(
@@ -1971,7 +2434,42 @@ async fn test_undecodable_acl_node_maps_stored_root(fb: FacebookInit) -> Result<
             .fetch_derived::<RootAclManifestId>(&ctx, commit.child, None)
             .await?
             .context("missing child ACL manifest")?;
-        garble(&ctx, &repo, &acl_root.inner_id().blobstore_key()).await?;
+        let acl_key = acl_root.inner_id().blobstore_key();
+        match damage {
+            "garbage" => garble(&ctx, &repo, &acl_key).await?,
+            _ => {
+                let manifest = acl_root
+                    .inner_id()
+                    .load(&ctx, repo.repo_blobstore())
+                    .await?;
+                let entries: Vec<(Vec<u8>, AclManifestEntry)> = manifest
+                    .subentries
+                    .into_entries(&ctx, repo.repo_blobstore())
+                    .map_ok(|(name, entry)| match name.as_slice() {
+                        b"dir" => (b"bad/dir".to_vec(), entry),
+                        name => (name.to_vec(), entry),
+                    })
+                    .try_collect()
+                    .await?;
+                let renamed = AclManifest {
+                    restriction: manifest.restriction,
+                    subentries: ShardedMapV2Node::from_entries(
+                        &ctx,
+                        repo.repo_blobstore(),
+                        entries,
+                    )
+                    .await?,
+                };
+                repo.repo_blobstore().unlink(&ctx, &acl_key).await?;
+                repo.repo_blobstore()
+                    .put(
+                        &ctx,
+                        acl_key,
+                        BlobstoreBytes::from_bytes(renamed.into_blob().data().clone()),
+                    )
+                    .await?;
+            }
+        }
 
         // When: deriving the commit.
         let derived = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
@@ -1979,9 +2477,9 @@ async fn test_undecodable_acl_node_maps_stored_root(fb: FacebookInit) -> Result<
 
         // Then: the stored root is mapped without `dir`.
         assert_eq!(
-            root.with_context(|| format!("{derive:?}"))?,
+            root.with_context(|| format!("{derive:?}, {damage}"))?,
             commit.root_id(),
-            "{derive:?}"
+            "{derive:?}, {damage}"
         );
     }
     Ok(())
@@ -2017,8 +2515,8 @@ async fn test_undecodable_parent_shard_fails_derivation(fb: FacebookInit) -> Res
         let first = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
         let second = commit.derive(&ctx, &repo, &hg_reads, derive, true).await;
 
-        // Then: a parent's shard that does not decode cannot be told from a
-        // storage error, so derivation fails until it is repaired by hand.
+        // Then: as for any record of a parent that does not decode, the
+        // repair fails derivation until the parent is repaired by hand.
         assert!(first?.0.is_err(), "{derive:?}");
         assert!(second?.0.is_err(), "{derive:?}");
     }
