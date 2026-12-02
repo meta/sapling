@@ -1107,11 +1107,13 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
   /**
    * Helper function to implement both fuseReaddir and nfsReaddir.
    *
+   * Its callers recheck the permission of a restricted directory first.
+   *
    * Returns a boolean that indicates if readdir finished reading the entire
    * directory.
    */
   template <typename Fn>
-  bool readdirImpl(off_t offset, const ObjectFetchContextPtr& context, Fn add);
+  bool readdirImpl(off_t offset, Fn add);
 
  public:
   /**

@@ -3847,10 +3847,7 @@ bool emitReaddirIndex(
 } // namespace
 
 template <typename Fn>
-bool TreeInode::readdirImpl(
-    off_t off,
-    const ObjectFetchContextPtr& context,
-    Fn add) {
+bool TreeInode::readdirImpl(off_t off, Fn add) {
   /*
    * Implementing readdir correctly in the presence of concurrent modifications
    * to the directory is nontrivial. This function will be called multiple
@@ -3893,8 +3890,6 @@ bool TreeInode::readdirImpl(
     XLOGF(ERR, "Negative readdir offsets are illegal, off = {}", off);
     folly::throwSystemErrorExplicit(EINVAL);
   }
-
-  recheckPermissionIfExpired(context).get();
 
   updateAtime();
 
@@ -3973,10 +3968,9 @@ FuseDirList TreeInode::fuseReaddir(
     FuseDirList&& list,
     off_t off,
     const ObjectFetchContextPtr& context) {
+  recheckPermissionIfExpired(context).get();
   readdirImpl(
-      off,
-      context,
-      [&list](StringPiece name, const DirEntry& entry, uint64_t offset) {
+      off, [&list](StringPiece name, const DirEntry& entry, uint64_t offset) {
         return list.add(
             name, entry.getInodeNumber().get(), entry.getDtype(), offset);
       });
@@ -3990,11 +3984,10 @@ std::tuple<NfsDirList, bool> TreeInode::nfsReaddir(
     NfsDirList&& list,
     off_t off,
     const ObjectFetchContextPtr& context) {
+  recheckPermissionIfExpired(context).get();
   updateAtime();
   bool isEof = readdirImpl(
-      off,
-      context,
-      [&list](StringPiece name, const DirEntry& entry, uint64_t offset) {
+      off, [&list](StringPiece name, const DirEntry& entry, uint64_t offset) {
         return list.add(name, entry.getInodeNumber(), offset);
       });
   if (isEof) {
