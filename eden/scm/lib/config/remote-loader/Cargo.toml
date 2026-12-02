@@ -24,7 +24,7 @@ sapling-util = { version = "0.2.0", path = "../../util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 serde_urlencoded = { version = "0.7", optional = true }
-sha2 = { version = "0.10.6", optional = true }
+sha2 = { version = "0.11.0", optional = true }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"], optional = true }
 url = { version = "2.5.8", optional = true }
 zstd = { version = "0.14.3", features = ["experimental", "zstdmt"], optional = true }

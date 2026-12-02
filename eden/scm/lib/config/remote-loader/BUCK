@@ -39,7 +39,7 @@ sl_rust_library(
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:serde_urlencoded",
-        "fbsource//third-party/rust:sha2-010",
+        "fbsource//third-party/rust:sha2",
         "fbsource//third-party/rust:tracing",
         "fbsource//third-party/rust:url",
         "fbsource//third-party/rust:zstd",

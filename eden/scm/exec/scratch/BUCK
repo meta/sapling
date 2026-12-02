@@ -27,7 +27,7 @@ sl_rust_library(
         "fbsource//third-party/rust:dirs",
         "fbsource//third-party/rust:hex",
         "fbsource//third-party/rust:serde",
-        "fbsource//third-party/rust:sha2-010",
+        "fbsource//third-party/rust:sha2",
         "fbsource//third-party/rust:toml",
         "//eden/scm/lib/identity:identity",
     ] + select({

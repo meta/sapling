@@ -24,7 +24,7 @@ sapling-repolock = { version = "0.1.0", path = "../repolock" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
-sha2 = "0.10.6"
+sha2 = "0.11.0"
 thiserror = "2.0.21"
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 twox-hash = { version = "2.1.5", features = ["std", "xxhash64"], default-features = false }

@@ -550,10 +550,9 @@ pub fn canonicalize_mount_point_path(mount_point: &str) -> io::Result<String> {
 /// Hash the subdirectory of mount point. In practice this is used to avoid
 /// an error with APFS volume name constraints.
 pub fn encode_canonicalized_path<P: AsRef<Path>>(mount_point: P) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(mount_point.as_ref().to_str().unwrap().as_bytes())
-    )
+    hex::encode(Sha256::digest(
+        mount_point.as_ref().to_str().unwrap().as_bytes(),
+    ))
 }
 
 /// Encode a mount point as a volume name.
