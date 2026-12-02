@@ -47,6 +47,7 @@ struct TreeInodeStats;
 struct CgroupFileCacheStats;
 struct CheckoutRecoveryStats;
 struct MountHealthCheckStats;
+struct ConfigManagerStats;
 struct FakeStats;
 
 class EdenStats : public RefCounted {
@@ -109,6 +110,7 @@ class EdenStats : public RefCounted {
   ThreadLocal<CgroupFileCacheStats> cgroupFileCacheStats_;
   ThreadLocal<CheckoutRecoveryStats> checkoutRecoveryStats_;
   ThreadLocal<MountHealthCheckStats> mountHealthCheckStats_;
+  ThreadLocal<ConfigManagerStats> configManagerStats_;
   ThreadLocal<FakeStats> fakeStats_;
 };
 
@@ -224,6 +226,12 @@ template <>
 inline MountHealthCheckStats&
 EdenStats::getStatsForCurrentThread<MountHealthCheckStats>() {
   return *mountHealthCheckStats_.get();
+}
+
+template <>
+inline ConfigManagerStats&
+EdenStats::getStatsForCurrentThread<ConfigManagerStats>() {
+  return *configManagerStats_.get();
 }
 
 template <>
@@ -901,6 +909,16 @@ struct MountHealthCheckStats : StatsGroup<MountHealthCheckStats> {
   Counter hangEnded{"mount_health_check.hang_ended"};
   // Probes that confirmed the mount with statx instead of the mount table.
   Counter statxMountCheck{"mount_health_check.statx_mount_check"};
+};
+
+/**
+ * Runs of the EdenFS config manager in the daemon
+ * (`config:enable-config-manager`).
+ */
+struct ConfigManagerStats : StatsGroup<ConfigManagerStats> {
+  Counter success{"config_manager.success"};
+  Counter failure{"config_manager.failure"};
+  Duration run{"config_manager.run_us"};
 };
 
 /*

@@ -464,6 +464,45 @@ folly::CPUThreadPoolExecutor* getCgroupFileCacheReclaimThreadPool() {
 #endif
 
 #ifdef EDEN_HAVE_CONFIG_MANAGER
+struct ConfigManagerRunOptions {
+  AbsolutePath edenDir;
+  std::string username;
+  bool dryRun;
+};
+
+/**
+ * Runs the config manager once. Counts the run and writes it to the daemon
+ * log.
+ */
+void runConfigManagerAndRecord(
+    const ConfigManagerRunOptions& options,
+    EdenStats& stats) {
+  folly::stop_watch<std::chrono::microseconds> runWatch;
+  const auto result =
+      runConfigManager(options.edenDir, options.username, options.dryRun);
+  const bool success = result.error.empty();
+  stats.increment(
+      success ? &ConfigManagerStats::success : &ConfigManagerStats::failure);
+  stats.addDuration(&ConfigManagerStats::run, runWatch.elapsed());
+
+  if (!success) {
+    XLOGF(
+        ERR,
+        "The config manager failed after {} ms: {}",
+        result.duration.count(),
+        result.error);
+    return;
+  }
+  XLOGF(
+      INFO,
+      "The config manager made a dynamic config of {} bytes "
+      "for user {} in {} ms{}",
+      result.configBytes,
+      options.username,
+      result.duration.count(),
+      options.dryRun ? " (dry run, not written)" : "");
+}
+
 folly::CPUThreadPoolExecutor* getConfigManagerThreadPool() {
   // A config manager run blocks on network I/O. The executor lives as long
   // as the process, so EdenServer teardown does not wait for a run.
@@ -4295,32 +4334,21 @@ void EdenServer::scheduleConfigManagerRun() {
   auto releaseInFlight = folly::makeGuard(
       [state] { state->inFlight.store(false, std::memory_order_release); });
 
+  const auto config = serverState_->getEdenConfig();
   getConfigManagerThreadPool()->add(
       [state,
-       edenDir = getEdenDir().copy(),
-       username = serverState_->getUserInfo().getUsername(),
-       dryRun = serverState_->getEdenConfig()->configManagerDryRun.getValue(),
+       options =
+           ConfigManagerRunOptions{
+               .edenDir = getEdenDir().copy(),
+               .username = serverState_->getUserInfo().getUsername(),
+               .dryRun = config->configManagerDryRun.getValue(),
+           },
+       stats = serverState_->getStats().copy(),
        releaseInFlight = std::move(releaseInFlight)] {
         if (!state->enabled.load(std::memory_order_acquire)) {
           return;
         }
-        const auto result = runConfigManager(edenDir, username, dryRun);
-        if (!result.error.empty()) {
-          XLOGF(
-              ERR,
-              "The config manager failed after {} ms: {}",
-              result.duration.count(),
-              result.error);
-          return;
-        }
-        XLOGF(
-            INFO,
-            "The config manager made a dynamic config of {} bytes "
-            "for user {} in {} ms{}",
-            result.configBytes,
-            username,
-            result.duration.count(),
-            dryRun ? " (dry run, not written)" : "");
+        runConfigManagerAndRecord(options, *stats);
       });
 }
 #endif
