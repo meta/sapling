@@ -18,7 +18,10 @@ sl_rust_library(
                     "sapling-workingcopy/eden",
                     "sapling-thrift-types",
                 ],
-                "sl_oss": ["sapling-identity/sl_oss"],
+                "sl_oss": [
+                    "sapling-configloader/sl_oss",
+                    "sapling-identity/sl_oss",
+                ],
             },
         },
     },

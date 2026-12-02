@@ -51,4 +51,4 @@ sapling-configset = { version = "0.1.0", path = "../config/set" }
 
 [features]
 eden = ["sapling-thrift-types", "sapling-workingcopy/eden"]
-sl_oss = ["sapling-identity/sl_oss"]
+sl_oss = ["sapling-configloader/sl_oss", "sapling-identity/sl_oss"]

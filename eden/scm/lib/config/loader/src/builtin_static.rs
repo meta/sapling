@@ -71,7 +71,7 @@ pub(crate) fn builtin_system(
         }
     }
 
-    if cfg!(feature = "sl_oss") {
+    if cfg!(feature = "sl_oss") && (!is_test || force_prod) {
         configs.push(Arc::new(&open_source::CONFIG));
     }
 
