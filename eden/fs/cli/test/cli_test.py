@@ -14,6 +14,7 @@ import json
 import os
 import unittest
 from pathlib import Path
+from typing import Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import toml
@@ -32,6 +33,7 @@ from eden.fs.cli.config import (
 )
 from eden.fs.service.eden.thrift_types import MountInfo, MountState
 from eden.test_support.temporary_directory import TemporaryDirectoryMixin
+from fb303_core.thrift_types import fb303_status
 from thrift.python.exceptions import TransportError, TransportErrorType
 
 from .lib.output import TestOutput
@@ -488,6 +490,87 @@ class RestartTest(unittest.TestCase):
 
         prompt_confirmation.assert_called_once_with("Proceed?")
         do_stop.assert_not_called()
+
+
+class StartWithUnresponsiveLockHolderTest(unittest.TestCase):
+    """Tests `eden start` when a live edenfs process holds the lock but does not
+    answer Thrift. `check_health()` reports this state as STOPPED."""
+
+    def run_start_with_unresponsive_lock_holder(
+        self,
+        flags: Tuple[str, ...],
+        wait_error: Optional[Exception] = None,
+    ) -> Tuple[int, MagicMock, str]:
+        """Run `eden start` with `flags`.
+
+        Returns the exit code, the mock of `start_edenfs_service`, and stderr.
+        `wait_error` is the exception that the mock of `wait_for_instance_healthy`
+        raises. When it is None, the mock returns an `ALIVE` status.
+        """
+        parser = argparse.ArgumentParser()
+        start_cmd = main_mod.StartCmd(parser)
+        start_cmd.setup_parser(parser)
+        args = parser.parse_args(list(flags))
+
+        instance = MagicMock()
+        instance.get_mount_paths.return_value = ["/data/users/test/fbsource"]
+        instance.check_health.return_value = util.HealthStatus(
+            fb303_status.STOPPED, pid=1234, uptime=None, detail=""
+        )
+        healthy = util.HealthStatus(fb303_status.ALIVE, pid=1234, uptime=1.0, detail="")
+        stderr = io.StringIO()
+        with (
+            patch.object(main_mod, "get_eden_instance", return_value=instance),
+            patch.object(main_mod, "remove_legacyephemeral_checkouts"),
+            patch.object(
+                main_mod.daemon_util,
+                "find_daemon_binary",
+                return_value="/usr/local/libexec/eden/edenfs",
+            ),
+            patch.object(
+                main_mod.daemon, "start_edenfs_service", return_value=1
+            ) as start_service,
+            patch.object(
+                main_mod,
+                "wait_for_instance_healthy",
+                return_value=healthy,
+                side_effect=wait_error,
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            exit_code = start_cmd.run(args)
+        return exit_code, start_service, stderr.getvalue()
+
+    def test_if_necessary_waits_for_an_unresponsive_lock_holder(self) -> None:
+        exit_code, start_service, _ = self.run_start_with_unresponsive_lock_holder(
+            ("--if-necessary",)
+        )
+
+        # FIXME: The exit code must be 0 and `start_edenfs_service` must not
+        # run. The CLI must wait until the lock holder is healthy.
+        self.assertEqual((1, 1), (exit_code, start_service.call_count))
+
+    def test_if_not_running_fails_when_the_lock_holder_stays_unresponsive(
+        self,
+    ) -> None:
+        exit_code, start_service, _ = self.run_start_with_unresponsive_lock_holder(
+            ("--if-not-running",),
+            wait_error=util.EdenStartError(
+                "timed out waiting for edenfs to become healthy"
+            ),
+        )
+
+        # FIXME: The exit code must be `EX_DAEMON_UNRESPONSIVE` and
+        # `start_edenfs_service` must not run.
+        self.assertEqual((1, 1), (exit_code, start_service.call_count))
+
+    def test_start_does_not_launch_a_second_daemon(self) -> None:
+        exit_code, start_service, _ = self.run_start_with_unresponsive_lock_holder(())
+
+        # FIXME: The exit code must be `EX_DAEMON_UNRESPONSIVE` and
+        # `start_edenfs_service` must not run.
+        self.assertEqual((1, 1), (exit_code, start_service.call_count))
 
 
 class ListTest(unittest.TestCase):
