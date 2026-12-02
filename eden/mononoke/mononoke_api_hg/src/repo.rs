@@ -66,6 +66,8 @@ use mercurial_types::blobs::UploadHgNodeHash;
 use mercurial_types::blobs::UploadHgTreeEntry;
 use mercurial_types::blobs::hg_manifests_read_from_augmented;
 use mercurial_types::blobs::store_manifest_envelope;
+use mercurial_types::hgmanifest_retirement::HGMANIFEST_RETIREMENT_STAGE;
+use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
 use metaconfig_types::RepoConfig;
 use mononoke_api::MononokeRepo;
 use mononoke_api::errors::MononokeError;
@@ -507,28 +509,9 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         Ok(())
     }
 
-    /// Store Tree into blobstore, returning the envelope it was stored as.
-    ///
-    /// Take the envelope from here rather than rebuilding it from the raw
-    /// bytes: `upload_node_id` and `computed_node_id` legitimately differ for a
-    /// mirror upload, and a second construction site loses that distinction.
-    pub async fn store_tree(
-        &self,
-        upload_node_id: HgNodeHash,
-        p1: Option<HgNodeHash>,
-        p2: Option<HgNodeHash>,
-        contents: Bytes,
-        computed_node_id: Option<HgNodeHash>,
-    ) -> Result<HgManifestEnvelope, MononokeError> {
-        let envelope = self
-            .verify_tree(upload_node_id, p1, p2, contents, computed_node_id)
-            .await?;
-        self.store_verified_tree(envelope.clone()).await?;
-        Ok(envelope)
-    }
-
     /// Check an uploaded tree against its node id and return the envelope
-    /// `store_verified_tree` would store, writing nothing.
+    /// `store_verified_tree` would store, writing nothing. `stage` is the
+    /// repo's retirement stage as the request read it.
     pub async fn verify_tree(
         &self,
         upload_node_id: HgNodeHash,
@@ -536,7 +519,22 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         p2: Option<HgNodeHash>,
         contents: Bytes,
         computed_node_id: Option<HgNodeHash>,
+        stage: HgManifestRetirementStage,
     ) -> Result<HgManifestEnvelope, MononokeError> {
+        // Augmented derivation cannot use the augmented manifest of a tree
+        // whose id is not the hash of its contents, so once a repo has no Hg
+        // copy of new trees, such a commit could never be derived.
+        if let Some(computed_node_id) = computed_node_id
+            && computed_node_id != upload_node_id
+            && !stage.writes_hg_manifests()
+        {
+            let repo_name = self.repo().repo_identity().name();
+            return Err(MononokeError::InvalidRequest(format!(
+                "tree {upload_node_id} is uploaded under an id that is not the hash of its \
+                 contents ({computed_node_id}), which repo {repo_name} does not accept at \
+                 {HGMANIFEST_RETIREMENT_STAGE} 2"
+            )));
+        }
         if computed_node_id.is_some() {
             self.repo_ctx
                 .authorization_context()
@@ -555,11 +553,17 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         Ok(envelope)
     }
 
-    /// Store a tree envelope that `verify_tree` returned.
+    /// Store a tree envelope that `verify_tree` returned. Stores nothing at a
+    /// `stage` that writes no Hg manifests, where the tree's augmented
+    /// manifest is its only copy.
     pub async fn store_verified_tree(
         &self,
         envelope: HgManifestEnvelope,
+        stage: HgManifestRetirementStage,
     ) -> Result<(), MononokeError> {
+        if !stage.writes_hg_manifests() {
+            return Ok(());
+        }
         store_manifest_envelope(self.ctx(), self.repo().repo_blobstore(), envelope)
             .await
             .map_err(MononokeError::from)?;
@@ -567,12 +571,16 @@ impl<R: MononokeRepo> HgRepoContext<R> {
     }
 
     /// Whether `build_and_store_augmented_manifests_for_uploaded_trees` writes
-    /// the envelopes it builds, rather than discarding them.
-    pub fn stores_augmented_manifests_at_tree_upload(&self) -> bool {
-        justknobs::eval(
+    /// the envelopes it builds at `stage`, rather than discarding them. Always
+    /// true at a stage that writes no Hg manifests.
+    pub fn stores_augmented_manifests_at_tree_upload(
+        &self,
+        stage: HgManifestRetirementStage,
+    ) -> bool {
+        stage.switch_on(
+            self.repo().repo_identity().name(),
             STORE_AUGMENTED_MANIFESTS_AT_TREE_UPLOAD,
             None,
-            Some(self.repo().repo_identity().name()),
         )
     }
 
@@ -596,8 +604,9 @@ impl<R: MononokeRepo> HgRepoContext<R> {
     pub async fn build_and_store_augmented_manifests_for_uploaded_trees(
         &self,
         trees: Vec<HgManifestEnvelope>,
+        stage: HgManifestRetirementStage,
     ) -> Result<Vec<UploadTreeAugmented>, Error> {
-        let store = self.stores_augmented_manifests_at_tree_upload();
+        let store = self.stores_augmented_manifests_at_tree_upload(stage);
         // Above the repo blobstore, so a buffered write is a plain insert: the
         // if-absent check happens once, in the real store, when it is persisted.
         let overlay = Arc::new(MemWritesKeyedBlobstore::new(
@@ -1631,7 +1640,15 @@ mod tests {
     ) -> Result<HgManifestEnvelope, MononokeError> {
         let contents = Bytes::from(contents);
         let node_id = calculate_hg_node_id(&contents, &HgParents::new(None, None));
-        hg.verify_tree(node_id, None, None, contents, None).await
+        hg.verify_tree(
+            node_id,
+            None,
+            None,
+            contents,
+            None,
+            HgManifestRetirementStage::DeriveFromHg,
+        )
+        .await
     }
 
     async fn assert_augmented_manifests_build_without_hg_manifests(
@@ -1646,8 +1663,11 @@ mod tests {
         let middle = verify_directory(&hg, format!("d\0{}t\n", leaf.node_id())).await?;
         let root = verify_directory(&hg, format!("m\0{}t\n", middle.node_id())).await?;
         let trees = vec![root, middle, leaf];
-        hg.build_and_store_augmented_manifests_for_uploaded_trees(trees.clone())
-            .await?;
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(
+            trees.clone(),
+            HgManifestRetirementStage::DeriveFromHg,
+        )
+        .await?;
 
         for tree in &trees {
             let node_id = tree.node_id();
@@ -1674,13 +1694,15 @@ mod tests {
         let leaf = verify_directory(&hg, String::new()).await?;
         let middle = verify_directory(&hg, format!("d\0{}t\n", leaf.node_id())).await?;
         let root = verify_directory(&hg, format!("m\0{}t\n", middle.node_id())).await?;
-        hg.build_and_store_augmented_manifests_for_uploaded_trees(vec![
-            leaf.clone(),
-            middle.clone(),
-        ])
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(
+            vec![leaf.clone(), middle.clone()],
+            HgManifestRetirementStage::DeriveFromHg,
+        )
         .await?;
-        hg.store_verified_tree(leaf.clone()).await?;
-        hg.store_verified_tree(root.clone()).await?;
+        hg.store_verified_tree(leaf.clone(), HgManifestRetirementStage::DeriveFromHg)
+            .await?;
+        hg.store_verified_tree(root.clone(), HgManifestRetirementStage::DeriveFromHg)
+            .await?;
 
         let uploaded = |tree: &HgManifestEnvelope| {
             let manifest_id = HgManifestId::new(tree.node_id());
@@ -1769,9 +1791,13 @@ mod tests {
         let augmented = verify_directory(&hg, String::new()).await?;
         let hg_only = verify_directory(&hg, format!("a\0{}t\n", augmented.node_id())).await?;
         let missing = verify_directory(&hg, format!("b\0{}t\n", augmented.node_id())).await?;
-        hg.build_and_store_augmented_manifests_for_uploaded_trees(vec![augmented.clone()])
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(
+            vec![augmented.clone()],
+            HgManifestRetirementStage::DeriveFromHg,
+        )
+        .await?;
+        hg.store_verified_tree(hg_only.clone(), HgManifestRetirementStage::DeriveFromHg)
             .await?;
-        hg.store_verified_tree(hg_only.clone()).await?;
 
         let uploaded = |tree: &HgManifestEnvelope| {
             let manifest_id = HgManifestId::new(tree.node_id());
@@ -1806,6 +1832,121 @@ mod tests {
         Ok(())
     }
 
+    /// Uploads one tree as tree upload does, and returns whether its Hg
+    /// manifest and its augmented manifest were stored.
+    async fn upload_tree(fb: FacebookInit) -> anyhow::Result<(bool, bool)> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let stage = HgManifestRetirementStage::for_repo(hg.repo().repo_identity().name())?;
+        let tree = verify_directory(&hg, String::new()).await?;
+        hg.store_verified_tree(tree.clone(), stage).await?;
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(vec![tree.clone()], stage)
+            .await?;
+        let node_id = tree.node_id();
+        Ok((
+            hg.is_key_present_in_blobstore(&HgManifestId::new(node_id).blobstore_key(), None)
+                .await?,
+            hg.is_key_present_in_blobstore(
+                &HgAugmentedManifestId::new(node_id).blobstore_key(),
+                None,
+            )
+            .await?,
+        ))
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_upload_stores_no_hg_manifest_at_stage_2(
+        fb: FacebookInit,
+    ) -> anyhow::Result<()> {
+        // With the store knob off, tree upload stores augmented manifests only
+        // at stage 2, where they are the only copy of the tree.
+        for (stage, hg_stored, augmented_stored) in [(1, true, false), (2, false, true)] {
+            let stored = with_just_knobs_async(
+                JustKnobsInMemory::new(hashmap! {
+                    HGMANIFEST_RETIREMENT_STAGE.to_string() => KnobVal::Int(stage),
+                    STORE_AUGMENTED_MANIFESTS_AT_TREE_UPLOAD.to_string() => KnobVal::Bool(false),
+                }),
+                upload_tree(fb).boxed(),
+            )
+            .await?;
+            assert_eq!(
+                stored,
+                (hg_stored, augmented_stored),
+                "(Hg manifest stored, augmented manifest stored) at stage {stage}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Verifies a tree uploaded under an id that is not the hash of its
+    /// contents, as a mirror upload sends it.
+    async fn verify_mirrored_tree(fb: FacebookInit) -> Result<(), MononokeError> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let contents = Bytes::new();
+        let computed_node_id = calculate_hg_node_id(&contents, &HgParents::new(None, None));
+        let upload_node_id =
+            HgNodeHash::from_static_str("1111111111111111111111111111111111111111")?;
+        let stage = HgManifestRetirementStage::for_repo(hg.repo().repo_identity().name())
+            .map_err(anyhow::Error::from)?;
+        hg.verify_tree(
+            upload_node_id,
+            None,
+            None,
+            contents,
+            Some(computed_node_id),
+            stage,
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_upload_refuses_mirrored_trees_at_stage_2(
+        fb: FacebookInit,
+    ) -> anyhow::Result<()> {
+        for stage in [1, 2] {
+            let result = with_just_knobs_async(
+                JustKnobsInMemory::new(hashmap! {
+                    HGMANIFEST_RETIREMENT_STAGE.to_string() => KnobVal::Int(stage),
+                }),
+                verify_mirrored_tree(fb).boxed(),
+            )
+            .await;
+            // Below stage 2 the upload goes on to its usual checks, which may
+            // still refuse it for other reasons, such as permissions.
+            let refused_for_stage = matches!(
+                &result,
+                Err(err) if format!("{err:#}").contains(HGMANIFEST_RETIREMENT_STAGE)
+            );
+            assert_eq!(
+                refused_for_stage,
+                stage == 2,
+                "a mirrored tree at stage {stage}: {result:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_upload_fails_at_an_invalid_stage(fb: FacebookInit) -> anyhow::Result<()> {
+        let result = with_just_knobs_async(
+            JustKnobsInMemory::new(hashmap! {
+                HGMANIFEST_RETIREMENT_STAGE.to_string() => KnobVal::Int(3),
+            }),
+            upload_tree(fb).boxed(),
+        )
+        .await;
+        let err = result.expect_err("an invalid stage should fail tree upload");
+        assert!(
+            format!("{err:#}").contains(HGMANIFEST_RETIREMENT_STAGE),
+            "the error should name the JustKnob: {err:#}"
+        );
+        Ok(())
+    }
+
     #[mononoke::fbinit_test]
     async fn test_augmented_manifests_build_without_hg_manifests(
         fb: FacebookInit,
@@ -1831,8 +1972,11 @@ mod tests {
         let ctx = hg.ctx();
         let repo = hg.repo();
         let tree = verify_directory(hg, String::new()).await?;
-        hg.build_and_store_augmented_manifests_for_uploaded_trees(vec![tree.clone()])
-            .await?;
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(
+            vec![tree.clone()],
+            HgManifestRetirementStage::DeriveFromHg,
+        )
+        .await?;
         let cs_id = CreateCommitContext::new_root(ctx, repo).commit().await?;
         let bcs = cs_id.load(ctx, repo.repo_blobstore()).await?;
         let hg_cs = HgBlobChangeset::new(HgChangesetContent::new_from_parts(
@@ -2072,8 +2216,18 @@ mod tests {
         let contents = Bytes::from(contents);
         let p1 = Some(parent_root.into_nodehash());
         let node_id = calculate_hg_node_id(&contents, &HgParents::new(p1, None));
-        let tree = hg.verify_tree(node_id, p1, None, contents, None).await?;
-        hg.store_verified_tree(tree.clone()).await?;
+        let tree = hg
+            .verify_tree(
+                node_id,
+                p1,
+                None,
+                contents,
+                None,
+                HgManifestRetirementStage::DeriveFromHg,
+            )
+            .await?;
+        hg.store_verified_tree(tree.clone(), HgManifestRetirementStage::DeriveFromHg)
+            .await?;
 
         let revlog_cs = RevlogChangeset::new_from_parts(
             HgParents::new(Some(parent_hg.into_nodehash()), None),
@@ -2143,9 +2297,12 @@ mod tests {
         let (tree, changeset) = child_deleting_a(&hg, parent).await?;
 
         // Tree upload logs the failure and carries on.
-        hg.build_and_store_augmented_manifests_for_uploaded_trees(vec![tree.clone()])
-            .await
-            .expect_err("`dir` has no augmented manifest, so the new root gets none");
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(
+            vec![tree.clone()],
+            HgManifestRetirementStage::DeriveFromHg,
+        )
+        .await
+        .expect_err("`dir` has no augmented manifest, so the new root gets none");
 
         let first = hg
             .store_hg_changesets(vec![changeset.clone()], vec![])
@@ -2170,8 +2327,11 @@ mod tests {
         // The client sees the root as missing and sends it again.
         let root = HgManifestId::new(tree.node_id());
         assert!(!hg.is_tree_uploaded(root).await?);
-        hg.build_and_store_augmented_manifests_for_uploaded_trees(vec![tree])
-            .await?;
+        hg.build_and_store_augmented_manifests_for_uploaded_trees(
+            vec![tree],
+            HgManifestRetirementStage::DeriveFromHg,
+        )
+        .await?;
         assert!(hg.is_tree_uploaded(root).await?);
         let second = hg.store_hg_changesets(vec![changeset], vec![]).await;
         assert!(all_uploaded(&second), "the retry succeeds: {second:?}");

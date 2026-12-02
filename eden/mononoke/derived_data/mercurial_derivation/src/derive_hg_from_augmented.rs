@@ -7,9 +7,10 @@
 
 //! Hg changeset derivation that takes a commit's root Hg tree id and changed
 //! files from its augmented manifest instead of building Hg manifests from the
-//! parents' Hg manifests. It still stores the commit's new Hg trees, converted
-//! from the augmented manifest, so the Hg changeset ids and Hg tree bytes are
-//! those that derivation from Hg manifests gives.
+//! parents' Hg manifests. At stage 1 it still stores the commit's new Hg trees,
+//! converted from the augmented manifest, so the Hg changeset ids and Hg tree
+//! bytes are those that derivation from Hg manifests gives. At stage 2 it
+//! stores none, and gives the same Hg changeset ids.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -40,6 +41,7 @@ use mercurial_types::HgChangesetId;
 use mercurial_types::HgManifestId;
 use mercurial_types::NULL_HASH;
 use mercurial_types::blobs::store_manifest_envelope;
+use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
 use mercurial_types::sharded_augmented_manifest::rebuild_hg_manifest_envelope;
 use mercurial_types::subtree::HgSubtreeChanges;
 use mononoke_macros::mononoke;
@@ -49,7 +51,6 @@ use mononoke_types::NonRootMPath;
 use mononoke_types::RepoPath;
 use mononoke_types::path::MPath;
 use restricted_paths_common::ArcRestrictedPathsConfigBased;
-use thiserror::Error;
 
 use crate::derive_hg_changeset::generate_hg_changeset;
 use crate::derive_hg_manifest::track_restricted_hg_tree;
@@ -57,52 +58,43 @@ use crate::mapping::HgChangesetDeriveOptions;
 use crate::mapping::MappedHgChangesetId;
 use crate::mapping::RootHgAugmentedManifestId;
 
-const RETIREMENT_STAGE_KNOB: &str = "scm/mononoke:hgmanifest_retirement_stage";
-
-/// How far a repo has gone in retiring Hg manifests, set per repo by
+/// How a repo derives Hg changesets, at its value of
 /// `scm/mononoke:hgmanifest_retirement_stage`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HgManifestRetirementStage {
-    /// 0: Hg changesets are derived by building Hg manifests from the
-    /// parents' Hg manifests.
-    DeriveFromHg,
-    /// 1: Hg changesets take their root tree id and changed files from
-    /// augmented manifests, and Hg trees converted from them are stored.
-    DeriveFromAugmented,
-    /// 2: no Hg manifests are written. This build still writes them, as at 1.
-    StopHgWrites,
+pub(crate) enum HgDerivation {
+    /// At 0, by building Hg manifests from the parents' Hg manifests.
+    FromHg,
+    /// At 1 and 2, from augmented manifests.
+    FromAugmented(HgTreeWrites),
 }
 
-#[derive(Debug, Error)]
-#[error("{RETIREMENT_STAGE_KNOB} is {value} for repo {repo}, but must be 0, 1 or 2")]
-pub(crate) struct InvalidRetirementStage {
-    value: i64,
-    repo: String,
+/// Whether derivation from augmented manifests stores the commit's new Hg
+/// trees, converted from its augmented manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HgTreeWrites {
+    Store,
+    Skip,
 }
 
-impl HgManifestRetirementStage {
-    pub(crate) fn for_repo(repo: &str) -> Result<Self, InvalidRetirementStage> {
-        match justknobs::get(RETIREMENT_STAGE_KNOB, Some(repo)) {
-            0 => Ok(Self::DeriveFromHg),
-            1 => Ok(Self::DeriveFromAugmented),
-            2 => Ok(Self::StopHgWrites),
-            value => Err(InvalidRetirementStage {
-                value,
-                repo: repo.to_string(),
-            }),
-        }
-    }
-
-    pub(crate) fn derives_from_augmented(self) -> bool {
-        match self {
-            Self::DeriveFromHg => false,
-            Self::DeriveFromAugmented | Self::StopHgWrites => true,
-        }
-    }
+pub(crate) fn hg_derivation(derivation_ctx: &DerivationContext) -> Result<HgDerivation> {
+    Ok(
+        match HgManifestRetirementStage::for_repo(derivation_ctx.repo_name())? {
+            HgManifestRetirementStage::DeriveFromHg => HgDerivation::FromHg,
+            HgManifestRetirementStage::DeriveFromAugmented => {
+                HgDerivation::FromAugmented(HgTreeWrites::Store)
+            }
+            HgManifestRetirementStage::StopHgWrites => {
+                HgDerivation::FromAugmented(HgTreeWrites::Skip)
+            }
+        },
+    )
 }
 
 pub(crate) fn derives_from_augmented(derivation_ctx: &DerivationContext) -> Result<bool> {
-    Ok(HgManifestRetirementStage::for_repo(derivation_ctx.repo_name())?.derives_from_augmented())
+    Ok(matches!(
+        hg_derivation(derivation_ctx)?,
+        HgDerivation::FromAugmented(_)
+    ))
 }
 
 /// The directories of `tree` that differ from the directory at the same path
@@ -266,8 +258,9 @@ pub(crate) fn check_parent_root(
     Ok(())
 }
 
-/// Derive the Hg changeset of `bonsai` from its augmented manifest. The
-/// commit's new Hg trees are stored before its Hg changeset.
+/// Derive the Hg changeset of `bonsai` from its augmented manifest. With
+/// `hg_trees` set to store them, the commit's new Hg trees are stored before
+/// its Hg changeset.
 pub(crate) async fn derive_from_augmented(
     ctx: &CoreContext,
     derivation_ctx: &DerivationContext,
@@ -275,6 +268,7 @@ pub(crate) async fn derive_from_augmented(
     parents: Vec<MappedHgChangesetId>,
     subtree_change_sources: HashMap<ChangesetId, HgChangesetId>,
     options: &HgChangesetDeriveOptions,
+    hg_trees: HgTreeWrites,
 ) -> Result<MappedHgChangesetId> {
     let root = derivation_ctx
         .fetch_dependency::<RootHgAugmentedManifestId>(ctx, bonsai.get_changeset_id())
@@ -288,6 +282,7 @@ pub(crate) async fn derive_from_augmented(
         parents,
         subtree_change_sources,
         options,
+        hg_trees,
     )
     .await
 }
@@ -302,9 +297,10 @@ pub(crate) async fn derive_from_augmented_root(
     parents: Vec<MappedHgChangesetId>,
     subtree_change_sources: HashMap<ChangesetId, HgChangesetId>,
     options: &HgChangesetDeriveOptions,
+    hg_trees: HgTreeWrites,
 ) -> Result<MappedHgChangesetId> {
     let (parent_roots, files) =
-        store_trees_and_list_files(ctx, derivation_ctx, &bonsai, root).await?;
+        store_trees_and_list_files(ctx, derivation_ctx, &bonsai, root, hg_trees).await?;
     generate_from_augmented(
         ctx,
         derivation_ctx,
@@ -319,15 +315,16 @@ pub(crate) async fn derive_from_augmented_root(
     .await
 }
 
-/// Store the new Hg trees of `bonsai`, whose augmented root is `root`, and
-/// list its changed files, against its parents' augmented roots, which are
-/// returned too. This needs no parent's Hg changeset, so a batch does it for
-/// many commits at once.
+/// Store the new Hg trees of `bonsai`, whose augmented root is `root`, when
+/// `hg_trees` says so, and list its changed files, against its parents'
+/// augmented roots, which are returned too. This needs no parent's Hg
+/// changeset, so a batch does it for many commits at once.
 pub(crate) async fn store_trees_and_list_files(
     ctx: &CoreContext,
     derivation_ctx: &DerivationContext,
     bonsai: &BonsaiChangeset,
     root: HgAugmentedManifestId,
+    hg_trees: HgTreeWrites,
 ) -> Result<(Vec<HgAugmentedManifestId>, Vec<NonRootMPath>)> {
     let blobstore = derivation_ctx.blobstore();
     let parent_roots: Vec<_> = derivation_ctx
@@ -336,16 +333,25 @@ pub(crate) async fn store_trees_and_list_files(
         .into_iter()
         .map(|parent| parent.hg_augmented_manifest_id())
         .collect();
+    let store_trees = async {
+        match hg_trees {
+            HgTreeWrites::Store => {
+                store_hg_trees(
+                    ctx,
+                    blobstore,
+                    &derivation_ctx.restricted_paths(),
+                    &MPath::ROOT,
+                    root,
+                    parent_roots.clone(),
+                    Arc::new(HashSet::new()),
+                )
+                .await
+            }
+            HgTreeWrites::Skip => Ok(()),
+        }
+    };
     let ((), files) = future::try_join(
-        store_hg_trees(
-            ctx,
-            blobstore,
-            &derivation_ctx.restricted_paths(),
-            &MPath::ROOT,
-            root,
-            parent_roots.clone(),
-            Arc::new(HashSet::new()),
-        ),
+        store_trees,
         // In its own task, so that it runs beside storing the Hg trees.
         async {
             mononoke::spawn_task(compute_changed_files_from_augmented(
@@ -376,7 +382,7 @@ pub(crate) async fn generate_from_augmented(
     options: &HgChangesetDeriveOptions,
 ) -> Result<MappedHgChangesetId> {
     let blobstore = derivation_ctx.blobstore();
-    // Checked here, after the Hg trees built from the parents' augmented roots
+    // Checked here, after any Hg trees built from the parents' augmented roots
     // are stored, because within a batch a parent's Hg changeset exists only
     // once it is generated. A failure still fails derivation before this
     // commit's Hg changeset or mapping is written; the trees stored are valid

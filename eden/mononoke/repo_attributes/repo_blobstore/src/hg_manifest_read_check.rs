@@ -96,13 +96,18 @@ impl HgManifestReadCheck {
         scuba.log_with_msg("Hg manifest write", None);
     }
 
+    /// Repos at retirement stage 2 write no Hg manifests and read augmented
+    /// manifests whatever the reader switch says, so they are checked too.
     fn is_checked(&self, key: &str) -> bool {
         key.starts_with(HG_MANIFEST_KEY_PREFIX)
-            && justknobs::eval(
+            && (justknobs::eval(
                 "scm/mononoke:hgmanifest_read_from_augmented",
                 None,
                 Some(&self.repo_name),
-            )
+            ) || justknobs::get(
+                "scm/mononoke:hgmanifest_retirement_stage",
+                Some(&self.repo_name),
+            ) == 2)
     }
 
     /// Check a read of `key`, a key without the repo prefix.
@@ -424,6 +429,42 @@ mod test {
                 write(NEW_HG_MANIFEST_KEY, "put"),
                 write(COPIED_HG_MANIFEST_KEY, "copy"),
             ],
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_stage_2_is_checked_with_the_switch_off(fb: FacebookInit) -> Result<()> {
+        // Given: a repo at retirement stage 2 whose reader switch is off.
+        override_just_knobs(JustKnobsInMemory::new(HashMap::from([
+            (
+                "scm/mononoke:hgmanifest_read_from_augmented".to_string(),
+                KnobVal::Bool(false),
+            ),
+            (
+                "scm/mononoke:hgmanifest_retirement_stage".to_string(),
+                KnobVal::Int(2),
+            ),
+        ])));
+        let (repo_blobstore, ctx, log) = checked_repo_blobstore(fb).await?;
+
+        // When: an unlabelled context reads an Hg manifest, and writes and
+        // copies another.
+        read_both_ways(&ctx, &repo_blobstore, HG_MANIFEST_KEY).await?;
+        write_all_ways(&ctx, &repo_blobstore).await?;
+
+        // Then: both reads and both Hg manifest writes are logged.
+        let tags: Vec<_> = logged_rows(&log)?
+            .iter()
+            .map(|row| row["normal"]["log_tag"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(tags.len(), 4, "unexpected rows: {tags:?}");
+        assert_eq!(
+            tags.iter()
+                .filter(|tag| tag.as_deref() == Some("Hg manifest write"))
+                .count(),
+            2,
+            "both Hg manifest writes should be logged: {tags:?}"
         );
         Ok(())
     }

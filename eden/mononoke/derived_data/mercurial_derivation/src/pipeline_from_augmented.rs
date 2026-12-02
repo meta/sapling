@@ -9,8 +9,8 @@
 //! from augmented manifests. Each stage's Hg output is the augmented manifest
 //! pipeline's output for the same stage, converted to Hg ids, except a
 //! partition a one-parent commit leaves unchanged, which keeps the parent's
-//! output. Each stage stores the new Hg trees it owns, so no Hg manifest is
-//! read.
+//! output, so no Hg manifest is read. At stage 1 each stage stores the new Hg
+//! trees it owns; at stage 2 none are stored.
 //!
 //! Hg and augmented manifests must use the same pipeline stage layout: a
 //! commit without an augmented output for an Hg stage is an error.
@@ -50,6 +50,7 @@ use mononoke_types::path::MPath;
 use smallvec::SmallVec;
 
 use crate::derive_hg_augmented_manifest::AugmentedOutput;
+use crate::derive_hg_from_augmented::HgTreeWrites;
 use crate::derive_hg_from_augmented::new_hg_trees;
 use crate::derive_hg_from_augmented::store_hg_tree;
 use crate::derive_hg_from_augmented::store_hg_trees;
@@ -62,14 +63,15 @@ use crate::pipeline::HgStageOutput;
 use crate::pipeline::wrap_entry_traced;
 
 /// Derive a manifest stage for a batch: each commit's output is the Hg form
-/// of its augmented output for the stage, and the new Hg trees the stage owns
-/// are stored.
+/// of its augmented output for the stage, and, with `hg_trees` set to store
+/// them, the new Hg trees the stage owns are stored.
 pub(crate) async fn derive_stage(
     ctx: &CoreContext,
     derivation: &DerivationContext,
     bonsais: Vec<BonsaiChangeset>,
     payload: &DerivationStagePayload,
     parents: HashMap<ChangesetId, HgStageOutput>,
+    hg_trees: HgTreeWrites,
 ) -> Result<HashMap<ChangesetId, HgStageOutput>> {
     let stage = payload.stage_id();
     let mut augmented = RootHgAugmentedManifestId::fetch_stage_outputs(
@@ -97,7 +99,16 @@ pub(crate) async fn derive_stage(
                          augmented manifests must use the same pipeline stage layout"
                     )
                 })?;
-                derive_commit_stage(ctx, derivation, payload, &bonsai, output, parent_outputs).await
+                derive_commit_stage(
+                    ctx,
+                    derivation,
+                    payload,
+                    &bonsai,
+                    output,
+                    parent_outputs,
+                    hg_trees,
+                )
+                .await
             }
         },
     )
@@ -111,6 +122,7 @@ async fn derive_commit_stage(
     bonsai: &BonsaiChangeset,
     output: AugmentedOutput,
     parents: Vec<HgStageOutput>,
+    hg_trees: HgTreeWrites,
 ) -> Result<HgStageOutput> {
     let parents = match unchanged_partition(payload, bonsai, parents) {
         Ok(reused) => return Ok(reused),
@@ -118,7 +130,7 @@ async fn derive_commit_stage(
     };
     match (payload, output) {
         (DerivationStagePayload::Manifest(stage), ManifestStageOutput::Entry(entry)) => {
-            if let Some(Entry::Tree(dir)) = &entry {
+            if let (HgTreeWrites::Store, Some(Entry::Tree(dir))) = (hg_trees, &entry) {
                 let tree = HgAugmentedManifestId::new(dir.node.treenode);
                 let parent_trees = parents
                     .iter()
@@ -141,7 +153,9 @@ async fn derive_commit_stage(
         }
         (DerivationStagePayload::Subentries { path, .. }, ManifestStageOutput::Subentries(map)) => {
             let children = load_children(ctx, derivation, map).await?;
-            store_partition_trees(ctx, derivation, path, &children, parents).await?;
+            if hg_trees == HgTreeWrites::Store {
+                store_partition_trees(ctx, derivation, path, &children, parents).await?;
+            }
             Ok(hg_subentries(children))
         }
         (payload, _) => bail!(

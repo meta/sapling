@@ -39,6 +39,7 @@ use crate::HgManifestId;
 use crate::HgParents;
 use crate::MPathElement;
 use crate::Type;
+use crate::hgmanifest_retirement::on_once_hg_writes_stop;
 use crate::nodehash::HgNodeHash;
 use crate::nodehash::NULL_HASH;
 
@@ -135,11 +136,12 @@ pub async fn fetch_manifest_envelope<B: KeyedBlobstore>(
 
 /// Whether readers migrated off Hg manifests in `repo_name` read the augmented
 /// manifest stored under the Hg manifest's id instead of the Hg manifest itself.
+/// Always true once the repo stops writing Hg manifests.
 pub fn hg_manifests_read_from_augmented(repo_name: &str) -> bool {
-    justknobs::eval(
+    on_once_hg_writes_stop(
+        repo_name,
         "scm/mononoke:hgmanifest_read_from_augmented",
         None,
-        Some(repo_name),
     )
 }
 

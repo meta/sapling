@@ -57,6 +57,7 @@ use crate::access_labels;
 use crate::derive_hg_changeset::generate_hg_changeset;
 use crate::derive_hg_changeset::get_manifest_entry_from_bonsai;
 use crate::derive_hg_from_augmented;
+use crate::derive_hg_from_augmented::HgDerivation;
 use crate::derive_hg_manifest::HgManifestOutput;
 use crate::derive_hg_manifest::ParentIndex;
 use crate::derive_hg_manifest::prepare_manifest_input;
@@ -175,9 +176,11 @@ impl PipelineDerivable for MappedHgChangesetId {
             return finalize_stage_batch(ctx, derivation, bonsais, parents, dependency_outputs)
                 .await;
         }
-        if derive_hg_from_augmented::derives_from_augmented(derivation)? {
+        if let HgDerivation::FromAugmented(hg_trees) =
+            derive_hg_from_augmented::hg_derivation(derivation)?
+        {
             return pipeline_from_augmented::derive_stage(
-                ctx, derivation, bonsais, payload, parents,
+                ctx, derivation, bonsais, payload, parents, hg_trees,
             )
             .await;
         }

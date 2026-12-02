@@ -55,6 +55,7 @@ pub mod errors;
 pub mod file;
 pub mod flags;
 pub mod fsencode;
+pub mod hgmanifest_retirement;
 pub mod manifest;
 pub mod nodehash;
 pub mod preloaded_augmented_manifest;

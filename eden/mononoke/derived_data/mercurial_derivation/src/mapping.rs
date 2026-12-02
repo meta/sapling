@@ -43,9 +43,11 @@ use tracing::debug;
 
 use crate::access_labels;
 use crate::derive_hg_from_augmented;
+use crate::derive_hg_from_augmented::HgDerivation;
+use crate::derive_hg_from_augmented::HgTreeWrites;
 
-/// How many commits of a stack store their Hg trees at once, from augmented
-/// manifests.
+/// How many commits of a stack list their changed files, and store their Hg
+/// trees when those are stored, at once, from augmented manifests.
 const STACK_CONCURRENCY: usize = 10;
 
 define_stats! {
@@ -97,7 +99,9 @@ impl BonsaiDerivable for MappedHgChangesetId {
         )
         .await?;
         let derivation_opts = get_hg_changeset_derivation_options(derivation_ctx);
-        if derive_hg_from_augmented::derives_from_augmented(derivation_ctx)? {
+        if let HgDerivation::FromAugmented(hg_trees) =
+            derive_hg_from_augmented::hg_derivation(derivation_ctx)?
+        {
             return derive_hg_from_augmented::derive_from_augmented(
                 ctx,
                 derivation_ctx,
@@ -105,6 +109,7 @@ impl BonsaiDerivable for MappedHgChangesetId {
                 parents,
                 subtree_change_sources,
                 &derivation_opts,
+                hg_trees,
             )
             .await;
         }
@@ -133,7 +138,7 @@ impl BonsaiDerivable for MappedHgChangesetId {
         if bonsais.iter().any(|bonsai| bonsai.is_snapshot()) {
             bail!("Can't derive Hg changeset for snapshot");
         }
-        let from_augmented = derive_hg_from_augmented::derives_from_augmented(derivation_ctx)?;
+        let hg_derivation = derive_hg_from_augmented::hg_derivation(derivation_ctx)?;
 
         STATS::new_parallel.add_value(1);
         let linear_stacks = split_bonsais_in_linear_stacks(
@@ -171,7 +176,7 @@ impl BonsaiDerivable for MappedHgChangesetId {
             // going to derive now, and `left_bonsais` will contain all the bonsais that
             // we are going to derive in the next step
             let left_bonsais = bonsais.split_off(stack.stack_items.len());
-            if from_augmented {
+            if let HgDerivation::FromAugmented(hg_trees) = hg_derivation {
                 // Only hashing a changeset needs its parents' Hg changesets,
                 // so the rest runs for many commits of the stack at once.
                 let mut prepared = stream::iter(bonsais)
@@ -193,6 +198,7 @@ impl BonsaiDerivable for MappedHgChangesetId {
                                     &derivation_ctx,
                                     &bonsai,
                                     root,
+                                    hg_trees,
                                 )
                                 .await?;
                             anyhow::Ok((bonsai, root, parent_roots, files))
@@ -350,9 +356,10 @@ impl BonsaiDerivable for MappedHgChangesetId {
 
 /// Derive the Hg changeset of `bonsai` from the augmented manifest `root`, as
 /// `scm/mononoke:hgmanifest_retirement_stage` 1 derives it, storing its Hg
-/// trees and Hg changeset but not its mapping. The parents' Hg changesets
-/// must be derived. This lets a check compare the result with the stored Hg
-/// changeset, through a blobstore that keeps writes in memory.
+/// trees and Hg changeset but not its mapping, whatever the repo's stage. The
+/// parents' Hg changesets must be derived. This lets a check compare the
+/// result with the stored Hg changeset, through a blobstore that keeps writes
+/// in memory.
 pub async fn derive_hg_changeset_from_augmented_root(
     ctx: &CoreContext,
     derivation_ctx: &DerivationContext,
@@ -373,6 +380,7 @@ pub async fn derive_hg_changeset_from_augmented_root(
         parents,
         subtree_change_sources,
         &derivation_opts,
+        HgTreeWrites::Store,
     )
     .await?
     .hg_changeset_id())

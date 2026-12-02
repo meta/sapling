@@ -61,6 +61,8 @@ use mercurial_types::HgFileNodeId;
 use mercurial_types::HgManifestEnvelope;
 use mercurial_types::HgManifestId;
 use mercurial_types::HgNodeHash;
+use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
+use mercurial_types::hgmanifest_retirement::on_once_hg_writes_stop;
 use mononoke_api::MononokeRepo;
 use mononoke_api::Repo;
 use mononoke_api::errors::MononokeError;
@@ -83,6 +85,7 @@ use serde::Deserialize;
 use stats::define_stats;
 use stats::prelude::DynamicHistogram;
 use stats::prelude::TimeseriesStatic;
+use types::HgId;
 use types::Key;
 use types::RepoPathBuf;
 
@@ -93,6 +96,7 @@ use super::SaplingRemoteApiHandler;
 use super::SaplingRemoteApiMethod;
 use super::handler::SaplingRemoteApiContext;
 use crate::context::ServerContext;
+use crate::errors::MononokeErrorExt;
 use crate::errors::SaplingRemoteApiServiceError;
 use crate::handlers::git_objects::fetch_git_object;
 use crate::middleware::request_dumper::RequestDumper;
@@ -253,13 +257,14 @@ async fn fetch_tree<R: MononokeRepo>(
     attributes: TreeAttributes,
 ) -> Result<TreeEntry, Error> {
     let mut entry = TreeEntry::new(key.clone());
-    let route_to_augmented = justknobs::eval(
+    let repo_name = repo.repo().repo_identity().name();
+    let route_to_augmented = on_once_hg_writes_stop(
+        repo_name,
         ROUTE_ORIGINAL_TO_AUGMENTED_HG_MANIFEST,
         repo.ctx()
             .metadata()
             .client_request_info()
             .map(|c| c.correlator.as_str()),
-        Some(repo.repo().repo_identity().name()),
     );
 
     // The augmented manifest's content is byte-identical to the original Hg
@@ -334,7 +339,6 @@ async fn fetch_tree<R: MononokeRepo>(
             repo.ctx()
                 .perf_counters()
                 .increment_counter(PerfCounterType::EdenapiAugmentedManifestMissUnderRoute);
-            let repo_name = repo.repo().repo_identity().name();
             // Log the specific manifest id that needs backfilling so a miss is
             // actionable from scuba (the aggregate counter has no per-key id).
             repo.ctx()
@@ -510,9 +514,10 @@ async fn fetch_child_file_metadata<R: MononokeRepo>(
 async fn store_tree<R: MononokeRepo>(
     repo: HgRepoContext<R>,
     item: UploadTreeRequest,
+    stage: HgManifestRetirementStage,
 ) -> Result<(UploadTreeResponse, HgManifestEnvelope), Error> {
-    let (token, envelope) = verify_tree(&repo, item).await?;
-    repo.store_verified_tree(envelope.clone()).await?;
+    let (token, envelope) = verify_tree(&repo, item, stage).await?;
+    repo.store_verified_tree(envelope.clone(), stage).await?;
     Ok((token, envelope))
 }
 
@@ -521,21 +526,41 @@ async fn store_tree<R: MononokeRepo>(
 async fn verify_tree<R: MononokeRepo>(
     repo: &HgRepoContext<R>,
     item: UploadTreeRequest,
+    stage: HgManifestRetirementStage,
 ) -> Result<(UploadTreeResponse, HgManifestEnvelope), Error> {
-    let upload_node_id = HgNodeHash::from(item.entry.node_id);
+    let node_id = item.entry.node_id;
+    let upload_node_id = HgNodeHash::from(node_id);
     let contents = Bytes::from(item.entry.data);
     let p1 = item.entry.parents.p1().cloned().map(HgNodeHash::from);
     let p2 = item.entry.parents.p2().cloned().map(HgNodeHash::from);
     let computed_node_id = item.entry.computed_node_id.map(HgNodeHash::from);
     let envelope = repo
-        .verify_tree(upload_node_id, p1, p2, contents, computed_node_id)
+        .verify_tree(upload_node_id, p1, p2, contents, computed_node_id, stage)
         .await?;
-    Ok((
-        UploadTreeResponse {
-            token: UploadToken::new_fake_token(AnyId::HgTreeId(item.entry.node_id), None),
-        },
-        envelope,
-    ))
+    Ok((tree_token(node_id), envelope))
+}
+
+fn tree_token(node_id: HgId) -> UploadTreeResponse {
+    UploadTreeResponse {
+        token: UploadToken::new_fake_token(AnyId::HgTreeId(node_id), None),
+    }
+}
+
+/// Whether `item` is an empty directory sent under the null id, as Sapling
+/// sends the root of a commit with no files. Mononoke reads the null id as the
+/// empty tree without storing anything (`HgBlobManifest::load`), and its
+/// contents do not hash to it, whatever its parents.
+fn is_null_tree(item: &UploadTreeRequest) -> bool {
+    item.entry.node_id.is_null() && item.entry.data.is_empty()
+}
+
+/// The HTTP error for a tree that failed verification, with the status other
+/// handlers give its error.
+fn verification_error(err: Error) -> HttpError {
+    match err.downcast::<MononokeError>() {
+        Ok(err) => err.into_http_error("tree upload"),
+        Err(err) => HttpError::e500(err),
+    }
 }
 
 /// Why a batch did not build, as counted in ODS and logged as `failure_kind`.
@@ -609,15 +634,14 @@ fn record_augmented_manifest_outcomes(built: &[UploadTreeAugmented]) {
     STATS::upload_augmented_manifests_skipped_no_acl_work.add_value(no_acl_work as i64);
 }
 
-/// Build augmented manifests for the trees one request uploads.
-///
-/// Runs while the trees themselves are stored, and a failure here must not
-/// fail the upload.
+/// Build augmented manifests for the trees one request uploads, counting and
+/// logging the outcome, and return the build's error.
 async fn build_and_record_augmented_manifests<R: MononokeRepo>(
     repo: &HgRepoContext<R>,
     trees: Vec<HgManifestEnvelope>,
     batch_len: usize,
-) {
+    stage: HgManifestRetirementStage,
+) -> Result<(), Error> {
     // A tree that failed verification is dropped here, so a parent still in
     // the batch can look like it is missing a child the client did send. Only
     // a complete batch can tell the client's mistake from our own.
@@ -632,12 +656,11 @@ async fn build_and_record_augmented_manifests<R: MononokeRepo>(
     );
     STATS::upload_augmented_manifests_batch_trees
         .add_value(trees.len() as i64, (repo_name.clone(),));
-    // Runs before the response stream ends, alongside storing the trees. With
-    // the store knob on it includes writing the envelopes, which the metric
-    // name predates.
+    // Runs before the response stream ends. With the store knob on it
+    // includes writing the envelopes, which the metric name predates.
     let started = Instant::now();
     let result = repo
-        .build_and_store_augmented_manifests_for_uploaded_trees(trees)
+        .build_and_store_augmented_manifests_for_uploaded_trees(trees, stage)
         .await;
     let elapsed = started.elapsed();
     STATS::upload_augmented_manifests_build_ms
@@ -658,6 +681,7 @@ async fn build_and_record_augmented_manifests<R: MononokeRepo>(
             STATS::upload_augmented_manifests_failed_child_not_derived.add_value(0);
             let levels = built.iter().map(|tree| tree.level + 1).max().unwrap_or(0);
             STATS::upload_augmented_manifests_batch_levels.add_value(levels as i64, (repo_name,));
+            Ok(())
         }
         Err(err) => {
             let failure_kind = classify_build_failure(repo, &err, &batch, complete_batch).await;
@@ -679,6 +703,7 @@ async fn build_and_record_augmented_manifests<R: MononokeRepo>(
                     "Failed to build augmented Hg manifests at tree upload",
                     Some(format!("{err:#}")),
                 );
+            Err(err)
         }
     }
 }
@@ -699,61 +724,114 @@ impl SaplingRemoteApiHandler for UploadTreesHandler {
         ectx: SaplingRemoteApiContext<Self::PathExtractor, Self::QueryStringExtractor, Repo>,
         request: Self::Request,
     ) -> HandlerResult<'async_trait, Self::Response> {
-        let repo = ectx.repo();
-        let build_augmented_manifests = justknobs::eval(
-            BUILD_AUGMENTED_MANIFESTS_AT_TREE_UPLOAD,
-            repo.ctx()
-                .metadata()
-                .client_request_info()
-                .map(|c| c.correlator.as_str()),
-            Some(repo.repo().repo_identity().name()),
-        );
+        upload_trees(ectx.repo(), request.batch).await
+    }
+}
 
-        let batch_len = request.batch.len();
-        if !build_augmented_manifests {
-            let stored = stream::iter(request.batch.into_iter().map({
-                cloned!(repo);
-                move |item| store_tree(repo.clone(), item)
-            }))
-            .buffer_unordered(MAX_CONCURRENT_UPLOAD_TREES_PER_REQUEST);
-            return Ok(stored.map_ok(|(token, _tree)| token).boxed());
-        }
+/// Verify and store the trees of one upload request, building their augmented
+/// manifests when tree upload builds them.
+async fn upload_trees<R: MononokeRepo>(
+    repo: HgRepoContext<R>,
+    mut batch: Vec<UploadTreeRequest>,
+) -> HandlerResult<'static, UploadTreeResponse> {
+    // Read once: every decision below, including those made while the
+    // response streams, uses this value, so a request behaves as one stage
+    // even if the knob moves during it.
+    let stage = HgManifestRetirementStage::for_repo(repo.repo().repo_identity().name())
+        .map_err(HttpError::e500)?;
+    let build_augmented_manifests = stage.switch_on(
+        repo.repo().repo_identity().name(),
+        BUILD_AUGMENTED_MANIFESTS_AT_TREE_UPLOAD,
+        repo.ctx()
+            .metadata()
+            .client_request_info()
+            .map(|c| c.correlator.as_str()),
+    );
 
-        // The build reads none of the batch's hg manifests, so it and its
-        // writes run while they are stored rather than after the last token.
-        let verified: Vec<_> = stream::iter(
-            request
-                .batch
-                .into_iter()
-                .map(|item| verify_tree(&repo, item)),
-        )
-        .buffered(MAX_CONCURRENT_UPLOAD_TREES_PER_REQUEST)
-        .collect()
-        .await;
-        let trees: Vec<HgManifestEnvelope> = verified
-            .iter()
-            .filter_map(|result| result.as_ref().ok().map(|(_, tree)| tree.clone()))
-            .collect();
-        let tokens = stream::iter(verified.into_iter().map({
+    // From stage 1 the empty root is answered without being verified, stored
+    // or built; at stage 2 its failed verification would fail the request.
+    let null_trees: Vec<_> = if stage == HgManifestRetirementStage::DeriveFromHg {
+        Vec::new()
+    } else {
+        batch.extract_if(.., |item| is_null_tree(item)).collect()
+    };
+    let null_tokens = stream::iter(
+        null_trees
+            .into_iter()
+            .map(|item| Ok(tree_token(item.entry.node_id))),
+    );
+
+    let batch_len = batch.len();
+    if !build_augmented_manifests {
+        let stored = stream::iter(batch.into_iter().map({
             cloned!(repo);
-            move |result| {
-                cloned!(repo);
-                async move {
-                    let (token, tree) = result?;
-                    repo.store_verified_tree(tree).await?;
-                    anyhow::Ok(token)
-                }
-            }
+            move |item| store_tree(repo.clone(), item, stage)
         }))
         .buffer_unordered(MAX_CONCURRENT_UPLOAD_TREES_PER_REQUEST);
-        let build = stream::once(async move {
-            build_and_record_augmented_manifests(&repo, trees, batch_len).await;
-            None::<Result<UploadTreeResponse, Error>>
-        })
-        .filter_map(future::ready);
-
-        Ok(stream::select(tokens, build).boxed())
+        return Ok(stored
+            .map_ok(|(token, _tree)| token)
+            .chain(null_tokens)
+            .boxed());
     }
+
+    let verified: Vec<_> = stream::iter(
+        batch
+            .into_iter()
+            .map(|item| verify_tree(&repo, item, stage)),
+    )
+    .buffered(MAX_CONCURRENT_UPLOAD_TREES_PER_REQUEST)
+    .collect()
+    .await;
+    // Once Hg writes stop, a tree that fails verification is stored nowhere,
+    // so it fails the request with its own error.
+    let verified = if stage.writes_hg_manifests() {
+        verified
+    } else {
+        let verified: Vec<_> = verified
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(verification_error)?;
+        verified.into_iter().map(Ok).collect()
+    };
+    let trees: Vec<HgManifestEnvelope> = verified
+        .iter()
+        .filter_map(|result| result.as_ref().ok().map(|(_, tree)| tree.clone()))
+        .collect();
+    let tokens = stream::iter(verified.into_iter().map({
+        cloned!(repo);
+        move |result| {
+            cloned!(repo);
+            async move {
+                let (token, tree) = result?;
+                repo.store_verified_tree(tree, stage).await?;
+                anyhow::Ok(token)
+            }
+        }
+    }))
+    .buffer_unordered(MAX_CONCURRENT_UPLOAD_TREES_PER_REQUEST);
+
+    // Once Hg writes stop, the augmented manifests are the batch's only copy
+    // and storing the trees writes nothing, so the request waits for the
+    // build and fails with it; an error in the response stream would only be
+    // logged, and the client would first see it at commit upload.
+    if !stage.writes_hg_manifests() {
+        build_and_record_augmented_manifests(&repo, trees, batch_len, stage)
+            .await
+            .map_err(HttpError::e500)?;
+        return Ok(tokens.chain(null_tokens).boxed());
+    }
+
+    // The build reads none of the batch's hg manifests, so it and its
+    // writes run while they are stored rather than after the last token.
+    let build = stream::once(async move {
+        // Counted and logged; the trees' Hg copies are what commit upload
+        // reads.
+        let _ = build_and_record_augmented_manifests(&repo, trees, batch_len, stage).await;
+        None::<Result<UploadTreeResponse, Error>>
+    })
+    .filter_map(future::ready);
+
+    Ok(stream::select(tokens.chain(null_tokens), build).boxed())
 }
 
 pub struct CheckManifestPermissionHandler;
@@ -921,7 +999,23 @@ impl SaplingRemoteApiHandler for CheckPathPermissionHandler {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
     use anyhow::Result;
+    use context::CoreContext;
+    use edenapi_types::Parents;
+    use edenapi_types::UploadTreeEntry;
+    use fbinit::FacebookInit;
+    use justknobs::test_helpers::JustKnobsInMemory;
+    use justknobs::test_helpers::KnobVal;
+    use justknobs::test_helpers::with_just_knobs_async;
+    use mercurial_types::HgParents;
+    use mercurial_types::NULL_HASH;
+    use mercurial_types::calculate_hg_node_id;
+    use mercurial_types::hgmanifest_retirement::HGMANIFEST_RETIREMENT_STAGE;
+    use mononoke_api::RepoContext;
+    use mononoke_api_hg::RepoContextHgExt;
     use mononoke_macros::mononoke;
     use mononoke_types::NonRootMPath;
     use restricted_paths::DenyingRestriction;
@@ -1033,5 +1127,261 @@ mod tests {
             hgid: HgId::null_id().clone(),
             path: RepoPathBuf::from_string("restricted".to_string())?,
         })
+    }
+
+    /// An upload of a tree with `data` and no parents, under `node_id`, or
+    /// under the hash of its contents.
+    fn tree_request(data: &str, node_id: Option<HgNodeHash>) -> UploadTreeRequest {
+        let data = Bytes::from(data.to_string());
+        let computed_node_id = calculate_hg_node_id(&data, &HgParents::new(None, None));
+        UploadTreeRequest {
+            entry: UploadTreeEntry {
+                node_id: node_id.unwrap_or(computed_node_id).into(),
+                data: data.to_vec(),
+                parents: Parents::None,
+                computed_node_id: node_id.map(|_| computed_node_id.into()),
+            },
+        }
+    }
+
+    /// Uploads `batch` at `stage`, building augmented manifests, and returns
+    /// the request's tokens or its HTTP status. Errors in the response stream
+    /// are dropped, as the server drops them.
+    async fn upload_at_stage(
+        fb: FacebookInit,
+        stage: i64,
+        batch: Vec<UploadTreeRequest>,
+    ) -> Result<Result<Vec<UploadTreeResponse>, http::StatusCode>> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let upload = async move {
+            match upload_trees(hg, batch).await {
+                Ok(tokens) => Ok(Ok(tokens
+                    .filter_map(|token| future::ready(token.ok()))
+                    .collect()
+                    .await)),
+                Err(err) => Ok(Err(HttpError::from(err).status_code)),
+            }
+        };
+        with_just_knobs_async(upload_knobs(stage), upload.boxed()).await
+    }
+
+    fn upload_knobs(stage: i64) -> JustKnobsInMemory {
+        JustKnobsInMemory::new(HashMap::from([
+            (HGMANIFEST_RETIREMENT_STAGE.to_string(), KnobVal::Int(stage)),
+            (
+                BUILD_AUGMENTED_MANIFESTS_AT_TREE_UPLOAD.to_string(),
+                KnobVal::Bool(true),
+            ),
+        ]))
+    }
+
+    /// Uploads one tree that names a child the request neither sends nor finds
+    /// stored, so its augmented manifest cannot be built.
+    async fn upload_tree_with_missing_child(
+        fb: FacebookInit,
+        stage: i64,
+    ) -> Result<Result<Vec<UploadTreeResponse>, http::StatusCode>> {
+        let child = HgNodeHash::from_static_str("1111111111111111111111111111111111111111")?;
+        upload_at_stage(
+            fb,
+            stage,
+            vec![tree_request(&format!("dir\0{child}t\n"), None)],
+        )
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failed_verification_fails_tree_upload_at_stage_2(fb: FacebookInit) -> Result<()> {
+        // A tree under an id that is not the hash of its contents, which stage
+        // 2 refuses, alone and with a parent that names it.
+        let mirrored = HgNodeHash::from_static_str("1111111111111111111111111111111111111111")?;
+        for with_parent in [false, true] {
+            let mut batch = vec![tree_request("", Some(mirrored))];
+            if with_parent {
+                batch.push(tree_request(&format!("dir\0{mirrored}t\n"), None));
+            }
+            let result = upload_at_stage(fb, 2, batch).await?;
+            assert_eq!(
+                result.err(),
+                Some(http::StatusCode::BAD_REQUEST),
+                "with its parent: {with_parent}: at stage 2 the refused tree fails the request \
+                 with its own error"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_failed_build_fails_tree_upload_only_at_stage_2(fb: FacebookInit) -> Result<()> {
+        for stage in [0, 1] {
+            let tokens = upload_tree_with_missing_child(fb, stage)
+                .await?
+                .map_err(|status| {
+                    anyhow::anyhow!("stage {stage}: tree upload failed with {status}")
+                })?;
+            assert_eq!(
+                tokens.len(),
+                1,
+                "before stage 2 the tree's Hg copy is stored, so a failed build leaves the \
+                 upload successful"
+            );
+        }
+        let result = upload_tree_with_missing_child(fb, 2).await?;
+        assert_eq!(
+            result.err(),
+            Some(http::StatusCode::INTERNAL_SERVER_ERROR),
+            "at stage 2 the augmented manifest is the tree's only copy, so a failed build fails \
+             the request"
+        );
+        let result = upload_tree_with_missing_child(fb, 3).await?;
+        assert_eq!(
+            result.err(),
+            Some(http::StatusCode::INTERNAL_SERVER_ERROR),
+            "an invalid stage fails the request rather than storing nothing"
+        );
+        Ok(())
+    }
+
+    /// Uploads `request` with the stage knob at `handler_stage` while the
+    /// handler runs and at `stream_stage` while its response stream is read,
+    /// as when the knob moves during a request. Returns the number of tokens
+    /// and whether the tree's Hg manifest is stored.
+    async fn upload_while_stage_moves(
+        fb: FacebookInit,
+        handler_stage: i64,
+        stream_stage: i64,
+        request: UploadTreeRequest,
+    ) -> Result<(usize, bool)> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let key = HgManifestId::new(HgNodeHash::from(request.entry.node_id)).blobstore_key();
+        let tokens = with_just_knobs_async(
+            upload_knobs(handler_stage),
+            upload_trees(hg.clone(), vec![request]).boxed(),
+        )
+        .await
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "tree upload failed with {}",
+                HttpError::from(err).status_code
+            )
+        })?;
+        let read = async move {
+            let tokens = tokens
+                .filter_map(|token| future::ready(token.ok()))
+                .collect::<Vec<_>>()
+                .await;
+            let present = hg
+                .repo()
+                .repo_blobstore()
+                .is_present(hg.ctx(), &key)
+                .await?;
+            anyhow::Ok((tokens.len(), matches!(present, BlobstoreIsPresent::Present)))
+        };
+        with_just_knobs_async(upload_knobs(stream_stage), read.boxed()).await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_tree_upload_keeps_its_stage_when_the_knob_moves(fb: FacebookInit) -> Result<()> {
+        // The handler reads the stage, then its response stream stores the
+        // trees. A request started at stage 1 drops a failed build because it
+        // stores the tree's Hg copy, so it must store it even if the knob
+        // moves to 2 before the stream is read.
+        let child = HgNodeHash::from_static_str("1111111111111111111111111111111111111111")?;
+        let (tokens, hg_stored) =
+            upload_while_stage_moves(fb, 1, 2, tree_request(&format!("dir\0{child}t\n"), None))
+                .await?;
+        assert_eq!(
+            tokens, 1,
+            "a failed build at stage 1 leaves the upload successful"
+        );
+        assert!(
+            hg_stored,
+            "a request started at stage 1 stores the Hg copy that its token stands for"
+        );
+
+        // A request started at stage 2 stores no Hg manifest, even if the knob
+        // moves back to 1 before the stream is read.
+        let (tokens, hg_stored) =
+            upload_while_stage_moves(fb, 2, 1, tree_request("", None)).await?;
+        assert_eq!(tokens, 1, "an empty tree builds at stage 2");
+        assert!(
+            !hg_stored,
+            "a request started at stage 2 writes no Hg manifest"
+        );
+        Ok(())
+    }
+
+    /// The upload of an empty root directory as Sapling sends it: under the
+    /// null id, with the parent commit's root, if any, as its first parent.
+    fn empty_root_request(p1: Option<HgNodeHash>) -> UploadTreeRequest {
+        UploadTreeRequest {
+            entry: UploadTreeEntry {
+                node_id: NULL_HASH.into(),
+                data: vec![],
+                parents: p1.map_or(Parents::None, |p1| Parents::One(p1.into())),
+                computed_node_id: None,
+            },
+        }
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_empty_root_upload_from_stage_1(fb: FacebookInit) -> Result<()> {
+        let parent_root = HgNodeHash::from(tree_request("", None).entry.node_id);
+        for p1 in [None, Some(parent_root)] {
+            let result = upload_at_stage(fb, 0, vec![empty_root_request(p1)]).await?;
+            assert_eq!(
+                result.map(|tokens| tokens.len()),
+                Ok(0),
+                "with parent {p1:?}: at stage 0 the null id still fails verification in the \
+                 response stream"
+            );
+            for stage in [1, 2] {
+                let result = upload_at_stage(
+                    fb,
+                    stage,
+                    vec![empty_root_request(p1), tree_request("", None)],
+                )
+                .await?;
+                assert_eq!(
+                    result.map(|tokens| tokens.len()),
+                    Ok(2),
+                    "with parent {p1:?}: at stage {stage} the empty root is accepted beside the \
+                     batch's other trees"
+                );
+            }
+        }
+
+        // Nothing is stored for it.
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let hg = RepoContext::new_test(ctx, Arc::new(repo)).await?.hg();
+        let upload = async move {
+            let tokens = upload_trees(hg.clone(), vec![empty_root_request(None)])
+                .await
+                .map_err(|err| anyhow::anyhow!("{}", HttpError::from(err).status_code))?
+                .try_collect::<Vec<_>>()
+                .await?;
+            assert_eq!(tokens.len(), 1);
+            for key in [
+                HgManifestId::new(NULL_HASH).blobstore_key(),
+                HgAugmentedManifestId::new(NULL_HASH).blobstore_key(),
+            ] {
+                let present = hg
+                    .repo()
+                    .repo_blobstore()
+                    .is_present(hg.ctx(), &key)
+                    .await?;
+                assert!(
+                    matches!(present, BlobstoreIsPresent::Absent),
+                    "nothing is stored under the null id: {key}"
+                );
+            }
+            anyhow::Ok(())
+        };
+        with_just_knobs_async(upload_knobs(2), upload.boxed()).await
     }
 }

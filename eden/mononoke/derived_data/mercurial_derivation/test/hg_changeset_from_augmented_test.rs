@@ -8,15 +8,22 @@
 //! Hg changeset derivation at each value of
 //! `scm/mononoke:hgmanifest_retirement_stage`. At 1 it must give the Hg
 //! changeset ids and Hg tree bytes that 0 gives, without reading Hg manifests.
+//! At 2 it must give the same Hg changeset ids without reading or writing Hg
+//! manifests, and going back to 1 must still derive on commits made at 2.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use ::manifest::Entry;
 use ::manifest::ManifestOps;
 use anyhow::Result;
+use blobstore::BlobstoreGetData;
+use blobstore::BlobstoreIsPresent;
 use blobstore::KeyedBlobstore;
 use blobstore::Loadable;
 use bonsai_hg_mapping::BonsaiHgMappingRef;
@@ -44,14 +51,17 @@ use futures::TryStreamExt;
 use justknobs::test_helpers::JustKnobsInMemory;
 use justknobs::test_helpers::KnobVal;
 use justknobs::test_helpers::override_just_knobs;
+use memblob::Memblob;
 use mercurial_derivation::DeriveHgChangeset;
 use mercurial_derivation::MappedHgChangesetId;
 use mercurial_derivation::RootHgAugmentedManifestId;
 use mercurial_types::HgChangesetId;
 use mercurial_types::HgManifestId;
+use mercurial_types::hgmanifest_retirement::HGMANIFEST_RETIREMENT_STAGE as STAGE_KNOB;
 use metaconfig_types::DerivationPipelineConfig;
 use metaconfig_types::DerivationPipelineStageConfig;
 use mononoke_macros::mononoke;
+use mononoke_types::BlobstoreBytes;
 use mononoke_types::ChangesetId;
 use mononoke_types::DerivableType;
 use mononoke_types::MPath;
@@ -61,6 +71,9 @@ use mononoke_types::RepoPath;
 use repo_blobstore::RepoBlobstoreRef;
 use repo_derived_data::RepoDerivedDataRef;
 use restricted_paths::ManifestType;
+use samplingblob::SamplingBlobstore;
+use samplingblob::SamplingHandler;
+use test_repo_factory::TestRepoFactory;
 use tests_utils::CreateCommitContext;
 use tests_utils::drawdag::extend_from_dag_with_actions;
 
@@ -71,13 +84,75 @@ use crate::augmented_manifest_tests::restricted_path_entries;
 use crate::augmented_manifest_tests::restricted_paths_access_logging_knobs;
 use crate::hg_manifest_read_check_test::repo_recording_labels;
 
-const STAGE_KNOB: &str = "scm/mononoke:hgmanifest_retirement_stage";
-
 fn set_stage(stage: i64) {
     override_just_knobs(JustKnobsInMemory::new(HashMap::from([(
         STAGE_KNOB.to_string(),
         KnobVal::Int(stage),
     )])));
+}
+
+/// Counts reads, and separately writes, of stored Hg manifests.
+#[derive(Debug, Default)]
+struct HgManifestAccesses {
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+}
+
+impl HgManifestAccesses {
+    /// The reads since the last call.
+    fn take(&self) -> usize {
+        self.reads.swap(0, Ordering::Relaxed)
+    }
+
+    /// The writes since the last call.
+    fn take_writes(&self) -> usize {
+        self.writes.swap(0, Ordering::Relaxed)
+    }
+
+    fn record(counter: &AtomicUsize, key: &str) {
+        if key.contains("hgmanifest.sha1.") {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl SamplingHandler for HgManifestAccesses {
+    fn sample_get(
+        &self,
+        _ctx: &CoreContext,
+        key: &str,
+        _value: Option<&BlobstoreGetData>,
+    ) -> Result<()> {
+        Self::record(&self.reads, key);
+        Ok(())
+    }
+
+    fn sample_put(&self, _ctx: &CoreContext, key: &str, _value: &BlobstoreBytes) -> Result<()> {
+        Self::record(&self.writes, key);
+        Ok(())
+    }
+
+    fn sample_is_present(
+        &self,
+        _ctx: &CoreContext,
+        key: &str,
+        _value: &BlobstoreIsPresent,
+    ) -> Result<()> {
+        Self::record(&self.reads, key);
+        Ok(())
+    }
+}
+
+async fn repo_counting_accesses(fb: FacebookInit) -> Result<(Repo, Arc<HgManifestAccesses>)> {
+    let accesses = Arc::new(HgManifestAccesses::default());
+    let repo = TestRepoFactory::new(fb)?
+        .with_blobstore(Arc::new(SamplingBlobstore::new(
+            Memblob::default(),
+            accesses.clone(),
+        )))
+        .build()
+        .await?;
+    Ok((repo, accesses))
 }
 
 /// Commits covering each kind of change: a merge with resolved files and a
@@ -926,5 +1001,264 @@ async fn test_stage_1_records_restricted_paths_like_stage_0(fb: FacebookInit) ->
         !paths.contains(&RepoPath::dir("public")?),
         "the unrestricted directory should not be recorded, got {paths:?}",
     );
+    Ok(())
+}
+
+/// Builds `F` at stage 2 in a new repo, derives every commit's Hg changeset one
+/// commit at a time in name order, and checks that no Hg manifest was read or
+/// written.
+async fn assert_fixture_at_stage_2<F: TestRepoFixture + Send + Sync>(
+    fb: FacebookInit,
+) -> Result<()> {
+    let expected = derive_fixture::<F>(fb, 0).await?.changesets;
+
+    set_stage(2);
+    let ctx = CoreContext::test_mock(fb);
+    let (repo, accesses) = repo_counting_accesses(fb).await?;
+    let (commits, _dag) = F::init_repo(fb, &repo).await?;
+    accesses.take();
+    accesses.take_writes();
+    let mut changesets = BTreeMap::new();
+    for (name, cs_id) in commits {
+        changesets.insert(name, repo.derive_hg_changeset(&ctx, cs_id).await?);
+    }
+
+    assert_eq!(
+        accesses.take_writes(),
+        0,
+        "{}: stage 2 should write no Hg manifest",
+        F::REPO_NAME
+    );
+    assert_eq!(
+        accesses.take(),
+        0,
+        "{}: stage 2 should read no Hg manifest",
+        F::REPO_NAME
+    );
+    assert_eq!(
+        changesets,
+        expected,
+        "{}: stage 2 should give the Hg changesets of stage 0",
+        F::REPO_NAME
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_stage_2_writes_no_hg_manifest(fb: FacebookInit) -> Result<()> {
+    assert_fixture_at_stage_2::<ChangeKinds>(fb).await?;
+    assert_fixture_at_stage_2::<fixtures::MergeUneven>(fb).await?;
+    assert_fixture_at_stage_2::<fixtures::ManyFilesDirs>(fb).await?;
+    assert_fixture_at_stage_2::<fixtures::NestedSubtreeCopy>(fb).await?;
+    assert_fixture_at_stage_2::<fixtures::AclNestedDirectories>(fb).await
+}
+
+#[mononoke::fbinit_test]
+async fn test_stage_2_batch_writes_no_hg_manifest(fb: FacebookInit) -> Result<()> {
+    // Given: every commit's Hg changeset derived at stage 0.
+    let expected = derive_fixture::<ChangeKinds>(fb, 0).await?.changesets;
+
+    // When: deriving the same commits at stage 2 as one batch, after their
+    // augmented manifests.
+    set_stage(2);
+    let ctx = CoreContext::test_mock(fb);
+    let (repo, accesses) = repo_counting_accesses(fb).await?;
+    let (commits, _dag) = extend_from_dag_with_actions(&ctx, &repo, CHANGE_KINDS_DAG).await?;
+    let csids: Vec<ChangesetId> = ["A", "B", "R", "M", "C", "D", "E", "F", "G", "H", "I", "J"]
+        .into_iter()
+        .map(|name| commits[name])
+        .collect();
+    repo.repo_derived_data()
+        .derive::<RootHgAugmentedManifestId>(
+            &ctx,
+            commits["J"],
+            derivation_queue_thrift::DerivationPriority::LOW,
+        )
+        .await?;
+    accesses.take_writes();
+    repo.repo_derived_data()
+        .manager()
+        .derive_exactly_batch::<MappedHgChangesetId>(&ctx, csids, None)
+        .await?;
+
+    // Then: the batch wrote no Hg manifest and gave the stage 0 Hg changesets.
+    assert_eq!(
+        accesses.take_writes(),
+        0,
+        "stage 2 should write no Hg manifest"
+    );
+    let mut changesets = BTreeMap::new();
+    for (name, cs_id) in commits {
+        changesets.insert(name, repo.derive_hg_changeset(&ctx, cs_id).await?);
+    }
+    assert_eq!(changesets, expected);
+    Ok(())
+}
+
+/// Builds `CHANGE_KINDS_DAG` at stage 2 in a new repo and derives every
+/// commit's Hg changeset with the pipeline in `layout`. Returns the published
+/// Hg changesets and how many Hg manifests the pipeline wrote.
+async fn derive_change_kinds_with_pipeline_at_stage_2(
+    fb: FacebookInit,
+    layout: &StageLayout,
+) -> Result<(BTreeMap<String, HgChangesetId>, usize)> {
+    set_stage(2);
+    let ctx = CoreContext::test_mock(fb);
+    let (repo, accesses) = repo_counting_accesses(fb).await?;
+    let (commits, _dag) = extend_from_dag_with_actions(&ctx, &repo, CHANGE_KINDS_DAG).await?;
+    let commits: BTreeMap<_, _> = commits.into_iter().collect();
+    accesses.take_writes();
+    derive_with_pipeline(&ctx, &repo, layout, commits["J"]).await?;
+    let writes = accesses.take_writes();
+    Ok((
+        published_hg_changesets(&ctx, &repo, &commits).await?,
+        writes,
+    ))
+}
+
+#[mononoke::fbinit_test]
+async fn test_stage_2_pipeline_writes_no_hg_manifest(fb: FacebookInit) -> Result<()> {
+    // Child directory stages, a partitioned root, and a partitioned child
+    // stage.
+    for layout in change_kinds_layouts() {
+        // Given: every commit's Hg changeset derived by the pipeline at stage 0.
+        let (from_hg, _) = derive_change_kinds_with_pipeline(fb, 0, &layout).await?;
+
+        // When: the pipeline derives them at stage 2 in a new repo.
+        let (changesets, writes) =
+            derive_change_kinds_with_pipeline_at_stage_2(fb, &layout).await?;
+
+        // Then: it wrote no Hg manifest and gave the stage 0 Hg changesets.
+        assert_eq!(writes, 0, "{layout:?}: stage 2 should write no Hg manifest");
+        assert_eq!(
+            changesets, from_hg.changesets,
+            "{layout:?}: stage 2 should give the Hg changesets of stage 0"
+        );
+    }
+    Ok(())
+}
+
+/// A parent made at stage 2 with a directory that its stage 1 child leaves
+/// unchanged.
+const ROLLBACK_DAG: &str = r#"
+    # default_files: false
+    # author: * "author"
+
+    Y     # modify: Y "top" "t2\n"
+    |     # modify: Y "changed/c" "c2\n"
+    |
+    X     # modify: X "kept/sub/k" "k\n"
+          # modify: X "changed/c" "c\n"
+          # modify: X "top" "t\n"
+"#;
+
+#[mononoke::fbinit_test]
+async fn test_stage_1_keeps_unchanged_directories_from_stage_2(fb: FacebookInit) -> Result<()> {
+    // Given: the child's Hg changeset and Hg trees derived at stage 0.
+    set_stage(0);
+    let ctx = CoreContext::test_mock(fb);
+    let (expected_repo, _accesses) = repo_counting_accesses(fb).await?;
+    let (commits, _dag) = extend_from_dag_with_actions(&ctx, &expected_repo, ROLLBACK_DAG).await?;
+    let expected_cs = expected_repo
+        .derive_hg_changeset(&ctx, commits["Y"])
+        .await?;
+    let expected_trees = read_hg_trees(
+        &ctx,
+        &expected_repo,
+        &BTreeMap::from([("Y".to_string(), expected_cs)]),
+    )
+    .await?;
+
+    // And: a repo where the parent got its Hg changeset at stage 2.
+    set_stage(2);
+    let (repo, accesses) = repo_counting_accesses(fb).await?;
+    let (commits, _dag) = extend_from_dag_with_actions(&ctx, &repo, ROLLBACK_DAG).await?;
+    repo.derive_hg_changeset(&ctx, commits["X"]).await?;
+
+    // When: the repo goes back to stage 1 and derives the child.
+    set_stage(1);
+    let child = repo.derive_hg_changeset(&ctx, commits["Y"]).await?;
+
+    // Then: the child gets the stage 0 Hg changeset without reading an Hg
+    // manifest, and its new Hg trees are stored with the stage 0 bytes.
+    assert_eq!(accesses.take(), 0, "no Hg manifest should be read");
+    assert_eq!(child, expected_cs);
+    let blobstore = repo.repo_blobstore();
+    let root = child.load(&ctx, blobstore).await?.manifestid();
+    let changed = root
+        .find_entry(
+            ctx.clone(),
+            expected_repo.repo_blobstore().clone(),
+            MPath::new("changed")?,
+        )
+        .await?;
+    let kept = root
+        .find_entry(
+            ctx.clone(),
+            expected_repo.repo_blobstore().clone(),
+            MPath::new("kept")?,
+        )
+        .await?;
+    let (Some(Entry::Tree(changed)), Some(Entry::Tree(kept))) = (changed, kept) else {
+        panic!("the child should have `changed` and `kept` directories");
+    };
+    for id in [root, changed] {
+        let stored = blobstore
+            .get(&ctx, &id.blobstore_key())
+            .await?
+            .map(|bytes| bytes.into_raw_bytes());
+        assert_eq!(stored.as_ref(), expected_trees.get(&id), "new Hg tree {id}");
+    }
+
+    // And: the unchanged directory keeps the parent's stage 2 tree id, whose
+    // Hg form was never stored; only rebuilding Hg manifests restores it.
+    assert!(expected_trees.contains_key(&kept));
+    assert!(
+        blobstore.get(&ctx, &kept.blobstore_key()).await?.is_none(),
+        "the unchanged directory from stage 2 should have no Hg tree"
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_stage_1_batch_derives_on_commits_made_at_stage_2(fb: FacebookInit) -> Result<()> {
+    // Given: every commit's Hg changeset derived at stage 0.
+    let expected = derive_fixture::<ChangeKinds>(fb, 0).await?.changesets;
+
+    // And: a repo where the commits up to `E` got their Hg changesets at
+    // stage 2.
+    set_stage(2);
+    let ctx = CoreContext::test_mock(fb);
+    let (repo, accesses) = repo_counting_accesses(fb).await?;
+    let (commits, _dag) = extend_from_dag_with_actions(&ctx, &repo, CHANGE_KINDS_DAG).await?;
+    repo.derive_hg_changeset(&ctx, commits["E"]).await?;
+
+    // When: the repo goes back to stage 1 and derives the rest as one batch,
+    // after their augmented manifests.
+    set_stage(1);
+    repo.repo_derived_data()
+        .derive::<RootHgAugmentedManifestId>(
+            &ctx,
+            commits["J"],
+            derivation_queue_thrift::DerivationPriority::LOW,
+        )
+        .await?;
+    accesses.take();
+    let csids: Vec<ChangesetId> = ["F", "G", "H", "I", "J"]
+        .into_iter()
+        .map(|name| commits[name])
+        .collect();
+    repo.repo_derived_data()
+        .manager()
+        .derive_exactly_batch::<MappedHgChangesetId>(&ctx, csids, None)
+        .await?;
+
+    // Then: the batch read no Hg manifest and gave the stage 0 Hg changesets.
+    assert_eq!(accesses.take(), 0, "no Hg manifest should be read");
+    let mut changesets = BTreeMap::new();
+    for (name, cs_id) in commits {
+        changesets.insert(name, repo.derive_hg_changeset(&ctx, cs_id).await?);
+    }
+    assert_eq!(changesets, expected);
     Ok(())
 }

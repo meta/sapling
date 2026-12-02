@@ -48,6 +48,7 @@ use mercurial_types::blobs::UploadHgFileEntry;
 use mercurial_types::blobs::UploadHgNodeHash;
 use mercurial_types::blobs::snapshot_state;
 use mercurial_types::blobs::store_manifest_envelope;
+use mercurial_types::hgmanifest_retirement::HgManifestRetirementStage;
 use mononoke_api::MononokeRepo;
 use mononoke_types::BlobstoreKey;
 use mononoke_types::BonsaiChangeset;
@@ -208,9 +209,11 @@ impl<R: MononokeRepo> HgRepoContext<R> {
             bonsai_parents.push(bonsai);
             parent_manifests.push(parent_cs.manifestid());
         }
+        let stage = HgManifestRetirementStage::for_repo(repo.repo_identity().name())
+            .map_err(|err| SnapshotUploadError::Internal(err.into()))?;
         let trees: Vec<HgManifestEnvelope> = stream::iter(trees)
             .then(|tree| async move {
-                self.verify_tree(tree.node_id, tree.p1, tree.p2, tree.data, None)
+                self.verify_tree(tree.node_id, tree.p1, tree.p2, tree.data, None, stage)
                     .await
                     .map_err(|err| invalid(err.into()))
             })
@@ -280,7 +283,7 @@ impl<R: MononokeRepo> HgRepoContext<R> {
         }
 
         if let Err(err) = self
-            .build_and_store_augmented_manifests_for_uploaded_trees(trees)
+            .build_and_store_augmented_manifests_for_uploaded_trees(trees, stage)
             .await
         {
             ctx.scuba().clone().log_with_msg(
