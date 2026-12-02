@@ -19,6 +19,8 @@ pub use facebook::LOG_TO_REQUEST_BLOCK;
 #[cfg(fbcode_build)]
 pub use facebook::continue_trace_from_context;
 #[cfg(fbcode_build)]
+pub use facebook::current_originating_trace_id;
+#[cfg(fbcode_build)]
 pub use facebook::current_trace_id;
 #[cfg(fbcode_build)]
 pub use facebook::start_trace;
@@ -30,6 +32,8 @@ pub use oss::ArtilleryTraceGuard;
 pub use oss::LOG_TO_REQUEST_BLOCK;
 #[cfg(not(fbcode_build))]
 pub use oss::continue_trace_from_context;
+#[cfg(not(fbcode_build))]
+pub use oss::current_originating_trace_id;
 #[cfg(not(fbcode_build))]
 pub use oss::current_trace_id;
 #[cfg(not(fbcode_build))]

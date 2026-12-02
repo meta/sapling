@@ -41,3 +41,7 @@ pub fn start_trace(
 pub fn current_trace_id() -> Option<String> {
     None
 }
+
+pub fn current_originating_trace_id() -> Option<String> {
+    None
+}

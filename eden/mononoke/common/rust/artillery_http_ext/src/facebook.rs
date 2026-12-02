@@ -154,6 +154,17 @@ pub fn current_trace_id() -> Option<String> {
     }
 }
 
+/// Incoming-activation trace ID recorded at this process, not transitive provenance.
+/// `None` when no active arrival trace was recorded; this does not prove no context arrived.
+pub fn current_originating_trace_id() -> Option<String> {
+    let trace_id = service_tracing::get_originating_trace_id();
+    if trace_id.is_empty() {
+        None
+    } else {
+        Some(trace_id)
+    }
+}
+
 // Tests live in `lib.rs` rather than here: this module is behind
 // `#[cfg(fbcode_build)]`, so a test placed here does not exist in every build
 // configuration, and its test-only deps read as unused in the ones where the

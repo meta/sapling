@@ -172,6 +172,8 @@ struct PlainCommitInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     artillery_trace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    originating_trace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     globalrev: Option<Globalrev>,
     changed_paths: Vec<String>,
 }
@@ -241,6 +243,16 @@ impl PlainCommitInfo {
             pusher_main_id = cri.main_id.clone();
         }
         let artillery_trace_id = artillery_http_ext::current_trace_id();
+        #[cfg(fbcode_build)]
+        let originating_trace_id = if artillery_trace_id.is_some()
+            && justknobs::eval("scm/artillery:log_land_trace_id", None, None)
+        {
+            artillery_http_ext::current_originating_trace_id()
+        } else {
+            None
+        };
+        #[cfg(not(fbcode_build))]
+        let originating_trace_id = None;
 
         let changed_paths = changed_paths
             .iter()
@@ -269,23 +281,14 @@ impl PlainCommitInfo {
             pusher_entry_point,
             pusher_main_id,
             artillery_trace_id,
+            originating_trace_id,
             globalrev,
             changed_paths,
         })
     }
-}
 
-#[async_trait]
-impl Loggable for PlainCommitInfo {
     #[cfg(fbcode_build)]
-    async fn log_to_logger(&self, ctx: &CoreContext) -> Result<()> {
-        // Without override, WhenceScribeLogged is set to default which will cause
-        // data being logged to "/sandbox" category if service is run from devserver.
-        // But currently we use Logger only if we're in prod (as config implies), so
-        // we should log to prod too, even from devserver.
-        // For example, we can land a commit to prod from devserver, and logging for
-        // this commit should go to prod, not to sandbox.
-        MononokeNewCommitLogger::override_whence_scribe_logged(ctx.fb, WhenceScribeLogged::PROD);
+    fn make_logger(&self, ctx: &CoreContext) -> MononokeNewCommitLogger {
         let mut logger = MononokeNewCommitLogger::new(ctx.fb);
         logger
             .set_repo_name(self.repo_name.clone())
@@ -330,10 +333,29 @@ impl Loggable for PlainCommitInfo {
         if let Some(trace_id) = &self.artillery_trace_id {
             logger.set_artillery_trace_id(trace_id.clone());
         }
+        if let Some(trace_id) = &self.originating_trace_id {
+            logger.set_originating_trace_id(trace_id.clone());
+        }
         if let Some(globalrev) = &self.globalrev {
             logger.set_globalrev(globalrev.id() as i64);
         }
 
+        logger
+    }
+}
+
+#[async_trait]
+impl Loggable for PlainCommitInfo {
+    #[cfg(fbcode_build)]
+    async fn log_to_logger(&self, ctx: &CoreContext) -> Result<()> {
+        // Without override, WhenceScribeLogged is set to default which will cause
+        // data being logged to "/sandbox" category if service is run from devserver.
+        // But currently we use Logger only if we're in prod (as config implies), so
+        // we should log to prod too, even from devserver.
+        // For example, we can land a commit to prod from devserver, and logging for
+        // this commit should go to prod, not to sandbox.
+        MononokeNewCommitLogger::override_whence_scribe_logged(ctx.fb, WhenceScribeLogged::PROD);
+        let mut logger = self.make_logger(ctx);
         logger.attach_raw_scribe_write_cat()?;
         logger.log_async()?;
 
@@ -592,6 +614,228 @@ mod test {
         );
 
         Ok(())
+    }
+
+    #[cfg(fbcode_build)]
+    mod originating_trace {
+        use std::collections::HashMap;
+        use std::io::Read;
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        use context::SessionContainer;
+        use justknobs::test_helpers::JustKnobsInMemory;
+        use justknobs::test_helpers::KnobVal;
+        use justknobs::test_helpers::with_just_knobs_async;
+        use metaconfig_types::LoggingDestination;
+        use scribe_ext::Scribe;
+        use scuba_ext::MononokeScubaSampleBuilder;
+        use serde_json::Value;
+        use test_repo_factory::TestRepoFactory;
+        use test_trace::ffi;
+
+        use super::*;
+
+        const CATEGORY: &str = "local_land_trace_rows";
+        const PARENT_ID: &str = "AAAAAAAAAAB";
+        const OTHER_ID: &str = "AAAAAAAAAAC";
+        const UNKNOWN: i32 = 0;
+        const CONTINUATION: i32 = 1;
+        const LINK: i32 = 2;
+
+        fn capture_knob(enabled: bool) -> JustKnobsInMemory {
+            JustKnobsInMemory::new(HashMap::from([(
+                "scm/artillery:log_land_trace_id".to_owned(),
+                KnobVal::Bool(enabled),
+            )]))
+        }
+
+        fn wire_round_trip(carrier: &str) -> Result<String> {
+            let (mut sender, mut receiver) = UnixStream::pair()?;
+            sender.write_all(carrier.as_bytes())?;
+            drop(sender);
+            let mut arrived = String::new();
+            receiver.read_to_string(&mut arrived)?;
+            Ok(arrived)
+        }
+
+        struct Fixture {
+            ctx: CoreContext,
+            repo: Repo,
+            commit: CommitInfo,
+            dir: tempfile::TempDir,
+        }
+
+        impl Fixture {
+            async fn new(fb: FacebookInit) -> Result<Self> {
+                let dir = tempfile::tempdir()?;
+                let ctx = SessionContainer::new_with_defaults(fb).new_context_with_scribe(
+                    MononokeScubaSampleBuilder::with_discard(),
+                    Scribe::new_to_file(dir.path().to_owned()),
+                );
+                let repo: Repo = TestRepoFactory::new(fb)?
+                    .with_config_override(|config| {
+                        config.update_logging_config.new_commit_logging_destination =
+                            Some(LoggingDestination::Scribe {
+                                scribe_category: CATEGORY.to_owned(),
+                            });
+                    })
+                    .build()
+                    .await?;
+                let cs_id = CreateCommitContext::new_root(&ctx, &repo)
+                    .add_file("README", "synthetic commit")
+                    .commit()
+                    .await?;
+                let bcs = cs_id.load(&ctx, &repo.repo_blobstore).await?;
+                let commit = CommitInfo::new(&bcs, None);
+                Ok(Self {
+                    ctx,
+                    repo,
+                    commit,
+                    dir,
+                })
+            }
+
+            async fn assert_rows(
+                &self,
+                case: &str,
+                expected_current: Option<&str>,
+                expected_origin: Option<&str>,
+            ) -> Result<()> {
+                tokio::task::yield_now().await;
+                let key = BookmarkKey::new("trunk")?;
+                let bookmark = Some((&key, BookmarkKind::Publishing));
+                let path = self.dir.path().join(CATEGORY);
+                if path.exists() {
+                    tokio::fs::remove_file(&path).await?;
+                }
+                log_new_commits(
+                    &self.ctx,
+                    &self.repo,
+                    bookmark,
+                    vec![self.commit.clone(); 3],
+                )
+                .await;
+                let rows = tokio::fs::read_to_string(&path).await?;
+                assert_eq!(rows.lines().count(), 3);
+                for row in rows.lines() {
+                    let row: Value = serde_json::from_str(row)?;
+                    assert_eq!(row["is_public"], true);
+                    assert_eq!(
+                        row["artillery_trace_id"].as_str(),
+                        expected_current,
+                        "{case}"
+                    );
+                    assert_eq!(
+                        row.get("originating_trace_id"),
+                        expected_origin.map(Value::from).as_ref(),
+                        "{case}"
+                    );
+                }
+                let plain = PlainCommitInfo::new(
+                    &self.ctx,
+                    &self.repo,
+                    Utc::now(),
+                    bookmark,
+                    self.commit.clone(),
+                )
+                .await?;
+                let logger = plain.make_logger(&self.ctx);
+                assert_eq!(
+                    logger.get_artillery_trace_id().map(String::as_str),
+                    expected_current,
+                    "{case}"
+                );
+                assert_eq!(
+                    logger.get_originating_trace_id().map(String::as_str),
+                    expected_origin,
+                    "{case}"
+                );
+                println!(
+                    "{case}: rows=3 artillery_trace_id={expected_current:?} originating_trace_id={expected_origin:?} generated entry matches"
+                );
+                Ok(())
+            }
+        }
+
+        #[mononoke::fbinit_test]
+        async fn originating_trace_id_is_the_immediate_arrival_at_the_commit_writer(
+            fb: FacebookInit,
+        ) -> Result<()> {
+            with_just_knobs_async(
+                capture_knob(true),
+                Box::pin(async move {
+                    ffi::use_local_trace_sink();
+                    let fixture = Fixture::new(fb).await?;
+                    fixture.assert_rows("no current", None, None).await?;
+                    assert!(ffi::accept("not a serialized header").is_null());
+                    assert!(ffi::accept(&ffi::make_carrier(1, 0, CONTINUATION)).is_null());
+                    fixture
+                        .assert_rows("malformed and zero edge", None, None)
+                        .await?;
+
+                    let fresh = ffi::fresh_trace();
+                    assert!(!fresh.is_null());
+                    let fresh_id =
+                        artillery_http_ext::current_trace_id().expect("fresh trace is active");
+                    fixture.assert_rows("fresh", Some(&fresh_id), None).await?;
+                    let link = wire_round_trip(&ffi::make_carrier(1, 2, LINK))?;
+                    assert!(
+                        ffi::accept(&link).is_null(),
+                        "fan-in must not replace a running trace"
+                    );
+                    fixture.assert_rows("fan-in", Some(&fresh_id), None).await?;
+                    drop(fresh);
+
+                    let scs = ffi::accept(&link);
+                    assert!(!scs.is_null());
+                    let child =
+                        artillery_http_ext::current_trace_id().expect("linked trace is active");
+                    assert_ne!(child, PARENT_ID);
+                    fixture
+                        .assert_rows("SCS linked local writer", Some(&child), Some(PARENT_ID))
+                        .await?;
+                    with_just_knobs_async(
+                        capture_knob(false),
+                        Box::pin(fixture.assert_rows("capture off", Some(&child), None)),
+                    )
+                    .await?;
+                    fixture
+                        .assert_rows("capture restored", Some(&child), Some(PARENT_ID))
+                        .await?;
+                    let outgoing = ffi::outgoing();
+                    assert!(!outgoing.is_empty());
+                    {
+                        let _pause = ffi::clear_trace();
+                        let service = ffi::accept(&wire_round_trip(&outgoing)?);
+                        assert!(!service.is_null());
+                        fixture
+                            .assert_rows(
+                                "SCS linked then remote land service",
+                                Some(&child),
+                                Some(&child),
+                            )
+                            .await?;
+                        drop(service);
+                        assert!(artillery_http_ext::current_trace_id().is_none());
+                    }
+                    fixture
+                        .assert_rows("restored SCS", Some(&child), Some(PARENT_ID))
+                        .await?;
+                    drop(scs);
+
+                    let unknown = ffi::accept(&wire_round_trip(&ffi::make_carrier(2, 3, UNKNOWN))?);
+                    assert!(!unknown.is_null());
+                    fixture
+                        .assert_rows("legacy Unknown", Some(OTHER_ID), Some(OTHER_ID))
+                        .await?;
+                    drop(unknown);
+                    fixture.assert_rows("after requests", None, None).await?;
+                    Ok(())
+                }),
+            )
+            .await
+        }
     }
 
     #[mononoke::fbinit_test]
