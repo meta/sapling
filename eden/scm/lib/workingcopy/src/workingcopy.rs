@@ -77,16 +77,6 @@ use crate::util::fast_path_wdir_parents_with_config;
 use crate::util::walk_treestate;
 use crate::watchman_client::DeferredWatchmanClient;
 
-#[cfg(not(feature = "eden"))]
-pub struct EdenFsClient {}
-
-#[cfg(not(feature = "eden"))]
-impl EdenFsClient {
-    pub fn from_wdir(_wdir_root: &Path) -> anyhow::Result<Self> {
-        panic!("cannot use EdenFS in a non-EdenFS build");
-    }
-}
-
 type ArcFileStore = Arc<dyn FileStore>;
 type ArcTreeResolver = Arc<dyn TreeResolver>;
 type BoxFileSystem = Box<dyn FileSystem + Send>;
@@ -348,7 +338,7 @@ impl WorkingCopy {
                 #[cfg(not(feature = "eden"))]
                 {
                     let _ = shared_dot_dir;
-                    panic!("cannot use EdenFS in a non-EdenFS build");
+                    anyhow::bail!("this checkout uses EdenFS, which this build doesn't support");
                 }
                 #[cfg(feature = "eden")]
                 {
