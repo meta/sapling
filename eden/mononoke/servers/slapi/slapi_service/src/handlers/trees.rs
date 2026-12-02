@@ -1105,6 +1105,7 @@ mod tests {
     use justknobs::test_helpers::with_just_knobs_async;
     use memblob::Memblob;
     use mercurial_derivation::RootHgAugmentedManifestId;
+    use mercurial_types::HgChangesetId;
     use mercurial_types::HgParents;
     use mercurial_types::NULL_HASH;
     use mercurial_types::blobs::HgChangesetContent;
@@ -1117,6 +1118,7 @@ mod tests {
     use mononoke_macros::mononoke;
     use mononoke_types::ChangesetId;
     use mononoke_types::DateTime;
+    use mononoke_types::FileChange;
     use mononoke_types::FileContents;
     use mononoke_types::MPathElement;
     use mononoke_types::NonRootMPath;
@@ -1572,6 +1574,97 @@ mod tests {
             assert_commit_on_an_old_draft_uploads_at_stage_2(ctx, repo, draft).boxed(),
         )
         .await
+    }
+
+    /// Uploads the trees of a commit with `root` and `parent`, then the
+    /// commit, as Sapling does, and returns the commit's ids.
+    async fn upload_commit(
+        hg: &HgRepoContext<Repo>,
+        trees: Vec<UploadTreeRequest>,
+        root: HgManifestId,
+        parent: Option<HgChangesetId>,
+        files: Vec<NonRootMPath>,
+    ) -> Result<(HgChangesetId, ChangesetId)> {
+        let tree_count = trees.len();
+        assert_eq!(
+            upload(hg, trees).await,
+            Ok(tree_count),
+            "tree upload accepts every tree"
+        );
+        let revlog_cs = RevlogChangeset::new_from_parts(
+            HgParents::new(parent.map(HgChangesetId::into_nodehash), None),
+            root,
+            Bytes::from("test"),
+            DateTime::from_timestamp(0, 0)?,
+            BTreeMap::new(),
+            files,
+            Bytes::from("commit"),
+        );
+        let hg_cs_id = HgChangesetContent::from_revlogcs(revlog_cs.clone()).compute_hash()?;
+        let (_, bonsai) = hg
+            .store_hg_changesets(vec![(hg_cs_id, revlog_cs, None)], vec![])
+            .await?
+            .into_iter()
+            .next()
+            .context("commit upload stores the commit")??;
+        Ok((hg_cs_id, bonsai.get_changeset_id()))
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_commits_with_an_empty_root_upload_at_stage_2(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let hg = RepoContext::new_test(ctx.clone(), Arc::new(repo.clone()))
+            .await?
+            .hg();
+        let null_root = HgManifestId::new(NULL_HASH);
+        let check = async move {
+            // An empty first commit.
+            let (_, empty_first) =
+                upload_commit(&hg, vec![empty_root_request(None)], null_root, None, vec![]).await?;
+
+            // A commit with one file, then a commit that deletes it.
+            let a = store_hg_file(&hg, "a").await?;
+            let root = tree_request(&format!("a\0{a}\n"), None);
+            let root_id = HgManifestId::new(root.entry.node_id.into());
+            let a_path = NonRootMPath::new("a")?;
+            let (with_a, _) =
+                upload_commit(&hg, vec![root], root_id, None, vec![a_path.clone()]).await?;
+            let (_, deletes_all) = upload_commit(
+                &hg,
+                vec![empty_root_request(Some(root_id.into_nodehash()))],
+                null_root,
+                Some(with_a),
+                vec![a_path.clone()],
+            )
+            .await?;
+            let deletion = deletes_all
+                .load(&ctx, repo.repo_blobstore())
+                .await?
+                .file_changes_map()
+                .get(&a_path)
+                .cloned();
+            assert!(
+                matches!(deletion, Some(FileChange::Deletion)),
+                "the commit deletes `a`: {deletion:?}"
+            );
+
+            // Derivation stores the empty tree's augmented manifest under the
+            // null id.
+            for cs_id in [empty_first, deletes_all] {
+                let root = repo
+                    .repo_derived_data()
+                    .derive::<RootHgAugmentedManifestId>(&ctx, cs_id, DerivationPriority::LOW)
+                    .await?;
+                assert_eq!(
+                    root.hg_augmented_manifest_id(),
+                    HgAugmentedManifestId::new(NULL_HASH),
+                    "the commit's augmented root is the empty tree's"
+                );
+            }
+            anyhow::Ok(())
+        };
+        with_just_knobs_async(upload_knobs(2), check.boxed()).await
     }
 
     #[mononoke::fbinit_test]

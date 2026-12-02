@@ -171,6 +171,7 @@ async fn rebuild_commits(
                 Ok(counts) => {
                     println!("{cs_id}: {counts:?}");
                     let commit_wrong = [
+                        TreeOutcome::Missing,
                         TreeOutcome::Different,
                         TreeOutcome::Inconsistent,
                         TreeOutcome::RestrictionNotRecorded,
@@ -190,7 +191,7 @@ async fn rebuild_commits(
 
     if wrong > 0 || failed > 0 {
         bail!(
-            "{wrong} rebuilt trees differ from the stored ones or from their own records, or could not have their restriction recorded, and {failed} commits failed"
+            "{wrong} rebuilt trees are missing, differ from the stored ones or from their own records, or could not have their restriction recorded, and {failed} commits failed"
         );
     }
     Ok(())
@@ -438,6 +439,44 @@ mod tests {
                 "--concurrency {concurrency}"
             );
         }
+        Ok(())
+    }
+
+    /// What it tests: comparing fails the run when a tree is missing, as
+    /// the rollback runbook relies on, and passes when every tree is stored.
+    #[mononoke::fbinit_test]
+    async fn compare_fails_on_missing_trees(fb: FacebookInit) -> Result<()> {
+        // Given: a commit with every Hg tree stored.
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = test_repo_factory::build_empty(fb).await?;
+        let root = CreateCommitContext::new_root(&ctx, &repo)
+            .add_file("a/x", "x")
+            .commit()
+            .await?;
+        let trees = stored_trees(&ctx, &repo, &[root]).await?;
+        let commits = ids(&[root]);
+        let args: Vec<&str> = commits.iter().map(String::as_str).collect();
+
+        // When and then: comparing passes while every tree is stored.
+        run(&ctx, &repo, &args).await?;
+
+        // When: comparing after its trees are removed.
+        unlink(&ctx, &repo, &trees).await?;
+        let result = run(&ctx, &repo, &args).await;
+
+        // Then: the run fails, counting both missing trees, and stores none.
+        let err = result.expect_err("missing trees should fail a compare run");
+        assert!(
+            format!("{err:#}").starts_with("2 rebuilt trees"),
+            "the root and `a` are missing: {err:#}"
+        );
+        assert!(
+            stored_bytes(&ctx, &repo, &trees)
+                .await?
+                .values()
+                .all(Option::is_none),
+            "comparing writes nothing"
+        );
         Ok(())
     }
 
