@@ -14,9 +14,11 @@
 
 pub(crate) mod binaries;
 pub(crate) mod client;
+pub(crate) mod config;
 pub(crate) mod create_repo;
 pub(crate) mod env;
 pub(crate) mod init;
+pub(crate) mod knobs;
 pub(crate) mod logs;
 pub(crate) mod passthrough;
 pub(crate) mod start;

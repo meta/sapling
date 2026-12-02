@@ -58,6 +58,16 @@ enum Commands {
     },
     /// Create a repo in the local deployment
     CreateRepo(commands::create_repo::Args),
+    /// Inspect and modify the manifest and RepoSpecs
+    Config {
+        #[command(subcommand)]
+        command: commands::config::Commands,
+    },
+    /// Inspect and modify the local JustKnobs file
+    Knobs {
+        #[command(subcommand)]
+        command: commands::knobs::Commands,
+    },
     /// Start services (all of them by default); waits until each is up
     Start(commands::start::StartArgs),
     /// Stop services (all of them by default)
@@ -89,6 +99,12 @@ fn main() -> Result<()> {
         }
         Commands::CreateRepo(args) => {
             commands::create_repo::run(&find_deployment(cli.deployment_dir)?, &args)
+        }
+        Commands::Config { command } => {
+            commands::config::run(&find_deployment(cli.deployment_dir)?, command)
+        }
+        Commands::Knobs { command } => {
+            commands::knobs::run(&find_deployment(cli.deployment_dir)?, command)
         }
         Commands::Start(args) => {
             commands::start::start(&mut find_deployment(cli.deployment_dir)?, args)
