@@ -20,6 +20,8 @@ use commit_graph::CommitGraph;
 use commit_graph::CommitGraphArc;
 use context::CoreContext;
 use derived_data_manager::DerivableType;
+use derived_data_manager::DerivationError;
+use derived_data_manager::DerivedDataManager;
 use ephemeral_blobstore::RepoEphemeralStoreRef;
 use futures::future;
 use futures::future::FutureExt;
@@ -171,6 +173,78 @@ fn parent_batch_root(
         .root)
 }
 
+fn blocked_changesets(
+    ddm: &DerivedDataManager,
+    derived_data_type: DerivableType,
+) -> Vec<ChangesetId> {
+    if !justknobs::eval(
+        "scm/mononoke:build_underived_batched_graph_reject_blocked_ancestors",
+        None,
+        Some(ddm.repo_name()),
+    ) {
+        return Vec::new();
+    }
+    let derived_data_config = &ddm.repo_config().derived_data_config;
+    derived_data_config
+        .blocked_derivation
+        .keys()
+        .copied()
+        .filter(|csid| derived_data_config.is_derivation_blocked(derived_data_type, *csid))
+        .collect()
+}
+
+async fn find_blocked_in_segments(
+    ctx: &CoreContext,
+    commit_graph: &CommitGraph,
+    blocked: Vec<ChangesetId>,
+    segments: &[ChangesetSegment],
+) -> Result<Option<ChangesetId>> {
+    let blocked = commit_graph.known_changesets(ctx, blocked).await?;
+    if blocked.is_empty() {
+        return Ok(None);
+    }
+
+    let endpoints = segments
+        .iter()
+        .flat_map(|segment| [segment.base, segment.head])
+        .collect::<Vec<_>>();
+    let generations = commit_graph
+        .many_changeset_generations(ctx, &[blocked.as_slice(), &endpoints].concat())
+        .await?;
+    let generation = |csid: &ChangesetId| {
+        generations
+            .get(csid)
+            .copied()
+            .ok_or_else(|| anyhow!("changeset {csid} is missing its generation"))
+    };
+    let blocked = blocked
+        .iter()
+        .map(|csid| Ok((*csid, generation(csid)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let checks = segments
+        .iter()
+        .map(|segment| {
+            let range = generation(&segment.base)?..=generation(&segment.head)?;
+            let candidates = blocked
+                .iter()
+                .filter(|(_, generation)| range.contains(generation))
+                .map(|(csid, _)| *csid)
+                .collect::<Vec<_>>();
+            anyhow::Ok((segment.head, candidates))
+        })
+        .filter_ok(|(_, candidates)| !candidates.is_empty())
+        .collect::<Result<Vec<_>>>()?;
+
+    stream::iter(checks)
+        .map(|(segment_head, candidates)| {
+            commit_graph.filter_ancestors(ctx, segment_head, candidates)
+        })
+        .buffer_unordered(10)
+        .try_filter_map(|in_segment| future::ok(in_segment.into_iter().next()))
+        .try_next()
+        .await
+}
+
 /// Build batches in the request queue's context, resolving other bubbles from `persistent_repo`.
 pub async fn build_underived_batched_graph<'a>(
     ctx: &'a CoreContext,
@@ -230,6 +304,11 @@ async fn build_underived_batched_graph_impl<'a>(
 
     if batch_size == 0 {
         return Err(anyhow!("batch size must be greater than zero"));
+    }
+
+    let blocked = blocked_changesets(ddm, derived_data_type);
+    if blocked.contains(&head) {
+        return Err(DerivationError::Blocked(derived_data_type.name(), head).into());
     }
 
     let parents_derived = stream::iter(request_commit_graph.changeset_parents(ctx, head).await?)
@@ -292,6 +371,12 @@ async fn build_underived_batched_graph_impl<'a>(
                 commits_walked: 0,
                 items_enqueued: 0,
             });
+        }
+        if !blocked.is_empty()
+            && let Some(blocked) =
+                find_blocked_in_segments(ctx, &request_commit_graph, blocked, &segments).await?
+        {
+            return Err(DerivationError::Blocked(derived_data_type.name(), blocked).into());
         }
 
         let commits_walked = segments.iter().map(|segment| segment.length).sum::<u64>();
