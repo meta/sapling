@@ -71,6 +71,8 @@ use futures::StreamExt;
 use futures::TryStreamExt;
 use futures::stream;
 use futures::try_join;
+use futures_stats::TimedFutureExt;
+use futures_stats::TimedTryFutureExt;
 use gotham::state::FromState;
 use gotham::state::State;
 use gotham_derive::StateData;
@@ -1523,17 +1525,29 @@ impl SaplingRemoteApiHandler for UploadIdenticalChangesetsHandler {
                 })
                 .unzip();
 
-            stream::iter(put_futs)
+            let (stats, _) = stream::iter(put_futs)
                 .buffer_unordered(100)
                 .try_collect::<Vec<_>>()
+                .try_timed()
                 .await?;
+            bs_ctx
+                .scuba()
+                .clone()
+                .add_future_stats(&stats)
+                .log_with_msg("Stored bonsai changesets", None);
 
             match Vec1::try_from_vec(graph_entries_vec) {
                 Ok(graph_entries) => {
-                    commit_graph_writer
+                    let (stats, _) = commit_graph_writer
                         .add_many(&bs_ctx, graph_entries)
+                        .try_timed()
                         .await
                         .context("While inserting into commit graph")?;
+                    bs_ctx
+                        .scuba()
+                        .clone()
+                        .add_future_stats(&stats)
+                        .log_with_msg("Added changesets to commit graph", None);
                 }
                 Err(_empty) => {
                     // No changesets -- both put_futs and graph_entries are derived
@@ -1545,6 +1559,7 @@ impl SaplingRemoteApiHandler for UploadIdenticalChangesetsHandler {
         };
 
         let augmented_repo = repo.clone();
+        let hg_ctx = ctx.clone();
         let hg_fut = async move {
             let mut changeset_data = Vec::new();
             for res in bonsai_changesets {
@@ -1556,7 +1571,15 @@ impl SaplingRemoteApiHandler for UploadIdenticalChangesetsHandler {
                 );
                 changeset_data.push(item);
             }
-            let changesets = repo.store_hg_changesets(changeset_data, vec![]).await?;
+            let (stats, changesets) = repo
+                .store_hg_changesets(changeset_data, vec![])
+                .try_timed()
+                .await?;
+            hg_ctx
+                .scuba()
+                .clone()
+                .add_future_stats(&stats)
+                .log_with_msg("Stored hg changesets", None);
             Ok::<_, MononokeError>(changesets)
         };
 
@@ -1574,16 +1597,26 @@ impl SaplingRemoteApiHandler for UploadIdenticalChangesetsHandler {
             })
             .collect::<Result<_, Error>>()?;
 
-        bonsai_hg_mapping
+        let (stats, _) = bonsai_hg_mapping
             .bulk_add(&ctx, &mapping_entries)
+            .try_timed()
             .await
             .context("While inserting in bonsai-hg mapping")?;
+        ctx.scuba()
+            .clone()
+            .add_future_stats(&stats)
+            .log_with_msg("Added bonsai-hg mapping", None);
 
         // Must run AFTER the `bulk_add` above so the augmented derivation reuses
         // the caller-supplied hg id (see `ensure_uploaded_augmented_manifests_derived`).
-        augmented_repo
+        let (stats, ()) = augmented_repo
             .ensure_uploaded_augmented_manifests_derived(&hg_changesets)
+            .timed()
             .await;
+        ctx.scuba()
+            .clone()
+            .add_future_stats(&stats)
+            .log_with_msg("Ensured augmented manifests derived", None);
 
         let tokens = hg_changesets.into_iter().map(move |r| {
             r.map(|(hg_cs, _)| {
