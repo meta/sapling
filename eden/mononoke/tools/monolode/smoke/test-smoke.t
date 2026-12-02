@@ -1,0 +1,96 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# This software may be used and distributed according to the terms of the
+# GNU General Public License version 2.
+
+Monolode smoke test: the 26 Oct startup spike, automated. Creates a local
+deployment, starts the servers, derives all data for a Mercurial repo, and
+exercises the Sapling (and, in fbcode builds, SCS) clients against it.
+This is the drift detector for the derived-data preset in
+src/config.rs: if a type stops deriving, `testtool drawdag
+--derive-all` is what fails.
+
+Setup stages the Buck-built binaries and resolves certs/knobs:
+
+  $ . "$TESTDIR/setup.sh"
+
+Create the local deployment and a Mercurial repo:
+
+  $ monolode init deployment --bin-dir bins --certs-dir "$CERTS" --just-knobs "$KNOBS" --deployment smoke
+  created local deployment */deployment (deployment smoke, binaries: bin-dir) (glob)
+
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+
+Start the SLAPI and SCS servers:
+
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+
+  $ monolode start scs
+  scs server is up at * (pid *) (glob)
+
+Derive everything: catches derived-data preset drift.
+
+  $ monolode testtool drawdag -R repo --derive-all <<'EOF'
+  > A-B
+  > # bookmark: B main
+  > EOF
+  I* Loading the deployment * (glob)
+  A=* (glob)
+  B=* (glob)
+
+Clone with Sapling, commit, and pushrebase to main:
+
+  $ monolode clone repo clone 2>/dev/null
+  Cloning repo into */clone (glob)
+  Checking out 'main'
+  2 files updated
+
+  $ cd clone
+  $ echo "hello from the smoke test" > file.txt
+  $ sl add file.txt
+  $ sl commit -m "smoke test commit" > /dev/null
+  $ sl push --to main 2>/dev/null
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 (commit|changeset) (re)
+  pushrebasing stack * to remote bookmark main (glob)
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  * "smoke test commit" (glob)
+  updated remote bookmark main to * (glob)
+  $ cd ..
+
+Read the commits back through SCS:
+
+  $ eval "$(monolode env)"
+  $ bins/scsc --host "[::1]:$SCS_PORT" log --repo repo -B main
+  Commit: * (glob)
+  Date: * (glob)
+  Author: Monolode Smoke <monolode-smoke@example.com>
+  Summary: smoke test commit
+  
+  Commit: 80521a640a0c8f51dcc128c2658b224d595840ac
+  Date: 1970-01-01 00:00:00 +00:00
+  Author: author
+  Summary: B
+  
+  Commit: 20ca2a4749a439b459125ef0f6a4f26e88ee7538
+  Date: 1970-01-01 00:00:00 +00:00
+  Author: author
+  Summary: A
+  
+
+Shut everything down:
+
+  $ monolode stop slapi
+  slapi server stopped
+
+  $ monolode stop scs
+  scs server stopped
+  $ monolode status
+  slapi server: down
+  scs server: down

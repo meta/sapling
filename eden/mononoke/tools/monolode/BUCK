@@ -1,3 +1,5 @@
+load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
+load("@fbsource//tools/build_defs:cram_test.bzl", "cram_test")
 load("@fbsource//tools/build_defs:rust_binary.bzl", "rust_binary")
 
 oncall("scm_server_infra")
@@ -17,4 +19,23 @@ rust_binary(
         "//configerator/structs/scm/mononoke/repos:repos-rust",
         "//eden/mononoke/metaconfig:metaconfig_parser",
     ],
+)
+cram_test(
+    name = "smoke_test",
+    srcs = [
+        "smoke/setup.sh",
+        "smoke/test-smoke.t",
+    ],
+    env = {
+        "MONOLODE": "$(location :monolode)",
+        "MONOLODE_TEST_ADMIN": "$(exe_target //eden/mononoke/tools/admin:admin)",
+        "MONOLODE_TEST_CERTS": "$(location //eden/mononoke/tests/integration/certs:oss_test_certs)"
+        if rust_oss.is_oss_build()
+        else "$(location //eden/mononoke/tests/integration/certs/facebook:test_certs)",
+        "MONOLODE_TEST_JUST_KNOBS": "$(location //eden/mononoke/common/mononoke_macros:test_just_knobs)",
+        "MONOLODE_TEST_MONONOKE": "$(exe_target //eden/mononoke:mononoke)",
+        "MONOLODE_TEST_SCSC": "$(exe_target //eden/mononoke/clients/scsc:scsc)",
+        "MONOLODE_TEST_SCS_SERVER": "$(exe_target //eden/mononoke/servers/scs/scs_server:scs_server)",
+        "MONOLODE_TEST_TESTTOOL": "$(exe_target //eden/mononoke/tools/testtool:testtool)",
+    },
 )
