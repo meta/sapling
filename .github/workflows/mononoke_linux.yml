@@ -51,8 +51,8 @@ jobs:
       name: Query paths
       run: python3 build/fbcode_builder/getdeps.py --allow-system-packages query-paths --recursive --src-dir=. mononoke  >> "$GITHUB_OUTPUT"
 
-    - name: Install Rust 1.91
-      uses: dtolnay/rust-toolchain@1.91
+    - name: Install Rust 1.95
+      uses: dtolnay/rust-toolchain@1.95
 
     - name: Fetch ninja
       if: ${{ steps.paths.outputs.ninja_SOURCE }}
