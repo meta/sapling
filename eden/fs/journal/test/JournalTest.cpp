@@ -1110,16 +1110,12 @@ TEST_F(JournalTest, new_subscriber_is_notified_after_unobserved_change) {
   EXPECT_EQ(0u, calls2);
 
   journal.recordChanged("bar"_relpath, dtype_t::Regular);
-  // FIXME: registerSubscriber() does not mark the journal observed, so sub2
-  // misses later writes until another reader observes the journal. Once fixed,
-  // calls1 should be 2 and calls2 should be 1 here and after the coalesced
-  // write below.
-  EXPECT_EQ(1u, calls1);
-  EXPECT_EQ(0u, calls2);
+  EXPECT_EQ(2u, calls1);
+  EXPECT_EQ(1u, calls2);
 
   journal.recordChanged("baz"_relpath, dtype_t::Regular);
-  EXPECT_EQ(1u, calls1);
-  EXPECT_EQ(0u, calls2);
+  EXPECT_EQ(2u, calls1);
+  EXPECT_EQ(1u, calls2);
 }
 
 TEST_F(JournalDeltaTest, for_each_delta) {

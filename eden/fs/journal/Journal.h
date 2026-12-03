@@ -186,7 +186,9 @@ class Journal {
    *
    * To minimize notification traffic, the Journal may coalesce redundant
    * modifications between subscriber notifications and calls to observeLatest
-   * or accumulateRange.
+   * or accumulateRange. Registering a subscriber also marks the journal as
+   * observed, unblocking notifications on the next addDelta call for all
+   * subscribers.
    *
    * The return value of registerSubscriber is an identifier than can be passed
    * to cancelSubscriber to later remove the registration.

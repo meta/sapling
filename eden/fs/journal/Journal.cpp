@@ -321,9 +321,13 @@ std::optional<JournalDeltaInfo> Journal::peekLatest() const {
 }
 
 uint64_t Journal::registerSubscriber(SubscriberCallback&& callback) {
-  auto subscriberState = subscriberState_.wlock();
-  auto id = subscriberState->nextSubscriberId++;
-  subscriberState->subscribers[id] = std::move(callback);
+  uint64_t id;
+  {
+    auto subscriberState = subscriberState_.wlock();
+    id = subscriberState->nextSubscriberId++;
+    subscriberState->subscribers[id] = std::move(callback);
+  }
+  deltaState_.rlock()->markObserved();
   return id;
 }
 
