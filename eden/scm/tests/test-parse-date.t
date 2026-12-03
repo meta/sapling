@@ -376,11 +376,7 @@ Test parsing months
   $ echo "far future" >> a
   $ sl ci -d "253402300799 -50400" -m "far future"
 
-FIXME(T297033492): showing its date crashes.
+Its date is shown in UTC:
 
   $ sl log -r . -T '{date|isodate}\n'
-  ** Sapling SCM (version *) has crashed: (glob)
-  Traceback (most recent call last):
-  ...
-  OverflowError: date value out of range
-  [1]
+  9999-12-31 23:59 +0000

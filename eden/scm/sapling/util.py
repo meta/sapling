@@ -2165,6 +2165,17 @@ def datestr(date=None, format="%a %b %d %H:%M:%S %Y %1%2"):
     'Fri Dec 13 20:45:52 1901 +0000'
     """
     t, tz = date or makedate()
+    # Never use time.gmtime() and datetime.datetime.fromtimestamp()
+    # because they use the gmtime() system call which is buggy on Windows
+    # for negative values.
+    epoch = datetime.datetime(1970, 1, 1)
+    try:
+        dt = epoch + datetime.timedelta(seconds=t - tz)
+    except OverflowError:
+        # datetime only covers years 1 to 9999, and the offset can push the
+        # local time of an in-range instant outside that.
+        tz = 0
+        dt = epoch + datetime.timedelta(seconds=t)
     if "%1" in format or "%2" in format or "%z" in format:
         sign = (tz > 0) and "-" or "+"
         minutes = abs(tz) // 60
@@ -2172,13 +2183,7 @@ def datestr(date=None, format="%a %b %d %H:%M:%S %Y %1%2"):
         format = format.replace("%z", "%1%2")
         format = format.replace("%1", "%c%02d" % (sign, q))
         format = format.replace("%2", "%02d" % r)
-    d = t - tz
-    # Never use time.gmtime() and datetime.datetime.fromtimestamp()
-    # because they use the gmtime() system call which is buggy on Windows
-    # for negative values.
-    t = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=d)
-    s = t.strftime(format)
-    return s
+    return dt.strftime(format)
 
 
 def shortdate(date=None):
