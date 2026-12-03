@@ -62,7 +62,21 @@ pub(crate) fn start(deployment: &mut LocalDeployment, args: StartArgs) -> Result
 
 pub(crate) fn stop(deployment: &LocalDeployment, args: ServicesArgs) -> Result<()> {
     let _lock = DeploymentLock::acquire(&deployment.dir)?;
-    for service in services::resolve_services(args.services) {
+    stop_services(deployment, args.services)
+}
+
+/// Stop the named services, or with none named every one with a pidfile.
+/// The caller holds the deployment lock.
+pub(crate) fn stop_services(deployment: &LocalDeployment, named: Vec<Service>) -> Result<()> {
+    let services = if named.is_empty() {
+        services::with_pidfile(deployment)
+    } else {
+        named
+    };
+    if services.is_empty() {
+        println!("no services running");
+    }
+    for service in services {
         services::stop_one(deployment, service)?;
     }
     Ok(())
@@ -70,7 +84,7 @@ pub(crate) fn stop(deployment: &LocalDeployment, args: ServicesArgs) -> Result<(
 
 pub(crate) fn restart(deployment: &mut LocalDeployment, args: ServicesArgs) -> Result<()> {
     let _lock = DeploymentLock::acquire(&deployment.dir)?;
-    let services = services::resolve_services(args.services);
+    let services = restart_targets(deployment, args.services);
     for service in &services {
         services::stop_one(deployment, *service)?;
     }
@@ -79,4 +93,73 @@ pub(crate) fn restart(deployment: &mut LocalDeployment, args: ServicesArgs) -> R
     }
     clients::generate_client_configs(deployment)?;
     Ok(())
+}
+
+/// The services `restart` acts on: those named, else every running one,
+/// else (with none running) the core ones.
+fn restart_targets(deployment: &LocalDeployment, named: Vec<Service>) -> Vec<Service> {
+    if !named.is_empty() {
+        return named;
+    }
+    let running = services::running(deployment);
+    if running.is_empty() {
+        Service::CORE.to_vec()
+    } else {
+        running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::*;
+    use crate::deployment::find_deployment;
+
+    /// A local deployment with no config or binaries, enough for the
+    /// pidfile checks.
+    fn bare_deployment(dir: &Path) -> LocalDeployment {
+        std::fs::create_dir_all(dir.join("config/deployments")).expect("config");
+        std::fs::create_dir_all(dir.join("run")).expect("run");
+        std::fs::write(
+            dir.join("monolode.json"),
+            r#"{"version": 1, "deployment": "test", "binary_mode": "bin-dir"}"#,
+        )
+        .expect("state");
+        find_deployment(Some(dir.to_path_buf())).expect("deployment")
+    }
+
+    #[test]
+    fn restart_defaults_to_the_running_services_else_the_core_ones() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deployment = bare_deployment(dir.path());
+        assert_eq!(
+            restart_targets(&deployment, Vec::new()),
+            Service::CORE.to_vec(),
+            "with nothing running, the core services"
+        );
+        assert_eq!(
+            restart_targets(&deployment, vec![Service::Git]),
+            vec![Service::Git],
+            "named services are used as given"
+        );
+
+        // A live process running the binary its pidfile records is running.
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).expect("child exe");
+        std::fs::write(
+            deployment.run_dir().join("lfs.pid"),
+            format!("{pid}\n{}\n", exe.display()),
+        )
+        .expect("pidfile");
+        let targets = restart_targets(&deployment, Vec::new());
+        child.kill().expect("kill sleep");
+        child.wait().expect("wait sleep");
+        assert_eq!(targets, vec![Service::Lfs], "only the running service");
+    }
 }

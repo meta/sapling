@@ -115,19 +115,11 @@ Read the commits back through SCS:
 
 Shut everything down:
 
-  $ monolode stop slapi
+  $ monolode stop
   slapi server stopped
-
-  $ monolode stop scs
   scs server stopped
-
-  $ monolode stop git
   git server stopped
-
-  $ monolode stop lfs
   lfs server stopped
-
-  $ monolode stop land_service
   land_service server stopped
   $ monolode status
   slapi server: down

@@ -69,14 +69,16 @@ enum Commands {
         #[command(subcommand)]
         command: commands::knobs::Commands,
     },
-    /// Start services (all of them by default); waits until each is up
+    /// Start services (slapi, scs and git by default); waits until each is up
     Start(commands::start::StartArgs),
-    /// Stop services (all of them by default)
+    /// Stop services (every running service by default)
     Stop(commands::start::ServicesArgs),
-    /// Restart services (reuses the previous ports where possible)
+    /// Restart services (every running service by default, else slapi, scs and git; reuses the previous ports where possible)
     Restart(commands::start::ServicesArgs),
     /// Show service status
     Status,
+    /// Stop every service, unmount production packages and delete the local deployment
+    Destroy(commands::destroy::Args),
     /// Print a service's log (last 100 lines, or follow with -f)
     Logs(commands::logs::Args),
     /// Print shell exports for clients (ports, scsc variables)
@@ -130,6 +132,9 @@ fn main() -> Result<ExitCode> {
             commands::start::restart(&mut find_deployment(cli.deployment_dir)?, args)
         }
         Commands::Status => commands::status::run(&find_deployment(cli.deployment_dir)?, cli.json),
+        Commands::Destroy(args) => {
+            commands::destroy::run(&find_deployment(cli.deployment_dir)?, args)
+        }
         Commands::Logs(args) => commands::logs::run(&find_deployment(cli.deployment_dir)?, args),
         Commands::Env => commands::env::run(&find_deployment(cli.deployment_dir)?, cli.json),
         Commands::Saplingrc(args) => {

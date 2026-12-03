@@ -25,6 +25,7 @@ use fbthrift::ThriftEnum;
 use repos::MononokeService;
 use serde::Deserialize;
 use serde::Serialize;
+use strum::VariantArray;
 
 use crate::deployment::Binary;
 use crate::deployment::LocalDeployment;
@@ -672,6 +673,25 @@ pub(crate) fn stop_one(deployment: &LocalDeployment, service: Service) -> Result
     clear_run_files(deployment, service);
     println!("{service} server stopped");
     Ok(())
+}
+
+/// The services with a pidfile: those running, and any left over from a
+/// server that died (stopping one clears its pidfile).
+pub(crate) fn with_pidfile(deployment: &LocalDeployment) -> Vec<Service> {
+    Service::VARIANTS
+        .iter()
+        .copied()
+        .filter(|s| read_pid(deployment, *s).is_some())
+        .collect()
+}
+
+/// The services running now.
+pub(crate) fn running(deployment: &LocalDeployment) -> Vec<Service> {
+    Service::VARIANTS
+        .iter()
+        .copied()
+        .filter(|s| is_running(deployment, *s))
+        .collect()
 }
 
 /// The services a command acts on: those named, else the core ones.

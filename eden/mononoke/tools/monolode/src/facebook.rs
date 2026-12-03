@@ -71,4 +71,9 @@ pub(crate) mod prod {
     ) -> Result<crate::deployment::Binaries> {
         bail!("prod mode is only available in Meta builds; use --bin-dir or --binaries-file")
     }
+
+    /// Nothing is mounted without prod mode.
+    pub(crate) fn unmount_all(_deployment_dir: &Path) -> Result<()> {
+        Ok(())
+    }
 }

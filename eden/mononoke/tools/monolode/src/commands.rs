@@ -20,6 +20,7 @@ pub(crate) mod client;
 pub(crate) mod config;
 pub(crate) mod create_repo;
 pub(crate) mod debug;
+pub(crate) mod destroy;
 pub(crate) mod env;
 pub(crate) mod init;
 pub(crate) mod knobs;
