@@ -144,6 +144,57 @@ where
     Some(output)
 }
 
+/// Kosaraju's algorithm: each node's component id, for the graph whose nodes
+/// are `0..edges.len()` and where `edges[node]` lists the nodes it has an edge
+/// to. Two nodes share an id exactly when they are in the same strongly
+/// connected component, and a component with an edge to another has the
+/// smaller id. Iterative, so a long path cannot overflow the stack.
+pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<usize> {
+    let mut finished = Vec::with_capacity(edges.len());
+    let mut seen = vec![false; edges.len()];
+    for start in 0..edges.len() {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut path = vec![(start, 0)];
+        while let Some((node, next)) = path.pop() {
+            match edges[node].get(next) {
+                Some(&target) => {
+                    path.push((node, next + 1));
+                    if !std::mem::replace(&mut seen[target], true) {
+                        path.push((target, 0));
+                    }
+                }
+                None => finished.push(node),
+            }
+        }
+    }
+
+    let mut reverse = vec![Vec::new(); edges.len()];
+    for (node, targets) in edges.iter().enumerate() {
+        for &target in targets {
+            reverse[target].push(node);
+        }
+    }
+    let mut component = vec![usize::MAX; edges.len()];
+    for (id, &start) in finished.iter().rev().enumerate() {
+        if component[start] != usize::MAX {
+            continue;
+        }
+        component[start] = id;
+        let mut pending = vec![start];
+        while let Some(node) = pending.pop() {
+            for &source in &reverse[node] {
+                if component[source] == usize::MAX {
+                    component[source] = id;
+                    pending.push(source);
+                }
+            }
+        }
+    }
+    component
+}
+
 // Wrapper that allows traversing commits in toposorted order. The biggest difference
 // from sort_topological function above is that it allows visiting multiple commits
 // in parallel, however it requires the caller to mark which commits were already visited.
@@ -287,6 +338,63 @@ mod test {
             &[5, 3, 4],
         );
         assert!(Some(vec![5, 3, 4, 2, 1]) == res);
+    }
+
+    #[mononoke::test]
+    fn strongly_connected_components_test() {
+        assert_eq!(strongly_connected_components(&[]), Vec::<usize>::new());
+
+        // Without cycles, each node is its own component, and a node comes
+        // after the nodes with an edge to it: 2 -> 0 -> 1.
+        assert_eq!(
+            strongly_connected_components(&[vec![1], vec![], vec![0]]),
+            vec![1, 2, 0]
+        );
+
+        // A self-loop is a component of one.
+        assert_eq!(strongly_connected_components(&[vec![0]]), vec![0]);
+
+        // Two cycles, {0, 1} and {2, 3, 4}, joined by 1 -> 2; 5 is alone.
+        let component = strongly_connected_components(&[
+            vec![1],
+            vec![0, 2],
+            vec![3],
+            vec![4],
+            vec![2],
+            vec![],
+        ]);
+        assert_eq!(component[0], component[1]);
+        assert_eq!(component[2], component[3]);
+        assert_eq!(component[2], component[4]);
+        assert!(
+            component[0] < component[2],
+            "the cycle with the edge out comes first"
+        );
+        assert_eq!(
+            component.iter().collect::<HashSet<_>>().len(),
+            3,
+            "5 is in a component of its own"
+        );
+    }
+
+    #[mononoke::test]
+    fn strongly_connected_components_long_chain() {
+        // Deep enough to overflow the stack if the search recursed.
+        let len = 1_000_000;
+        let mut edges: Vec<Vec<usize>> = (0..len).map(|node| vec![node + 1]).collect();
+        edges[len - 1] = vec![0];
+        let component = strongly_connected_components(&edges);
+        assert!(
+            component.iter().all(|&id| id == component[0]),
+            "a ring is one component"
+        );
+
+        edges[len - 1] = Vec::new();
+        assert_eq!(
+            strongly_connected_components(&edges),
+            (0..len).collect::<Vec<_>>(),
+            "a chain is one component per node, in chain order"
+        );
     }
 
     #[mononoke::test]

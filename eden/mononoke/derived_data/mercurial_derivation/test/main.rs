@@ -17,6 +17,7 @@ mod rebuild_hg_manifests_test;
 mod slacl_files_test;
 mod stored_root_tests;
 mod tracing_blobstore;
+mod upload_build_tests;
 mod utils;
 
 use std::collections::BTreeMap;

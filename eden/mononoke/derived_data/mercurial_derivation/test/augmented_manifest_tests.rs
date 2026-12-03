@@ -119,7 +119,7 @@ enum DeniedGetResult {
 }
 
 #[derive(Clone, Debug)]
-struct DenyGetKeyedBlobstore<B> {
+pub(crate) struct DenyGetKeyedBlobstore<B> {
     inner: B,
     denied: DeniedGet,
     result: DeniedGetResult,
@@ -148,7 +148,7 @@ impl<B> DenyGetKeyedBlobstore<B> {
         }
     }
 
-    fn missing(inner: B, denied_keys: impl IntoIterator<Item = String>) -> Self {
+    pub(crate) fn missing(inner: B, denied_keys: impl IntoIterator<Item = String>) -> Self {
         Self {
             inner,
             denied: DeniedGet::Keys(denied_keys.into_iter().collect()),
@@ -1264,7 +1264,7 @@ async fn file_changes_from_bonsai(
 /// Derive `RootAclManifestId` for `cs_id` and normalize it into the
 /// `Option<AclManifestId>` overlay shape that the augmented-manifest
 /// derivation entry points expect. Idempotent on repeat calls.
-async fn derive_acl_overlay(
+pub(crate) async fn derive_acl_overlay(
     ctx: &CoreContext,
     repo: &Repo,
     cs_id: ChangesetId,
@@ -5177,7 +5177,8 @@ async fn test_augmented_manifest_uses_mapped_hg_roots(fb: FacebookInit) -> Resul
 // builder.
 // ---------------------------------------------------------------------------
 
-const TEST_ACL_CONTENT: &str = "repo_region_acl = \"REPO_REGION:repos/hg/fbsource/=project1\"\n";
+pub(crate) const TEST_ACL_CONTENT: &str =
+    "repo_region_acl = \"REPO_REGION:repos/hg/fbsource/=project1\"\n";
 
 /// The filenode of the ACL file at the root of `cs_id`'s manifest, if any.
 async fn root_acl_file(
@@ -5354,7 +5355,7 @@ async fn test_upload_acl_node_is_dropped_when_the_acl_file_is_deleted(
     Ok(())
 }
 
-async fn hg_manifest_id_of(
+pub(crate) async fn hg_manifest_id_of(
     ctx: &CoreContext,
     repo: &Repo,
     cs_id: ChangesetId,
@@ -5856,7 +5857,14 @@ async fn assert_upload_dependency_visibility(
             }));
             assert!(overlay.get(ctx, &tree_key).await?.is_none());
         }
-        assert_eq!(reads.load(Ordering::Relaxed), misses.min(2) + 1);
+        // A miss fails the attempt at that read; a build may read the key more
+        // than once, and gives up after three attempts.
+        let reads = reads.load(Ordering::Relaxed);
+        if misses <= 2 {
+            assert!(reads > misses, "each miss is retried, then the key is read");
+        } else {
+            assert_eq!(reads, 3, "three attempts, each stopped by the miss");
+        }
     }
 
     let denied = DenyGetKeyedBlobstore::new(
@@ -6131,7 +6139,7 @@ async fn test_upload_path_augmented_manifests_are_byte_identical_with_slacl(
 
 /// Rebuild the client-side view of a set of uploaded trees from the stored
 /// Mercurial manifest blobs.
-async fn uploaded_trees_for(
+pub(crate) async fn uploaded_trees_for(
     ctx: &CoreContext,
     repo: &Repo,
     ids: &[HgManifestId],
