@@ -200,6 +200,13 @@ pub(crate) fn is_service_pid(
     Ok(binary.is_some_and(|binary| exe_matches(pid, &binary)))
 }
 
+/// Whether `service` is running: its pidfile names a live process running
+/// the service's binary, not one left by a server that died.
+pub(crate) fn is_running(deployment: &LocalDeployment, service: Service) -> bool {
+    read_pid(deployment, service)
+        .is_some_and(|pid| is_service_pid(deployment, service, pid).unwrap_or(false))
+}
+
 /// Opt out of BetterOverloadHandler memory load shedding for local
 /// thrift services: on a shared host, other tenants' memory pressure
 /// would otherwise shed this deployment's own thrift traffic. fbcode
@@ -362,6 +369,91 @@ fn curl_probe(args: &[String]) -> Option<bool> {
     }
 }
 
+/// Curl `url` with the deployment's client certificate, failing on an
+/// HTTP error and after five seconds. SLAPI refuses repo requests without
+/// an `x-client-info` header.
+fn tls_curl_probe(deployment: &LocalDeployment, url: &str) -> Option<bool> {
+    let certs = deployment.certs_dir();
+    curl_probe(&[
+        "-sk".to_owned(),
+        "-H".to_owned(),
+        r#"x-client-info: {"request_info": {"entry_point": "CurlTest", "correlator": "monolode"}}"#
+            .to_owned(),
+        "--fail".to_owned(),
+        "--max-time".to_owned(),
+        "5".to_owned(),
+        "--cert".to_owned(),
+        certs.join("client0.crt").display().to_string(),
+        "--key".to_owned(),
+        certs.join("client0.key").display().to_string(),
+        "--cacert".to_owned(),
+        certs.join("root-ca.crt").display().to_string(),
+        url.to_owned(),
+    ])
+}
+
+/// Whether a running service serves `repo` yet, through the interface its
+/// clients use: `None` when that cannot be checked.
+pub(crate) fn serves_repo(
+    deployment: &LocalDeployment,
+    service: Service,
+    repo: &str,
+) -> Option<bool> {
+    let addr = read_addr(deployment, service)?;
+    let port = parse_port(&addr)?;
+    match service {
+        Service::Slapi => tls_curl_probe(
+            deployment,
+            &format!("https://localhost:{port}/edenapi/{repo}/capabilities"),
+        ),
+        Service::Git => tls_curl_probe(
+            deployment,
+            &format!(
+                "https://localhost:{port}/repos/git/ro/{repo}.git/info/refs?service=git-upload-pack"
+            ),
+        ),
+        Service::Scs => {
+            let scsc = deployment.binary(Binary::Scsc).ok()?;
+            let mut cmd = Command::new(scsc);
+            cmd.envs(crate::clients::scsc_env(deployment)).args([
+                "--host",
+                &addr,
+                "repo-exists",
+                "--repo",
+                repo,
+            ]);
+            Some(output_within(&mut cmd, Duration::from_secs(5)).is_some_and(|out| out == "true"))
+        }
+        Service::Lfs | Service::LandService => None,
+    }
+}
+
+/// What `cmd` prints, if it succeeds within `timeout`; it is killed when
+/// it runs longer.
+fn output_within(cmd: &mut Command, timeout: Duration) -> Option<String> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    // The output is a line, well under a pipe buffer, so waiting before
+    // reading cannot leave the child blocked on a full pipe.
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill().ok();
+            child.wait().ok();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 pub(crate) fn probe_ready(deployment: &LocalDeployment, service: Service, addr: &str) -> bool {
     let Some(port) = parse_port(addr) else {
         return false;
@@ -381,22 +473,10 @@ pub(crate) fn probe_ready(deployment: &LocalDeployment, service: Service, addr: 
         // The server speaks HTTPS with the test certificates;
         // /health_check is the readiness signal the integration tests
         // use too.
-        Service::Slapi => {
-            let certs = deployment.certs_dir();
-            curl_probe(&[
-                "-sk".to_owned(),
-                "--fail".to_owned(),
-                "--max-time".to_owned(),
-                "5".to_owned(),
-                "--cert".to_owned(),
-                certs.join("client0.crt").display().to_string(),
-                "--key".to_owned(),
-                certs.join("client0.key").display().to_string(),
-                "--cacert".to_owned(),
-                certs.join("root-ca.crt").display().to_string(),
-                format!("https://localhost:{port}/health_check"),
-            ])
-        }
+        Service::Slapi => tls_curl_probe(
+            deployment,
+            &format!("https://localhost:{port}/health_check"),
+        ),
         Service::Scs | Service::Git | Service::LandService => None,
     };
     if let Some(ready) = health_check {
@@ -727,6 +807,29 @@ mod tests {
         assert!(
             !recognised_without_binary,
             "without a recorded binary the pid is checked against binaries.txt, which names another binary"
+        );
+    }
+
+    #[test]
+    fn output_within_kills_a_command_that_runs_too_long() {
+        let started = Instant::now();
+        let out = output_within(Command::new("sleep").arg("30"), Duration::from_millis(200));
+        assert_eq!(
+            out, None,
+            "a command still running at the timeout gives nothing"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it is killed rather than waited for"
+        );
+        assert_eq!(
+            output_within(Command::new("echo").arg("true"), Duration::from_secs(10)),
+            Some("true".to_owned())
+        );
+        assert_eq!(
+            output_within(&mut Command::new("false"), Duration::from_secs(10)),
+            None,
+            "a failing command gives nothing"
         );
     }
 }

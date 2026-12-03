@@ -66,8 +66,9 @@ Clone with Sapling, commit, and pushrebase to main:
   updated remote bookmark main to * (glob)
   $ cd ..
 
-Git: seed the refs (with the HEAD symref a plain clone checks out)
-before starting the git server, then clone and check the history:
+Git: seed the refs before starting the git server (create-repo pointed
+HEAD at main, so a plain clone checks it out), then clone and check the
+history:
 
   $ monolode testtool drawdag -R gitrepo --derive-all <<'EOF'
   > A-B
@@ -75,9 +76,6 @@ before starting the git server, then clone and check the history:
   > EOF
   A=aa53d24251ff3f54b1b2c29ae02826701b2abeb0079f1bb13b8434b54cd87675
   B=f8c75e41a0c4d29281df765f39de47bca1dcadfdc55ada4ccc2f6df567201658
-
-  $ monolode admin git-symref -R gitrepo create --symref-name HEAD --ref-name main --ref-type branch
-  Symbolic ref HEAD pointing to branch main has been added
 
   $ monolode start git
   git server is up at * (pid *) (glob)

@@ -29,7 +29,13 @@ pub(crate) struct Args {
     pub(crate) args: Vec<String>,
 }
 
-fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> Result<ExitCode> {
+/// A command running `binary` (admin or testtool) with the deployment's
+/// config flags added.
+pub(crate) fn tool_command(
+    deployment: &LocalDeployment,
+    binary: Binary,
+    args: &[String],
+) -> Result<Command> {
     let binary = deployment.binary(binary)?;
     let mut cmd = Command::new(&binary);
     // One-shot tools at WARN by default: config-load INFO lines
@@ -51,9 +57,14 @@ fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> 
     cmd.args(services::common_args(deployment));
     cmd.args(services::cache_args());
     cmd.args(args);
+    Ok(cmd)
+}
+
+fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> Result<ExitCode> {
+    let mut cmd = tool_command(deployment, binary, args)?;
     let status = cmd
         .status()
-        .with_context(|| format!("running {}", binary.display()))?;
+        .with_context(|| format!("running {}", cmd.get_program().display()))?;
     Ok(exit_code(status))
 }
 
