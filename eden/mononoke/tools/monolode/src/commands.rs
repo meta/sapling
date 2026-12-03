@@ -12,6 +12,9 @@
 //! Shared domain logic lives in the crate-level modules (`deployment`,
 //! `config`, `services`, `clients`, `buck`), not in the commands.
 
+use std::process::ExitCode;
+use std::process::ExitStatus;
+
 pub(crate) mod binaries;
 pub(crate) mod client;
 pub(crate) mod config;
@@ -25,3 +28,12 @@ pub(crate) mod passthrough;
 pub(crate) mod port;
 pub(crate) mod start;
 pub(crate) mod status;
+
+/// The exit code a child process ended with, to pass on as Monolode's
+/// own: commands that run a client or tool exit as it did.
+pub(crate) fn exit_code(status: ExitStatus) -> ExitCode {
+    status
+        .code()
+        .and_then(|code| u8::try_from(code).ok())
+        .map_or(ExitCode::FAILURE, ExitCode::from)
+}

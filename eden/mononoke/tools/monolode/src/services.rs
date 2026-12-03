@@ -14,6 +14,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::Once;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -339,54 +340,67 @@ pub(crate) fn spawn_service(
     Ok(pid)
 }
 
+/// Run a curl health check. None when curl cannot run (said once), so the
+/// caller falls back to a plain connection check.
+fn curl_probe(args: &[String]) -> Option<bool> {
+    static CURL_MISSING: Once = Once::new();
+    match Command::new("curl")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(status) => Some(status.success()),
+        Err(e) => {
+            CURL_MISSING.call_once(|| {
+                eprintln!(
+                    "warning: cannot run curl ({e}); readiness checks fall back to a plain connection"
+                )
+            });
+            None
+        }
+    }
+}
+
 pub(crate) fn probe_ready(deployment: &LocalDeployment, service: Service, addr: &str) -> bool {
     let Some(port) = parse_port(addr) else {
         return false;
     };
-    if service == Service::Lfs {
-        // --fail: a 5xx from /health_check is not readiness. --max-time:
-        // a server that accepts the connection but stalls must not
-        // block the probe (wait_ready has its own deadline, but each
-        // probe should fail fast inside it).
-        let status = Command::new("curl")
-            .args([
-                "-s",
-                "--fail",
-                "--max-time",
-                "5",
-                &format!("http://127.0.0.1:{port}/health_check"),
+    // --fail: a 5xx from /health_check is not readiness. --max-time: a
+    // server that accepts the connection but stalls must not block the
+    // probe (wait_ready has its own deadline, but each probe should fail
+    // fast inside it).
+    let health_check = match service {
+        Service::Lfs => curl_probe(&[
+            "-s".to_owned(),
+            "--fail".to_owned(),
+            "--max-time".to_owned(),
+            "5".to_owned(),
+            format!("http://127.0.0.1:{port}/health_check"),
+        ]),
+        // The server speaks HTTPS with the test certificates;
+        // /health_check is the readiness signal the integration tests
+        // use too.
+        Service::Slapi => {
+            let certs = deployment.certs_dir();
+            curl_probe(&[
+                "-sk".to_owned(),
+                "--fail".to_owned(),
+                "--max-time".to_owned(),
+                "5".to_owned(),
+                "--cert".to_owned(),
+                certs.join("client0.crt").display().to_string(),
+                "--key".to_owned(),
+                certs.join("client0.key").display().to_string(),
+                "--cacert".to_owned(),
+                certs.join("root-ca.crt").display().to_string(),
+                format!("https://localhost:{port}/health_check"),
             ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if let Ok(status) = status {
-            return status.success();
         }
-    }
-    if service == Service::Slapi {
-        // The server speaks HTTPS with the test certificates; /health_check
-        // is the readiness signal the integration tests use too.
-        let certs = deployment.certs_dir();
-        let status = Command::new("curl")
-            .args([
-                "-sk",
-                "--fail",
-                "--max-time",
-                "5",
-                "--cert",
-                &certs.join("client0.crt").display().to_string(),
-                "--key",
-                &certs.join("client0.key").display().to_string(),
-                "--cacert",
-                &certs.join("root-ca.crt").display().to_string(),
-                &format!("https://localhost:{port}/health_check"),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if let Ok(status) = status {
-            return status.success();
-        }
+        Service::Scs | Service::Git | Service::LandService => None,
+    };
+    if let Some(ready) = health_check {
+        return ready;
     }
     let timeout = Duration::from_secs(2);
     ["[::1]", "127.0.0.1"].iter().any(|host| {

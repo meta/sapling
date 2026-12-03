@@ -27,6 +27,7 @@ mod facebook;
 mod services;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Parser;
@@ -105,9 +106,9 @@ enum DebugCommand {
     Scs(commands::debug::ScsArgs),
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
-    match cli.command {
+    let done = match cli.command {
         Commands::Init(args) => commands::init::run(args),
         Commands::Binaries { command } => {
             commands::binaries::run(&mut find_deployment(cli.deployment_dir)?, command, cli.json)
@@ -134,17 +135,18 @@ fn main() -> Result<()> {
         Commands::Saplingrc(args) => {
             commands::client::saplingrc(&find_deployment(cli.deployment_dir)?, args)
         }
+        // These run a client or tool and exit as it did.
         Commands::Clone(args) => {
-            commands::client::clone(&find_deployment(cli.deployment_dir)?, args)
+            return commands::client::clone(&find_deployment(cli.deployment_dir)?, args);
         }
         Commands::Admin(args) => {
-            commands::passthrough::admin(&find_deployment(cli.deployment_dir)?, args)
+            return commands::passthrough::admin(&find_deployment(cli.deployment_dir)?, args);
         }
         Commands::Testtool(args) => {
-            commands::passthrough::testtool(&find_deployment(cli.deployment_dir)?, args)
+            return commands::passthrough::testtool(&find_deployment(cli.deployment_dir)?, args);
         }
         Commands::Scsc(args) => {
-            commands::passthrough::scsc(&find_deployment(cli.deployment_dir)?, args)
+            return commands::passthrough::scsc(&find_deployment(cli.deployment_dir)?, args);
         }
         Commands::Port(args) => commands::port::run(&find_deployment(cli.deployment_dir)?, args),
         Commands::Debug { command } => match command {
@@ -152,5 +154,6 @@ fn main() -> Result<()> {
                 commands::debug::scs(&find_deployment(cli.deployment_dir)?, args)
             }
         },
-    }
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }

@@ -10,12 +10,14 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::process::ExitCode;
 
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 
 use crate::clients;
+use crate::commands::exit_code;
 use crate::config;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
@@ -44,7 +46,7 @@ pub(crate) fn saplingrc(deployment: &LocalDeployment, args: SaplingrcArgs) -> Re
     Ok(())
 }
 
-pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<()> {
+pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<ExitCode> {
     let scheme = config::repo_scheme(&deployment.config_dir(), &args.repo)?;
     if scheme == config::RepoScheme::Git {
         // Git personality: clone from the git server with the test
@@ -67,7 +69,7 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<()>
             .arg(&args.dir)
             .status()
             .context("running git clone")?;
-        std::process::exit(status.code().unwrap_or(1));
+        return Ok(exit_code(status));
     }
     let content = clients::sapling_config(deployment, &args.repo)?;
     let saplingrc = deployment
@@ -85,5 +87,5 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<()>
         .arg(&args.dir)
         .status()
         .context("running sl clone")?;
-    std::process::exit(status.code().unwrap_or(1));
+    Ok(exit_code(status))
 }

@@ -142,53 +142,63 @@ fn staged_binary(binary: Binary, path: PathBuf) -> Result<(Binary, PathBuf)> {
     Ok((binary, path))
 }
 
-/// Find `name` under `dir`, at most `depth` levels down.
-fn find_file_shallow(dir: &std::path::Path, name: &str, depth: usize) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
+/// Files under `dir`, at most `depth` levels down, whose names `wanted`
+/// accepts: shallowest first, then in name order. Staged directories
+/// (buck filegroups) may nest their files a few levels down.
+fn find_files_shallow(dir: &Path, depth: usize, wanted: &impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
     let mut subdirs = Vec::new();
     for entry in entries.flatten() {
-        if entry.file_name() == name {
-            return Some(entry.path());
-        }
-        if depth > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
+        if wanted(&entry.file_name().to_string_lossy()) {
+            found.push(entry.path());
+        } else if depth > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
             subdirs.push(entry.path());
         }
     }
-    subdirs
-        .iter()
-        .find_map(|sub| find_file_shallow(sub, name, depth - 1))
+    found.sort();
+    subdirs.sort();
+    for subdir in subdirs {
+        found.extend(find_files_shallow(&subdir, depth - 1, wanted));
+    }
+    found
 }
 
 /// Copy the certificates (`.crt`, `.key`, `.seeds`) found under `src`
-/// into `dest`. Staged cert directories (buck filegroups) may nest the
-/// files a couple of levels down; search shallowly rather than assuming
-/// a flat layout. Files already in `dest` (from an earlier init that
-/// failed later) are kept.
+/// into `dest`. Two different files with one name are an error rather
+/// than a silent pick. Files already in `dest` (from an earlier init
+/// that failed later) are kept.
 fn copy_cert_files(src: &Path, dest: &Path) -> Result<()> {
-    fn collect_cert_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.ends_with(".crt") || name.ends_with(".key") || name.ends_with(".seeds") {
-                out.push(path);
-            } else if depth > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
-                collect_cert_files(&path, depth - 1, out);
-            }
-        }
-    }
-    let mut cert_files = Vec::new();
-    collect_cert_files(src, 3, &mut cert_files);
+    let is_cert = |name: &str| {
+        [".crt", ".key", ".seeds"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+    };
+    let cert_files = find_files_shallow(src, 3, &is_cert);
     if cert_files.is_empty() {
         bail!("no certificates (.crt/.key) found in {}", src.display());
     }
-    cert_files.sort();
-    cert_files.dedup_by(|a, b| a.file_name() == b.file_name());
-    for file in &cert_files {
-        let target = dest.join(file.file_name().expect("cert file has a name"));
+    let read =
+        |path: &Path| std::fs::read(path).with_context(|| format!("reading {}", path.display()));
+    let mut by_name: BTreeMap<OsString, PathBuf> = BTreeMap::new();
+    for file in cert_files {
+        let name = file.file_name().expect("found files have names").to_owned();
+        match by_name.get(&name) {
+            Some(first) if read(first)? != read(&file)? => bail!(
+                "{} and {} are different certificates with the same name",
+                first.display(),
+                file.display()
+            ),
+            Some(_) => {}
+            None => {
+                by_name.insert(name, file);
+            }
+        }
+    }
+    for (name, file) in &by_name {
+        let target = dest.join(name);
         if target.exists() {
             continue;
         }
@@ -198,35 +208,120 @@ fn copy_cert_files(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(args: Args) -> Result<()> {
-    let Args {
-        path,
-        buck,
-        save,
-        prod,
-        bin_dir,
-        binaries_file,
-        deployment,
-        certs_dir,
-        just_knobs,
-        oss,
-        dev,
-        mode,
-    } = with_env_fallbacks(args, |var| std::env::var_os(var));
-    let dir = if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    if is_deployment_dir(&dir) {
-        bail!("{} is already a local deployment", dir.display());
-    }
-    let deployment = deployment.unwrap_or_else(|| {
-        dir.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "local".to_owned())
-    });
+/// Where a new deployment's binaries come from, decided from the
+/// arguments before anything is created.
+enum BinarySource {
+    /// Built or fetched once the deployment exists, with this Buck mode.
+    Buck(String),
+    Save(String),
+    Prod(String),
+    /// Already on disk: found and checked before anything is created.
+    Ready(BinaryMode, Binaries),
+}
 
+impl BinarySource {
+    /// From the binary-mode flags, else the binaries a test runner
+    /// staged (read through `var`).
+    fn from_args(args: &Args, var: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let buck_mode =
+            || crate::facebook::buck::buck_mode(args.oss, args.dev, args.mode.as_deref());
+        Ok(if args.buck {
+            Self::Buck(buck_mode())
+        } else if args.save {
+            Self::Save(buck_mode())
+        } else if args.prod {
+            Self::Prod(buck_mode())
+        } else if let Some(bin_dir) = &args.bin_dir {
+            Self::Ready(BinaryMode::BinDir, binaries_in_dir(bin_dir)?)
+        } else if let Some(file) = &args.binaries_file {
+            Self::Ready(BinaryMode::File, binaries_in_file(file)?)
+        } else if let Some(binaries) = env_staged_binaries(var)? {
+            Self::Ready(BinaryMode::Env, binaries)
+        } else {
+            bail!("one of --buck, --save, --prod, --bin-dir or --binaries-file is required");
+        })
+    }
+
+    fn mode(&self) -> BinaryMode {
+        match self {
+            Self::Buck(_) => BinaryMode::Buck,
+            Self::Save(_) => BinaryMode::Save,
+            Self::Prod(_) => BinaryMode::Prod,
+            Self::Ready(mode, _) => *mode,
+        }
+    }
+
+    /// The Buck mode to record, for the modes `binaries refresh` rebuilds.
+    fn buck_mode(&self) -> Option<String> {
+        match self {
+            Self::Buck(mode) | Self::Save(mode) | Self::Prod(mode) => Some(mode.clone()),
+            Self::Ready(..) => None,
+        }
+    }
+
+    /// Obtain the binaries for the deployment in `dir`.
+    fn binaries(self, dir: &Path) -> Result<Binaries> {
+        match self {
+            Self::Buck(mode) => buck_build_binaries(&find_fbsource_root()?, &mode),
+            Self::Save(mode) => {
+                crate::facebook::buck::save_binaries(&find_fbsource_root()?, dir, &mode)
+            }
+            Self::Prod(mode) => {
+                let tools = crate::facebook::buck::buck_build_tools(&find_fbsource_root()?, &mode)?;
+                crate::facebook::prod::prod_binaries(dir, tools, false)
+            }
+            Self::Ready(_, binaries) => Ok(binaries),
+        }
+    }
+}
+
+/// The binaries in a `--bin-dir`, by name, recorded as absolute paths
+/// (so services start whatever the caller's cwd).
+fn binaries_in_dir(bin_dir: &Path) -> Result<Binaries> {
+    let bin_dir = std::path::absolute(bin_dir)
+        .with_context(|| format!("resolving --bin-dir {}", bin_dir.display()))?;
+    Binary::VARIANTS
+        .iter()
+        .filter_map(|binary| {
+            let path = bin_dir.join(binary.to_string());
+            match (path.exists(), binary.is_optional()) {
+                (true, _) => Some(Ok((*binary, path))),
+                (false, true) => None,
+                (false, false) => Some(Err(anyhow!(
+                    "--bin-dir {} has no {binary} binary",
+                    bin_dir.display()
+                ))),
+            }
+        })
+        .collect()
+}
+
+/// The binaries a `--binaries-file` lists, checked as `--bin-dir`'s are.
+fn binaries_in_file(file: &Path) -> Result<Binaries> {
+    let binaries = parse_binaries_file(file)?
+        .into_iter()
+        .map(|(binary, path)| {
+            let path = std::path::absolute(&path)
+                .with_context(|| format!("resolving {binary} binary {}", path.display()))?;
+            if !path.exists() {
+                bail!(
+                    "--binaries-file entry for {binary} does not exist: {}",
+                    path.display()
+                );
+            }
+            Ok((binary, path))
+        })
+        .collect::<Result<Binaries>>()?;
+    if let Some(binary) = Binary::VARIANTS
+        .iter()
+        .find(|binary| !binary.is_optional() && !binaries.contains_key(binary))
+    {
+        bail!("--binaries-file {} has no {binary} entry", file.display());
+    }
+    Ok(binaries)
+}
+
+fn create_layout(dir: &Path) -> Result<()> {
     for sub in [
         "bin",
         "certs",
@@ -246,14 +341,17 @@ pub(crate) fn run(args: Args) -> Result<()> {
         let path = dir.join(sub);
         std::fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
     }
+    Ok(())
+}
 
-    // Config: the deployment (no repos yet) under the --config root,
-    // plus the ancillary configerator files the servers read by path.
+/// The Deployment (no repos yet) under the `--config` root, plus the
+/// ancillary configerator files the servers read by path.
+fn write_config(dir: &Path, deployment: &str) -> Result<()> {
     let cfgr = dir.join("configerator");
-    let deployment_config = config::empty_deployment(&dir, &deployment);
+    let deployment_config = config::empty_deployment(dir, deployment);
     config::validate(&deployment_config, &[])?;
     config::write_json_atomic(
-        &config::deployment_path(&dir.join("config"), &deployment),
+        &config::deployment_path(&dir.join("config"), deployment),
         &deployment_config,
     )?;
     config::write_json_atomic(
@@ -274,17 +372,21 @@ pub(crate) fn run(args: Args) -> Result<()> {
             &json!({}),
         )?;
     }
+    Ok(())
+}
 
-    // Certificates and JustKnobs seed.
-    let certs_src = certs_dir
-        .or_else(|| find_checkout_file("eden/mononoke/tests/integration/certs/facebook"))
-        .ok_or_else(|| anyhow!("could not find test certificates; pass --certs-dir"))?;
-    copy_cert_files(&certs_src, &dir.join("certs"))?;
+/// Seed the test JustKnobs verbatim, parsed once so a malformed seed
+/// fails at init rather than at server start. Servers read knobs at
+/// start; RepoSpec edits reload live through the reconcile loop.
+fn seed_just_knobs(dir: &Path, just_knobs: Option<PathBuf>) -> Result<()> {
     // The runner's JUST_KNOBS_DEFAULTS names a staged directory
     // containing just_knobs.json somewhere shallow, not the file itself.
     let just_knobs = just_knobs.map(|path| {
         if path.is_dir() {
-            find_file_shallow(&path, "just_knobs.json", 3).unwrap_or(path)
+            find_files_shallow(&path, 3, &|name| name == "just_knobs.json")
+                .into_iter()
+                .next()
+                .unwrap_or(path)
         } else {
             path
         }
@@ -296,17 +398,16 @@ pub(crate) fn run(args: Args) -> Result<()> {
             )
         })
         .ok_or_else(|| anyhow!("could not find test just_knobs.json; pass --just-knobs"))?;
-    // Seed the test JustKnobs verbatim; parse once so a malformed seed
-    // fails at init rather than at server start. Servers read knobs at
-    // start; RepoSpec edits reload live through the reconcile loop.
     let knobs_text = std::fs::read_to_string(&knobs_src)
         .with_context(|| format!("reading just_knobs.json from {}", knobs_src.display()))?;
     serde_json::from_str::<serde_json::Value>(&knobs_text).context("parsing just_knobs.json")?;
-    write_atomic(&cfgr.join("just_knobs.json"), &knobs_text)?;
+    write_atomic(&dir.join("configerator/just_knobs.json"), &knobs_text)
+}
 
-    // The file ACL provider matches the identities in the test
-    // certificates: the facebook certs carry Mononoke identities, the
-    // open-source certs are plain X.509 subjects.
+/// The file ACL provider's config. It matches the identities in the test
+/// certificates: the facebook certs carry Mononoke identities, the
+/// open-source certs are plain X.509 subjects.
+fn write_acls(dir: &Path) -> Result<()> {
     let client_identities = if cfg!(fbcode_build) {
         ["USER:myusername0", "SERVICE_IDENTITY:proxy"]
     } else {
@@ -323,91 +424,52 @@ pub(crate) fn run(args: Args) -> Result<()> {
                 "write": client_identities
             }}}
         }))?,
-    )?;
+    )
+}
 
-    // Binaries.
-    let buck_mode = crate::facebook::buck::buck_mode(oss, dev, mode.as_deref());
-    let (mode, binaries) = if buck {
-        let root = find_fbsource_root()?;
-        (BinaryMode::Buck, buck_build_binaries(&root, &buck_mode)?)
-    } else if save {
-        let root = find_fbsource_root()?;
-        (
-            BinaryMode::Save,
-            crate::facebook::buck::save_binaries(&root, &dir, &buck_mode)?,
-        )
-    } else if prod {
-        let root = find_fbsource_root()?;
-        let tools = crate::facebook::buck::buck_build_tools(&root, &buck_mode)?;
-        (
-            BinaryMode::Prod,
-            crate::facebook::prod::prod_binaries(&dir, tools, false)?,
-        )
-    } else if let Some(bin_dir) = bin_dir {
-        // Absolute, so services start from it whatever the caller's cwd.
-        let bin_dir = std::path::absolute(&bin_dir)
-            .with_context(|| format!("resolving --bin-dir {}", bin_dir.display()))?;
-        let binaries = Binary::VARIANTS
-            .iter()
-            .filter_map(|binary| {
-                let path = bin_dir.join(binary.to_string());
-                match (path.exists(), binary.is_optional()) {
-                    (true, _) => Some(Ok((*binary, path))),
-                    (false, true) => None,
-                    (false, false) => Some(Err(anyhow!(
-                        "--bin-dir {} has no {binary} binary",
-                        bin_dir.display()
-                    ))),
-                }
-            })
-            .collect::<Result<Binaries>>()?;
-        (BinaryMode::BinDir, binaries)
-    } else if let Some(file) = binaries_file {
-        // As with --bin-dir: record absolute paths (so services start
-        // whatever the caller's cwd) and check the required binaries
-        // are actually there.
-        let binaries = parse_binaries_file(&file)?
-            .into_iter()
-            .map(|(name, path)| {
-                let path = std::path::absolute(&path)
-                    .with_context(|| format!("resolving {name} binary {}", path.display()))?;
-                if !path.exists() {
-                    bail!(
-                        "--binaries-file entry for {name} does not exist: {}",
-                        path.display()
-                    );
-                }
-                Ok((name, path))
-            })
-            .collect::<Result<Binaries>>()?;
-        if let Some(binary) = Binary::VARIANTS
-            .iter()
-            .find(|binary| !binary.is_optional() && !binaries.contains_key(binary))
-        {
-            bail!("--binaries-file {} has no {binary} entry", file.display());
-        }
-        (BinaryMode::File, binaries)
-    } else if let Some(binaries) = env_staged_binaries(|key| std::env::var_os(key))? {
-        // Test runners stage each binary under its own environment
-        // variable; take the deployment's binaries from there.
-        (BinaryMode::Env, binaries)
-    } else {
-        bail!("one of --buck, --save, --prod, --bin-dir or --binaries-file is required");
-    };
+pub(crate) fn run(args: Args) -> Result<()> {
+    let args = with_env_fallbacks(args, |var| std::env::var_os(var));
+    let dir = std::path::absolute(&args.path)
+        .with_context(|| format!("resolving {}", args.path.display()))?;
+    if is_deployment_dir(&dir) {
+        bail!("{} is already a local deployment", dir.display());
+    }
+    // Decided before anything is created, so a missing or bad binary
+    // source leaves no half-made deployment behind.
+    let source = BinarySource::from_args(&args, |var| std::env::var_os(var))?;
+    let deployment = args.deployment.clone().unwrap_or_else(|| {
+        dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "local".to_owned())
+    });
+
+    create_layout(&dir)?;
+    write_config(&dir, &deployment)?;
+    let certs_src = args
+        .certs_dir
+        .or_else(|| find_checkout_file("eden/mononoke/tests/integration/certs/facebook"))
+        .ok_or_else(|| anyhow!("could not find test certificates; pass --certs-dir"))?;
+    copy_cert_files(&certs_src, &dir.join("certs"))?;
+    seed_just_knobs(&dir, args.just_knobs)?;
+    write_acls(&dir)?;
+
+    let mode = source.mode();
+    let buck_mode = source.buck_mode();
+    let binaries = source.binaries(&dir)?;
     write_binaries_file(&dir, &binaries)?;
-
-    let state = DeploymentState {
-        version: 1,
-        deployment: deployment.clone(),
-        binary_mode: mode,
-        buck_mode: matches!(mode, BinaryMode::Buck | BinaryMode::Save | BinaryMode::Prod)
-            .then_some(buck_mode),
-        ports: BTreeMap::new(),
-    };
     if mode == BinaryMode::Buck {
         crate::deployment::link_self_into_bin(&dir)?;
     }
-    let local = LocalDeployment { dir, state };
+    let local = LocalDeployment {
+        dir,
+        state: DeploymentState {
+            version: 1,
+            deployment: deployment.clone(),
+            binary_mode: mode,
+            buck_mode,
+            ports: BTreeMap::new(),
+        },
+    };
     local.save_state()?;
     println!(
         "created local deployment {} (deployment {deployment}, binaries: {})",
@@ -624,6 +686,59 @@ mod tests {
         env.push(("LFS_SERVER".to_owned(), dir.path().join("absent").into()));
         let err = staged(&env).expect_err("a staged path that does not exist");
         assert!(err.to_string().contains("LFS_SERVER"), "{err:#}");
+    }
+
+    #[test]
+    fn missing_binary_source_creates_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("deployment");
+        let cli = Cli::try_parse_from(["init", path.to_str().expect("utf-8 path")])
+            .expect("parse init args");
+        let err = run(cli.init).expect_err("no binary source");
+        assert!(err.to_string().contains("is required"), "{err:#}");
+        assert!(
+            !path.exists(),
+            "nothing is created before the arguments are checked"
+        );
+    }
+
+    #[test]
+    fn bad_bin_dir_creates_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("deployment");
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).expect("empty bin dir");
+        let cli = Cli::try_parse_from([
+            "init",
+            path.to_str().expect("utf-8 path"),
+            "--bin-dir",
+            empty.to_str().expect("utf-8 path"),
+        ])
+        .expect("parse init args");
+        let err = run(cli.init).expect_err("the bin dir has no binaries");
+        assert!(
+            err.to_string().contains("has no mononoke binary"),
+            "{err:#}"
+        );
+        assert!(
+            !path.exists(),
+            "binaries on disk are checked before anything is created"
+        );
+    }
+
+    #[test]
+    fn conflicting_certificates_are_an_error() {
+        let src = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(src.path().join("nested")).expect("nested dir");
+        std::fs::write(src.path().join("root-ca.crt"), "a").expect("write crt");
+        std::fs::write(src.path().join("nested/root-ca.crt"), "a").expect("same crt");
+        let dest = tempfile::tempdir().expect("tempdir");
+        copy_cert_files(src.path(), dest.path()).expect("identical copies are one certificate");
+
+        std::fs::write(src.path().join("nested/root-ca.crt"), "b").expect("different crt");
+        let dest = tempfile::tempdir().expect("tempdir");
+        let err = copy_cert_files(src.path(), dest.path()).expect_err("two different root-ca.crt");
+        assert!(err.to_string().contains("same name"), "{err:#}");
     }
 
     #[test]

@@ -61,6 +61,7 @@ use repos::TierManifest;
 use serde_json::Value;
 use strum::VariantArray;
 
+use crate::deployment::write_atomic;
 use crate::services::Service;
 
 /// Derived data types every Monolode repo derives. Mirrors the production
@@ -393,16 +394,7 @@ pub(crate) fn read_json(path: &Path) -> Result<Value> {
 /// reader (including a running server's config watcher) never sees a
 /// partial file.
 pub(crate) fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    let text = serde_json::to_string_pretty(value)?;
-    std::fs::write(&tmp, format!("{text}\n"))
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("renaming into {}", path.display()))?;
-    Ok(())
+    write_atomic(path, &format!("{}\n", serde_json::to_string_pretty(value)?))
 }
 
 pub(crate) fn repo_names(deployment: &Value) -> Vec<String> {

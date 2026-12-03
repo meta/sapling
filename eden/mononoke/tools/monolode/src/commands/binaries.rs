@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::deployment::Binaries;
 use crate::deployment::DeploymentLock;
 use crate::deployment::LocalDeployment;
+use crate::deployment::save_stripped;
 use crate::deployment::write_binaries_file;
 use crate::facebook::buck;
 
@@ -40,34 +41,6 @@ pub(crate) struct RefreshArgs {
     /// Build with this Buck mode (name under @fbcode//mode/, or a full @mode)
     #[arg(long, group = "buck_mode")]
     pub(crate) mode: Option<String>,
-}
-
-/// Copy `src` to `dest` with debug info stripped, via a temp sibling
-/// and rename so a failed objcopy cannot leave a partial binary behind.
-fn save_stripped(src: &std::path::Path, dest: &std::path::Path) -> Result<()> {
-    if src == dest {
-        return Ok(());
-    }
-    let bin_dir = dest
-        .parent()
-        .expect("binary destinations live in the deployment's bin/");
-    let name = dest
-        .file_name()
-        .expect("binary destinations have a file name")
-        .to_string_lossy();
-    let tmp = bin_dir.join(format!(".{name}.tmp"));
-    let status = std::process::Command::new("objcopy")
-        .args(["--strip-debug"])
-        .arg(src)
-        .arg(&tmp)
-        .status()
-        .context("running objcopy (is binutils installed?)")?;
-    if !status.success() {
-        std::fs::remove_file(&tmp).ok();
-        bail!("objcopy --strip-debug failed for {}", src.display());
-    }
-    std::fs::rename(&tmp, dest).with_context(|| format!("renaming into {}", dest.display()))?;
-    Ok(())
 }
 
 /// Whether `dest` is already a saved copy of the running `exe`. The

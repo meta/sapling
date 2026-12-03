@@ -61,7 +61,6 @@ pub(crate) fn run(deployment: &LocalDeployment, Args { name, hg, git, id }: &Arg
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::Path;
 
     use strum::VariantArray;
 
@@ -73,7 +72,7 @@ mod tests {
     #[test]
     fn init_and_create_repo_in_temp_deployment() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let lode_dir = dir.path().join("deployment");
+        let deployment_dir = dir.path().join("deployment");
         let certs = dir.path().join("certs");
         std::fs::create_dir_all(&certs).expect("certs dir");
         for name in [
@@ -92,7 +91,7 @@ mod tests {
             std::fs::write(bin_dir.join(binary.to_string()), "x").expect("bin");
         }
         init::run(init::Args {
-            path: lode_dir.clone(),
+            path: deployment_dir.clone(),
             buck: false,
             save: false,
             prod: false,
@@ -107,7 +106,7 @@ mod tests {
         })
         .expect("init");
         let deployment = LocalDeployment {
-            dir: lode_dir,
+            dir: deployment_dir,
             state: DeploymentState {
                 version: 1,
                 deployment: "test".to_owned(),
@@ -129,6 +128,5 @@ mod tests {
             .expect("spec");
         config::validate(&manifest, &[spec]).expect("created config validates");
         assert!(run(&deployment, &args).is_err());
-        let _ = Path::new("");
     }
 }

@@ -121,6 +121,9 @@ impl LocalDeployment {
     }
 }
 
+/// Write a file atomically: a sibling temp file renamed into place, so a
+/// reader (including a running server's config watcher) never sees a
+/// partial file.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -332,6 +335,34 @@ pub(crate) fn link_self_into_bin(deployment_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Copy `src` to `dest` with debug info stripped, via a temp sibling
+/// and rename so a failed objcopy cannot leave a partial binary behind.
+pub(crate) fn save_stripped(src: &Path, dest: &Path) -> Result<()> {
+    if src == dest {
+        return Ok(());
+    }
+    let bin_dir = dest
+        .parent()
+        .expect("binary destinations live in the deployment's bin/");
+    let name = dest
+        .file_name()
+        .expect("binary destinations have a file name")
+        .to_string_lossy();
+    let tmp = bin_dir.join(format!(".{name}.tmp"));
+    let status = std::process::Command::new("objcopy")
+        .args(["--strip-debug"])
+        .arg(src)
+        .arg(&tmp)
+        .status()
+        .context("running objcopy (is binutils installed?)")?;
+    if !status.success() {
+        std::fs::remove_file(&tmp).ok();
+        bail!("objcopy --strip-debug failed for {}", src.display());
+    }
+    std::fs::rename(&tmp, dest).with_context(|| format!("renaming into {}", dest.display()))?;
+    Ok(())
+}
+
 pub(crate) fn write_binaries_file(deployment: &Path, binaries: &Binaries) -> Result<()> {
     let mut text = String::from("# monolode binaries\n");
     for (name, path) in binaries {
@@ -341,6 +372,8 @@ pub(crate) fn write_binaries_file(deployment: &Path, binaries: &Binaries) -> Res
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn link_self_into_bin_creates_working_link() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -353,8 +386,6 @@ mod tests {
         // Re-linking replaces rather than failing.
         link_self_into_bin(dir.path()).expect("relink");
     }
-
-    use super::*;
 
     #[test]
     fn parse_binaries_text() {

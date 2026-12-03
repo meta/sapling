@@ -10,12 +10,14 @@
 //! and client certificate environment.
 
 use std::process::Command;
+use std::process::ExitCode;
 
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 
 use crate::clients;
+use crate::commands::exit_code;
 use crate::deployment::Binary;
 use crate::deployment::LocalDeployment;
 use crate::services;
@@ -27,7 +29,7 @@ pub(crate) struct Args {
     pub(crate) args: Vec<String>,
 }
 
-fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> Result<()> {
+fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> Result<ExitCode> {
     let binary = deployment.binary(binary)?;
     let mut cmd = Command::new(&binary);
     // One-shot tools at WARN by default: config-load INFO lines
@@ -52,18 +54,18 @@ fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> 
     let status = cmd
         .status()
         .with_context(|| format!("running {}", binary.display()))?;
-    std::process::exit(status.code().unwrap_or(1));
+    Ok(exit_code(status))
 }
 
-pub(crate) fn admin(deployment: &LocalDeployment, args: Args) -> Result<()> {
+pub(crate) fn admin(deployment: &LocalDeployment, args: Args) -> Result<ExitCode> {
     run_binary(deployment, Binary::Admin, &args.args)
 }
 
-pub(crate) fn testtool(deployment: &LocalDeployment, args: Args) -> Result<()> {
+pub(crate) fn testtool(deployment: &LocalDeployment, args: Args) -> Result<ExitCode> {
     run_binary(deployment, Binary::Testtool, &args.args)
 }
 
-pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
+pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<ExitCode> {
     let binary = deployment.binary(Binary::Scsc)?;
     let mut cmd = Command::new(&binary);
     // The deployment knows its certs and the port SCS bound; spare the
@@ -83,5 +85,5 @@ pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
     let status = cmd
         .status()
         .with_context(|| format!("running {}", binary.display()))?;
-    std::process::exit(status.code().unwrap_or(1));
+    Ok(exit_code(status))
 }
