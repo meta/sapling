@@ -161,7 +161,7 @@ commit.
   abort: only the last of several parts can be "rest"
   [255]
   $ echo '{"version": 1, "parts": [{"hunks": "moved", "message": "one", "to": "."}]}' | sl split --plan - --dry-run
-  abort: unknown key in part 1: to
+  abort: part 1: split does not take "to"
   [255]
   $ echo '{"version": 2, "parts": []}' | sl split --plan - --dry-run
   abort: the plan must have "version": 1

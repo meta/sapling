@@ -290,6 +290,7 @@ class Part:
     patterns: list[Pattern]
     message: str | None = None
     rest: bool = False
+    to: str | None = None
 
 
 @dataclass
@@ -303,7 +304,7 @@ class Plan:
 
 
 _PLANKEYS = {"version", "parts", "rev"}
-_PARTKEYS = {"hunks", "replace", "message"}
+_PARTKEYS = {"hunks", "replace", "message", "to"}
 
 
 def readplan(
@@ -332,7 +333,7 @@ def readplan(
                  {"hunks": "rest", "message": "Log more"}]}
 
     ``replace`` gives the one block a pattern selects new content, like
-    ``=>``.
+    ``=>``, and ``to`` names the commit absorb puts a part's changes into.
     """
     try:
         data = ui.fin.read() if path == "-" else util.readfile(path)
@@ -413,6 +414,11 @@ def parseplan(
         message = raw.get("message")
         if message is not None and not isinstance(message, str):
             raise error.Abort(_('"message" of part %d must be a string') % partno)
+        to = raw.get("to")
+        if to is not None and (not isinstance(to, str) or not to.strip()):
+            raise error.Abort(
+                _('"to" of part %d must be a revision, or "inferred"') % partno
+            )
         hunks = raw.get("hunks", [])
         if hunks == "rest":
             if not rest:
@@ -433,7 +439,7 @@ def parseplan(
         patterns += _replacepatterns(raw.get("replace"), partno)
         if not patterns:
             raise error.Abort(_("part %d selects nothing") % partno)
-        parts.append(Part(patterns, message))
+        parts.append(Part(patterns, message, to=to))
     return Plan(parts, rev=rev)
 
 
@@ -1361,13 +1367,17 @@ def selectparts(
     bodies: dict[Pattern, list[str]] | None = None,
     nomatchhint: str | None = None,
 ) -> list[Selection]:
-    """The changes each group of patterns selects, as for ``Changes.select``.
-    No change can be selected, or given new content, by two groups."""
+    """The changes each group of patterns selects, as for ``Changes.select``;
+    an empty group selects every change. No change can be selected, or given
+    new content, by two groups."""
     owner: dict[tuple, int] = {}
     replacedby: dict[int, int] = {}
     parts = []
     for partno, group in enumerate(groups, 1):
-        part = changes.select(group, matcher, bodies, nomatchhint)
+        if group:
+            part = changes.select(group, matcher, bodies, nomatchhint)
+        else:
+            part = changes.everything()
         if not part:
             raise error.Abort(_("part %d selects no changes") % partno)
         for unit in part.units:
