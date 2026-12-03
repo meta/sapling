@@ -23,7 +23,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 rendezvous = { version = "0.1.0", path = "../../common/rendezvous" }
-repo_update_logger = { version = "0.1.0", path = "../../features/repo_update_logger" }
+repo_event_publisher = { version = "0.1.0", path = "../repo_event_publisher" }
 sql_construct = { version = "0.1.0", path = "../../common/sql_construct" }
 sql_ext = { version = "0.1.0", path = "../../common/rust/sql_ext" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
@@ -36,6 +36,7 @@ fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperiment
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 maplit = "1.0"
 mononoke_types-mocks = { version = "0.1.0", path = "../../mononoke_types/mocks" }
+repo_update_logger = { version = "0.1.0", path = "../../features/repo_update_logger" }
 
 [lints]
 workspace = true

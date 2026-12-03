@@ -7,19 +7,16 @@
 
 use anyhow::Result;
 use repo_update_logger::GitContentRefInfo;
-use repo_update_logger::PlainBookmarkInfo;
 use tokio::sync::broadcast;
 
 use crate::RepoEventPublisher;
 use crate::RepoName;
+use crate::TagUpdateReceiver;
 
 pub struct UnsupportedRepoEventPublisher;
 
 impl RepoEventPublisher for UnsupportedRepoEventPublisher {
-    fn subscribe_for_tag_updates(
-        &self,
-        _repo_name: &RepoName,
-    ) -> Result<broadcast::Receiver<PlainBookmarkInfo>> {
+    fn subscribe_for_tag_updates(&self, _repo_name: &RepoName) -> Result<TagUpdateReceiver> {
         anyhow::bail!("Subscription to tag updates is not supported in OSS mode");
     }
 

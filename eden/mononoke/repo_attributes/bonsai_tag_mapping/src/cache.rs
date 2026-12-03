@@ -18,11 +18,10 @@ use mononoke_macros::mononoke;
 use mononoke_types::ChangesetId;
 use mononoke_types::RepositoryId;
 use mononoke_types::hash::GitSha1;
-use repo_update_logger::PlainBookmarkInfo;
+use repo_event_publisher::TagUpdateReceiver;
 use sql_ext::Transaction;
 use stats::define_stats;
 use stats::prelude::TimeseriesStatic;
-use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tracing::error;
@@ -49,7 +48,7 @@ impl CachedBonsaiTagMapping {
     pub async fn new(
         ctx: &CoreContext,
         inner: Arc<dyn BonsaiTagMapping>,
-        update_notification_receiver: Receiver<PlainBookmarkInfo>,
+        update_notification_receiver: TagUpdateReceiver,
     ) -> Result<Self> {
         let initial_entries = inner
             .get_all_entries(ctx)
@@ -73,7 +72,7 @@ async fn update_cache(
     ctx: CoreContext,
     entries: Swappable<Vec<BonsaiTagMappingEntry>>,
     bonsai_tag_mapping: Arc<dyn BonsaiTagMapping>,
-    mut update_notification_receiver: Receiver<PlainBookmarkInfo>,
+    mut update_notification_receiver: TagUpdateReceiver,
 ) {
     loop {
         let fallible_notification = update_notification_receiver.recv().await;

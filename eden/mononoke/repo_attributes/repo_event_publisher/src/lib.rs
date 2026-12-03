@@ -45,6 +45,8 @@ pub use mononoke_bookmark_event_notification::BookmarkEventNotification;
 #[cfg(fbcode_build)]
 pub use notification_filter::AllBookmarksFilter;
 #[cfg(fbcode_build)]
+pub use notification_filter::BookmarkEventFilter;
+#[cfg(fbcode_build)]
 pub use notification_filter::NotificationFilter;
 #[cfg(not(fbcode_build))]
 pub use oss::UnsupportedRepoEventPublisher;
@@ -54,6 +56,27 @@ use tokio::sync::broadcast;
 
 /// The name of the repo.
 pub(crate) type RepoName = String;
+
+/// Notifications of tag moves in one repo, from whichever reader serves it. Tag caches reload
+/// on each notification and ignore its contents.
+pub enum TagUpdateReceiver {
+    /// From the tags Scribe category of the repo's config.
+    Scribe(broadcast::Receiver<PlainBookmarkInfo>),
+    /// From the shared bookmark event reader.
+    #[cfg(fbcode_build)]
+    BookmarkEvents(broadcast::Receiver<BookmarkEventNotification>),
+}
+
+impl TagUpdateReceiver {
+    /// Wait for the next tag move.
+    pub async fn recv(&mut self) -> Result<(), broadcast::error::RecvError> {
+        match self {
+            Self::Scribe(receiver) => receiver.recv().await.map(|_| ()),
+            #[cfg(fbcode_build)]
+            Self::BookmarkEvents(receiver) => receiver.recv().await.map(|_| ()),
+        }
+    }
+}
 
 /// The core Repo Event Publisher facet.
 #[facet::facet]
@@ -66,10 +89,7 @@ pub trait RepoEventPublisher {
     ) -> Result<broadcast::Receiver<BookmarkEventNotification>>;
 
     /// Subscribe to tag create/update/delete notifications for the repo.
-    fn subscribe_for_tag_updates(
-        &self,
-        repo_name: &RepoName,
-    ) -> Result<broadcast::Receiver<PlainBookmarkInfo>>;
+    fn subscribe_for_tag_updates(&self, repo_name: &RepoName) -> Result<TagUpdateReceiver>;
 
     /// Subscribe to git content ref create/update/delete notifications for the repo.
     fn subscribe_for_content_refs_updates(

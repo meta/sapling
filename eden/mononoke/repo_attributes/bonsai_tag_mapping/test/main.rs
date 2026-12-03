@@ -28,6 +28,7 @@ use mononoke_types::hash::GitSha1;
 use mononoke_types_mocks::changesetid as bonsai;
 use mononoke_types_mocks::repo::REPO_ZERO;
 use rendezvous::RendezVousOptions;
+use repo_event_publisher::TagUpdateReceiver;
 use repo_update_logger::PlainBookmarkInfo;
 use sql_construct::SqlConstruct;
 use tokio::sync::broadcast;
@@ -335,7 +336,9 @@ async fn test_cached_bonsai_tag_mappings(fb: FacebookInit) -> Result<(), Error> 
             );
             let ctx = CoreContext::test_mock(fb);
             let (sender, receiver) = broadcast::channel(10);
-            let mapping = CachedBonsaiTagMapping::new(&ctx, mapping, receiver).await?;
+            let mapping =
+                CachedBonsaiTagMapping::new(&ctx, mapping, TagUpdateReceiver::Scribe(receiver))
+                    .await?;
             // Add a few mappings
             let entry = BonsaiTagMappingEntry {
                 changeset_id: bonsai::ONES_CSID,

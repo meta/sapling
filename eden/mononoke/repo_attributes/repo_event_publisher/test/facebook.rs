@@ -16,6 +16,7 @@ use metaconfig_types::RepoConfig;
 use mononoke_configs::MononokeConfigs;
 use mononoke_macros::mononoke;
 use repo_event_publisher::AllBookmarksFilter;
+use repo_event_publisher::BookmarkEventFilter;
 use repo_event_publisher::BookmarkEventNotification;
 use repo_event_publisher::FanoutListener;
 use repo_event_publisher::RepoEventPublisher;
@@ -57,7 +58,7 @@ async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> a
             .name("test_producer")
             .build(),
     )?;
-    let reader: FanoutListener<BookmarkEventNotification, AllBookmarksFilter> =
+    let reader: FanoutListener<BookmarkEventNotification, BookmarkEventFilter> =
         FanoutListener::new(Arc::new(consumer), "bookmark_events_test");
     let configs = Arc::new(MononokeConfigs::new_static(
         RepoConfigs::new(
