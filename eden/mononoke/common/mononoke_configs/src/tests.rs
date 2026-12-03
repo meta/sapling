@@ -33,7 +33,7 @@ use repos::TierRepoEntry;
 use super::*;
 use crate::spec_provider::SpecSource;
 
-const TEST_TIER: &str = "scs";
+pub(crate) const TEST_TIER: &str = "scs";
 pub(crate) const TEST_STORAGE: &str = "test_storage";
 
 fn empty_configs() -> MononokeConfigs {
@@ -247,9 +247,9 @@ pub(crate) fn test_raw_storage_config() -> RawStorageConfig {
     }
 }
 
-/// JSON for a RepoSpec that parses successfully (references TEST_STORAGE).
-pub(crate) fn valid_repo_spec_json(repo_id: i32, repo_name: &str) -> String {
-    let spec = RepoSpec {
+/// A RepoSpec that parses successfully (references TEST_STORAGE).
+pub(crate) fn valid_repo_spec(repo_id: i32, repo_name: &str) -> RepoSpec {
+    RepoSpec {
         repo_id,
         repo_name: repo_name.to_string(),
         enabled: true,
@@ -259,8 +259,16 @@ pub(crate) fn valid_repo_spec_json(repo_id: i32, repo_name: &str) -> String {
             ..Default::default()
         }),
         ..Default::default()
-    };
-    serde_json::to_string(&spec).expect("RepoSpec serializes")
+    }
+}
+
+/// JSON for [`valid_repo_spec`].
+pub(crate) fn valid_repo_spec_json(repo_id: i32, repo_name: &str) -> String {
+    spec_json(&valid_repo_spec(repo_id, repo_name))
+}
+
+pub(crate) fn spec_json(spec: &RepoSpec) -> String {
+    serde_json::to_string(spec).expect("RepoSpec serializes")
 }
 
 /// [`valid_repo_spec_json`], with `mark` as its ACL to tell versions of a spec
@@ -284,7 +292,10 @@ pub(crate) fn marked_repo_spec_json(repo_id: i32, repo_name: &str, mark: &str) -
 /// MononokeConfigs with a manifest listing `entries`, a valid named storage,
 /// and a tier set (so parse_repo_spec works). `extra_paths` supplies the
 /// per-repo config blobs referenced by the entries' config_paths.
-fn batch_configs(entries: Vec<TierRepoEntry>, extra_paths: &[(&str, &str)]) -> MononokeConfigs {
+pub(crate) fn batch_configs(
+    entries: Vec<TierRepoEntry>,
+    extra_paths: &[(&str, &str)],
+) -> MononokeConfigs {
     scoped_configs(entries, extra_paths, None)
 }
 

@@ -702,8 +702,10 @@ use regex::Regex;
 use crate::RepoScope;
 use crate::tests::TEST_STORAGE;
 use crate::tests::marked_repo_spec_json;
+use crate::tests::spec_json;
 use crate::tests::test_raw_common_config;
 use crate::tests::test_storage_map;
+use crate::tests::valid_repo_spec;
 use crate::tests::valid_repo_spec_json;
 
 const MANIFEST_PATH: &str = "test/manifest";
@@ -1384,6 +1386,35 @@ async fn test_manifest_reload_drops_parse_for_removed_repo() {
     assert!(
         !fx.repo_configs.load().repos.contains_key("repo/y"),
         "repo/y must no longer be served"
+    );
+}
+
+// A repo the manifest stops listing is dropped, even while the spec at the path its entry
+// named still serves this tier: whether a listed repo is served is the manifest's call.
+#[mononoke::test]
+async fn test_manifest_reload_drops_repo_that_left_the_manifest_while_its_spec_serves() {
+    const X_PATH: &str = "test/repos/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, X_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    let serving = RepoSpec {
+        tiers: vec!["test_tier".to_string()],
+        ..valid_repo_spec(1, "repo/x")
+    };
+    fx.put_spec(X_PATH, &spec_json(&serving), 0);
+    fx.run().await;
+    assert!(fx.repo_configs.load().repos.contains_key("repo/x"));
+
+    fx.swap_manifest(&good_manifest("tier_v0", vec![]), 1);
+    fx.run().await;
+
+    assert!(
+        !fx.repo_handles.read().unwrap().contains_key("repo/x"),
+        "repo/x left the manifest, so its handle must be dropped",
+    );
+    assert!(
+        !fx.repo_configs.load().repos.contains_key("repo/x"),
+        "repo/x must no longer be served",
     );
 }
 

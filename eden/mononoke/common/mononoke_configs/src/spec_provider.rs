@@ -59,3 +59,6 @@ impl RepoSpecHandle {
         }
     }
 }
+
+#[cfg(fbcode_build)]
+mod facebook;
