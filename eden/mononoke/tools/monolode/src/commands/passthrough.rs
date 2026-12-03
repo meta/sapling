@@ -61,7 +61,7 @@ pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
     if !args
         .args
         .iter()
-        .any(|a| a == "--host" || a == "-H" || a.starts_with("--host="))
+        .any(|a| a == "--host" || a.starts_with("--host=") || (a.starts_with("-H") && a.len() > 1))
     {
         let addr = services::read_addr(deployment, "scs")
             .ok_or_else(|| anyhow!("scs is not running (no bound address)"))?;

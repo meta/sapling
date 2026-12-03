@@ -95,7 +95,8 @@ pub(crate) const BINARY_NAMES: [&str; 8] = [
     "scsc",
 ];
 
-/// Binaries a `--bin-dir` may omit: the on-request-only services.
+/// Binaries a `--bin-dir` or `--binaries-file` may omit: the
+/// on-request-only services.
 pub(crate) const OPTIONAL_BINARY_NAMES: [&str; 2] = ["lfs_server", "land_service"];
 
 pub(crate) fn parse_binaries_file(path: &Path) -> Result<BTreeMap<String, PathBuf>> {

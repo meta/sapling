@@ -33,7 +33,7 @@ use serde_json::json;
 /// it under the test JustKnobs) and `skeleton_manifests_v2`. The smoke test
 /// derives all of these; if this list drifts from what the servers can
 /// derive, that test is what fails.
-pub const DERIVED_DATA_TYPES: &[&str] = &[
+pub(crate) const DERIVED_DATA_TYPES: &[&str] = &[
     "blame",
     "blame_v3",
     "bssm_v3",
@@ -57,24 +57,24 @@ pub const DERIVED_DATA_TYPES: &[&str] = &[
 ];
 
 /// The deployment file under a `--config` root.
-pub fn deployment_path(config_dir: &Path, deployment: &str) -> std::path::PathBuf {
+pub(crate) fn deployment_path(config_dir: &Path, deployment: &str) -> std::path::PathBuf {
     config_dir
         .join("deployments")
         .join(format!("{deployment}.json"))
 }
 
 /// A repo's RepoSpec path within `repos/`, as the deployment records it.
-pub fn spec_path(repo_name: &str) -> String {
+pub(crate) fn spec_path(repo_name: &str) -> String {
     format!("local/{repo_name}")
 }
 
-pub fn repo_spec_path(config_dir: &Path, repo_name: &str) -> std::path::PathBuf {
+pub(crate) fn repo_spec_path(config_dir: &Path, repo_name: &str) -> std::path::PathBuf {
     config_dir
         .join("repos")
         .join(format!("{}.json", spec_path(repo_name)))
 }
 
-pub fn storage_config(deployment_dir: &Path) -> Value {
+pub(crate) fn storage_config(deployment_dir: &Path) -> Value {
     let data = deployment_dir.join("data");
     let sqlite = data.join("sqlite");
     json!({
@@ -93,7 +93,7 @@ pub fn storage_config(deployment_dir: &Path) -> Value {
     })
 }
 
-pub fn common_config(deployment_dir: &Path) -> Value {
+pub(crate) fn common_config(deployment_dir: &Path) -> Value {
     let data = deployment_dir.join("data");
     json!({
         "enable_http_control_api": true,
@@ -162,9 +162,9 @@ fn preset_config(types: &[&str]) -> Value {
 
 /// The MononokeService values (repos.thrift) a local deployment runs:
 /// COMMAND for one-shot tools, then the servers.
-pub const LOCAL_SERVICES: &[i32] = &[1, 2, 3, 4, 5, 7];
+pub(crate) const LOCAL_SERVICES: &[i32] = &[1, 2, 3, 4, 5, 7];
 
-pub fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
+pub(crate) fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
     let services: serde_json::Map<String, Value> = LOCAL_SERVICES
         .iter()
         .map(|s| (s.to_string(), json!({"legacy_tier": deployment})))
@@ -182,7 +182,7 @@ pub fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
     })
 }
 
-pub const GIT_DERIVED_DATA_TYPES: &[&str] = &[
+pub(crate) const GIT_DERIVED_DATA_TYPES: &[&str] = &[
     "blame",
     "blame_v3",
     "bssm_v3",
@@ -218,14 +218,14 @@ fn repo_spec(repo_name: &str, repo_id: i32, scheme: i32, preset: &str) -> Value 
 
 /// A Mercurial-personality RepoSpec. Commit identity scheme 2 is
 /// `RawCommitIdentityScheme::HG`.
-pub fn hg_repo_spec(repo_name: &str, repo_id: i32) -> Value {
+pub(crate) fn hg_repo_spec(repo_name: &str, repo_id: i32) -> Value {
     repo_spec(repo_name, repo_id, 2, "hg")
 }
 
 /// A Git-personality RepoSpec. Commit identity scheme 3 is
 /// `RawCommitIdentityScheme::GIT`. Bookmarks for git repos live under
 /// `heads/` (the git server serves only `heads/*` as branches).
-pub fn git_repo_spec(repo_name: &str, repo_id: i32) -> Value {
+pub(crate) fn git_repo_spec(repo_name: &str, repo_id: i32) -> Value {
     repo_spec(repo_name, repo_id, 3, "git")
 }
 
@@ -253,7 +253,7 @@ pub(crate) fn repo_scheme(config_dir: &Path, repo_name: &str) -> Result<RepoSche
 
 /// Deserialize into the generated thrift types and run the same parsing the
 /// servers run, so an invalid manifest or RepoSpec is rejected here.
-pub fn validate(deployment: &Value, specs: &[Value]) -> Result<()> {
+pub(crate) fn validate(deployment: &Value, specs: &[Value]) -> Result<()> {
     let deployment: Deployment = serde_json::from_value(deployment.clone())
         .context("deployment does not deserialize as a Deployment")?;
     let manifest = TierManifest {
@@ -283,7 +283,7 @@ pub fn validate(deployment: &Value, specs: &[Value]) -> Result<()> {
     Ok(())
 }
 
-pub fn read_json(path: &Path) -> Result<Value> {
+pub(crate) fn read_json(path: &Path) -> Result<Value> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
@@ -292,7 +292,7 @@ pub fn read_json(path: &Path) -> Result<Value> {
 /// Write JSON atomically: a sibling temp file renamed into place, so a
 /// reader (including a running server's config watcher) never sees a
 /// partial file.
-pub fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
+pub(crate) fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -305,7 +305,7 @@ pub fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn repo_names(deployment: &Value) -> Vec<String> {
+pub(crate) fn repo_names(deployment: &Value) -> Vec<String> {
     deployment["repos"]
         .as_array()
         .map(|repos| {
@@ -317,7 +317,7 @@ pub fn repo_names(deployment: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn allocate_repo_id(deployment: &Value, requested: Option<i32>) -> Result<i32> {
+pub(crate) fn allocate_repo_id(deployment: &Value, requested: Option<i32>) -> Result<i32> {
     let used: Vec<i32> = deployment["repos"]
         .as_array()
         .map(|repos| {

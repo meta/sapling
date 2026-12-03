@@ -41,6 +41,45 @@ pub(crate) struct RefreshArgs {
     pub(crate) mode: Option<String>,
 }
 
+/// Copy `src` to `dest` with debug info stripped, via a temp sibling
+/// and rename so a failed objcopy cannot leave a partial binary behind.
+fn save_stripped(src: &std::path::Path, dest: &std::path::Path) -> Result<()> {
+    if src == dest {
+        return Ok(());
+    }
+    let bin_dir = dest
+        .parent()
+        .expect("binary destinations live in the deployment's bin/");
+    let name = dest
+        .file_name()
+        .expect("binary destinations have a file name")
+        .to_string_lossy();
+    let tmp = bin_dir.join(format!(".{name}.tmp"));
+    let status = std::process::Command::new("objcopy")
+        .args(["--strip-debug"])
+        .arg(src)
+        .arg(&tmp)
+        .status()
+        .context("running objcopy (is binutils installed?)")?;
+    if !status.success() {
+        std::fs::remove_file(&tmp).ok();
+        bail!("objcopy --strip-debug failed for {}", src.display());
+    }
+    std::fs::rename(&tmp, dest).with_context(|| format!("renaming into {}", dest.display()))?;
+    Ok(())
+}
+
+/// Whether `dest` is already a saved copy of the running `exe`. The
+/// `bin/monolode` symlink buck mode leaves also resolves to `exe`, so only
+/// a regular file counts.
+fn is_saved_copy(exe: &std::path::Path, dest: &std::path::Path) -> bool {
+    !dest.is_symlink()
+        && matches!(
+            (exe.canonicalize(), dest.canonicalize()),
+            (Ok(exe), Ok(dest)) if exe == dest
+        )
+}
+
 pub(crate) fn run(
     deployment: &mut LocalDeployment,
     command: Commands,
@@ -122,28 +161,47 @@ pub(crate) fn run(
             let mut saved = std::collections::BTreeMap::new();
             for (name, src) in &current {
                 let dest = bin_dir.join(name);
-                if src != &dest {
-                    // Strip into a temp sibling and rename, so a failed
-                    // objcopy cannot leave a partial binary in bin/.
-                    let tmp = bin_dir.join(format!(".{name}.tmp"));
-                    let status = std::process::Command::new("objcopy")
-                        .args(["--strip-debug"])
-                        .arg(src)
-                        .arg(&tmp)
-                        .status()
-                        .context("running objcopy (is binutils installed?)")?;
-                    if !status.success() {
-                        std::fs::remove_file(&tmp).ok();
-                        bail!("objcopy --strip-debug failed for {}", src.display());
-                    }
-                    std::fs::rename(&tmp, &dest)
-                        .with_context(|| format!("renaming into {}", dest.display()))?;
-                }
+                save_stripped(src, &dest)?;
                 saved.insert(name.clone(), dest);
+            }
+            // Save monolode itself too, replacing the bin/monolode
+            // symlink buck mode leaves, so the saved deployment stays
+            // drivable after the buck-out it was built in is gone.
+            let dest = bin_dir.join("monolode");
+            let exe = std::env::current_exe().context("locating the running monolode")?;
+            if !is_saved_copy(&exe, &dest) {
+                save_stripped(&exe, &dest)?;
             }
             write_binaries_file(&deployment.dir, &saved)?;
             println!("saved stripped binaries into bin/ and regenerated binaries.txt");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_regular_file_is_a_saved_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("monolode");
+        std::fs::write(&exe, b"binary").expect("write exe");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&exe, &link).expect("symlink");
+
+        assert!(
+            !is_saved_copy(&exe, &link),
+            "a symlink to the running binary must be replaced"
+        );
+        assert!(
+            is_saved_copy(&exe, &exe),
+            "the running binary as a regular file is already saved"
+        );
+        assert!(
+            !is_saved_copy(&exe, &dir.path().join("missing")),
+            "a missing destination is not saved"
+        );
     }
 }

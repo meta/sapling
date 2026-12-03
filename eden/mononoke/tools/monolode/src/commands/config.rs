@@ -108,6 +108,51 @@ fn all_specs(deployment: &LocalDeployment, manifest: &Value) -> Result<Vec<Value
         .collect()
 }
 
+/// The working copy `config edit` edits instead of the live file, and a
+/// snapshot of the live file the edit started from.
+fn edit_paths(path: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    (
+        path.with_extension("tmpedit"),
+        path.with_extension("tmpedit.base"),
+    )
+}
+
+/// Start editing `path`: copy it to a working copy, or resume the copy an
+/// earlier failed edit kept. Resuming is refused if the live file changed
+/// since that edit began, so saving it cannot discard the newer change.
+fn begin_edit(path: &std::path::Path) -> Result<std::path::PathBuf> {
+    let (tmp, base) = edit_paths(path);
+    if tmp.exists() {
+        let live = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        if std::fs::read(&base).ok().as_deref() != Some(live.as_slice()) {
+            bail!(
+                "{} changed since the edit kept at {} began; merge that edit by hand, or delete it to start afresh",
+                path.display(),
+                tmp.display()
+            );
+        }
+        eprintln!("resuming kept edit at {}", tmp.display());
+    } else {
+        for copy in [&tmp, &base] {
+            std::fs::copy(path, copy)
+                .with_context(|| format!("copying {} for editing", path.display()))?;
+        }
+    }
+    Ok(tmp)
+}
+
+/// Finish an edit of `path`. A failed edit keeps its working copy:
+/// validation failures are typically a typo away from correct.
+fn end_edit(path: &std::path::Path, failed: bool) {
+    let (tmp, base) = edit_paths(path);
+    if failed {
+        eprintln!("edited copy kept at {}", tmp.display());
+    } else {
+        std::fs::remove_file(&tmp).ok();
+        std::fs::remove_file(&base).ok();
+    }
+}
+
 pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()> {
     match command {
         Commands::Get { repo, key } => {
@@ -161,9 +206,7 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
             // spec where reconcile and the next start will read it.
             // $EDITOR goes through sh: values like `code --wait` name a
             // program plus arguments, not a single program.
-            let tmp = path.with_extension("tmpedit");
-            std::fs::copy(&path, &tmp)
-                .with_context(|| format!("copying {} for editing", path.display()))?;
+            let tmp = begin_edit(&path)?;
             let status = std::process::Command::new("sh")
                 .args(["-c", &format!("{editor} \"$@\""), "sh"])
                 .arg(&tmp)
@@ -187,14 +230,7 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
                 println!("RepoSpec for {repo} updated and validated");
                 Ok(())
             })();
-            if result.is_err() {
-                // Keep the edited copy: validation failures are
-                // typically a typo away from correct, and making the
-                // user redo the edit from scratch helps no one.
-                eprintln!("edited copy kept at {}", tmp.display());
-            } else {
-                std::fs::remove_file(&tmp).ok();
-            }
+            end_edit(&path, result.is_err());
             result
         }
     }
@@ -216,5 +252,28 @@ mod tests {
             &Value::String("x".into())
         );
         assert!(dotted_get(&doc, "a.missing").is_err());
+    }
+
+    #[test]
+    fn kept_edit_resumes_only_while_the_live_file_is_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("repo.json");
+        std::fs::write(&path, "{\"a\": 1}").expect("write spec");
+        let tmp = begin_edit(&path).expect("fresh edit");
+        std::fs::write(&tmp, "{\"a\": 2}").expect("edit");
+        end_edit(&path, true);
+
+        assert_eq!(
+            begin_edit(&path).expect("resume"),
+            tmp,
+            "an unchanged spec resumes"
+        );
+        std::fs::write(&path, "{\"a\": 3}").expect("newer change");
+        assert!(
+            begin_edit(&path).is_err(),
+            "resuming would overwrite the newer change to the live spec"
+        );
+        end_edit(&path, false);
+        assert!(!tmp.exists(), "a finished edit removes its working copy");
     }
 }

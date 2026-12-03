@@ -56,15 +56,18 @@ One of these at `init` time, recorded in `binaries.txt`:
 - `--save` — build with Buck, then copy stripped binaries into
   `bin/` (`objcopy --strip-debug`); stable until the next
   `binaries refresh`. `monolode binaries save` does the same copy for
-  the current binaries without rebuilding.
+  the current binaries without rebuilding, and also saves Monolode
+  itself (replacing the `bin/monolode` symlink buck mode leaves).
 - `--prod` — fetch the production `fbpkg` packages and mount them
   with squashfuse under `fbpkg/<name>/mnt`; the one-shot tools are
-  still Buck-built (they have no packages).
+  still Buck-built (they have no packages). `binaries refresh`
+  fetches every package, and unmounts every image it replaces,
+  before swapping any, so a failure leaves the old binaries running.
 - `--bin-dir DIR` — use binaries already in a directory. `lfs_server`
   and `land_service` may be absent (the land service does not exist
   in open-source builds).
-- `--binaries-file FILE` — read `name=path` lines from a file, as the
-  integration tests provide.
+- `--binaries-file FILE` — read `name=path` lines from a file. As
+  with `--bin-dir`, `lfs_server` and `land_service` may be absent.
 
 Buck builds default to `@fbcode//mode/opt`. `--oss` selects
 `@fbcode//mode/dev-rust-oss`, `--dev` selects `@fbcode//mode/dev`,

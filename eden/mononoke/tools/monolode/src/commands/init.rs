@@ -248,10 +248,11 @@ pub(crate) fn run(
                 Ok((name, path))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        for name in BINARY_NAMES {
-            if !binaries.contains_key(name) {
-                bail!("--binaries-file {} has no {name} entry", file.display());
-            }
+        if let Some(name) = BINARY_NAMES
+            .iter()
+            .find(|name| !binaries.contains_key(**name) && !OPTIONAL_BINARY_NAMES.contains(name))
+        {
+            bail!("--binaries-file {} has no {name} entry", file.display());
         }
         ("file", binaries)
     } else {

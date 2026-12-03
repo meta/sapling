@@ -529,7 +529,10 @@ pub(crate) fn start_one(
             println!("{service} server is up at {addr} (pid {pid})");
             Ok(())
         }
-        Err(e) if preferred != 0 => {
+        Err(e) if preferred != 0 && !pid_alive(pid) => {
+            // Only a dead server means the reused port was taken; a live
+            // but slow server keeps its port (and the error) instead of
+            // being killed and moved.
             eprintln!(
                 "{service} server did not come up on reused port {preferred} ({e}); retrying on a fresh port"
             );
@@ -572,6 +575,20 @@ pub(crate) fn stop_one(deployment: &LocalDeployment, service: &str) -> Result<()
         if pid_alive(pid) {
             // SAFETY: as above.
             unsafe { libc::kill(pid, libc::SIGKILL) };
+            // Wait for the kill to land before dropping the pidfile, so
+            // a following start does not race a dying server.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while pid_alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if pid_alive(pid) {
+                // Still alive (stuck in the kernel, say on a hung FUSE
+                // mount): keep the pidfile so a later start does not
+                // race it.
+                bail!(
+                    "{service} server (pid {pid}) did not exit after SIGKILL; leaving its pidfile"
+                );
+            }
         }
     }
     for ext in ["pid", "addr"] {

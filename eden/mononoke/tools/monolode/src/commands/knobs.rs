@@ -12,6 +12,7 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
+use serde_json::Map;
 use serde_json::Value;
 
 use crate::config;
@@ -40,6 +41,17 @@ fn section_of(knobs: &Value, name: &str) -> Option<&'static str> {
         .iter()
         .find(|s| knobs[*s].as_object().is_some_and(|m| m.contains_key(name)))
         .copied()
+}
+
+/// The section's knobs, creating the section if it is missing. A section
+/// that is present but not an object is an error, not overwritten.
+fn section_mut<'a>(knobs: &'a mut Value, section: &str) -> Result<&'a mut Map<String, Value>> {
+    if knobs[section].is_null() {
+        knobs[section] = Value::Object(Map::new());
+    }
+    knobs[section]
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("{section} in just_knobs.json is not an object"))
 }
 
 pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()> {
@@ -86,13 +98,41 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
                 ),
                 _ => Value::String(value.clone()),
             };
-            knobs[section]
-                .as_object_mut()
-                .ok_or_else(|| anyhow!("just_knobs.json has no {section} object"))?
-                .insert(name.clone(), parsed);
+            section_mut(&mut knobs, section)?.insert(name.clone(), parsed);
             config::write_json_atomic(&path, &knobs)?;
             println!("set {name} ({section}); takes effect on the next service start");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn section_mut_creates_missing_sections() {
+        let mut knobs = json!({"ints": {"a": 1}, "strings": null});
+        section_mut(&mut knobs, "bools")
+            .expect("a missing section should be created")
+            .insert("b".to_owned(), Value::Bool(true));
+        section_mut(&mut knobs, "strings").expect("a null section should be created");
+        assert_eq!(
+            knobs,
+            json!({"ints": {"a": 1}, "bools": {"b": true}, "strings": {}}),
+            "existing sections are kept and missing ones added"
+        );
+    }
+
+    #[test]
+    fn section_mut_refuses_non_object_sections() {
+        let mut knobs = json!({"bools": ["x"]});
+        assert!(
+            section_mut(&mut knobs, "bools").is_err(),
+            "a non-object section is an error"
+        );
+        assert_eq!(knobs, json!({"bools": ["x"]}), "and is left unchanged");
     }
 }
