@@ -405,6 +405,8 @@ ImmediateFuture<FSKitDispatcher::ReaddirRes> FSKitDispatcherImpl::readdir(
     InodeNumber dir,
     FileOffset offset,
     uint32_t count,
+    ReaddirBudget budget,
+    uint64_t requestedAttributes,
     const ObjectFetchContextPtr& context) {
   if (count == 0) {
     // A page with no room is empty without being the end of the listing, so a
@@ -420,7 +422,11 @@ ImmediateFuture<FSKitDispatcher::ReaddirRes> FSKitDispatcherImpl::readdir(
               return std::move(inode);
             });
       })
-      .thenValue([offset, count](const TreeInodePtr& inode) {
+      .thenValue([offset,
+                  count,
+                  budget,
+                  requestedAttributes,
+                  context = context.copy()](const TreeInodePtr& inode) {
         inode->markGcRef();
         // Offset scheme (matching readdirImpl):
         //   0: start at the beginning
@@ -428,21 +434,133 @@ ImmediateFuture<FSKitDispatcher::ReaddirRes> FSKitDispatcherImpl::readdir(
         //   2: start after ..
         //   2+N: start after inode N
         std::vector<ReaddirEntry> entries;
+        // With attributes: one element per entry, the inode of a child that
+        // was loaded when it was listed, null otherwise.
+        std::vector<InodePtr> loaded;
+        const bool wantAttributes = requestedAttributes != 0;
+        // Room for a whole page, so that the entries are not moved while the
+        // page grows. `count` is the caller's, so no more than this is
+        // reserved.
+        constexpr size_t kReservedEntries = 256;
+        entries.reserve(std::min<size_t>(count, kReservedEntries));
+        if (wantAttributes) {
+          loaded.reserve(std::min<size_t>(count, kReservedEntries));
+        }
+        size_t usedBytes = 0;
         const bool isEof = inode->fskitReaddir(
             offset,
-            [&entries, count](
-                folly::StringPiece name, const DirEntry& entry, uint64_t) {
-              if (entries.size() >= count) {
+            [&entries, &loaded, &usedBytes, count, budget, wantAttributes](
+                folly::StringPiece name,
+                const DirEntry& entry,
+                uint64_t cookie) {
+              const auto entryBytes = budget.entryBytes + name.size();
+              if (entries.size() >= count ||
+                  (!entries.empty() && usedBytes + entryBytes > budget.bytes)) {
                 return false;
               }
+              usedBytes += entryBytes;
               entries.push_back(
                   ReaddirEntry{
                       entry.getInodeNumber(),
                       name.str(),
-                      static_cast<uint8_t>(entry.getDtype())});
+                      static_cast<uint8_t>(entry.getDtype()),
+                      static_cast<FileOffset>(cookie),
+                      std::nullopt});
+              if (wantAttributes) {
+                // fskitReaddir holds the contents lock for every entry that
+                // has an inode, which is what makes its pointer safe to take.
+                //
+                // TODO: measure taking the stat of a loaded file here, under
+                // the listing's contents lock, with
+                // FileInode::tryGetCachedStat(). In process it cut the
+                // instructions of a loaded entry by a further 8 to 10 percent.
+                // It takes each file's state lock while the directory's
+                // contents lock is held, so a slow write to one file can hold
+                // up changes to the directory, and the access to the file is
+                // no longer logged. It has not been measured under concurrent
+                // load.
+                loaded.push_back(entry.getInodePtr());
+              }
               return true;
             });
-        return ReaddirRes{std::move(entries), isEof};
+        ReaddirRes result{std::move(entries), 1, isEof};
+        if (!wantAttributes) {
+          return ImmediateFuture<ReaddirRes>{std::move(result)};
+        }
+
+        const auto setAttributes = [](ReaddirEntry& entry,
+                                      folly::Try<struct stat> attributes) {
+          if (attributes.hasValue()) {
+            entry.attributes = std::move(attributes).value();
+          } else {
+            XLOG_EVERY_MS(WARN, 60000)
+                << "FSKit readdir failed to resolve attributes: "
+                << attributes.exception().what();
+          }
+        };
+        // "." has the cookie 1 and ".." the cookie 2. Every other entry has
+        // the cookie of its inode number plus 2.
+        const auto isDotEntry = [](const ReaddirEntry& entry) {
+          return entry.cookie <= 2;
+        };
+
+        // The children that were not loaded when they were listed are loaded
+        // together, with one acquisition of the directory's contents lock.
+        std::vector<ImmediateFuture<InodePtr>> batch;
+        {
+          std::vector<std::pair<PathComponentPiece, InodeNumber>> wanted;
+          for (size_t i = 0; i < result.entries.size(); ++i) {
+            const auto& entry = result.entries[i];
+            if (!loaded[i] && !isDotEntry(entry)) {
+              // The name came out of the directory, so it is a valid component.
+              wanted.emplace_back(
+                  PathComponentPiece{entry.name, detail::SkipPathSanityCheck{}},
+                  entry.ino);
+            }
+          }
+          if (!wanted.empty()) {
+            batch = inode->fskitLoadChildren(wanted, context);
+          }
+        }
+
+        // These transient InodePtrs are only used for stat; unlike lookup(),
+        // they do not create references for the FSKit client.
+        std::vector<ImmediateFuture<folly::Unit>> attributeFutures;
+        size_t nextInBatch = 0;
+        for (size_t i = 0; i < result.entries.size(); ++i) {
+          auto& entry = result.entries[i];
+          if (isDotEntry(entry)) {
+            continue;
+          }
+          // A child that was loaded when it was listed is stat'd through the
+          // inode the listing saw, whatever its name refers to by now.
+          auto attributes = loaded[i]
+              ? statHelper(loaded[i], context)
+              : std::move(batch[nextInBatch++])
+                    .thenValue(
+                        [context = context.copy()](const InodePtr& child) {
+                          return statHelper(child, context);
+                        });
+          if (attributes.isReady()) {
+            setAttributes(entry, std::move(attributes).getTry());
+            continue;
+          }
+          attributeFutures.push_back(
+              std::move(attributes)
+                  .thenTry([&entry,
+                            setAttributes](folly::Try<struct stat> attributes) {
+                    setAttributes(entry, std::move(attributes));
+                    return folly::unit;
+                  }));
+        }
+        if (attributeFutures.empty()) {
+          return ImmediateFuture<ReaddirRes>{std::move(result)};
+        }
+        return collectAllSafe(std::move(attributeFutures))
+            .thenValue([result = std::move(result)](
+                           std::vector<folly::Unit>&&) mutable {
+              return std::move(result);
+            });
       });
 }
 

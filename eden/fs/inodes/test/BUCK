@@ -274,8 +274,10 @@ cpp_unittest(
         "//eden/fs/inodes:inode_metadata",
         "//eden/fs/inodes:inodes",
         "//eden/fs/store:context",
+        "//eden/fs/telemetry:stats",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
         "//eden/fs/testharness:test_mount",
+        "//fb303:service_data",
     ],
 )
 

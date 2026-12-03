@@ -430,12 +430,28 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    * Call `add` for each entry that follows `off`, in the order and with the
    * offsets of nfsReaddir, until `add` returns false.
    *
+   * `add` runs with the contents lock held for reading, except for "." and
+   * "..", whose entries have no inode. So it may take DirEntry::getInodePtr()
+   * of its entry. It must not load a child, block, or drop an InodePtr there.
+   *
    * Returns whether the listing is complete.
    */
   bool fskitReaddir(
       off_t off,
       folly::FunctionRef<bool(folly::StringPiece, const DirEntry&, uint64_t)>
           add);
+
+  /**
+   * Get or start loading the children in `wanted`, each a name with the inode
+   * number that a listing reported for it, taking the contents lock once for
+   * all of them.
+   *
+   * Returns one future per child, in the order of `wanted`. A name that no
+   * longer refers to that inode number fails with ESTALE.
+   */
+  std::vector<ImmediateFuture<InodePtr>> fskitLoadChildren(
+      folly::Range<const std::pair<PathComponentPiece, InodeNumber>*> wanted,
+      const ObjectFetchContextPtr& context);
 #endif
 
   /**

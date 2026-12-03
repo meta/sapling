@@ -9,6 +9,7 @@
 
 #include <sys/stat.h>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -166,17 +167,40 @@ class FSKitDispatcher {
     InodeNumber ino;
     std::string name;
     uint8_t type; // DT_REG, DT_DIR, etc.
+    FileOffset cookie;
+    std::optional<struct stat> attributes;
   };
 
   struct ReaddirRes {
     std::vector<ReaddirEntry> entries;
+    uint64_t verifier;
     bool isEof;
   };
 
+  /**
+   * The bytes a readdir page may take in the caller's reply. Only the caller
+   * knows how it encodes an entry, so it says what one costs: `entryBytes`
+   * plus the length of the name. The first entry of a page is returned
+   * whatever it costs.
+   */
+  struct ReaddirBudget {
+    size_t bytes;
+    size_t entryBytes;
+  };
+
+  /**
+   * A page ends at `count` entries or before the entry that would take it
+   * over `budget`, whichever comes first, and attributes are read only for
+   * the entries of the page. isEof is set only when no entry is left.
+   */
   virtual ImmediateFuture<ReaddirRes> readdir(
       InodeNumber dir,
       FileOffset offset,
       uint32_t count,
+      ReaddirBudget budget,
+      // Zero requests names and types only. Nonzero requests the fixed v1
+      // attribute set without taking lookup references.
+      uint64_t requestedAttributes,
       const ObjectFetchContextPtr& context) = 0;
 
   /**

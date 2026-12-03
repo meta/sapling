@@ -103,6 +103,8 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       InodeNumber dir,
       FileOffset offset,
       uint32_t count,
+      ReaddirBudget budget,
+      uint64_t requestedAttributes,
       const ObjectFetchContextPtr& context) override;
 
   void reclaim(InodeNumber ino, uint64_t count) override;

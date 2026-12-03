@@ -186,6 +186,8 @@ class MetadataDispatcher final : public FSKitDispatcher {
       InodeNumber,
       FileOffset,
       uint32_t,
+      ReaddirBudget,
+      uint64_t,
       const ObjectFetchContextPtr&) override {
     unsupported();
   }

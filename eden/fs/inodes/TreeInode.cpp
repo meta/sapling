@@ -4074,6 +4074,52 @@ bool TreeInode::fskitReaddir(
   }
   return isEof;
 }
+
+std::vector<ImmediateFuture<InodePtr>> TreeInode::fskitLoadChildren(
+    folly::Range<const std::pair<PathComponentPiece, InodeNumber>*> wanted,
+    const ObjectFetchContextPtr& context) {
+  std::vector<ImmediateFuture<InodePtr>> children;
+  children.reserve(wanted.size());
+  // Reserved, so that nothing allocates between a loadChild() and the
+  // emplace_back that makes sure of its clean-up.
+  std::vector<std::pair<PathComponentPiece, LoadChildCleanUp>> cleanUps;
+  cleanUps.reserve(wanted.size());
+
+  // SCOPE_EXIT must precede lockContentsWrite() so cleanups drain after the
+  // lock is released, even on exception.
+  SCOPE_EXIT {
+    for (auto& [name, cleanUp] : cleanUps) {
+      loadChildCleanUp(name, std::move(cleanUp));
+    }
+  };
+  // One hold for the whole page. One hold per 16 children makes a listing
+  // alone no faster (+1.8 % at 1,000 files, +1.5 % at 20,000) and, with 4
+  // other threads in the directory, 8.6 % slower, while their lookups wait
+  // 108 us instead of 192 us.
+  // TODO: one hold per 16 children if other threads' lookups during a listing
+  // matter more.
+  auto contents = lockContentsWrite();
+  for (const auto& [name, ino] : wanted) {
+    const auto iter = contents->entries.find(name);
+    if (iter == contents->entries.end() ||
+        iter->second.getInodeNumber() != ino) {
+      children.emplace_back(
+          folly::Try<InodePtr>{std::system_error(
+              ESTALE,
+              std::generic_category(),
+              "FSKit readdir entry changed during attribute lookup")});
+      continue;
+    }
+    if (auto child = iter->second.getInodePtr()) {
+      children.emplace_back(std::move(child));
+      continue;
+    }
+    auto [future, cleanUp] = loadChild(contents, name, context);
+    cleanUps.emplace_back(name, std::move(cleanUp));
+    children.emplace_back(std::move(future));
+  }
+  return children;
+}
 #endif
 
 InodeMap* TreeInode::getInodeMap() const {

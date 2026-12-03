@@ -9,12 +9,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
+#include <fb303/ServiceData.h>
 #include <folly/ScopeGuard.h>
 #include <folly/io/IOBuf.h>
 #include <folly/test/TestUtils.h>
@@ -29,6 +31,7 @@
 #include "eden/fs/inodes/ServerState.h"
 #include "eden/fs/inodes/TreeInode.h"
 #include "eden/fs/store/ObjectFetchContext.h"
+#include "eden/fs/telemetry/EdenStats.h"
 #include "eden/fs/testharness/FakeBackingStore.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/TestMount.h"
@@ -41,15 +44,73 @@ namespace {
 
 constexpr std::chrono::seconds kWait{10};
 
+// Only the entry count ends a page.
+constexpr FSKitDispatcher::ReaddirBudget kNoByteBudget{
+    std::numeric_limits<size_t>::max(),
+    0};
+
+constexpr size_t kLongNameCount = 300;
+
+std::string longName(size_t index) {
+  auto name = std::to_string(index);
+  name.insert(0, 250 - name.size(), '0');
+  return name;
+}
+
+/**
+ * A page as one line per entry, sorted: what the attributes of the entry say,
+ * or that it has none.
+ */
+std::vector<std::string> describe(const FSKitDispatcher::ReaddirRes& page) {
+  std::vector<std::string> lines;
+  for (const auto& entry : page.entries) {
+    if (!entry.attributes) {
+      lines.push_back(entry.name + " without attributes");
+      continue;
+    }
+    const auto& st = *entry.attributes;
+    if (st.st_ino != entry.ino.get()) {
+      lines.push_back(entry.name + " with the attributes of another inode");
+    } else if (S_ISDIR(st.st_mode)) {
+      lines.push_back(entry.name + " directory");
+    } else {
+      lines.push_back(
+          entry.name + (S_ISLNK(st.st_mode) ? " symlink " : " file ") +
+          std::to_string(st.st_size));
+    }
+  }
+  std::sort(lines.begin(), lines.end());
+  return lines;
+}
+
+/** The directory "kinds" of the fixture, listed with attributes. */
+std::vector<std::string> kindsListing() {
+  return {
+      ". without attributes",
+      ".. without attributes",
+      "a.txt file 1",
+      "bb.txt file 2",
+      "link symlink 5",
+      "sub directory",
+  };
+}
+
 class FSKitDispatcherTest : public ::testing::Test {
  protected:
   FSKitDispatcherTest() {
     mount_.setMountProtocol(MountProtocol::FSKIT);
-    FakeTreeBuilder builder;
-    builder.setFile("dir/committed.txt", "hello fskit\n");
-    builder.setFile("restricted/secret.txt", "secret\n");
-    builder.setDirIsRestricted("restricted");
-    mount_.initialize(builder);
+    builder_.setFile("dir/committed.txt", "hello fskit\n");
+    builder_.setFile("restricted/secret.txt", "secret\n");
+    builder_.setDirIsRestricted("restricted");
+    for (size_t i = 0; i < kLongNameCount; ++i) {
+      // Each file has its own blob, so each stat fetches a size of its own.
+      builder_.setFile("long/" + longName(i), longName(i));
+    }
+    builder_.setFile("kinds/a.txt", "a");
+    builder_.setFile("kinds/bb.txt", "bb");
+    builder_.setSymlink("kinds/link", "a.txt");
+    builder_.setFile("kinds/sub/inner.txt", "inner");
+    mount_.initialize(builder_);
     dispatcher_ =
         std::make_unique<FSKitDispatcherImpl>(mount_.getEdenMount().get());
   }
@@ -66,24 +127,36 @@ class FSKitDispatcherTest : public ::testing::Test {
     return mount_.getEdenMount()->getRootInode()->getNodeId();
   }
 
+  /** `dir` from the start, in one page, with attributes. */
+  ImmediateFuture<FSKitDispatcher::ReaddirRes> listWithAttributes(
+      const TreeInodePtr& dir) {
+    return dispatcher_->readdir(
+        dir->getNodeId(), 0, 100, kNoByteBudget, UINT64_MAX, context_);
+  }
+
+  InodeMap::InodeCounts loadedInodes() {
+    return mount_.getEdenMount()->getInodeMap()->getInodeCounts();
+  }
+
+  struct ReaddirIndexCounters {
+    int64_t hit;
+    int64_t cached;
+  };
+
+  ReaddirIndexCounters readdirIndexCounters() {
+    mount_.getServerState()->getStats()->flush();
+    auto* data = facebook::fb303::ServiceData::get();
+    return {
+        data->getCounterIfExists("inodes.readdir_index_hit.sum").value_or(0),
+        data->getCounterIfExists("inodes.readdir_index_cached.sum").value_or(0),
+    };
+  }
+
+  FakeTreeBuilder builder_;
   TestMount mount_;
   std::unique_ptr<FSKitDispatcherImpl> dispatcher_;
   ObjectFetchContextPtr context_ = ObjectFetchContext::getNullContext();
 };
-
-/**
- * The offset that resumes after an entry: 1 after ".", 2 after "..", and the
- * entry's inode number plus 2 after any other entry.
- */
-FileOffset offsetAfter(const FSKitDispatcher::ReaddirEntry& entry) {
-  if (entry.name == ".") {
-    return 1;
-  }
-  if (entry.name == "..") {
-    return 2;
-  }
-  return static_cast<FileOffset>(entry.ino.get() + 2);
-}
 
 } // namespace
 
@@ -105,11 +178,15 @@ TEST_F(FSKitDispatcherTest, lookupGetattrReaddir) {
   EXPECT_TRUE(res.isEof);
   EXPECT_EQ("hello fskit\n", res.data->moveToFbString().toStdString());
 
-  auto page = get(dispatcher_->readdir(dirIno, 0, 100, context_));
+  auto page = get(dispatcher_->readdir(
+      dirIno, 0, 100, kNoByteBudget, UINT64_MAX, context_));
   EXPECT_TRUE(page.isEof);
+  EXPECT_EQ(1, page.verifier);
   // ".", "..", and the committed file.
   EXPECT_EQ(3, page.entries.size());
   EXPECT_EQ("committed.txt", page.entries.back().name);
+  ASSERT_TRUE(page.entries.back().attributes.has_value());
+  EXPECT_EQ(12, page.entries.back().attributes->st_size);
 
   // Return the two lookup references.
   dispatcher_->reclaim(dirIno, 1);
@@ -134,7 +211,8 @@ TEST_F(FSKitDispatcherTest, readdirListsLargeDirectoryOnceForEachPageSize) {
     FileOffset offset = 0;
     bool isEof = false;
     while (!isEof) {
-      auto page = get(dispatcher_->readdir(dirIno, offset, pageSize, context_));
+      auto page = get(dispatcher_->readdir(
+          dirIno, offset, pageSize, kNoByteBudget, 0, context_));
       ASSERT_FALSE(page.entries.empty());
       if (!page.isEof) {
         EXPECT_EQ(pageSize, page.entries.size());
@@ -144,7 +222,7 @@ TEST_F(FSKitDispatcherTest, readdirListsLargeDirectoryOnceForEachPageSize) {
       }
       // A listing that repeats entries must not loop forever.
       ASSERT_LE(names.size(), expected.size());
-      offset = offsetAfter(page.entries.back());
+      offset = page.entries.back().cookie;
       isEof = page.isEof;
     }
 
@@ -157,6 +235,214 @@ TEST_F(FSKitDispatcherTest, readdirListsLargeDirectoryOnceForEachPageSize) {
   dispatcher_->reclaim(dirIno, 1);
 }
 
+TEST_F(FSKitDispatcherTest, readdirStatsOnlyTheEntriesWithinTheByteBudget) {
+  std::vector<std::string> expected;
+  for (size_t i = 0; i < kLongNameCount; ++i) {
+    expected.push_back(longName(i));
+  }
+  expected.insert(expected.begin(), {".", ".."});
+  auto [dirIno, dirStat, dirName] =
+      get(dispatcher_->lookup(rootIno(), PathComponent{"long"}, context_));
+  const auto loadedFiles = [&] {
+    return mount_.getEdenMount()->getInodeMap()->getInodeCounts().fileCount;
+  };
+  const auto sizeFetches = [&] {
+    return mount_.getBackingStore()->getAuxDataLookups().size();
+  };
+
+  // 256 of these entries cost more than the budget.
+  const FSKitDispatcher::ReaddirBudget budget{64 << 10, 150};
+  const auto nextEntryBytes = budget.entryBytes + longName(0).size();
+  std::vector<std::string> names;
+  FileOffset offset = 0;
+  bool isEof = false;
+  while (!isEof) {
+    const auto loadedBefore = loadedFiles();
+    const auto fetchesBefore = sizeFetches();
+    auto page = get(dispatcher_->readdir(
+        dirIno, offset, 256, budget, UINT64_MAX, context_));
+    ASSERT_FALSE(page.entries.empty());
+
+    size_t usedBytes = 0;
+    size_t children = 0;
+    for (const auto& entry : page.entries) {
+      usedBytes += budget.entryBytes + entry.name.size();
+      if (entry.name != "." && entry.name != "..") {
+        ++children;
+        EXPECT_TRUE(entry.attributes.has_value()) << entry.name;
+      }
+      names.push_back(entry.name);
+    }
+    EXPECT_LE(usedBytes, budget.bytes);
+    if (!page.isEof) {
+      // The budget ended the page, and not one entry too early.
+      EXPECT_LT(page.entries.size(), 256u);
+      EXPECT_GT(usedBytes + nextEntryBytes, budget.bytes);
+    }
+    // No child past the end of the page was loaded or stat'd.
+    EXPECT_EQ(children, loadedFiles() - loadedBefore);
+    EXPECT_EQ(children, sizeFetches() - fetchesBefore);
+
+    // A listing that repeats entries must not loop forever.
+    ASSERT_LE(names.size(), expected.size());
+    offset = page.entries.back().cookie;
+    isEof = page.isEof;
+  }
+
+  ASSERT_LE(2u, names.size());
+  std::sort(names.begin() + 2, names.end());
+  EXPECT_EQ(expected, names);
+
+  dispatcher_->reclaim(dirIno, 1);
+}
+
+TEST_F(FSKitDispatcherTest, readdirReturnsOneEntryWhenTheBudgetHoldsNone) {
+  auto [dirIno, dirStat, dirName] =
+      get(dispatcher_->lookup(rootIno(), PathComponent{"dir"}, context_));
+
+  std::vector<std::string> names;
+  FileOffset offset = 0;
+  bool isEof = false;
+  // ".", ".." and the committed file, so three pages at most.
+  for (int i = 0; i < 3 && !isEof; ++i) {
+    auto page = get(dispatcher_->readdir(
+        dirIno,
+        offset,
+        100,
+        FSKitDispatcher::ReaddirBudget{0, 1},
+        0,
+        context_));
+    ASSERT_EQ(1, page.entries.size());
+    names.push_back(page.entries.back().name);
+    offset = page.entries.back().cookie;
+    isEof = page.isEof;
+  }
+
+  EXPECT_TRUE(isEof);
+  EXPECT_EQ((std::vector<std::string>{".", "..", "committed.txt"}), names);
+
+  dispatcher_->reclaim(dirIno, 1);
+}
+
+TEST_F(FSKitDispatcherTest, readdirReturnsTheAttributesOfLoadedChildren) {
+  const auto kinds = mount_.getTreeInode("kinds");
+  TestMount::loadAllInodes(kinds);
+  const auto before = loadedInodes();
+
+  const auto page = get(listWithAttributes(kinds));
+
+  EXPECT_TRUE(page.isEof);
+  EXPECT_EQ(kindsListing(), describe(page));
+  const auto after = loadedInodes();
+  EXPECT_EQ(before.fileCount, after.fileCount);
+  EXPECT_EQ(before.treeCount, after.treeCount);
+}
+
+TEST_F(FSKitDispatcherTest, readdirLoadsAndStatsChildrenThatAreNotLoaded) {
+  const auto kinds = mount_.getTreeInode("kinds");
+  // One loaded child between children that are not.
+  const auto loaded = mount_.getFileInode("kinds/bb.txt");
+  const auto before = loadedInodes();
+
+  const auto page = get(listWithAttributes(kinds));
+
+  EXPECT_TRUE(page.isEof);
+  EXPECT_EQ(kindsListing(), describe(page));
+  // "a.txt" and "link" are file inodes, "sub" is a tree inode.
+  const auto after = loadedInodes();
+  EXPECT_EQ(2, after.fileCount - before.fileCount);
+  EXPECT_EQ(1, after.treeCount - before.treeCount);
+  // Unlike lookup(), the listing left no fs reference on a child.
+  EXPECT_EQ(0u, mount_.getFileInode("kinds/a.txt")->debugGetFsRefcount());
+  EXPECT_EQ(0u, loaded->debugGetFsRefcount());
+  EXPECT_EQ(0u, mount_.getFileInode("kinds/link")->debugGetFsRefcount());
+  EXPECT_EQ(0u, mount_.getTreeInode("kinds/sub")->debugGetFsRefcount());
+}
+
+TEST_F(FSKitDispatcherTest, readdirOmitsAttributesOfAChildThatFailsToLoad) {
+  const auto kinds = mount_.getTreeInode("kinds");
+  auto* subTree = builder_.getStoredTree("kinds/sub"_relpath);
+  subTree->notReady();
+
+  auto future =
+      listWithAttributes(kinds).semi().via(mount_.getServerExecutor().get());
+  mount_.drainServerExecutor();
+  ASSERT_FALSE(future.isReady());
+  subTree->triggerError(std::runtime_error("no such tree"));
+  mount_.drainServerExecutor();
+  const auto page = std::move(future).get(kWait);
+
+  EXPECT_TRUE(page.isEof);
+  auto expected = kindsListing();
+  expected.back() = "sub without attributes";
+  EXPECT_EQ(expected, describe(page));
+}
+
+TEST_F(FSKitDispatcherTest, loadChildrenFailsNamesThatChangedSinceTheListing) {
+  const auto kinds = mount_.getTreeInode("kinds");
+  // The four children as a listing reports them, "." and ".." skipped.
+  const auto listed = get(dispatcher_->readdir(
+      kinds->getNodeId(), 2, 100, kNoByteBudget, 0, context_));
+  ASSERT_EQ(4, listed.entries.size());
+  mount_.deleteFile("kinds/a.txt");
+  mount_.addFile("kinds/a.txt", "another file");
+  mount_.deleteFile("kinds/bb.txt");
+
+  std::vector<std::pair<PathComponentPiece, InodeNumber>> wanted;
+  for (const auto& entry : listed.entries) {
+    wanted.emplace_back(PathComponentPiece{entry.name}, entry.ino);
+  }
+  auto children = kinds->fskitLoadChildren(wanted, context_);
+
+  ASSERT_EQ(wanted.size(), children.size());
+  std::vector<std::string> results;
+  for (size_t i = 0; i < children.size(); ++i) {
+    const auto& name = listed.entries[i].name;
+    try {
+      const auto child = get(std::move(children[i]));
+      results.push_back(
+          name +
+          (child->getNodeId() == wanted[i].second ? " is the listed inode"
+                                                  : " is another inode"));
+    } catch (const std::system_error& error) {
+      results.push_back(
+          name + (error.code().value() == ESTALE ? " ESTALE" : " failed"));
+    }
+  }
+  std::sort(results.begin(), results.end());
+  EXPECT_EQ(
+      (std::vector<std::string>{
+          "a.txt ESTALE",
+          "bb.txt ESTALE",
+          "link is the listed inode",
+          "sub is the listed inode",
+      }),
+      results);
+}
+
+TEST_F(FSKitDispatcherTest, readdirKeepsTheIndexAfterAPageTheBudgetEnds) {
+  const auto dirIno = mount_.getTreeInode("long")->getNodeId();
+  // 256 of these entries cost more than the budget.
+  const FSKitDispatcher::ReaddirBudget budget{64 << 10, 150};
+  const auto before = readdirIndexCounters();
+
+  const auto first =
+      get(dispatcher_->readdir(dirIno, 0, 256, budget, UINT64_MAX, context_));
+  ASSERT_FALSE(first.isEof);
+  ASSERT_LT(first.entries.size(), 256u);
+  const auto afterFirst = readdirIndexCounters();
+  EXPECT_EQ(1, afterFirst.cached - before.cached);
+  EXPECT_EQ(0, afterFirst.hit - before.hit);
+
+  const auto second = get(dispatcher_->readdir(
+      dirIno, first.entries.back().cookie, 256, budget, UINT64_MAX, context_));
+  EXPECT_TRUE(second.isEof);
+  // The second page is served from the index that the first one cached.
+  const auto afterSecond = readdirIndexCounters();
+  EXPECT_EQ(1, afterSecond.cached - before.cached);
+  EXPECT_EQ(1, afterSecond.hit - before.hit);
+}
+
 TEST_F(FSKitDispatcherTest, readdirRechecksRestrictedDirectory) {
   mount_.updateEdenConfig({{"acl:restricted-tree-ttl-seconds", "0"}});
   auto restricted = mount_.getTreeInode("restricted");
@@ -166,14 +452,15 @@ TEST_F(FSKitDispatcherTest, readdirRechecksRestrictedDirectory) {
 
   mount_.getBackingStore()->setCheckPermissionResult(treeId, false);
   try {
-    get(dispatcher_->readdir(ino, 0, 100, context_));
+    get(dispatcher_->readdir(ino, 0, 100, kNoByteBudget, 0, context_));
     FAIL() << "expected EACCES";
   } catch (const std::system_error& error) {
     EXPECT_EQ(EACCES, error.code().value());
   }
 
   mount_.getBackingStore()->setCheckPermissionResult(treeId, true);
-  auto page = get(dispatcher_->readdir(ino, 0, 100, context_));
+  auto page =
+      get(dispatcher_->readdir(ino, 0, 100, kNoByteBudget, 0, context_));
   EXPECT_TRUE(page.isEof);
   // ".", ".." and the file.
   EXPECT_EQ(3, page.entries.size());
@@ -192,9 +479,11 @@ TEST_F(FSKitDispatcherTest, readdirDoesNotWaitForRestrictedDirectoryRecheck) {
 
   // A debug build defers every ImmediateFuture continuation, so the request
   // is driven before it is expected to still be pending.
-  auto listing = dispatcher_->readdir(restricted->getNodeId(), 0, 100, context_)
-                     .semi()
-                     .via(mount_.getServerExecutor().get());
+  auto listing =
+      dispatcher_
+          ->readdir(restricted->getNodeId(), 0, 100, kNoByteBudget, 0, context_)
+          .semi()
+          .via(mount_.getServerExecutor().get());
   mount_.drainServerExecutor();
   EXPECT_FALSE(listing.isReady());
 
