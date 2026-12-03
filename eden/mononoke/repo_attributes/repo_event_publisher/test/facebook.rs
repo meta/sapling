@@ -57,11 +57,8 @@ async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> a
             .name("test_producer")
             .build(),
     )?;
-    let reader: FanoutListener<BookmarkEventNotification, AllBookmarksFilter> = FanoutListener::new(
-        Arc::new(consumer),
-        "bookmark_events_test",
-        AllBookmarksFilter {},
-    );
+    let reader: FanoutListener<BookmarkEventNotification, AllBookmarksFilter> =
+        FanoutListener::new(Arc::new(consumer), "bookmark_events_test");
     let configs = Arc::new(MononokeConfigs::new_static(
         RepoConfigs::new(
             HashMap::from([("test_repo".to_owned(), RepoConfig::default())]),
