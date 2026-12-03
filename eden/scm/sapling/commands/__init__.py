@@ -5548,6 +5548,18 @@ def revert(ui, repo, *pats, **opts):
     of the repository by setting the ``ui.origbackuppath`` configuration
     option.
 
+    To discard only part of a file's changes, without prompting, name it
+    with a hunk pattern such as ``FILE@@-10,2+10,2``, with line numbers from
+    :prog:`diff` (with ``-r REV``, :prog:`diff -r REV`; see :prog:`help
+    patterns`). Files only partly selected keep their other changes.
+    ``--dry-run`` lists the changes that would be discarded.
+
+    .. container:: agent
+
+       To discard only some changes, name them with hunk patterns, not
+       ``-i``, which needs a TTY. Check with ``--dry-run``, then run the
+       same command without it.
+
     Returns 0 on success.
     """
 
@@ -5565,6 +5577,9 @@ def revert(ui, repo, *pats, **opts):
         )
 
     ctx = scmutil.revsingle(repo, opts.get("rev"))
+
+    if hunkpatternutil.used(ui, pats, opts):
+        return hunkpatternutil.revert(ui, repo, ctx, (parent, p2), pats, opts)
 
     if not (
         pats

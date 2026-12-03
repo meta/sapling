@@ -8,8 +8,9 @@
 Parsing the patterns, and the changes they select, is in ``hunkpatterns``.
 """
 
-from . import cmdutil, dirstateguard, error, hunkpatterns, scmutil
+from . import cmdutil, dirstateguard, error, hunkpatterns, scmutil, util
 from .i18n import _
+from .node import nullid
 
 
 def enabled(ui, opts, flags=()):
@@ -40,10 +41,13 @@ def used(ui, pats, opts, flags=()):
     return any(opts.get(flag) for flag in flags) or hunkpatterns.haspartial(pats)
 
 
-def parseargs(ui, pats, opts):
+def parseargs(ui, pats, opts, command=None, content=True):
     """The file patterns a command selects changes with, and the new content
-    they give with ``=>``: ``(patterns, bodies)``"""
+    they give with ``=>``: ``(patterns, bodies)``. Without ``content``,
+    ``command`` takes no new content, and a pattern that gives some aborts."""
     patterns = hunkpatterns.parseall(pats)
+    if not content:
+        hunkpatterns.rejectcontent(patterns, command)
     return patterns, hunkpatterns.readbodies(ui, patterns)
 
 
@@ -113,6 +117,21 @@ def show(ui, changes, selection, indent=""):
         return
     for line in changes.statlines(selection, indent):
         ui.write(line + "\n")
+
+
+def remaining(ui, repo, changes, selection, base):
+    """For a command that discards ``selection``: ``(whole, partial, kept)``,
+    the files it takes all of, the files it takes part of, and a memctx on
+    ``base`` with the changes to the latter that it leaves"""
+    whole, partial, rest = changes.remainder(selection)
+    kept = cmdutil.applyselected(ui, repo, changes.patch(rest), base, quiet=True)
+    return whole, partial, kept
+
+
+def report(ui, changes, selection):
+    """Report the changes a command took, per file"""
+    for line in changes.statlines(selection):
+        ui.status(line + "\n")
 
 
 def commit(ui, repo, commitfunc, pats, opts):
@@ -185,3 +204,62 @@ def _prepared(ui, repo, paths, opts, select):
     finally:
         if guard:
             guard.release()
+
+
+def revert(ui, repo, ctx, parents, pats, opts):
+    """Implement ``revert`` with hunk patterns: discard the selected changes
+    between ``ctx`` and the working copy.
+
+    Files whose changes are all selected are reverted as plain ``revert``
+    would; files only partly selected are rewritten, keeping their other
+    changes.
+    """
+    if parents[1] != nullid:
+        raise error.Abort(
+            _("cannot select part of a file during a merge"),
+            hint=_("commit the merge, or abort it with '@prog@ goto --clean .'"),
+        )
+    rejectopts(
+        opts,
+        ("all", "interactive"),
+        _("%s cannot be used with hunk patterns"),
+    )
+    patterns, _bodies = parseargs(ui, pats, opts, "revert", content=False)
+    wctx = repo[None]
+    with repo.wlock():
+        match = scmutil.match(
+            wctx,
+            [pattern.path for pattern in patterns],
+            opts,
+            badfn=lambda path, msg: None,
+        )
+        changes = selectable(ui, repo, ctx, wctx, match)
+        selection = choose(changes, patterns, wctx)
+        if opts.get("dry_run"):
+            show(ui, changes, selection)
+            return 0
+
+        ui.metrics.inc("revert.hunkpatterns", 1)
+        whole, partial, kept = remaining(ui, repo, changes, selection, ctx)
+        for header in partial:
+            path = header.filename()
+            if not opts.get("no_backup"):
+                target = repo.wjoin(path)
+                bakname = scmutil.origpath(ui, repo, target)
+                ui.note(_("saving current version of %s as %s\n") % (path, bakname))
+                util.copyfile(target, bakname)
+            repo.wwrite(path, kept[path].data(), kept[path].flags())
+        if whole:
+            paths = sorted(
+                {path for header in whole for path in hunkpatterns.selectpaths(header)}
+            )
+            cmdutil.revert(
+                ui,
+                repo,
+                ctx,
+                parents,
+                match=scmutil.matchfiles(repo, paths),
+                no_backup=opts.get("no_backup"),
+            )
+        report(ui, changes, selection)
+    return 0
