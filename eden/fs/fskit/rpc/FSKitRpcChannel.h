@@ -68,6 +68,11 @@ class FSKitRpcChannel final : public FsChannel {
   void dispatchRequest(Request request);
   void handleHello(const Request& request);
   void handlePing(const Request& request);
+  void handleGetAttributes(const Request& request);
+  void handleSetAttributes(const Request& request);
+  void handleLookup(const Request& request);
+  void handleVerifyRoot(const Request& request);
+  void handleReclaim(const Request& request);
   void sendResponse(
       const fskit::rpc::FrameHeader& request,
       std::string_view payload,

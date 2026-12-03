@@ -9,7 +9,7 @@ import Foundation
 
 let fskitRpcFrameMagic: UInt32 = 0x43505245
 let fskitRpcProtocolVersion: UInt16 = 1
-let fskitRpcFrameHeaderSize = 32
+public let fskitRpcFrameHeaderSize = 32
 let fskitRpcMaximumFrameBytes = 4 << 20
 let fskitRpcMaximumReadBytes = 1 << 20
 let fskitRpcMaximumWriteBytes = 1 << 20
@@ -26,7 +26,7 @@ enum FSKitRpcFrameKind: UInt8 {
   case acknowledgement = 4
 }
 
-enum FSKitRpcOpcode: UInt16 {
+public enum FSKitRpcOpcode: UInt16 {
   case hello = 1
   case ping = 2
   case getAttributes = 10

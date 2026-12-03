@@ -12,9 +12,12 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -25,11 +28,209 @@
 #include "eden/fs/fskit/rpc/FSKitRpc.pb.h"
 #include "eden/fs/fskit/rpc/FSKitRpcChannel.h"
 #include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
+#include "eden/fs/inodes/InodeMetadata.h"
 
 namespace facebook::eden {
 namespace {
 
 using namespace std::chrono_literals;
+
+// getattr of this inode holds its dispatch thread until
+// releaseBlockedGetattrs().
+constexpr uint64_t kBlockedInode = 7;
+
+class MetadataDispatcher final : public FSKitDispatcher {
+ public:
+  MetadataDispatcher() : FSKitDispatcher{EdenStatsPtr{}} {
+    root_.st_ino = 1;
+    root_.st_mode = S_IFDIR | 0755;
+    root_.st_nlink = 2;
+    child_.st_ino = 42;
+    child_.st_mode = S_IFREG | 0644;
+    child_.st_nlink = 1;
+    child_.st_size = 12;
+  }
+
+  ImmediateFuture<struct stat> getattr(
+      InodeNumber ino,
+      const ObjectFetchContextPtr& /*context*/) override {
+    std::unique_lock lock{mutex_};
+    if (ino == InodeNumber{kBlockedInode}) {
+      blockedGetattrsCondition_.wait(
+          lock, [this] { return blockedGetattrsReleased_; });
+      return child_;
+    }
+    if (ino == InodeNumber{1}) {
+      return root_;
+    }
+    if (ino == InodeNumber{42}) {
+      return child_;
+    }
+    throw std::system_error(ENOENT, std::generic_category());
+  }
+
+  ImmediateFuture<struct stat> setattr(
+      InodeNumber ino,
+      const DesiredMetadata& metadata,
+      const ObjectFetchContextPtr& /*context*/) override {
+    std::lock_guard guard{mutex_};
+    if (ino != InodeNumber{42}) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    if (metadata.mode) {
+      child_.st_mode = (child_.st_mode & S_IFMT) | *metadata.mode;
+    }
+    if (metadata.size) {
+      child_.st_size = static_cast<off_t>(*metadata.size);
+    }
+    if (metadata.atime) {
+      child_.st_atimespec = *metadata.atime;
+    }
+    if (metadata.mtime) {
+      child_.st_mtimespec = *metadata.mtime;
+    }
+    return child_;
+  }
+
+  // "child" is stored under that spelling and also answers to "CHILD", as an
+  // entry of a case-insensitive directory would.
+  ImmediateFuture<LookupRes> lookup(
+      InodeNumber dir,
+      PathComponent name,
+      const ObjectFetchContextPtr& /*context*/) override {
+    if (dir != InodeNumber{1} ||
+        (name != PathComponent{"child"} && name != PathComponent{"CHILD"})) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    std::lock_guard guard{mutex_};
+    return LookupRes{InodeNumber{42}, child_, PathComponent{"child"}};
+  }
+
+  ImmediateFuture<std::string> readlink(
+      InodeNumber,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<ReadRes>
+  read(InodeNumber, size_t, FileOffset, const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<size_t> write(
+      InodeNumber,
+      std::unique_ptr<folly::IOBuf>,
+      FileOffset,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<folly::Unit>
+  fsync(InodeNumber, bool, const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
+      InodeNumber,
+      PathComponent,
+      mode_t,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mkdir(
+      InodeNumber,
+      PathComponent,
+      mode_t,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> symlink(
+      InodeNumber,
+      PathComponent,
+      folly::StringPiece,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mknod(
+      InodeNumber,
+      PathComponent,
+      mode_t,
+      dev_t,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<folly::Unit>
+  unlink(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<folly::Unit>
+  rmdir(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<RenameRes> rename(
+      InodeNumber,
+      PathComponent,
+      InodeNumber,
+      PathComponent,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  ImmediateFuture<ReaddirRes> readdir(
+      InodeNumber,
+      FileOffset,
+      uint32_t,
+      const ObjectFetchContextPtr&) override {
+    unsupported();
+  }
+
+  void reclaim(InodeNumber ino, uint64_t count) override {
+    {
+      std::lock_guard guard{mutex_};
+      reclaimed_.emplace_back(ino.get(), count);
+    }
+    reclaimedCondition_.notify_all();
+  }
+
+  bool waitForReclaim(
+      uint64_t ino,
+      uint64_t count,
+      std::chrono::milliseconds timeout = 10s) {
+    std::unique_lock lock{mutex_};
+    return reclaimedCondition_.wait_for(lock, timeout, [&] {
+      return std::find(
+                 reclaimed_.begin(), reclaimed_.end(), std::pair{ino, count}) !=
+          reclaimed_.end();
+    });
+  }
+
+  void releaseBlockedGetattrs() {
+    {
+      std::lock_guard guard{mutex_};
+      blockedGetattrsReleased_ = true;
+    }
+    blockedGetattrsCondition_.notify_all();
+  }
+
+ private:
+  [[noreturn]] static void unsupported() {
+    throw std::system_error(ENOTSUP, std::generic_category());
+  }
+
+  std::mutex mutex_;
+  std::condition_variable reclaimedCondition_;
+  std::condition_variable blockedGetattrsCondition_;
+  bool blockedGetattrsReleased_{false};
+  struct stat root_{};
+  struct stat child_{};
+  std::vector<std::pair<uint64_t, uint64_t>> reclaimed_;
+};
 
 void writeAll(int fd, std::span<const uint8_t> bytes) {
   size_t offset = 0;
@@ -105,9 +306,11 @@ class FSKitRpcChannelTest : public ::testing::Test {
   void SetUp() override {
     int sockets[2];
     ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    auto dispatcher = std::make_unique<MetadataDispatcher>();
+    dispatcher_ = dispatcher.get();
     channel_.reset(new FSKitRpcChannel(
         folly::File{sockets[0], true},
-        nullptr,
+        std::move(dispatcher),
         std::make_shared<ProcessInfoCache>(),
         peerTimeout_));
     clientSocket_ = folly::File{sockets[1], true};
@@ -143,6 +346,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
 
   std::chrono::nanoseconds peerTimeout_{1min};
   folly::File clientSocket_;
+  MetadataDispatcher* dispatcher_;
   std::unique_ptr<FSKitRpcChannel, FsChannelDeleter> channel_;
   std::optional<FsChannel::StopFuture> stopFuture_;
 };
@@ -348,6 +552,171 @@ TEST_F(FSKitRpcChannelTest, rejectsRequestsBeforeHello) {
   const auto response = readResponse(clientSocket_.fd());
   EXPECT_EQ(9, response.header.requestId);
   EXPECT_EQ(EPROTO, response.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, reclaimWithARequestIdIsAnswered) {
+  completeHello();
+  fskit::rpc::v1::ReclaimRequest reclaimRequest;
+  auto* reference = reclaimRequest.add_references();
+  reference->set_inode(42);
+  reference->set_count(3);
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Reclaim, 13, reclaimRequest.SerializeAsString()));
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(13, response.header.requestId);
+  EXPECT_EQ(0, response.header.error);
+  EXPECT_TRUE(response.payload.empty());
+  EXPECT_TRUE(dispatcher_->waitForReclaim(42, 3));
+}
+
+TEST_F(FSKitRpcChannelTest, lookupReplyCarriesTheStoredName) {
+  completeHello();
+  const auto lookup = [&](uint64_t requestId, const std::string& name) {
+    fskit::rpc::v1::LookupRequest request;
+    request.set_parent_inode(1);
+    request.set_name(name);
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::Lookup,
+            requestId,
+            request.SerializeAsString()));
+    const auto frame = readResponse(clientSocket_.fd());
+    EXPECT_EQ(0, frame.header.error);
+    fskit::rpc::v1::LookupResponse response;
+    EXPECT_TRUE(response.ParseFromString(frame.payload));
+    return response;
+  };
+
+  EXPECT_EQ("child", lookup(10, "CHILD").name());
+  // The requested name is the stored one, so the reply leaves it out.
+  EXPECT_EQ("", lookup(11, "child").name());
+}
+
+TEST_F(FSKitRpcChannelTest, verifyRootReturnsTheRootAttributes) {
+  completeHello();
+  fskit::rpc::v1::VerifyRootRequest request;
+  request.set_root_inode(1);
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::VerifyRoot, 10, request.SerializeAsString()));
+
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::VerifyRootResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(1, response.attributes().inode());
+  EXPECT_EQ(fskit::rpc::v1::FILE_TYPE_DIRECTORY, response.attributes().type());
+}
+
+TEST_F(FSKitRpcChannelTest, metadataOperationsAndBatchedReclaim) {
+  completeHello();
+
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes,
+          10,
+          getattrRequest.SerializeAsString()));
+  auto getattrFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, getattrFrame.header.error);
+  fskit::rpc::v1::GetAttributesResponse getattrResponse;
+  ASSERT_TRUE(getattrResponse.ParseFromString(getattrFrame.payload));
+  EXPECT_EQ(
+      fskit::rpc::v1::FILE_TYPE_DIRECTORY, getattrResponse.attributes().type());
+
+  fskit::rpc::v1::LookupRequest lookupRequest;
+  lookupRequest.set_parent_inode(1);
+  lookupRequest.set_name("child");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Lookup, 11, lookupRequest.SerializeAsString()));
+  auto lookupFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, lookupFrame.header.error);
+  fskit::rpc::v1::LookupResponse lookupResponse;
+  ASSERT_TRUE(lookupResponse.ParseFromString(lookupFrame.payload));
+  EXPECT_EQ(42, lookupResponse.attributes().inode());
+  EXPECT_EQ(1, lookupResponse.reference_count());
+
+  fskit::rpc::v1::SetAttributesRequest setattrRequest;
+  setattrRequest.set_inode(42);
+  setattrRequest.mutable_attributes()->set_mode(0600);
+  setattrRequest.mutable_attributes()->set_size(7);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::SetAttributes,
+          12,
+          setattrRequest.SerializeAsString()));
+  auto setattrFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, setattrFrame.header.error);
+  fskit::rpc::v1::SetAttributesResponse setattrResponse;
+  ASSERT_TRUE(setattrResponse.ParseFromString(setattrFrame.payload));
+  EXPECT_EQ(0100600, setattrResponse.attributes().mode());
+  EXPECT_EQ(7, setattrResponse.attributes().size());
+
+  fskit::rpc::v1::ReclaimRequest reclaimRequest;
+  auto* reference = reclaimRequest.add_references();
+  reference->set_inode(42);
+  reference->set_count(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Reclaim, 0, reclaimRequest.SerializeAsString()));
+  EXPECT_TRUE(dispatcher_->waitForReclaim(42, 1));
+}
+
+TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchPoolIsFull) {
+  completeHello();
+  // Fill the 16 dispatch threads and the 64-slot queue behind them.
+  constexpr uint64_t kPoolCapacity = 16 + 64;
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kBlockedInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  for (uint64_t requestId = 1; requestId <= kPoolCapacity; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+  }
+  fskit::rpc::v1::ReclaimRequest reclaimRequest;
+  auto* reference = reclaimRequest.add_references();
+  reference->set_inode(42);
+  reference->set_count(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Reclaim, 0, reclaimRequest.SerializeAsString()));
+
+  EXPECT_TRUE(dispatcher_->waitForReclaim(42, 1));
+  dispatcher_->releaseBlockedGetattrs();
+  for (uint64_t requestId = 1; requestId <= kPoolCapacity; ++requestId) {
+    EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  }
+}
+
+TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest request;
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, request.SerializeAsString()));
+
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(10, response.header.requestId);
+  EXPECT_EQ(EINVAL, response.header.error);
 }
 
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {

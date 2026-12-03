@@ -33,6 +33,7 @@
 #include "eden/common/utils/ProcessInfoCache.h"
 #include "eden/fs/fskit/FSKitDispatcher.h"
 #include "eden/fs/fskit/rpc/FSKitRpc.pb.h"
+#include "eden/fs/inodes/InodeMetadata.h"
 
 namespace facebook::eden {
 namespace {
@@ -61,6 +62,81 @@ void markServiceThread() {
 using DispatchQueue = folly::LifoSemMPMCQueue<
     folly::CPUThreadPoolExecutor::CPUTask,
     folly::QueueBehaviorIfFull::BLOCK>;
+
+template <typename Message>
+Message parseMessage(const std::vector<uint8_t>& payload) {
+  Message message;
+  if (!message.ParseFromArray(
+          payload.data(), static_cast<int>(payload.size()))) {
+    throw std::system_error(
+        EPROTO, std::generic_category(), "invalid FSKit RPC payload");
+  }
+  return message;
+}
+
+fskit::rpc::v1::FileType fileType(mode_t mode) {
+  if (S_ISDIR(mode)) {
+    return fskit::rpc::v1::FILE_TYPE_DIRECTORY;
+  }
+  if (S_ISLNK(mode)) {
+    return fskit::rpc::v1::FILE_TYPE_SYMLINK;
+  }
+  if (S_ISSOCK(mode)) {
+    return fskit::rpc::v1::FILE_TYPE_SOCKET;
+  }
+  if (S_ISFIFO(mode)) {
+    return fskit::rpc::v1::FILE_TYPE_FIFO;
+  }
+  if (S_ISBLK(mode)) {
+    return fskit::rpc::v1::FILE_TYPE_BLOCK_DEVICE;
+  }
+  if (S_ISCHR(mode)) {
+    return fskit::rpc::v1::FILE_TYPE_CHARACTER_DEVICE;
+  }
+  return fskit::rpc::v1::FILE_TYPE_REGULAR;
+}
+
+void setTimestamp(
+    const timespec& source,
+    fskit::rpc::v1::Timestamp* destination) {
+  destination->set_seconds(source.tv_sec);
+  destination->set_nanoseconds(static_cast<uint32_t>(source.tv_nsec));
+}
+
+fskit::rpc::v1::Attributes makeAttributes(const struct stat& stat) {
+  fskit::rpc::v1::Attributes attributes;
+  attributes.set_inode(stat.st_ino);
+  attributes.set_type(fileType(stat.st_mode));
+  attributes.set_mode(stat.st_mode);
+  attributes.set_link_count(stat.st_nlink);
+  attributes.set_uid(stat.st_uid);
+  attributes.set_gid(stat.st_gid);
+  attributes.set_size(stat.st_size);
+  attributes.set_allocated_bytes(stat.st_blocks * 512);
+  setTimestamp(stat.st_atimespec, attributes.mutable_access_time());
+  setTimestamp(stat.st_mtimespec, attributes.mutable_modification_time());
+  setTimestamp(stat.st_ctimespec, attributes.mutable_change_time());
+  return attributes;
+}
+
+InodeNumber requireInode(uint64_t inode) {
+  if (inode == 0) {
+    throw std::system_error(
+        EINVAL, std::generic_category(), "invalid FSKit RPC inode");
+  }
+  return InodeNumber{inode};
+}
+
+timespec makeTimespec(const fskit::rpc::v1::Timestamp& timestamp) {
+  if (timestamp.nanoseconds() >= 1'000'000'000) {
+    throw std::system_error(
+        EINVAL, std::generic_category(), "invalid FSKit RPC timestamp");
+  }
+  return timespec{
+      .tv_sec = static_cast<time_t>(timestamp.seconds()),
+      .tv_nsec = static_cast<long>(timestamp.nanoseconds()),
+  };
+}
 
 struct FSKitRpcStopData final : FsStopData {
   bool isUnmounted() override {
@@ -344,9 +420,13 @@ void FSKitRpcChannel::processSession() {
         break;
       }
       const auto decoded = fskit::rpc::decodeFrameHeader(headerBytes);
+      const bool isOneWayReclaim = decoded.hasValue &&
+          decoded.header.opcode == fskit::rpc::Opcode::Reclaim &&
+          decoded.header.requestId == 0;
       if (!decoded.hasValue ||
           decoded.header.kind != fskit::rpc::FrameKind::Request ||
-          decoded.header.requestId == 0 || decoded.header.error != 0) {
+          (decoded.header.requestId == 0 && !isOneWayReclaim) ||
+          decoded.header.error != 0) {
         throw std::system_error(
             EPROTO, std::generic_category(), "invalid FSKit RPC frame");
       }
@@ -368,6 +448,25 @@ void FSKitRpcChannel::processSession() {
         }
         request.raw.resize(decoded.header.rawLength);
         reader_->readFully(request.raw, false);
+      }
+      // A one-way reclaim runs on this thread. Queued on the bounded dispatch
+      // pool it would wait behind unrelated slow requests, and block this
+      // reader once the queue fills. It is mostly in-memory work, but
+      // returning the last reference to an unlinked inode can destroy the
+      // inode and remove its overlay data. The overlay does that on its
+      // background thread unless that thread's queue is full (4,096 entries)
+      // or `overlay:background-inode-removal` is off, and then on this thread.
+      //
+      // TODO: keep that inline removal off this thread. After a mass delete of
+      // written files, final reclaims can arrive faster than the overlay's
+      // thread removes files. Past 4,096 queued removals each reclaim then
+      // removes its file here (266 us each, and another request waited 2 s
+      // behind 20,000 of them). Running the reclaim on the dispatch pool does
+      // not end the stall and slows the common case. Queueing the removal
+      // without a bound ends it.
+      if (isOneWayReclaim) {
+        dispatchRequest(std::move(request));
+        continue;
       }
       dispatchPool_->add([this, request = std::move(request)]() mutable {
         try {
@@ -393,16 +492,51 @@ void FSKitRpcChannel::processSession() {
 }
 
 void FSKitRpcChannel::dispatchRequest(Request request) {
-  switch (request.header.opcode) {
-    case fskit::rpc::Opcode::Hello:
-      handleHello(request);
+  try {
+    switch (request.header.opcode) {
+      case fskit::rpc::Opcode::Hello:
+        handleHello(request);
+        return;
+      case fskit::rpc::Opcode::Ping:
+        handlePing(request);
+        return;
+      case fskit::rpc::Opcode::GetAttributes:
+        handleGetAttributes(request);
+        return;
+      case fskit::rpc::Opcode::SetAttributes:
+        handleSetAttributes(request);
+        return;
+      case fskit::rpc::Opcode::Lookup:
+        handleLookup(request);
+        return;
+      case fskit::rpc::Opcode::VerifyRoot:
+        handleVerifyRoot(request);
+        return;
+      case fskit::rpc::Opcode::Reclaim:
+        handleReclaim(request);
+        return;
+      default:
+        sendResponse(request.header, {}, EOPNOTSUPP);
+        return;
+    }
+  } catch (const std::system_error& error) {
+    if (request.header.requestId == 0) {
+      XLOGF(
+          WARN,
+          "FSKit RPC one-way frame failed, stopping the session: {}",
+          error.what());
+      requestStop();
       return;
-    case fskit::rpc::Opcode::Ping:
-      handlePing(request);
+    }
+    sendResponse(
+        request.header, {}, static_cast<uint32_t>(error.code().value()));
+  } catch (const std::exception& error) {
+    XLOGF(WARN, "FSKit RPC request failed: {}", error.what());
+    if (request.header.requestId == 0) {
+      requestStop();
       return;
-    default:
-      sendResponse(request.header, {}, EOPNOTSUPP);
-      return;
+    }
+    sendResponse(request.header, {}, EIO);
   }
 }
 
@@ -455,6 +589,117 @@ void FSKitRpcChannel::handlePing(const Request& request) {
     return;
   }
   sendResponse(request.header, {});
+}
+
+void FSKitRpcChannel::handleGetAttributes(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::GetAttributesRequest>(request.payload);
+  const auto attributes = std::move(dispatcher_->getattr(
+                                        requireInode(message.inode()),
+                                        ObjectFetchContext::getNullContext()))
+                              .get();
+  fskit::rpc::v1::GetAttributesResponse response;
+  *response.mutable_attributes() = makeAttributes(attributes);
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleSetAttributes(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::SetAttributesRequest>(request.payload);
+  if (!message.has_attributes()) {
+    throw std::system_error(
+        EINVAL, std::generic_category(), "missing FSKit RPC attributes");
+  }
+
+  const auto& source = message.attributes();
+  DesiredMetadata desired;
+  if (source.has_size()) {
+    desired.size = source.size();
+  }
+  if (source.has_mode()) {
+    desired.mode = source.mode();
+  }
+  if (source.has_access_time()) {
+    desired.atime = makeTimespec(source.access_time());
+  }
+  if (source.has_modification_time()) {
+    desired.mtime = makeTimespec(source.modification_time());
+  }
+  const auto attributes = std::move(dispatcher_->setattr(
+                                        requireInode(message.inode()),
+                                        desired,
+                                        ObjectFetchContext::getNullContext()))
+                              .get();
+  fskit::rpc::v1::SetAttributesResponse response;
+  *response.mutable_attributes() = makeAttributes(attributes);
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleLookup(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::LookupRequest>(request.payload);
+  auto [inode, attributes, storedName] =
+      std::move(dispatcher_->lookup(
+                    requireInode(message.parent_inode()),
+                    PathComponent{message.name()},
+                    ObjectFetchContext::getNullContext()))
+          .get();
+  fskit::rpc::v1::LookupResponse response;
+  *response.mutable_attributes() = makeAttributes(attributes);
+  response.mutable_attributes()->set_inode(inode.get());
+  response.set_reference_count(1);
+  if (storedName.view() != message.name()) {
+    response.set_name(storedName.asString());
+  }
+  try {
+    sendResponse(request.header, response.SerializeAsString());
+  } catch (...) {
+    dispatcher_->reclaim(inode, 1);
+    throw;
+  }
+}
+
+void FSKitRpcChannel::handleVerifyRoot(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::VerifyRootRequest>(request.payload);
+  const auto attributes = std::move(dispatcher_->getattr(
+                                        requireInode(message.root_inode()),
+                                        ObjectFetchContext::getNullContext()))
+                              .get();
+  fskit::rpc::v1::VerifyRootResponse response;
+  *response.mutable_attributes() = makeAttributes(attributes);
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleReclaim(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    throw std::system_error(
+        EOPNOTSUPP, std::generic_category(), "FSKit RPC is not ready");
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::ReclaimRequest>(request.payload);
+  for (const auto& reference : message.references()) {
+    dispatcher_->reclaim(requireInode(reference.inode()), reference.count());
+  }
+  if (request.header.requestId != 0) {
+    sendResponse(request.header, {});
+  }
 }
 
 void FSKitRpcChannel::sendResponse(

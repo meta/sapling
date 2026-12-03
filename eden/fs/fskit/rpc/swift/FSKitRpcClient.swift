@@ -9,11 +9,11 @@ import Darwin
 import Foundation
 import SwiftProtobuf
 
-struct FSKitRpcError: Error, Equatable {
-  let errnoValue: Int32
+public struct FSKitRpcError: Error, Equatable {
+  public let errnoValue: Int32
 }
 
-final class FSKitRpcClient: @unchecked Sendable {
+public final class FSKitRpcClient: @unchecked Sendable {
   private final class Pending {
     // A synchronous caller blocks here until the reader thread signals it.
     // ast-grep-ignore: common/swift/discourage-dispatch-semaphore
@@ -206,14 +206,14 @@ final class FSKitRpcClient: @unchecked Sendable {
   /// that was closed and may since belong to another file.
   private var closed = false
 
-  private(set) var negotiatedFeatures: UInt64 = 0
-  private(set) var maximumFrameBytes = UInt32(fskitRpcMaximumFrameBytes)
-  private(set) var maximumReadBytes = UInt32(fskitRpcMaximumReadBytes)
-  private(set) var maximumWriteBytes = UInt32(fskitRpcMaximumWriteBytes)
+  public private(set) var negotiatedFeatures: UInt64 = 0
+  public private(set) var maximumFrameBytes = UInt32(fskitRpcMaximumFrameBytes)
+  public private(set) var maximumReadBytes = UInt32(fskitRpcMaximumReadBytes)
+  public private(set) var maximumWriteBytes = UInt32(fskitRpcMaximumWriteBytes)
 
   var onNotification: ((FSKitRpcFrameHeader, Data) -> Void)?
 
-  convenience init(socketPath: String) throws {
+  public convenience init(socketPath: String) throws {
     let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     guard socket >= 0 else { throw FSKitRpcError(errnoValue: errno) }
     do {
@@ -281,13 +281,13 @@ final class FSKitRpcClient: @unchecked Sendable {
     shutdown()
   }
 
-  func ping(timeout: TimeInterval = 120) throws {
+  public func ping(timeout: TimeInterval = 120) throws {
     _ = try call(
       .ping, request: EdenFSKitRpcPingRequest(),
       response: EdenFSKitRpcPingResponse.self, timeout: timeout)
   }
 
-  func call<Request: SwiftProtobuf.Message, Response: SwiftProtobuf.Message>(
+  public func call<Request: SwiftProtobuf.Message, Response: SwiftProtobuf.Message>(
     _ opcode: FSKitRpcOpcode,
     request: Request,
     response: Response.Type,
@@ -302,7 +302,7 @@ final class FSKitRpcClient: @unchecked Sendable {
 
   /// Issue a request whose raw bytes ride after the Protobuf payload
   /// (version 1: Write).
-  func call<Request: SwiftProtobuf.Message, Response: SwiftProtobuf.Message>(
+  public func call<Request: SwiftProtobuf.Message, Response: SwiftProtobuf.Message>(
     _ opcode: FSKitRpcOpcode,
     request: Request,
     raw: Data,
@@ -321,7 +321,7 @@ final class FSKitRpcClient: @unchecked Sendable {
   /// Issue a request whose response carries raw bytes after the Protobuf
   /// payload (version 1: Read). The reader thread copies them straight into
   /// `destination`; the returned count is the number of raw bytes received.
-  func callWithRawResponse<
+  public func callWithRawResponse<
     Request: SwiftProtobuf.Message, Response: SwiftProtobuf.Message
   >(
     _ opcode: FSKitRpcOpcode,
@@ -337,10 +337,30 @@ final class FSKitRpcClient: @unchecked Sendable {
     return (try Response(serializedData: result.payload), result.rawBytes)
   }
 
+  public func sendOneWay<Request: SwiftProtobuf.Message>(
+    _ opcode: FSKitRpcOpcode, request: Request
+  ) throws {
+    let payload = try request.serializedData()
+    guard payload.count <= Int(maximumFrameBytes) - fskitRpcFrameHeaderSize else {
+      throw FSKitRpcError(errnoValue: E2BIG)
+    }
+    pendingLock.lock()
+    let connectionLost = lost
+    pendingLock.unlock()
+    guard !connectionLost else { throw FSKitRpcError(errnoValue: EIO) }
+    try send(
+      header: FSKitRpcFrameHeader(
+        kind: .request,
+        opcode: opcode,
+        requestID: 0,
+        payloadLength: UInt32(payload.count)),
+      payload: payload)
+  }
+
   /// Ends the session. The owner must call this: the reader thread keeps the
   /// client alive while the peer's end is open, so releasing the last
   /// reference does not end the session.
-  func shutdown() {
+  public func shutdown() {
     shutdownLock.lock()
     let wasShutdown = isShutdown
     isShutdown = true

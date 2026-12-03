@@ -67,6 +67,7 @@ cpp_library(
         ":fskit_rpc_proto-cpp",
         "//eden/common/utils:process_info_cache",
         "//eden/fs/fskit:dispatcher",
+        "//eden/fs/inodes:inode_metadata",
     ],
     exported_deps = [
         "fbsource//xplat/folly:file",
