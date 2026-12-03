@@ -198,18 +198,6 @@ impl<R> RepoSlot<R> {
         true
     }
 
-    /// Swaps in a newly built repo for the one this slot serves. `false`,
-    /// without swapping, if the slot is not built: a build in flight would
-    /// overwrite the swap with its own outcome.
-    pub(crate) fn replace(&self, repo: Arc<R>) -> bool {
-        let _transition = self.transition.write();
-        if !matches!(**self.state.load(), SlotState::Ready(_)) {
-            return false;
-        }
-        self.state.store(Arc::new(SlotState::Ready(repo)));
-        true
-    }
-
     /// The claim this slot can answer without taking the lock exclusively.
     /// `None` when it is `Empty`, the one case that needs a writer.
     fn peek(&self) -> Option<Claim<R>> {
@@ -640,19 +628,5 @@ mod tests {
             .await
             .expect("a loader panic must not leave the slot stuck building");
         assert_eq!(*repo, 42);
-    }
-
-    #[mononoke::test]
-    fn test_replace_swaps_only_a_built_repo() {
-        let repo_slot = RepoSlot::eager("foo".to_string(), Arc::new(100));
-        assert!(repo_slot.replace(Arc::new(42)));
-        assert_eq!(repo_slot.loaded().as_deref(), Some(&42));
-
-        let repo_slot: RepoSlot<i32> = RepoSlot::lazy("foo".to_string());
-        assert!(
-            !repo_slot.replace(Arc::new(42)),
-            "an unbuilt slot must not be filled by a rebuild"
-        );
-        assert!(repo_slot.loaded().is_none());
     }
 }

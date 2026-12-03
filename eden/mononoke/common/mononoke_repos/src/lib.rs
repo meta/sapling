@@ -399,8 +399,8 @@ impl<R> MononokeRepos<R> {
     /// Resets a built repo to unbuilt if nothing has read it for `window`
     /// before `now` and nothing outside this collection holds it. The next
     /// `get` builds it again; until then `get_by_name` and `get_by_id` return
-    /// `None`, as for a placeholder. Listing and rebuild checks do not count
-    /// as reads. Never unloads without a loader, which nothing could rebuild,
+    /// `None`, as for a placeholder. Listing does not count as a read.
+    /// Never unloads without a loader, which nothing could rebuild,
     /// nor an eager repo, which its readers may not build again. Call it only
     /// while every reader of the repo goes through `get`.
     /// Returns whether the repo was unloaded.
@@ -412,36 +412,6 @@ impl<R> MononokeRepos<R> {
             return false;
         };
         repo_slot.unload_if_idle(window, now)
-    }
-
-    /// Builds a repo that is already built here again with `loader`, and
-    /// swaps it in. The old repo keeps serving until then, and stays if the
-    /// build fails. `None`, without building, if the repo is not built here,
-    /// or was removed before its new build finished: a rebuild never builds
-    /// an unbuilt repo nor resurrects a removed one.
-    ///
-    /// Runs on the caller's task, outside the slot's single-flight: there is
-    /// nothing to share, as a built slot has no build in flight.
-    pub async fn rebuild_if_present(
-        &self,
-        repo_name: &str,
-        loader: Arc<dyn RepoLoader<R>>,
-    ) -> Result<Option<Arc<R>>> {
-        let Some(repo_slot) = self.name_to_repo_map.load().get(repo_name).cloned() else {
-            return Ok(None);
-        };
-        if repo_slot.peek_loaded().is_none() {
-            return Ok(None);
-        }
-
-        let repo = Arc::new(loader.load(repo_name.to_string()).await?);
-        let replaced = repo_slot.replace(Arc::clone(&repo));
-        let still_present = self
-            .name_to_repo_map
-            .load()
-            .get(repo_name)
-            .is_some_and(|current| Arc::ptr_eq(current, &repo_slot));
-        Ok((replaced && still_present).then_some(repo))
     }
 }
 
