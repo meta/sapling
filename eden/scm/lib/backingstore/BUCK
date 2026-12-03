@@ -110,6 +110,7 @@ sl_rust_library(
         "//common/rust/folly:iobuf",
         "//eden/fs/rust/facebook/edenfs-telemetry:edenfs-telemetry",
         "//eden/scm/lib/blob:blob",
+        "//eden/scm/lib/cats:cats",
         "//eden/scm/lib/config/loader:configloader",
         "//eden/scm/lib/constructors:constructors",
         "//eden/scm/lib/eagerepo:eagerepo",

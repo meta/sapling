@@ -24,6 +24,7 @@
 // "crypto_auth_tokens" key is used.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::path::PathBuf;
 use std::str;
 
@@ -141,6 +142,11 @@ impl CatsSection {
             .collect();
 
         Self { groups }
+    }
+
+    /// The token file of each group that names one, whether or not the file exists.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.groups.iter().filter_map(|group| group.path.as_deref())
     }
 
     /// Find existing cats with highest priority, filtered by token type.

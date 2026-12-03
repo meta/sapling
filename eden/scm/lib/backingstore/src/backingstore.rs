@@ -20,6 +20,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use arc_swap::ArcSwap;
 use blob::Blob;
+use cats::CatsSection;
 use configloader::Config;
 use configloader::hg::PinnedConfig;
 use configloader::hg::RepoInfo;
@@ -95,6 +96,7 @@ pub(crate) struct Inner {
     // State used to track the touch file and determine if we need to reload ourself.
     create_time: Instant,
     touch_file_mtime: Option<SystemTime>,
+    cat_files: Vec<(PathBuf, Option<ContentHash>)>,
 
     // To prevent multiple threads reloading at the same time.
     already_reloading: AtomicBool,
@@ -200,6 +202,10 @@ impl BackingStore {
         // Apply indexed log configs, which can affect edenfs behavior.
         indexedlog_config::configure(&config)?;
 
+        // The stores read the CAT token files once, while they are built. Hash the files first,
+        // so that a token written in between still differs at the next check.
+        let cat_files = cat_files(&config);
+
         let repo = Repo::load_with_config(root, config)?;
         let filestore = repo.file_store()?;
         let treestore = repo.tree_store()?;
@@ -225,6 +231,7 @@ impl BackingStore {
             extra_configs: extra_configs.to_vec(),
             create_time: Instant::now(),
             touch_file_mtime,
+            cat_files,
             already_reloading: AtomicBool::new(false),
             last_reload: Instant::now(),
             reload_check_interval: config
@@ -424,7 +431,7 @@ impl BackingStore {
     // Fully reload the stores if:
     //   - a touch file has a newer mtime than last time we checked, or
     //   - the touch file exists and didn't exist last time, or
-    //   - sapling configs appear changed on disk
+    //   - sapling configs, or the CAT token files they name, appear changed on disk
     //
     // The main purpose of reloading is to allow a running EdenFS to pick up
     // Sapling config changes that affect fetching/caching.
@@ -462,9 +469,9 @@ impl BackingStore {
                 if let Ok(config) =
                     configloader::hg::load(RepoInfo::Disk(&info), &inner.extra_configs)
                 {
-                    if let Some(reason) =
-                        diff_config_files(&inner.repo.config().files(), &config.files())
-                    {
+                    let old_files = [&*inner.repo.config().files(), &*inner.cat_files].concat();
+                    let new_files = [&*config.files(), &*cat_files(&config)].concat();
+                    if let Some(reason) = diff_config_files(&old_files, &new_files) {
                         tracing::info!("sapling config files differ: {reason}");
                         needs_reload = true;
                     } else {
@@ -566,6 +573,7 @@ impl Inner {
             extra_configs: self.extra_configs.clone(),
 
             touch_file_mtime,
+            cat_files: self.cat_files.clone(),
             create_time: Instant::now(),
             last_reload: self.last_reload,
             already_reloading: AtomicBool::new(false),
@@ -600,6 +608,13 @@ fn touch_file_mtime() -> Option<SystemTime> {
     tracing::debug!(?path, ?res, "statting touch file");
 
     res.ok()?.modified().ok()
+}
+
+fn cat_files(config: &dyn Config) -> Vec<(PathBuf, Option<ContentHash>)> {
+    let hash = |path: &Path| Some(ContentHash::from_contents(&std::fs::read(path).ok()?));
+    let cats = CatsSection::from_config(config, "cats");
+    let by_path: HashMap<_, _> = cats.paths().map(|p| (p.to_owned(), hash(p))).collect();
+    by_path.into_iter().collect()
 }
 
 /// Get the cache path for a repo from config, for display in cache stats.
@@ -976,6 +991,50 @@ mod tests {
                 "interval={interval:?}, elapsed_secs={elapsed_secs}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_reload_on_cat_token_file_change() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = eagerepo::EagerRepo::open(dir.path())?;
+        drop(repo);
+
+        // Two groups name the same file, as when one token is sent in both headers.
+        let token = dir.path().join("cats");
+        let configs = [
+            "backingstore.reload-check-interval-secs=0".to_string(),
+            "backingstore.reload-interval-secs=5".to_string(),
+            format!("cats.auth.path={}", token.display()),
+            format!("cats.forwarded.path={}", token.display()),
+        ];
+        let store = BackingStore::new_with_config(dir.path(), &configs)?;
+        // The generation after a check on stores that are older than `reload_interval`.
+        let generation_when_old = || {
+            let mut inner = store.inner.load().soft_reload(touch_file_mtime());
+            inner.last_reload = Instant::now() - inner.reload_interval;
+            store.inner.store(Arc::new(inner));
+            store.maybe_reload().generation
+        };
+
+        // The token file appears. Stores younger than `reload_interval` are not checked.
+        std::fs::write(&token, "one")?;
+        assert_eq!(store.maybe_reload().generation, 1);
+        assert_eq!(generation_when_old(), 2);
+        assert_eq!(generation_when_old(), 2);
+
+        // The token file's content changes.
+        std::fs::write(&token, "two")?;
+        assert_eq!(generation_when_old(), 3);
+        assert_eq!(generation_when_old(), 3);
+
+        // A reload that fails is tried again at the next check.
+        let config_path = store.inner.load().repo.config_path();
+        std::fs::write(&config_path, "[storage]\nindexedlog-fsync=x")?;
+        std::fs::write(&token, "three")?;
+        assert_eq!(generation_when_old(), 3);
+        std::fs::remove_file(&config_path)?;
+        assert_eq!(store.maybe_reload().generation, 4);
         Ok(())
     }
 
