@@ -26,7 +26,10 @@ amend modified chunks into the corresponding non-public changesets.
 
 import bisect
 import collections
+import contextlib
 import io
+import json
+from dataclasses import dataclass, field
 
 import bindings
 from sapling import (
@@ -36,11 +39,14 @@ from sapling import (
     crecord,
     error,
     extensions,
+    hunkpatterns,
+    hunkpatternutil,
     identity,
     mdiff,
     node,
     patch,
     registrar,
+    rewriteutil,
     scmutil,
     util,
 )
@@ -266,12 +272,14 @@ class filefixupstate:
 
         # following fields will be filled later
         self.chunkstats = [0, 0]  # [adopted, total : int]
+        self.chunkresults = []  # [(chunk, fixups)]
+        self.annotated = []  # [(rev, linenum, pc, deleted)] of the top content
         self.targetlines = []  # [str]
         self.fixups = []  # [(linelog rev, a1, a2, b1, b2)]
         self.finalcontents = []  # [str]
         self.ctxaffected = set()
 
-    def diffwith(self, targetfctx, fm=None):
+    def diffwith(self, targetfctx, fm=None, chunks=None):
         """calculate fixups needed by examining the differences between
         self.fctxs[-1] and targetfctx, chunk by chunk.
 
@@ -282,6 +290,9 @@ class filefixupstate:
         call this only once, before apply().
 
         update self.fixups, self.chunkstats, and self.targetlines.
+
+        chunks, if given, are the chunks of that difference, (a1, a2, b1, b2)
+        in order, as a selection of changes made it, instead of a new diff.
         """
         a = self.contents[-1]
         alines = self.contentlines[-1]
@@ -295,10 +306,14 @@ class filefixupstate:
         if len(annotated) > 1:
             annotated[-1] = (annotated[-2][0], annotated[-2][1], *annotated[-1][2:])
         assert len(annotated) == len(alines) + 1
+        self.annotated = annotated
 
         # analyse diff blocks
-        for chunk in self._alldiffchunks(a, b, alines, blines):
+        if chunks is None:
+            chunks = self._alldiffchunks(a, b, alines, blines)
+        for chunk in chunks:
             newfixups = self._analysediffchunk(chunk, annotated)
+            self.chunkresults.append((chunk, newfixups))
             self.chunkstats[0] += bool(newfixups)  # 1 or 0
             self.chunkstats[1] += 1
             self.fixups += newfixups
@@ -355,8 +370,7 @@ class filefixupstate:
         if not involved and annotated:  # a1 == a2 and a is not empty
             # pure insertion, check nearby lines. ignore lines belong
             # to the public (first) changeset (i.e. annotated[i][0] == 1)
-            nearbylinenums = set([a2, max(0, a1 - 1)])
-            involved = [annotated[i] for i in nearbylinenums if annotated[i][0] != 1]
+            involved = [info for info in self._nearby(annotated, a1) if info[0] != 1]
         involvedrevs = list(set(r[0] for r in involved))
         newfixups = []
         if len(involvedrevs) == 1 and self._iscontinuous(a1, a2 - 1):
@@ -365,8 +379,9 @@ class filefixupstate:
             if rev > 1:
                 fixuprev = rev + 1
                 newfixups.append((fixuprev, a1, a2, b1, b2))
-        elif a2 - a1 == b2 - b1 or b1 == b2:
-            # 1:1 line mapping, or chunk was deleted
+        elif b1 == b2 or (a2 - a1 == b2 - b1 and not self.opts.get("_select")):
+            # 1:1 line mapping (a guess, so not for selected changes), or chunk was
+            # deleted
             for i in range(a1, a2):
                 rev, linenum = annotated[i][:2]
                 if rev > 1:
@@ -378,6 +393,45 @@ class filefixupstate:
                     fixuprev = rev + 1
                     newfixups.append((fixuprev, i, i + 1, nb1, nb2))
         return self._optimizefixups(newfixups)
+
+    @staticmethod
+    def _nearby(annotated, a):
+        """The annotated lines next to an insertion before line ``a`` of the
+        top content: line ``a - 1``, if there is one, and line ``a``.
+
+        ``annotated`` has an entry for each line of the top content and one
+        more for its end, which belongs to the last line. A diff chunk never
+        starts past the end of the content, so ``a`` is at most the index of
+        that last entry: both indexes are always in range, and an insertion
+        at the end is next to the last line.
+        """
+        return [annotated[i] for i in sorted({max(0, a - 1), a})]
+
+    def whynot(self, chunk):
+        """Explain why ``chunk`` could not be applied"""
+        a1, a2, b1, b2 = chunk
+        annotated = self.annotated
+        involved = annotated[a1:a2]
+        insertion = not involved
+        if insertion:
+            involved = [info for info in self._nearby(annotated, a1) if info[0] != 1]
+            if not involved:
+                return _("inserted next to lines from outside the stack")
+        revs = sorted({info[0] for info in involved})
+        if revs == [1]:
+            return _("changes lines from outside the stack")
+        if len(revs) > 1:
+            names = [self._revname(rev) for rev in revs if rev > 1]
+            if 1 in revs:
+                names.append(_("outside the stack"))
+            names = ", ".join(names)
+            if insertion:
+                return _("inserted between lines from different commits (%s)") % names
+            return _("changes lines from several commits (%s)") % names
+        return _("other commits also changed these lines")
+
+    def _revname(self, rev):
+        return node.short(self.fctxs[(rev - 1) // 2].changectx().node())
 
     @staticmethod
     def _alldiffchunks(a, b, alines, blines):
@@ -615,6 +669,8 @@ class fixupstate:
         self.replacemap = {}  # {oldnode: newnode or None}
         self.finalnode = None  # head after all fixups
         self.ctxaffected = set()  # ctx that will be absorbed into
+        # hunk patterns: {path: the selected changes' chunks}
+        self.chunks = {}
 
     def diffwith(self, targetctx, match=None, fm=None):
         """diff and prepare fixups. update self.fixupmap, self.paths"""
@@ -654,7 +710,7 @@ class fixupstate:
                 fm.plain("showing changes for ")
                 fm.write("path", "%s\n", path, label="absorb.path")
                 fm.data(linetype="path")
-            fstate.diffwith(targetfctx, fm)
+            fstate.diffwith(targetfctx, fm, chunks=self.chunks.get(path))
             self.fixupmap[path] = fstate
             self.paths.append(path)
             self.ctxaffected.update(fstate.ctxaffected)
@@ -952,6 +1008,450 @@ def absorb(ui, repo, stack=None, targetctx=None, pats=None, opts=None):
     return state
 
 
+@dataclass
+class _Entry:
+    """What became of one selected change, for ``absorb``'s report"""
+
+    label: str
+    path: str
+    added: int | None = None
+    removed: int | None = None
+    # (removed line indexes, insertion points) in the working copy parent,
+    # for a change absorb can move
+    positions: tuple | None = None
+    # The change's runs of lines there, as (first, end, its first added row
+    # in the block, lines added)
+    spans: list = field(default_factory=list)
+    applied: list = field(default_factory=list)
+    # The commits the change went into that became empty and were dropped
+    dropped: list = field(default_factory=list)
+    reason: str | None = None
+    fstate: object = None
+
+
+def absorbhunkpatterns(ui, repo, pats, opts):
+    """Implement ``absorb`` with hunk patterns: absorb only the selected
+    changes.
+
+    Selected changes absorb cannot place cleanly are left in the working
+    copy, and every selected change is reported with where it went or why it
+    did not. Unlike plain absorb, a change touching lines from several
+    commits is never split line by line by guessing.
+    """
+    hunkpatternutil.rejectopts(
+        opts,
+        ("edit_lines", "interactive"),
+        _("%s cannot be used with hunk patterns"),
+    )
+    patterns, _bodies = hunkpatternutil.parseargs(
+        ui, pats, opts, "absorb", content=False
+    )
+
+    with repo.wlock(), repo.lock():
+        # As rewriteutil.precheck does for other commands: the rewritten
+        # commits would lose the merge's second parent.
+        if len(repo.working_parent_nodes()) > 1:
+            raise error.Abort(_("cannot absorb while merging"))
+        stack = _preparestack(ui, repo, None, opts)
+        wctx = repo[None]
+        p1 = wctx.p1()
+        match = scmutil.match(wctx, [pattern.path for pattern in patterns], opts)
+        changes = hunkpatternutil.selectable(ui, repo, p1, wctx, match)
+        selection = hunkpatternutil.choose(changes, patterns, wctx)
+        entries = _selectedentries(changes, selection)
+        state = _analyseselected(ui, repo, stack, changes, selection, entries, opts)
+        applied = any(entry.applied for entry in entries)
+        if applied and not opts.get("dry_run"):
+            ui.metrics.inc("absorb.hunkpatterns", 1)
+            jsonreport = opts.get("template") == "json"
+            committed = False
+            try:
+                # Keep standard output for the JSON report alone.
+                with _outputtostderr(repo.ui if jsonreport else None):
+                    descendants = _outsidedescendants(repo, stack)
+                    state.apply()
+                    state.commit()
+                    _usecommitted(repo, state, entries)
+                    committed = True
+                    if not jsonreport:
+                        _report(ui, entries, opts)
+                    if descendants:
+                        rewriteutil.restackdescendants(
+                            ui, repo, stack[-1].node(), descendants, "absorb"
+                        )
+            finally:
+                # The commits are rewritten even if restacking fails.
+                if jsonreport and committed:
+                    _report(ui, entries, opts)
+        else:
+            _report(ui, entries, opts)
+    return 0 if applied else 1
+
+
+def _selectedentries(changes, selection):
+    """A report entry for each selected change block, and one for each file
+    whose changes absorb cannot move. The entries of blocks absorb can move
+    have ``positions``, so absorb's own chunks can be mapped back to them."""
+    entries = []
+    unmovable = set()
+    for header, block, rows in changes.selectedblocks(selection):
+        path = header.filename()
+        if (
+            isinstance(block, hunkpatterns.WholeFile)
+            or hunkpatterns.filestatus(header)[0] == "A"
+        ):
+            if path not in unmovable:
+                unmovable.add(path)
+                reason = _(
+                    "absorb only moves edits to existing text files; use amend --to"
+                )
+                entries.append(_Entry(label=path, path=path, reason=reason))
+            continue
+        entries.append(_blockentry(block, rows))
+    return entries
+
+
+def _blockentry(block, rows):
+    removed, added = len(block.removed), len(block.added)
+    if rows is None:
+        deleted = list(range(block.old, block.old + removed))
+        inserted = [block.old + removed] * added
+        spans = [(block.old, block.old + removed, 0, added)]
+    else:
+        deleted = [block.old + row for row in sorted(rows) if row < removed]
+        inserted = [
+            block.old + min(row, removed) for row in sorted(rows) if row < added
+        ]
+        spans = _rowspans(block, rows)
+    return _Entry(
+        block.location(rows),
+        block.path,
+        len(inserted),
+        len(deleted),
+        positions=(deleted, inserted),
+        spans=spans,
+    )
+
+
+def _rowspans(block, rows):
+    """The runs of rows ``rows`` of a paired block: ``(first, end, first row,
+    lines added)``, with the lines they change in the old content.
+
+    The rows of a block that only adds lines all go in at one place, so each
+    run keeps its first row, which orders it among the others there.
+
+    >>> from sapling import patch
+    >>> def block(*lines):
+    ...     return hunkpatterns.Block("f", patch.recordhunk(None, 3, 3, "", [b" x\\n"],
+    ...         [b"%s\\n" % l.encode() for l in lines], []))
+    >>> _rowspans(block("-a", "-b", "-c", "+A", "+B", "+C"), {0, 1, 2})
+    [(3, 6, 0, 3)]
+    >>> _rowspans(block("-a", "-b", "-c", "+A", "+B", "+C"), {0, 2})
+    [(3, 4, 0, 1), (5, 6, 2, 1)]
+    >>> _rowspans(block("+A", "+B", "+C"), {0, 2}), _rowspans(block("-a", "-b"), {1})
+    ([(3, 3, 0, 1), (3, 3, 2, 1)], [(4, 5, 1, 0)])
+    """
+    runs = []  # [first row, end row)
+    for row in sorted(rows):
+        if runs and runs[-1][1] == row:
+            runs[-1][1] = row + 1
+        else:
+            runs.append([row, row + 1])
+    if not block.removed:
+        return [(block.old, block.old, first, end - first) for first, end in runs]
+    # Each row removes a line, and in a block that also adds lines, adds one.
+    count = 1 if block.added else 0
+    return [
+        (block.old + first, block.old + end, first, (end - first) * count)
+        for first, end in runs
+    ]
+
+
+def _analyseselected(ui, repo, stack, changes, selection, entries, opts):
+    """Run absorb's analysis with only the selected changes absorb can move
+    applied, and fill in each entry's outcome. Return the fixupstate, or
+    None if there is nothing to analyse."""
+    movable = [entry for entry in entries if entry.positions is not None]
+    if not movable:
+        return None
+    paths = {entry.path for entry in movable}
+    units = {
+        unit
+        for header in changes.headers
+        if header.filename() in paths
+        for unit in changes.units(header)
+    }
+    target = cmdutil.applyselected(
+        ui,
+        repo,
+        changes.patch(hunkpatterns.Selection(units & selection.units)),
+        stack[-1],
+        quiet=True,
+    )
+    state = fixupstate(stack, ui=ui, opts={**opts, "_select": True})
+    groups = _bypath(movable)
+    indexes = {}
+    for path, pathentries in groups.items():
+        state.chunks[path], indexes[path] = _selectedchunks(pathentries)
+    state.diffwith(target, scmutil.matchfiles(repo, sorted(paths)))
+    for path, pathentries in groups.items():
+        fstate = state.fixupmap.get(path)
+        results = [[] for _entry in pathentries]
+        if fstate is not None:
+            results = _matchchunks(
+                path, pathentries, fstate.chunkresults, indexes[path]
+            )
+        for entry, entryresults in zip(pathentries, results):
+            entry.fstate = fstate
+            _settleentry(entry, entryresults)
+    return state
+
+
+def _bypath(entries):
+    """``entries`` grouped by path, in order"""
+    groups = {}
+    for entry in entries:
+        groups.setdefault(entry.path, []).append(entry)
+    return groups
+
+
+def _selectedchunks(entries):
+    """The chunks ``(a1, a2, b1, b2)`` of one file's selected changes, in
+    order, where the selection put them, and a function giving the indexes in
+    ``entries`` of the entry each chunk is from.
+
+    Absorb analyses these chunks instead of diffing the selected content,
+    which could put a change elsewhere among identical lines. Runs of added
+    rows that go in at one place keep the order of their rows, as the
+    selected content has them, whichever entry they are from:
+
+    >>> entries = [_Entry("a", "f", spans=[(4, 4, 0, 1)]),
+    ...            _Entry("b", "f", spans=[(0, 1, 0, 0)])]
+    >>> chunks, within = _selectedchunks(entries)
+    >>> chunks, [within(c) for c in chunks], within((9, 9, 9, 9))
+    ([(0, 1, 0, 0), (4, 4, 3, 4)], [[1], [0]], [])
+    >>> entries = [_Entry("a", "f", spans=[(2, 2, 1, 1)]),
+    ...            _Entry("b", "f", spans=[(2, 2, 0, 1), (2, 2, 2, 1)])]
+    >>> chunks, within = _selectedchunks(entries)
+    >>> chunks, [within(c) for c in chunks]
+    ([(2, 2, 2, 3), (2, 2, 3, 4), (2, 2, 4, 5)], [[1], [0], [1]])
+    """
+    ordered = sorted(
+        (span, k) for k, entry in enumerate(entries) for span in entry.spans
+    )
+    chunks = []
+    owners = {}
+    delta = 0
+    for (a1, a2, _row, added), k in ordered:
+        chunk = (a1, a2, a1 + delta, a1 + delta + added)
+        delta += added - (a2 - a1)
+        chunks.append(chunk)
+        owners[chunk] = k
+
+    def within(chunk):
+        return [owners[chunk]] if chunk in owners else []
+
+    return chunks, within
+
+
+def _matchchunks(path, entries, chunkresults, within):
+    """The results of absorb's chunks of ``path`` that contain each entry's
+    lines, given ``within`` (see ``_selectedchunks``).
+
+    Each chunk is from one entry. If a chunk or an entry is left unmatched,
+    nothing could report its outcome, so this aborts.
+
+    >>> entries = [_Entry("a", "f", spans=[(0, 1, 0, 1)]),
+    ...            _Entry("b", "f", spans=[(5, 5, 0, 1)])]
+    >>> chunks, within = _selectedchunks(entries)
+    >>> chunks = [(chunk, []) for chunk in chunks]
+    >>> [[r[0] for r in rs] for rs in _matchchunks("f", entries, chunks, within)]
+    [[(0, 1, 0, 1)], [(5, 5, 5, 6)]]
+    >>> _matchchunks("f", entries, chunks[:1], within)
+    Traceback (most recent call last):
+      ...
+    sapling.error.Abort: cannot match absorb's changes to f with the selected changes
+    >>> _matchchunks("f", entries, chunks + [((3, 4, 3, 4), [])], within)
+    Traceback (most recent call last):
+      ...
+    sapling.error.Abort: cannot match absorb's changes to f with the selected changes
+    """
+    results = [[] for _entry in entries]
+    unmatched = False
+    for result in chunkresults:
+        hits = within(result[0])
+        unmatched = unmatched or not hits
+        for k in hits:
+            results[k].append(result)
+    if unmatched or not all(results):
+        raise error.Abort(
+            _("cannot match absorb's changes to %s with the selected changes") % path,
+            hint=_("select its changes with other patterns, or absorb it whole"),
+        )
+    return results
+
+
+def _settleentry(entry, results):
+    """Fill in where the entry's lines went, or why they did not, from the
+    results of absorb's chunks that contain them"""
+    fstate = entry.fstate
+    if fstate is None:
+        entry.reason = _("absorb does not move changes to symlinks or binary files")
+        return
+    reasons = []
+    for chunk, fixups in results:
+        if not fixups:
+            reasons.append(fstate.whynot(chunk))
+            continue
+        for rev, *_rest in fixups:
+            ctx = fstate.fctxs[(rev - 1) // 2].changectx()
+            if ctx not in entry.applied:
+                entry.applied.append(ctx)
+        left = _uncovered(entry, chunk, fixups)
+        if left:
+            # Absorb leaves out the removed lines that no commit in the stack
+            # added.
+            if {fstate.annotated[i][0] for i in left} == {1}:
+                reasons.append(_("changes lines from outside the stack"))
+            else:
+                reasons.append(fstate.whynot(chunk))
+    if reasons:
+        entry.reason = reasons[0]
+        if entry.applied:
+            entry.reason = _("partly applied; the rest ") + reasons[0]
+
+
+def _uncovered(entry, chunk, fixups):
+    """The entry's removed lines in ``chunk`` that ``fixups`` leave out
+
+    >>> entry = _Entry("a", "f", positions=([0, 1, 2, 3, 4, 5], []))
+    >>> _uncovered(entry, (1, 5, 0, 0), [(3, 1, 2, 0, 0), (5, 3, 4, 0, 0)])
+    [2, 4]
+    """
+    a1, a2 = chunk[:2]
+    deleted = entry.positions[0]
+    lo, hi = bisect.bisect_left(deleted, a1), bisect.bisect_left(deleted, a2)
+    # Walk the sorted lines and the sorted fixup ranges together.
+    spans = []
+    for start, end in sorted((f[1], f[2]) for f in fixups):
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    left = []
+    k = 0
+    for i in deleted[lo:hi]:
+        while k < len(spans) and spans[k][1] <= i:
+            k += 1
+        if k == len(spans) or i < spans[k][0]:
+            left.append(i)
+    return left
+
+
+@contextlib.contextmanager
+def _outputtostderr(ui):
+    """Send what ``ui`` writes to standard output to standard error instead;
+    with None, change nothing"""
+    if ui is None:
+        yield
+        return
+    ui.pushbuffer()
+    try:
+        yield
+    finally:
+        ui.write_err(ui.popbuffer())
+
+
+def _usecommitted(repo, state, entries):
+    """Point entries at the new versions of the commits they went into, and
+    move the commits that became empty and were dropped to ``dropped``"""
+    for entry in entries:
+        applied = []
+        for ctx in entry.applied:
+            node = ctx.node()
+            if node in state.replacemap and state.replacemap[node] is None:
+                entry.dropped.append(ctx)
+            else:
+                applied.append(repo[state.replacemap.get(node) or node])
+        entry.applied = applied
+
+
+def _outsidedescendants(repo, stack):
+    """Descendants of the stack that absorb does not rewrite"""
+    nodes = [ctx.node() for ctx in stack]
+    return list(repo.nodes("descendants(%ln) - %ln", nodes, nodes))
+
+
+def _report(ui, entries, opts):
+    """Print where each selected change went, or why it stayed"""
+    went = [entry for entry in entries if entry.applied or entry.dropped]
+    applied = len(went)
+    partly = sum(1 for entry in went if entry.reason)
+    left = sum(1 for entry in entries if entry.reason)
+    if opts.get("template") == "json":
+        data = [
+            {
+                "label": entry.label,
+                "path": entry.path,
+                "added": entry.added,
+                "removed": entry.removed,
+                "applied": [
+                    {"node": ctx.hex(), "description": ctx.description()}
+                    for ctx in entry.applied
+                ],
+                "dropped": [
+                    {"node": ctx.hex(), "description": ctx.description()}
+                    for ctx in entry.dropped
+                ],
+                "reason": entry.reason,
+            }
+            for entry in entries
+        ]
+        ui.write(json.dumps(data, indent=2) + "\n")
+        return
+    rows = []
+    for entry in entries:
+        counts = ""
+        if entry.added is not None:
+            counts = "+%d -%d" % (entry.added, entry.removed)
+        outcome = []
+        if entry.applied:
+            outcome.append("-> " + _commitnames(entry.applied))
+        if entry.dropped:
+            outcome.append(
+                "-> "
+                + _commitnames(entry.dropped)
+                + _(" (became empty and was dropped)")
+            )
+        if entry.reason:
+            if entry.applied or entry.dropped:
+                outcome.append("(%s)" % entry.reason)
+            else:
+                outcome.append(_("not applied: %s") % entry.reason)
+        rows.append((entry.label, entry.path, counts, " ".join(outcome)))
+    widths = [max(len(row[col]) for row in rows) for col in range(3)]
+    for row in rows:
+        ui.write(
+            "%s  %s  %s  %s\n"
+            % tuple([row[col].ljust(widths[col]) for col in range(3)] + [row[3]])
+        )
+    if opts.get("dry_run"):
+        msg = _("%d of %d selected changes would be applied") % (applied, len(entries))
+    else:
+        msg = _("%d of %d selected changes applied") % (applied, len(entries))
+    if partly:
+        msg += _(" (%d only in part)") % partly
+    if left:
+        msg += _("; %d left in the working copy") % left
+    ui.write(msg + "\n")
+
+
+def _commitnames(ctxs):
+    return ", ".join(
+        "%s %s" % (ctx, ctx.description().split("\n", 1)[0]) for ctx in ctxs
+    )
+
+
 @command(
     "absorb|ab||sf",
     [
@@ -1008,8 +1508,27 @@ def absorbcmd(ui, repo, *pats, **opts):
     to the correct place, run :prog:`absorb -a` to apply the changes
     immediately.
 
+    To absorb only part of a file's changes, without prompting, name it with
+    a hunk pattern such as ``FILE@@-10,2+10,2``, with line numbers from
+    :prog:`diff` (see :prog:`help patterns`). Each selected change is then
+    reported with the commit it went into, or why absorb could not place it;
+    those changes are left in the working copy. A change touching lines
+    from several commits is never split between them by guessing.
+    ``--dry-run`` prints the report without changing anything, and
+    descendants of the rewritten commits are restacked as :prog:`amend`
+    restacks them (see ``amend.autorestack``).
+
+    .. container:: agent
+
+       Absorb only selected changes, and always check first: run the
+       command with ``--dry-run`` to see which commit each change would go
+       into, then without it. Changes reported as not applied stay in the
+       working copy.
+
     Returns 0 if anything was absorbed, 1 if nothing was absorbed.
     """
+    if hunkpatternutil.used(ui, pats, opts):
+        return absorbhunkpatterns(ui, repo, pats, opts)
     state = absorb(ui, repo, pats=pats, opts=opts)
     if sum(s[0] for s in state.chunkstats.values()) == 0:
         return 1
