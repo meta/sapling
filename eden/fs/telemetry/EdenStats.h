@@ -32,6 +32,7 @@ struct NfsStats;
 struct PrjfsStats;
 struct ObjectStoreStats;
 struct SaplingBackingStoreStats;
+struct CasBackingStoreStats;
 struct JournalStats;
 struct GlobStats;
 struct ThriftStats;
@@ -94,6 +95,7 @@ class EdenStats : public RefCounted {
   ThreadLocal<PrjfsStats> prjfsStats_;
   ThreadLocal<ObjectStoreStats> objectStoreStats_;
   ThreadLocal<SaplingBackingStoreStats> saplingBackingStoreStats_;
+  ThreadLocal<CasBackingStoreStats> casBackingStoreStats_;
   ThreadLocal<JournalStats> journalStats_;
   ThreadLocal<GlobStats> globStats_;
   ThreadLocal<ThriftStats> thriftStats_;
@@ -141,6 +143,12 @@ template <>
 inline SaplingBackingStoreStats&
 EdenStats::getStatsForCurrentThread<SaplingBackingStoreStats>() {
   return *saplingBackingStoreStats_.get();
+}
+
+template <>
+inline CasBackingStoreStats&
+EdenStats::getStatsForCurrentThread<CasBackingStoreStats>() {
+  return *casBackingStoreStats_.get();
 }
 
 template <>
@@ -679,6 +687,23 @@ struct SaplingBackingStoreStats : StatsGroup<SaplingBackingStoreStats> {
   Counter fetchBlobAuxDataSuccess{"store.sapling.fetch_blob_metadata_success"};
   Counter fetchBlobAuxDataFailure{"store.sapling.fetch_blob_metadata_failure"};
   Counter loadProxyHash{"store.sapling.load_proxy_hash"};
+};
+
+struct CasBackingStoreStats : StatsGroup<CasBackingStoreStats> {
+  Duration manifestLoadUs{"store.cas.caf_manifest_load_us"};
+  Duration manifestIndexUs{"store.cas.caf_manifest_index_us"};
+  Duration fetchUs{"store.cas.fetch_us"};
+  Counter fetches{"store.cas.fetches"};
+  Counter fetchFailures{"store.cas.fetch_failures"};
+  Counter bytes{"store.cas.bytes"};
+  Counter directHits{"store.cas.direct_hits"};
+  Counter directMisses{"store.cas.direct_misses"};
+  Counter externalRequests{"store.cas.external_requests"};
+  Counter externalFailures{"store.cas.external_failures"};
+  Counter embeddedRequests{"store.cas.embedded_requests"};
+  Counter fallbackRequests{"store.cas.fallback_requests"};
+  Counter recoveryProbes{"store.cas.recovery_probes"};
+  Counter recoveries{"store.cas.recoveries"};
 };
 
 struct JournalStats : StatsGroup<JournalStats> {
