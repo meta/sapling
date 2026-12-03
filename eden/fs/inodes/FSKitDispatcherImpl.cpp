@@ -174,9 +174,45 @@ bool overlayDiscards(const EdenMount& mount, PathComponentPiece name) {
       name.view().starts_with("._");
 }
 
-ImmediateFuture<std::tuple<InodeNumber, struct stat>> discardedName() {
-  return makeImmediateFuture<std::tuple<InodeNumber, struct stat>>(
+ImmediateFuture<FSKitDispatcher::CreateRes> discardedName() {
+  return makeImmediateFuture<FSKitDispatcher::CreateRes>(
       std::system_error(EACCES, std::generic_category()));
+}
+
+/**
+ * The result of an entry-creating operation: `child`, the new entry with one
+ * fs refcount taken, and the attributes of `parent` read after the child was
+ * created. The parent's stat starts no fetch or permission recheck, whose
+ * failure would fail a create that already happened.
+ */
+ImmediateFuture<FSKitDispatcher::CreateRes> statCreated(
+    TreeInodePtr parent,
+    ImmediateFuture<std::tuple<InodeNumber, struct stat>> child,
+    const ObjectFetchContextPtr& context) {
+  return std::move(child).thenValue(
+      [parent = std::move(parent),
+       context = context.copy()](std::tuple<InodeNumber, struct stat>&& entry) {
+        parent->markGcRef();
+        return FSKitDispatcher::CreateRes{
+            std::get<0>(entry),
+            std::get<1>(entry),
+            parent->statAfterMutation(*context)};
+      });
+}
+
+/**
+ * The attributes of `dir` once `removed`, the removal of one of its entries,
+ * has completed.
+ */
+ImmediateFuture<struct stat> statAfterRemoval(
+    TreeInodePtr dir,
+    ImmediateFuture<folly::Unit> removed,
+    const ObjectFetchContextPtr& context) {
+  return std::move(removed).thenValue(
+      [dir = std::move(dir), context = context.copy()](folly::Unit&&) {
+        dir->markGcRef();
+        return dir->statAfterMutation(*context);
+      });
 }
 
 } // namespace
@@ -277,8 +313,7 @@ ImmediateFuture<folly::Unit> FSKitDispatcherImpl::fsync(
           [datasync](FileInodePtr inode) { return inode->fsync(datasync); });
 }
 
-ImmediateFuture<std::tuple<InodeNumber, struct stat>>
-FSKitDispatcherImpl::create(
+ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::create(
     InodeNumber dir,
     PathComponent name,
     mode_t mode,
@@ -286,8 +321,7 @@ FSKitDispatcherImpl::create(
   return mknod(dir, std::move(name), S_IFREG | (0777 & mode), 0, context);
 }
 
-ImmediateFuture<std::tuple<InodeNumber, struct stat>>
-FSKitDispatcherImpl::mkdir(
+ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::mkdir(
     InodeNumber dir,
     PathComponent name,
     mode_t mode,
@@ -299,12 +333,17 @@ FSKitDispatcherImpl::mkdir(
       .thenValue([childName = std::move(name), mode, context = context.copy()](
                      const TreeInodePtr& inode) {
         auto child = inode->mkdir(childName, mode, InvalidationRequired::No);
-        return statNewChild(child, context);
+        child->markGcRef();
+        child->incFsRefcount();
+        // statNewChild() can start a permission recheck of the directory.
+        return statCreated(
+            inode,
+            std::tuple{child->getNodeId(), child->statNewlyCreated(*context)},
+            context);
       });
 }
 
-ImmediateFuture<std::tuple<InodeNumber, struct stat>>
-FSKitDispatcherImpl::symlink(
+ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::symlink(
     InodeNumber dir,
     PathComponent name,
     folly::StringPiece target,
@@ -318,12 +357,11 @@ FSKitDispatcherImpl::symlink(
                   context = context.copy()](const TreeInodePtr& inode) {
         auto child =
             inode->symlink(childName, linkContents, InvalidationRequired::No);
-        return statNewChild(child, context);
+        return statCreated(inode, statNewChild(child, context), context);
       });
 }
 
-ImmediateFuture<std::tuple<InodeNumber, struct stat>>
-FSKitDispatcherImpl::mknod(
+ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::mknod(
     InodeNumber dir,
     PathComponent name,
     mode_t mode,
@@ -338,29 +376,33 @@ FSKitDispatcherImpl::mknod(
               const TreeInodePtr& inode) {
             auto child =
                 inode->mknod(childName, mode, rdev, InvalidationRequired::No);
-            return statNewChild(child, context);
+            return statCreated(inode, statNewChild(child, context), context);
           });
 }
 
-ImmediateFuture<folly::Unit> FSKitDispatcherImpl::unlink(
+ImmediateFuture<struct stat> FSKitDispatcherImpl::unlink(
     InodeNumber dir,
     PathComponent name,
     const ObjectFetchContextPtr& context) {
   return inodeMap_->lookupTreeInode(dir, context)
       .thenValue([childName = std::move(name),
                   context = context.copy()](const TreeInodePtr& inode) {
-        return inode->unlink(childName, InvalidationRequired::No, context);
+        auto removed =
+            inode->unlink(childName, InvalidationRequired::No, context);
+        return statAfterRemoval(inode, std::move(removed), context);
       });
 }
 
-ImmediateFuture<folly::Unit> FSKitDispatcherImpl::rmdir(
+ImmediateFuture<struct stat> FSKitDispatcherImpl::rmdir(
     InodeNumber dir,
     PathComponent name,
     const ObjectFetchContextPtr& context) {
   return inodeMap_->lookupTreeInode(dir, context)
       .thenValue([childName = std::move(name),
                   context = context.copy()](const TreeInodePtr& inode) {
-        return inode->rmdir(childName, InvalidationRequired::No, context);
+        auto removed =
+            inode->rmdir(childName, InvalidationRequired::No, context);
+        return statAfterRemoval(inode, std::move(removed), context);
       });
 }
 

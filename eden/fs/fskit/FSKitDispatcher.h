@@ -104,40 +104,51 @@ class FSKitDispatcher {
       const ObjectFetchContextPtr& context) = 0;
 
   /**
-   * Entry-creating operations; each returns the new child with one fs
-   * refcount already taken.
+   * The result of an entry-creating operation. The new child has one fs
+   * refcount already taken. `parent` has the attributes of the directory,
+   * read after the child was created.
    */
-  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
+  struct CreateRes {
+    InodeNumber ino;
+    struct stat attr;
+    struct stat parent;
+  };
+
+  virtual ImmediateFuture<CreateRes> create(
       InodeNumber dir,
       PathComponent name,
       mode_t mode,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> mkdir(
+  virtual ImmediateFuture<CreateRes> mkdir(
       InodeNumber dir,
       PathComponent name,
       mode_t mode,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> symlink(
+  virtual ImmediateFuture<CreateRes> symlink(
       InodeNumber dir,
       PathComponent name,
       folly::StringPiece target,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> mknod(
+  virtual ImmediateFuture<CreateRes> mknod(
       InodeNumber dir,
       PathComponent name,
       mode_t mode,
       dev_t rdev,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<folly::Unit> unlink(
+  /**
+   * unlink() and rmdir() return the attributes of the directory, read after
+   * the entry was removed.
+   */
+  virtual ImmediateFuture<struct stat> unlink(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<folly::Unit> rmdir(
+  virtual ImmediateFuture<struct stat> rmdir(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;

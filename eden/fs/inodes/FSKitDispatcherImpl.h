@@ -57,37 +57,37 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       bool datasync,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
+  ImmediateFuture<CreateRes> create(
       InodeNumber dir,
       PathComponent name,
       mode_t mode,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mkdir(
+  ImmediateFuture<CreateRes> mkdir(
       InodeNumber dir,
       PathComponent name,
       mode_t mode,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> symlink(
+  ImmediateFuture<CreateRes> symlink(
       InodeNumber dir,
       PathComponent name,
       folly::StringPiece target,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mknod(
+  ImmediateFuture<CreateRes> mknod(
       InodeNumber dir,
       PathComponent name,
       mode_t mode,
       dev_t rdev,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<folly::Unit> unlink(
+  ImmediateFuture<struct stat> unlink(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<folly::Unit> rmdir(
+  ImmediateFuture<struct stat> rmdir(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) override;

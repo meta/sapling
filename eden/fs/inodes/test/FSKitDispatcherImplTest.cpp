@@ -123,6 +123,16 @@ class FSKitDispatcherTest : public ::testing::Test {
     return std::move(fut).get(kWait);
   }
 
+  /**
+   * get() for an entry-creating operation whose parent attributes the test
+   * does not check.
+   */
+  std::tuple<InodeNumber, struct stat> getChild(
+      ImmediateFuture<FSKitDispatcher::CreateRes>&& created) {
+    const auto result = get(std::move(created));
+    return {result.ino, result.attr};
+  }
+
   InodeNumber rootIno() {
     return mount_.getEdenMount()->getRootInode()->getNodeId();
   }
@@ -494,7 +504,7 @@ TEST_F(FSKitDispatcherTest, readdirDoesNotWaitForRestrictedDirectoryRecheck) {
 }
 
 TEST_F(FSKitDispatcherTest, createWriteReadUnlink) {
-  auto [ino, st] = get(
+  auto [ino, st] = getChild(
       dispatcher_->create(rootIno(), PathComponent{"new.txt"}, 0644, context_));
   EXPECT_TRUE(S_ISREG(st.st_mode));
 
@@ -520,8 +530,34 @@ TEST_F(FSKitDispatcherTest, createWriteReadUnlink) {
   dispatcher_->reclaim(ino, 1);
 }
 
+TEST_F(FSKitDispatcherTest, createAndRemoveReturnParentAttributes) {
+  const auto dir =
+      get(dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
+  EXPECT_EQ(rootIno().get(), dir.parent.st_ino);
+
+  const auto file =
+      get(dispatcher_->create(dir.ino, PathComponent{"a"}, 0644, context_));
+  EXPECT_EQ(dir.ino.get(), file.parent.st_ino);
+  // ".", ".." and the new file.
+  EXPECT_EQ(3, file.parent.st_nlink);
+
+  const auto afterUnlink =
+      get(dispatcher_->unlink(dir.ino, PathComponent{"a"}, context_));
+  EXPECT_EQ(dir.ino.get(), afterUnlink.st_ino);
+  EXPECT_EQ(2, afterUnlink.st_nlink);
+
+  const auto rootBefore = get(dispatcher_->getattr(rootIno(), context_));
+  const auto afterRmdir =
+      get(dispatcher_->rmdir(rootIno(), PathComponent{"d1"}, context_));
+  EXPECT_EQ(rootIno().get(), afterRmdir.st_ino);
+  EXPECT_EQ(rootBefore.st_nlink - 1, afterRmdir.st_nlink);
+
+  dispatcher_->reclaim(dir.ino, 1);
+  dispatcher_->reclaim(file.ino, 1);
+}
+
 TEST_F(FSKitDispatcherTest, symlinkReadlink) {
-  auto [ino, st] = get(dispatcher_->symlink(
+  auto [ino, st] = getChild(dispatcher_->symlink(
       rootIno(), PathComponent{"link"}, "dir/committed.txt", context_));
   EXPECT_TRUE(S_ISLNK(st.st_mode));
   EXPECT_EQ("dir/committed.txt", get(dispatcher_->readlink(ino, context_)));
@@ -530,7 +566,7 @@ TEST_F(FSKitDispatcherTest, symlinkReadlink) {
 }
 
 TEST_F(FSKitDispatcherTest, mknodSocket) {
-  auto [ino, st] = get(dispatcher_->mknod(
+  auto [ino, st] = getChild(dispatcher_->mknod(
       rootIno(), PathComponent{"socket"}, S_IFSOCK | 0600, 0, context_));
   EXPECT_TRUE(S_ISSOCK(st.st_mode));
   EXPECT_EQ(0600, st.st_mode & 07777);
@@ -541,7 +577,7 @@ TEST_F(FSKitDispatcherTest, mknodSocket) {
 TEST_F(FSKitDispatcherTest, privilegeBitsFollowNfsDispatcher) {
   constexpr mode_t kPrivilegeBits = S_ISUID | S_ISGID | S_ISVTX;
 
-  auto [ino, st] = get(dispatcher_->create(
+  auto [ino, st] = getChild(dispatcher_->create(
       rootIno(), PathComponent{"new.txt"}, kPrivilegeBits | 0644, context_));
   EXPECT_EQ(0644, st.st_mode & 07777);
 
@@ -554,12 +590,12 @@ TEST_F(FSKitDispatcherTest, privilegeBitsFollowNfsDispatcher) {
 }
 
 TEST_F(FSKitDispatcherTest, mkdirRenameRmdir) {
-  auto [dirIno, dirStat] =
-      get(dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
+  auto [dirIno, dirStat] = getChild(
+      dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
   EXPECT_TRUE(S_ISDIR(dirStat.st_mode));
 
   auto [fileIno, fileStat] =
-      get(dispatcher_->create(dirIno, PathComponent{"a"}, 0644, context_));
+      getChild(dispatcher_->create(dirIno, PathComponent{"a"}, 0644, context_));
   const auto renamed = get(dispatcher_->rename(
       dirIno, PathComponent{"a"}, dirIno, PathComponent{"b"}, context_));
   EXPECT_EQ(fileIno.get(), renamed.moved.st_ino);
@@ -647,12 +683,12 @@ TEST_F(FSKitDispatcherTest, renameUnloadedDirsAndEntries) {
 }
 
 TEST_F(FSKitDispatcherTest, renameReturnsMovedAttributesFromAfterTheRename) {
-  auto [dirIno, dirStat] =
-      get(dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
+  auto [dirIno, dirStat] = getChild(
+      dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
   auto [fileIno, fileStat] =
-      get(dispatcher_->create(dirIno, PathComponent{"a"}, 0644, context_));
+      getChild(dispatcher_->create(dirIno, PathComponent{"a"}, 0644, context_));
   auto [replacedIno, replacedStat] =
-      get(dispatcher_->create(dirIno, PathComponent{"b"}, 0644, context_));
+      getChild(dispatcher_->create(dirIno, PathComponent{"b"}, 0644, context_));
 
   // Stop the rename while it replaces "b", after its first stat of "a".
   auto& faults = mount_.getServerState()->getFaultInjector();
@@ -713,12 +749,12 @@ TEST_F(FSKitDispatcherTest, renameMissingSourceFails) {
 }
 
 TEST_F(FSKitDispatcherTest, renameDirectoryIntoAnotherDirectory) {
-  auto [srcDirIno, srcDirStat] =
-      get(dispatcher_->mkdir(rootIno(), PathComponent{"src"}, 0755, context_));
-  auto [nonEmptyIno, nonEmptyStat] = get(
+  auto [srcDirIno, srcDirStat] = getChild(
+      dispatcher_->mkdir(rootIno(), PathComponent{"src"}, 0755, context_));
+  auto [nonEmptyIno, nonEmptyStat] = getChild(
       dispatcher_->mkdir(rootIno(), PathComponent{"nonempty"}, 0755, context_));
-  auto [innerIno, innerStat] =
-      get(dispatcher_->create(nonEmptyIno, PathComponent{"f"}, 0644, context_));
+  auto [innerIno, innerStat] = getChild(
+      dispatcher_->create(nonEmptyIno, PathComponent{"f"}, 0644, context_));
 
   // Valid directory rename succeeds and updates parent nlink.
   const auto renamed = get(dispatcher_->rename(
@@ -875,9 +911,10 @@ TEST_F(FSKitDispatcherAppleDoubleTest, rejectsNamesTheOverlayDiscards) {
 
 TEST_F(FSKitDispatcherAppleDoubleTest, allowedNameSurvivesRemount) {
   initialize(true);
-  auto [ino, st] =
+  const auto ino =
       dispatcher->create(kRootNodeId, PathComponent{"._report"}, 0644, context)
-          .get(0ms);
+          .get(0ms)
+          .ino;
   dispatcher->reclaim(ino, 1);
   dispatcher.reset();
 
@@ -888,9 +925,10 @@ TEST_F(FSKitDispatcherAppleDoubleTest, allowedNameSurvivesRemount) {
 
 TEST_F(FSKitDispatcherAppleDoubleTest, renameRejectsNamesTheOverlayDiscards) {
   initialize(false);
-  auto [ino, st] =
+  const auto ino =
       dispatcher->create(kRootNodeId, PathComponent{"report"}, 0644, context)
-          .get(0ms);
+          .get(0ms)
+          .ino;
 
   EXPECT_THROW_ERRNO(
       dispatcher

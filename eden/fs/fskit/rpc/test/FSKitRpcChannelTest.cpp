@@ -174,7 +174,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return folly::unit;
   }
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
+  ImmediateFuture<CreateRes> create(
       InodeNumber,
       PathComponent,
       mode_t,
@@ -182,7 +182,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     unsupported();
   }
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mkdir(
+  ImmediateFuture<CreateRes> mkdir(
       InodeNumber,
       PathComponent,
       mode_t,
@@ -190,7 +190,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     unsupported();
   }
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> symlink(
+  ImmediateFuture<CreateRes> symlink(
       InodeNumber,
       PathComponent,
       folly::StringPiece,
@@ -198,7 +198,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     unsupported();
   }
 
-  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mknod(
+  ImmediateFuture<CreateRes> mknod(
       InodeNumber,
       PathComponent,
       mode_t,
@@ -207,12 +207,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
     unsupported();
   }
 
-  ImmediateFuture<folly::Unit>
+  ImmediateFuture<struct stat>
   unlink(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
     unsupported();
   }
 
-  ImmediateFuture<folly::Unit>
+  ImmediateFuture<struct stat>
   rmdir(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
     unsupported();
   }
