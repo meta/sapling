@@ -27,8 +27,17 @@ and per-repo RepoSpecs under `~/local/mymononoke/config`, plus
 certificates, JustKnobs, ACLs and data directories. Other binary sources are available:
 `--save` (copy stripped binaries into the local deployment, stable across rebuilds),
 `--prod` (fetch the production fbpkg packages and mount them with
-squashfuse), `--bin-dir DIR` and `--binaries-file FILE`. Run
-`monolode binaries refresh` to rebuild or refetch later.
+squashfuse; there are no LFS or land service packages, so a `--prod`
+deployment has neither), `--bin-dir DIR` and `--binaries-file FILE`. Run
+`monolode binaries refresh` to rebuild or refetch later; it works from
+outside the checkout too.
+
+`init` also puts `monolode` itself in the deployment's `bin/`. The rest
+of this guide runs it as plain `monolode`, so put it on your `PATH`:
+
+```bash
+export PATH=~/local/mymononoke/bin:$PATH
+```
 
 ### 2. Create a repo and start the servers
 
@@ -42,9 +51,12 @@ monolode status
 `create-repo --hg` creates a Mercurial-personality repo (`--git` for a Git
 repo). `start` starts the Mononoke server, SCS and the git server, and
 blocks until each one is actually answering; ports are chosen freely the
-first time and reused on later restarts, so client config stays valid. Use
-`monolode logs slapi -f` to follow a server's log, and `monolode stop`
-when you are done.
+first time and reused on later restarts, so client config stays valid.
+`monolode start lfs` and `monolode start land_service` start the others.
+A repo created while the servers run is picked up live: `create-repo`
+waits until they serve it. Use `monolode logs slapi -f` to follow a
+server's log, and `monolode stop` to stop every running service when you
+are done.
 
 ### 3. Clone and create test commits
 
@@ -55,21 +67,30 @@ cd ~/local/hg
 echo "base" > base.txt
 sl add base.txt
 sl commit -m "Base commit"
-sl push --to main
+sl push --to main --create
 ```
+
+A new repo has no `main` yet, so the first push needs `--create`; later
+pushes are plain `sl push --to main`.
 
 `monolode clone` generates the Sapling config for the repo
 (`monolode saplingrc mymononoke` prints where it is) and clones with it.
-For a Git repo, `monolode clone <repo> <dir>` uses `git clone` with the
-local deployment's certificates instead. To make some commits without a client,
-`monolode testtool drawdag -R mymononoke --derive-all` accepts the usual
-drawdag input on stdin.
+For a Git repo, `monolode clone <repo> <dir>` uses `git clone` and saves
+the local deployment's certificates in the clone's config, so later
+fetches and pushes work too. Git branches are bookmarks with a `heads/`
+prefix (`heads/main`), and `create-repo --git` points `HEAD` at
+`heads/main`, so a plain clone checks it out. To make some commits without
+a client, `monolode testtool drawdag -R mymononoke --derive-all` accepts
+the usual drawdag input on stdin (`# bookmark: B heads/main` for a Git
+repo).
 
 For SCS, `monolode scsc log --repo mymononoke -B main` runs scsc with
 the deployment's bound SCS address and certificate environment set for
-you. Client wiring is also printable: `eval "$(monolode env)"` exports
-the server ports and the `scsc` certificate variables, after which a
-bare `scsc --host "[::1]:$SCS_PORT"` works too.
+you. Client wiring is also printable: `monolode env` prints exports for
+the server ports and the `scsc` certificate variables. Evaluate them in
+a subshell, as in `( eval "$(monolode env)"; scsc --host "[::1]:$SCS_PORT" ... )`:
+production Sapling reads the same `THRIFT_TLS_*` variables, so its calls
+fail in a shell that has them pointing at the test certificates.
 
 ### 4. Creating merge commits
 
@@ -92,7 +113,15 @@ sl commit -m "Branch B"
 sl merge -r <branch-a-hash> --config ui.allowmerge=True
 sl commit -m "Merge A and B"
 sl push --to main
+
+# The server lands the merge and its parents under new hashes
+sl goto remote/main
 ```
+
+Merge pushes go over SLAPI, which needs a Sapling build from 5 November
+2026 or later. The pushed merge lands under new hashes, so go to
+`remote/main` before committing again; a commit on top of the old local
+copy fails to push.
 
 ### 5. Admin CLI
 
@@ -112,7 +141,10 @@ monolode admin derived-data -R mymononoke list-manifest -B main \
 ```
 
 The `-i <hash>` flag accepts full 40-character hg hashes as an alternative
-to `-B <bookmark>`.
+to `-B <bookmark>`. `list-manifest` takes manifest names (`unodes`,
+`hg-manifests`, ...; `list-manifest --help` lists them), not the
+derived data names `-T` takes, and lists only a manifest that is already
+derived unless you pass `--derive`.
 
 ### 6. Editing repo config
 
@@ -126,10 +158,13 @@ take effect on the next start.
 ### 7. Starting fresh
 
 ```bash
-monolode stop
-rm -rf ~/local/mymononoke
+monolode destroy --yes
 # Then re-run init and create-repo as above.
 ```
+
+`destroy` stops every service, unmounts the package images a `--prod`
+deployment mounted (a plain `rm -rf` fails on them), and deletes the
+deployment.
 
 ## Watching the servers
 
@@ -155,9 +190,9 @@ need `monolode restart`.
 ### Permission errors with `scsc`
 
 Use `monolode scsc` (it sets the certificate environment and `--host`
-for you), or run `eval "$(monolode env)"` first so the `THRIFT_TLS_*`
-variables point at the local deployment's certificates and pass
-`--host "[::1]:$SCS_PORT"` yourself.
+for you), or evaluate `monolode env` in a subshell, as above, so the
+`THRIFT_TLS_*` variables point at the local deployment's certificates,
+and pass `--host "[::1]:$SCS_PORT"` yourself.
 
 ### Stale data after code changes
 

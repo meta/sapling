@@ -20,16 +20,19 @@ are the source of truth for repos.
 # From an fbsource checkout (Meta builds):
 monolode init ~/local/my-deployment --buck
 cd ~/local/my-deployment
+export PATH=$PWD/bin:$PATH            # init put monolode in bin/
 monolode create-repo repo --hg        # Mercurial-personality repo
 monolode create-repo gitrepo --git    # Git-personality repo
 monolode start                        # core services; waits until each answers
 monolode clone repo ~/local/my-clone
 monolode status
-monolode stop
+monolode stop                         # every running service
+monolode destroy --yes                # stop, unmount and delete the deployment
 ```
 
 `start` with no arguments starts the core services; named services
-start on request. `start` blocks until each service passes a real
+start on request. `stop` with no arguments stops every running service, and `restart`
+restarts them (with none running, it starts the core services). `start` blocks until each service passes a real
 readiness probe (Mononoke `/health_check`, LFS `/health_check`, TCP
 for the rest) and fails with the service log tail otherwise — pass
 `--no-wait` to skip that. The first start binds port 0; the bound port
@@ -52,15 +55,17 @@ One of these at `init` time, recorded in `binaries.txt`:
 
 - `--buck` — build with `buck2` (Meta builds; see below) and record
   the output paths. `monolode binaries refresh` rebuilds and
-  regenerates `binaries.txt`.
+  regenerates `binaries.txt`, from the checkout the current directory
+  is in, else the one `init` recorded in `monolode.json`.
 - `--save` — build with Buck, then copy stripped binaries into
   `bin/` (`objcopy --strip-debug`); stable until the next
   `binaries refresh`. `monolode binaries save` does the same copy for
-  the current binaries without rebuilding, and also saves Monolode
-  itself (replacing the `bin/monolode` symlink buck mode leaves).
+  the current binaries without rebuilding. Both save Monolode itself
+  too (every other mode leaves a `bin/monolode` symlink).
 - `--prod` — fetch the production `fbpkg` packages and mount them
   with squashfuse under `fbpkg/<name>/mnt`; the one-shot tools are
-  still Buck-built (they have no packages). `binaries refresh`
+  still Buck-built (they have no packages), and there are no LFS or
+  land service packages, so a `--prod` deployment has neither. `binaries refresh`
   fetches every package, and unmounts every image it replaces,
   before swapping any, so a failure leaves the old binaries running.
 - `--bin-dir DIR` — use binaries already in a directory. `lfs_server`
@@ -100,6 +105,11 @@ monolode config edit [-R REPO]                   # $EDITOR, revalidated on save
 monolode knobs list|get|set ...
 ```
 
+`create-repo --git` also records Mononoke as the repo's git source of
+truth (the git server refuses pushes otherwise) and points `HEAD` at
+`heads/main`, so a plain `git clone` checks it out. When servers are
+running, `create-repo` waits until they serve the new repo.
+
 Without `-R` these address the Deployment. `config get -R REPO` shows
 the repo's effective config: its RepoSpec layered over the preset it
 names, as the servers resolve it. Values print as dotted
@@ -129,6 +139,14 @@ monolode logs [-f] SERVICE
 monolode port SERVICE        # the port SERVICE is bound to
 monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
 ```
+
+The generated Sapling config keeps clients off the legacy wire
+protocol, with the settings production clients get as it is retired,
+and a `monolode clone` includes the file, so regenerating it reaches
+existing clones. A git clone keeps the certificate settings in its own
+config. `monolode env` sets the `THRIFT_TLS_*` variables production
+Sapling also reads, so evaluate it in a subshell rather than your
+working shell.
 
 `admin` and `testtool` run at `--log-level WARN` unless the arguments
 pass `--log-level` or `--debug`. `debug scs bookmark-wait` polls SCS until the
