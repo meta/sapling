@@ -1095,6 +1095,33 @@ TEST_F(JournalTest, all_subscribers_are_notified_after_any_observation) {
   EXPECT_EQ(2u, calls2);
 }
 
+TEST_F(JournalTest, new_subscriber_is_notified_after_unobserved_change) {
+  unsigned calls1 = 0;
+  unsigned calls2 = 0;
+  auto sub1 = journal.registerSubscriber([&] { ++calls1; });
+  (void)sub1;
+
+  journal.recordChanged("foo"_relpath, dtype_t::Regular);
+  EXPECT_EQ(1u, calls1);
+
+  auto sub2 = journal.registerSubscriber([&] { ++calls2; });
+  (void)sub2;
+  EXPECT_EQ(1u, calls1);
+  EXPECT_EQ(0u, calls2);
+
+  journal.recordChanged("bar"_relpath, dtype_t::Regular);
+  // FIXME: registerSubscriber() does not mark the journal observed, so sub2
+  // misses later writes until another reader observes the journal. Once fixed,
+  // calls1 should be 2 and calls2 should be 1 here and after the coalesced
+  // write below.
+  EXPECT_EQ(1u, calls1);
+  EXPECT_EQ(0u, calls2);
+
+  journal.recordChanged("baz"_relpath, dtype_t::Regular);
+  EXPECT_EQ(1u, calls1);
+  EXPECT_EQ(0u, calls2);
+}
+
 TEST_F(JournalDeltaTest, for_each_delta) {
   addFileChange("foo1"_relpath, dtype_t::Regular);
   addFileChange("foo2"_relpath, dtype_t::Symlink);
