@@ -182,7 +182,7 @@ impl<R> MononokeRepos<R> {
     pub fn add_lazy_repo(&self, repo_name: &str, repo_id: i32) {
         // Acquire the lock to avoid race conditions during update.
         let lock = self.update_lock.lock();
-        // Presence check under update_lock is atomic vs add/remove/reload/populate.
+        // Presence check under update_lock is atomic vs add/remove/populate.
         if self.name_to_repo_map.load().contains_key(repo_name) {
             drop(lock);
             return;
@@ -305,42 +305,12 @@ impl<R> MononokeRepos<R> {
         drop(lock);
     }
 
-    /// Method responsible for bulk populating MononokeRepos from an input iterator of Repos.
-    /// This method only REPLACES existing repos OR adds new repos with the set of repos
-    /// provided as input maintaining a 1-to-1 mapping. In other words, this method will
-    /// NEVER remove an existing repo.
-    /// NOTE: This is a mutex guarded operation that can induce wait times for
-    /// the caller thread.
-    /// Before calling this method ensure that the caller is not holding additional
-    /// locks. If the caller does hold additional locks, ensure that the locks are
-    /// acquired in proper sequence to avoid deadlock or starvation.
-    pub fn reload<I>(&self, repos: I)
-    where
-        I: IntoIterator<Item = (i32, String, R)>,
-    {
-        // Acquire the lock to avoid race conditions during update.
-        let lock = self.update_lock.lock();
-        let mut id_to_name_map: HashMap<i32, String> =
-            Arc::<_>::unwrap_or_clone(self.id_to_name_map.load().clone());
-        let mut name_to_repo_map: HashMap<String, Arc<RepoSlot<R>>> =
-            Arc::<_>::unwrap_or_clone(self.name_to_repo_map.load().clone());
-        for (id, name, repo) in repos.into_iter() {
-            id_to_name_map.insert(id, name.to_string());
-            let repo_slot = RepoSlot::eager(name.clone(), Arc::new(repo));
-            name_to_repo_map.insert(name, Arc::new(repo_slot));
-        }
-        self.id_to_name_map.store(Arc::new(id_to_name_map));
-        self.name_to_repo_map.store(Arc::new(name_to_repo_map));
-        // Drop the lock to allow other threads to update the repos.
-        drop(lock);
-    }
-
     /// Replace a repo only if it is currently present (by name); no-op if absent.
     /// Prevents a rebuild from resurrecting a repo a concurrent `remove` dropped.
     /// Returns whether the repo was present (and thus replaced).
     pub fn reload_if_present(&self, id: i32, name: String, repo: R) -> bool {
         let lock = self.update_lock.lock();
-        // Presence check under update_lock is atomic vs remove/reload/populate.
+        // Presence check under update_lock is atomic vs add/remove/populate.
         let Some(old_slot) = self.name_to_repo_map.load().get(&name).cloned() else {
             drop(lock);
             return false;

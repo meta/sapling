@@ -68,7 +68,7 @@ pub struct RepoSlot<R> {
     /// is sticky for now; a lazy one is not, as its readers build it on
     /// demand, until another repo reads it as a dependency
     /// ([`Self::make_sticky`]). A deep-sharded rebuild (`reload_if_present`)
-    /// keeps the flag; `reload` makes the repo eager, as reconcile uses it for
+    /// keeps the flag; `add` makes the repo eager, as reconcile uses it for
     /// shallow repos, which it keeps built. Shared with the slots built from
     /// this one, so making either sticky makes both sticky.
     sticky: Arc<AtomicBool>,

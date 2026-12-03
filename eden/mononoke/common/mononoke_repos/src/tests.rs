@@ -466,7 +466,7 @@ async fn test_unload_if_idle_keeps_a_lazy_repo_lazy_across_a_reload() {
 #[mononoke::test]
 async fn test_unload_if_idle_keeps_a_repo_after_a_shallow_reload() {
     let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
-    repos.reload(vec![(1, "foo".to_string(), 7)]);
+    repos.add("foo", 1, 7);
 
     assert!(
         !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),

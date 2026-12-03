@@ -826,7 +826,7 @@ where
                 self.repos
                     .reload_if_present(repo_id, name.to_string(), repo)
             } else {
-                self.repos.reload(vec![(repo_id, name.to_string(), repo)]);
+                self.repos.add(name, repo_id, repo);
                 true
             }
         };

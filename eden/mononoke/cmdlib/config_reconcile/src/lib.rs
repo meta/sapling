@@ -116,8 +116,8 @@ pub trait RepoManager: Sync {
     /// Names of repos currently loaded here.
     fn loaded_names(&self) -> HashSet<String>;
     /// Build `name` from its live config and insert it. `deep` selects
-    /// reload-if-present (deep: never resurrects a repo ShardManager dropped
-    /// mid-build) vs reload (shallow). Returns the applied generation, `None` if
+    /// replace-if-present (deep: never resurrects a repo ShardManager dropped
+    /// mid-build) vs insert-or-replace (shallow). Returns the applied generation, `None` if
     /// a deep repo was absent at apply time (skipped), or `Err` if the build
     /// failed (non-destructive: the previously-serving repo, if any, stays live).
     async fn build_and_apply(&self, name: &str, deep: bool) -> Result<Option<RepoGeneration>>;
