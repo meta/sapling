@@ -3645,6 +3645,64 @@ Include examples::
   include:path/to/mypatternfile    reads patterns to be applied to all paths
   subinclude:path/to/subignorefile reads patterns specifically for paths in the
                                    subdirectory
+
+Hunk patterns
+=============
+
+Some commands also take hunk patterns, which select part of the changes
+to a file; their help says so. A hunk pattern is a file pattern, ``@@``,
+and a selection:
+
+``FILE@@-START,COUNT+START,COUNT``
+    the changes within line ranges copied from a hunk header of
+    :prog:`diff` (``FILE@@ -10,2 +10,3 @@`` also works). When both are
+    given, the old (``-``) and new (``+``) ranges must line up as they do
+    in the diff, which rejects most ranges from a diff that is no longer
+    current. Only positions are checked, so take ranges from a current
+    diff. Either side can be given alone, such as ``FILE@@+12`` for one
+    added line. Several ranges can follow one ``@@``.
+
+``FILE@@{REGEX}``
+    every change block with a removed or added line that matches
+    ``REGEX``.
+
+A change block is a run of removed and added lines. In a block that
+removes as many lines as it adds, each removed line pairs with the added
+line at the same position, so selecting some lines leaves the others where
+they were. Lines of a block that only adds or only removes lines can be
+selected one by one too. Any other block can only be selected whole, by
+a range that covers all of either side. :prog:`diff -U0` gives every block
+its own hunk header. Renames, copies, deletions, mode changes, binary files
+and symlinks can only be selected whole. A copy belongs to its destination,
+so naming only its source does not select it; a rename belongs to both of
+its paths.
+
+When a command commits the selection, either selection can end in ``=>``
+and new content for the one block it selects, to commit content the
+working copy does not have: ``=>@FILE``
+reads it from a file, ``=>@-`` from standard input, and ``=>"..."`` gives it
+as a JSON string. The content replaces the lines the block removes, and
+the working copy keeps its own content.
+
+Hunk patterns see every change, including the whitespace changes that
+options such as ``diff.ignorews`` hide from :prog:`diff`. With those options
+set, copy line numbers from a diff without them.
+
+Patterns without ``@@`` still select whole files, and can be mixed with
+hunk patterns. A selection starts at the first ``@@`` followed by ``-``,
+``+``, ``{``, a space or nothing. Quote patterns, since the shell would
+change some of these characters. Setting ``record.hunk-patterns`` to false
+turns this off: ``@@`` has no special meaning, and options that only work
+with hunk patterns, such as :prog:`commit --dry-run`, abort.
+
+Examples::
+
+  src/a.py@@-10,2+10,2           old lines 10-11, changed into new lines 10-11
+  'src/a.py@@ -10,2 +10,3 @@'    a whole block, copied from a hunk header
+  src/a.py@@+4,2                 added lines 4 and 5
+  'glob:**.cfg@@{timeout}'       blocks that change a line with "timeout"
+  'src/a.py@@{def f}=>@new.txt'  the block that changes "def f", with the
+                                 content of new.txt instead
 """
 
 

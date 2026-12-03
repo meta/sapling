@@ -52,6 +52,7 @@ from .. import (
     hg,
     hgdemandimport,
     hintutil,
+    hunkpatternutil,
     identity,
     lock as lockmod,
     match as matchmod,
@@ -1707,6 +1708,12 @@ def clone(ui, source, dest=None, **opts):
             _("disable automatic file move detection (DEPRECATED)"),
         ),
         ("", "no-move-detection", None, _("disable automatic file move detection")),
+        (
+            "",
+            "dry-run",
+            None,
+            _("list the changes that would be committed (-v for the patch)"),
+        ),
     ]
     + walkopts
     + commitopts
@@ -1733,6 +1740,19 @@ def commit(ui, repo, *pats, **opts):
 
     - Specify the ``--interactive`` flag to open a UI to select
       individual files, hunks, or lines.
+
+    - Name part of a file, without prompting, with a hunk pattern such as
+      ``FILE@@-10,2+10,2`` (see :prog:`help patterns`). The working copy is
+      not modified.
+
+    Specify ``--dry-run`` to list the changes that would be committed, per
+    file, without committing (add ``-v`` for the patch).
+
+    .. container:: agent
+
+       To commit only some changes, name them with hunk patterns (see
+       ``@prog@ help patterns``), not ``-i``, which needs a TTY. Check with
+       ``--dry-run``, then run the same command without it.
 
     To meld pending changes into the current commit instead of creating
     a new commit, see :prog:`amend`.
@@ -1785,6 +1805,9 @@ def _docommit(ui, repo, *pats, **opts):
             _("cannot partially commit pending subtree copy changes"),
             hint=_("run '@prog@ commit' to commit the subtree copy changes"),
         )
+
+    if hunkpatternutil.used(ui, pats, opts, ("dry_run",)):
+        return hunkpatternutil.commit(ui, repo, commit, pats, opts)
 
     if opts.get(r"interactive"):
         opts.pop(r"interactive")

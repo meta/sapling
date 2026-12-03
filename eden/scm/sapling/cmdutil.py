@@ -392,6 +392,7 @@ def dorecord(
     filterfn,
     *pats,
     inmemory=False,
+    prompts=True,
     **opts,
 ):
     """Select changes with ``filterfn`` and pass them to ``commitfunc``.
@@ -399,8 +400,11 @@ def dorecord(
     With ``inmemory``, ``commitfunc`` sees the selected content through a
     working copy overlay and the files on disk are left untouched. Otherwise
     the working copy is temporarily rewritten to the selected content.
+
+    ``prompts`` is False when ``filterfn`` selects without prompting; such a
+    selection is always applied in memory.
     """
-    if not ui.interactive():
+    if prompts and not ui.interactive():
         if cmdsuggest:
             msg = _("running non-interactively, use %s instead") % cmdsuggest
         else:
@@ -471,7 +475,7 @@ def dorecord(
             ui.status(_("no changes to record\n"))
             return 0
 
-        if inmemory and ui.configbool("record", "inmemory", True):
+        if not prompts or (inmemory and ui.configbool("record", "inmemory", True)):
             ui.metrics.inc("record.inmemory", 1)
             return _commitselectedinmemory(ui, repo, commitfunc, chunks, newfiles, opts)
         ui.metrics.inc("record.workingcopy", 1)

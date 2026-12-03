@@ -57,6 +57,7 @@ from sapling import (
     error,
     extensions,
     hintutil,
+    hunkpatternutil,
     lock as lockmod,
     mdiff,
     patch,
@@ -206,6 +207,12 @@ def uisetup(ui):
             ("e", "edit", None, _("prompt to edit the commit message")),
             ("i", "interactive", None, _("use interactive mode")),
             ("", "no-move-detection", None, _("disable automatic file move detection")),
+            (
+                "",
+                "dry-run",
+                None,
+                _("list the changes that would be amended in (-v for the patch)"),
+            ),
         ]
         + amendopts
         + commands.walkopts
@@ -276,6 +283,19 @@ def amend(ui, repo, *pats, **opts):
     - Specify the ``--interactive`` flag to open a UI where you can
       select individual hunks for inclusion.
 
+    - Name part of a file, without prompting, as for :prog:`commit` (see
+      :prog:`help patterns`). This also works with ``--to``. The working
+      copy is not modified.
+
+    Specify ``--dry-run`` to list the changes that would be amended in, per
+    file, without amending (add ``-v`` for the patch).
+
+    .. container:: agent
+
+       To amend with only some changes, name them with hunk patterns, not
+       ``-i``, which needs a TTY. Check with ``--dry-run``, then run the
+       same command without it.
+
     By default, :prog:`amend` reuses your existing commit message and does not
     prompt you for changes. To change your commit message, you can:
 
@@ -320,6 +340,14 @@ def amend(ui, repo, *pats, **opts):
         raise error.Abort(
             _("--interactive and --%s are mutually exclusive") % badflags[0]
         )
+
+    if hunkpatternutil.used(ui, pats, opts, ("dry_run",)):
+        if badflags:
+            raise error.Abort(
+                _("selecting part of a file cannot be used with --%s") % badflags[0]
+            )
+        with repo.wlock(), repo.lock():
+            return hunkpatternutil.commit(ui, repo, amend, pats, opts)
 
     if interactive:
         with repo.wlock(), repo.lock():
