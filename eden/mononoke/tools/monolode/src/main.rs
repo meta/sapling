@@ -83,7 +83,7 @@ enum Commands {
     Env,
     /// Write the Sapling config for a repo and print its path
     Saplingrc(commands::client::SaplingrcArgs),
-    /// Clone a repo from the local deployment with Sapling
+    /// Clone a repo from the local deployment (with Sapling, or git for a git repo)
     Clone(commands::client::CloneArgs),
     /// Run mononoke_admin with the local deployment's config flags
     Admin(commands::passthrough::Args),

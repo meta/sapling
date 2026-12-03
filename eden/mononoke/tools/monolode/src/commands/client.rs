@@ -49,21 +49,22 @@ pub(crate) fn saplingrc(deployment: &LocalDeployment, args: SaplingrcArgs) -> Re
 pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<ExitCode> {
     let scheme = config::repo_scheme(&deployment.config_dir(), &args.repo)?;
     if scheme == config::RepoScheme::Git {
-        // Git personality: clone from the git server with the test
-        // certificates passed as git config.
+        // Git personality: clone from the git server. `git clone -c`
+        // writes the certificate settings into the clone's config, so
+        // later fetches and pushes use them too.
         let addr = services::read_addr(deployment, Service::Git).unwrap_or_default();
         let port =
             services::parse_port(&addr).ok_or_else(|| anyhow!("git server is not running"))?;
         let certs = deployment.certs_dir();
         let status = Command::new("git")
             .args([
+                "clone",
                 "-c",
                 &format!("http.sslCAInfo={}", certs.join("root-ca.crt").display()),
                 "-c",
                 &format!("http.sslCert={}", certs.join("client0.crt").display()),
                 "-c",
                 &format!("http.sslKey={}", certs.join("client0.key").display()),
-                "clone",
                 &format!("https://localhost:{port}/repos/git/ro/{}.git", args.repo),
             ])
             .arg(&args.dir)
