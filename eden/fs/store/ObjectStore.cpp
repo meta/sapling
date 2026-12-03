@@ -750,14 +750,24 @@ ObjectStore::getBlobAuxDataImpl(
 ImmediateFuture<uint64_t> ObjectStore::getBlobSize(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  return getBlobAuxData(id, context).thenValue([](const BlobAuxData& auxData) {
-    return auxData.size;
-  });
+  return startInline(
+      folly::coro::co_invoke(
+          [](std::shared_ptr<const ObjectStore> self,
+             ObjectId oid,
+             ObjectFetchContextPtr ctx) -> folly::coro::Task<uint64_t> {
+            co_return co_await self->co_getBlobSize(oid, ctx);
+          },
+          shared_from_this(),
+          ObjectId{id},
+          context.copy()));
 }
 
 folly::coro::now_task<uint64_t> ObjectStore::co_getBlobSize(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
+  if (auto size = backingStore_->getBlobSizeFromObjectId(id)) {
+    co_return *size;
+  }
   auto auxData = co_await co_getBlobAuxData(id, context);
   co_return auxData.size;
 }

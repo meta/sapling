@@ -649,6 +649,29 @@ TEST_P(ObjectStoreTest, getBlobSizeNotFound) {
       "blob .* not found");
 }
 
+CO_TEST_P(ObjectStoreTest, knownSizeDoesNotRequireBlobOrSha1) {
+  const ObjectId id;
+  fakeBackingStore->putBlobSize(id, 123);
+  EXPECT_EQ(objectStore->getBlobSize(id, context).get(0ms), 123);
+  EXPECT_EQ(co_await objectStore->co_getBlobSize(id, context), 123);
+}
+
+CO_TEST_P(ObjectStoreTest, knownEmptyBlobSizeDoesNotRequireContents) {
+  const ObjectId id;
+  fakeBackingStore->putBlobSize(id, 0);
+  EXPECT_EQ(objectStore->getBlobSize(id, context).get(0ms), 0);
+  EXPECT_EQ(co_await objectStore->co_getBlobSize(id, context), 0);
+}
+
+TEST_P(ObjectStoreTest, knownSizeDoesNotSupplySha1) {
+  const ObjectId id;
+  fakeBackingStore->putBlobSize(id, 123);
+  EXPECT_THROW_RE(
+      objectStore->getBlobSha1(id, context).get(),
+      std::domain_error,
+      "blob .* not found");
+}
+
 TEST_P(ObjectStoreTest, getBlobSha1) {
   auto data = "A"_sp;
   ObjectId id = putReadyBlob(data);

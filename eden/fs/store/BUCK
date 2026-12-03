@@ -154,7 +154,7 @@ cpp_library(
         "//eden/fs/journal:journal",
         "//eden/fs/model:model",
         "//eden/fs/model:model-fwd",
-        "//eden/fs/service:thrift-cpp2-serialization",
+        "//eden/fs/service:thrift-cpp2-types",
         "//eden/fs/telemetry:stats",
         "//eden/fs/utils:matcher",
         "//eden/fs/utils:mini_tracer",

@@ -237,6 +237,12 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
    */
   friend class FilteredBackingStore;
 
+  /** Returns a known size without fetching contents or computing hashes. */
+  virtual std::optional<uint64_t> getBlobSizeFromObjectId(
+      const ObjectId&) const {
+    return std::nullopt;
+  }
+
   /**
    * Return the root Tree corresponding to the passed in RootId.
    */
