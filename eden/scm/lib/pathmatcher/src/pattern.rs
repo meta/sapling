@@ -313,42 +313,15 @@ where
             if kind.is_glob() || kind.is_path() || kind.is_regex() {
                 result.push(Pattern::new(kind, pat).with_exact_file(exact_file));
             } else if matches!(kind, PatternKind::ListFile | PatternKind::ListFile0) {
-                let stream: Box<dyn std::io::Read> = if pat == "-" {
-                    let Some(stdin_unwrapped) = stdin else {
-                        return Err(Error::StdinUnavailable.into());
-                    };
-
-                    let result = Box::new(&mut *stdin_unwrapped);
-                    // Ban subsequent usage of `listfile:-`
-                    stdin = None;
-
-                    result
-                } else {
-                    Box::new(fs_err::File::open(&pat)?)
-                };
-                let contents = std::io::read_to_string(stream)?;
-
-                let (patterns, listfile_warnings) = if kind == PatternKind::ListFile {
-                    normalize_patterns(
-                        contents.lines(),
-                        default_kind,
-                        root,
-                        cwd,
-                        false,
-                        // listfile:- is only allowed at the top-level:
-                        None::<&mut R>,
-                    )?
-                } else {
-                    normalize_patterns(
-                        contents.split('\0'),
-                        default_kind,
-                        root,
-                        cwd,
-                        false,
-                        // listfile:- is only allowed at the top-level:
-                        None::<&mut R>,
-                    )?
-                };
+                let (patterns, listfile_warnings) = normalize_patterns(
+                    read_listfile(kind, &pat, &mut stdin)?,
+                    default_kind,
+                    root,
+                    cwd,
+                    false,
+                    // listfile:- is only allowed at the top-level:
+                    None::<&mut R>,
+                )?;
 
                 warnings.extend(listfile_warnings);
 
@@ -366,6 +339,87 @@ where
     }
 
     Ok((result, warnings))
+}
+
+/// The patterns a `listfile:` (one per line) or `listfile0:` (separated by NUL
+/// bytes) pattern lists, read from the file `path`, or for `-` from `stdin`,
+/// which is then taken so that it is read only once.
+fn read_listfile<R>(
+    kind: PatternKind,
+    path: &str,
+    stdin: &mut Option<&mut R>,
+) -> Result<Vec<String>>
+where
+    R: std::io::Read,
+{
+    let stream: Box<dyn std::io::Read + '_> = if path == "-" {
+        let Some(stdin) = stdin.take() else {
+            return Err(Error::StdinUnavailable.into());
+        };
+        Box::new(stdin)
+    } else {
+        Box::new(fs_err::File::open(path)?)
+    };
+    let contents = std::io::read_to_string(stream)?;
+    let patterns = if kind == PatternKind::ListFile {
+        contents.lines().map(str::to_string).collect()
+    } else {
+        contents.split('\0').map(str::to_string).collect()
+    };
+    Ok(patterns)
+}
+
+/// Replace each `listfile:` or `listfile0:` pattern with the patterns it
+/// lists, recursively, keeping every other pattern as given. Return the
+/// patterns and warnings for the user. As for matchers, `listfile:-` reads
+/// `stdin`, and only once and not from inside a list file.
+pub fn expand_listfiles<R>(
+    patterns: &[String],
+    default_kind: PatternKind,
+    stdin: &mut R,
+) -> Result<(Vec<String>, Vec<String>)>
+where
+    R: std::io::Read,
+{
+    let mut stdin = Some(stdin);
+    let mut result = Vec::new();
+    let mut warnings = Vec::new();
+    for pattern in patterns {
+        expand_listfile(
+            pattern,
+            default_kind,
+            &mut stdin,
+            &mut result,
+            &mut warnings,
+        )?;
+    }
+    Ok((result, warnings))
+}
+
+fn expand_listfile<R>(
+    pattern: &str,
+    default_kind: PatternKind,
+    stdin: &mut Option<&mut R>,
+    result: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Result<()>
+where
+    R: std::io::Read,
+{
+    let (kind, path) = split_pattern(pattern, default_kind);
+    if !matches!(kind, PatternKind::ListFile | PatternKind::ListFile0) {
+        result.push(pattern.to_string());
+        return Ok(());
+    }
+    let before = result.len();
+    for listed in read_listfile(kind, path, stdin)? {
+        // listfile:- is only allowed at the top-level:
+        expand_listfile(&listed, default_kind, &mut None::<&mut R>, result, warnings)?;
+    }
+    if result.len() == before {
+        warnings.push(format!("empty {} {path} matches nothing", kind.name()));
+    }
+    Ok(())
 }
 
 // Extract "exact" file path from pattern. This is only appropriate to call at a
@@ -751,6 +805,55 @@ mod tests {
                 Pattern::new(RE, r"a.*\.py".to_string()).with_source(path_str.to_string())
             ]
         )
+    }
+
+    #[test]
+    fn test_expand_listfiles() {
+        let dir = TempDir::new().unwrap();
+        let inner = dir.path().join("inner.txt");
+        fs::write(&inner, "c\nre:d.*").unwrap();
+        let outer = dir.path().join("outer.txt");
+        fs::write(&outer, format!("b\nlistfile:{}\n", inner.display())).unwrap();
+        let empty = dir.path().join("empty.txt");
+        fs::write(&empty, "").unwrap();
+        let nul = dir.path().join("nul.txt");
+        fs::write(&nul, "e\0f").unwrap();
+
+        let patterns = [
+            "a".to_string(),
+            format!("listfile:{}", outer.display()),
+            "listfile:-".to_string(),
+            format!("listfile:{}", empty.display()),
+            format!("listfile0:{}", nul.display()),
+        ];
+        let (got, warnings) = expand_listfiles(&patterns, Glob, &mut "s@@+1\n".as_bytes()).unwrap();
+        assert_eq!(got, ["a", "b", "c", "re:d.*", "s@@+1", "e", "f"]);
+        assert_eq!(
+            warnings,
+            [format!(
+                "empty listfile {} matches nothing",
+                empty.display()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_expand_listfiles_stdin() {
+        let twice = ["listfile:-".to_string(), "listfile:-".to_string()];
+        let got = expand_listfiles(&twice, Glob, &mut std::io::empty()).unwrap_err();
+        assert_eq!(
+            got.to_string(),
+            anyhow::Error::from(Error::StdinUnavailable).to_string(),
+            "stdin can be read only once"
+        );
+
+        let nested = ["listfile:-".to_string()];
+        let got = expand_listfiles(&nested, Glob, &mut "listfile:-".as_bytes()).unwrap_err();
+        assert_eq!(
+            got.to_string(),
+            anyhow::Error::from(Error::StdinUnavailable).to_string(),
+            "a list file cannot read stdin"
+        );
     }
 
     #[test]

@@ -56,6 +56,11 @@ pub fn init_module(py: Python, package: &str) -> PyResult<PyModule> {
         "expandcurlybrackets",
         py_fn!(py, expand_curly_brackets(path: &str)),
     )?;
+    m.add(
+        py,
+        "expandlistfiles",
+        py_fn!(py, expand_listfiles(patterns: Vec<String>, default_pattern_type: &str)),
+    )?;
     Ok(m)
 }
 
@@ -236,6 +241,21 @@ fn plain_to_glob(_py: Python, path: &str) -> PyResult<String> {
 
 fn expand_curly_brackets(_py: Python, pattern: &str) -> PyResult<Vec<String>> {
     Ok(pathmatcher::expand_curly_brackets(pattern))
+}
+
+/// The patterns with each `listfile:` or `listfile0:` pattern replaced by the
+/// patterns it lists, and warnings for the user. `listfile:-` reads stdin.
+fn expand_listfiles(
+    py: Python,
+    patterns: Vec<String>,
+    default_pattern_type: &str,
+) -> PyResult<(Vec<String>, Vec<String>)> {
+    pathmatcher::expand_listfiles(
+        &patterns,
+        PatternKind::from_str(default_pattern_type).map_pyerr(py)?,
+        &mut io::IO::main().map_pyerr(py)?.input(),
+    )
+    .map_pyerr(py)
 }
 
 py_class!(pub class sparsematcher |py| {

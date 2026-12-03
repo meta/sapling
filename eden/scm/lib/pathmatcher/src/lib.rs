@@ -42,6 +42,7 @@ pub use crate::matcher::cli_matcher_with_filesets;
 pub use crate::pattern::Pattern;
 pub use crate::pattern::PatternKind;
 pub use crate::pattern::build_patterns;
+pub use crate::pattern::expand_listfiles;
 pub use crate::pattern::split_pattern;
 pub use crate::regex_matcher::RegexMatcher;
 pub use crate::tree_matcher::TreeMatcher;
