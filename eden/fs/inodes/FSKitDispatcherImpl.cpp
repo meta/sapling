@@ -18,6 +18,8 @@
 #include "eden/fs/inodes/FileInode.h"
 #include "eden/fs/inodes/InodeError.h"
 #include "eden/fs/inodes/InodeMap.h"
+#include "eden/fs/inodes/InodeMetadata.h"
+#include "eden/fs/inodes/Overlay.h"
 #include "eden/fs/inodes/TreeInode.h"
 #include "eden/fs/telemetry/EdenStats.h"
 
@@ -63,6 +65,21 @@ ImmediateFuture<FSKitDispatcher::LookupRes> statFoundChild(
       });
 }
 
+/**
+ * Whether a remount would lose an entry created under name: unless
+ * nfs:allow-apple-double is set, the overlay discards "._" (AppleDouble)
+ * entries when it loads a directory.
+ */
+bool overlayDiscards(const EdenMount& mount, PathComponentPiece name) {
+  return mount.getOverlay()->filtersAppleDouble() &&
+      name.view().starts_with("._");
+}
+
+ImmediateFuture<std::tuple<InodeNumber, struct stat>> discardedName() {
+  return makeImmediateFuture<std::tuple<InodeNumber, struct stat>>(
+      std::system_error(EACCES, std::generic_category()));
+}
+
 } // namespace
 
 FSKitDispatcherImpl::FSKitDispatcherImpl(EdenMount* mount)
@@ -77,6 +94,16 @@ ImmediateFuture<struct stat> FSKitDispatcherImpl::getattr(
       .thenValue([context = context.copy()](const InodePtr& inode) {
         inode->markGcRef();
         return statHelper(inode, context);
+      });
+}
+
+ImmediateFuture<struct stat> FSKitDispatcherImpl::setattr(
+    InodeNumber ino,
+    const DesiredMetadata& metadata,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupInode(ino, context)
+      .thenValue([metadata, context = context.copy()](const InodePtr& inode) {
+        return inode->setattr(metadata, context);
       });
 }
 
@@ -102,6 +129,16 @@ ImmediateFuture<FSKitDispatcher::LookupRes> FSKitDispatcherImpl::lookup(
       });
 }
 
+ImmediateFuture<std::string> FSKitDispatcherImpl::readlink(
+    InodeNumber ino,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupFileInode(ino, context)
+      .thenValue([context = context.copy()](const FileInodePtr& inode) {
+        inode->markGcRef();
+        return inode->readlink(context);
+      });
+}
+
 ImmediateFuture<FSKitDispatcher::ReadRes> FSKitDispatcherImpl::read(
     InodeNumber ino,
     size_t size,
@@ -118,6 +155,114 @@ ImmediateFuture<FSKitDispatcher::ReadRes> FSKitDispatcherImpl::read(
                       return ReadRes{std::move(data), isEof};
                     });
           });
+}
+
+ImmediateFuture<size_t> FSKitDispatcherImpl::write(
+    InodeNumber ino,
+    std::unique_ptr<folly::IOBuf> data,
+    FileOffset offset,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupFileInode(ino, context)
+      .thenValue([data = std::move(data), offset, context = context.copy()](
+                     FileInodePtr&& inode) mutable {
+        return inode->write(std::move(data), offset, context);
+      });
+}
+
+ImmediateFuture<folly::Unit> FSKitDispatcherImpl::fsync(
+    InodeNumber ino,
+    bool datasync,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupFileInode(ino, context)
+      .thenValue(
+          [datasync](FileInodePtr inode) { return inode->fsync(datasync); });
+}
+
+ImmediateFuture<std::tuple<InodeNumber, struct stat>>
+FSKitDispatcherImpl::create(
+    InodeNumber dir,
+    PathComponent name,
+    mode_t mode,
+    const ObjectFetchContextPtr& context) {
+  return mknod(dir, std::move(name), S_IFREG | (0777 & mode), 0, context);
+}
+
+ImmediateFuture<std::tuple<InodeNumber, struct stat>>
+FSKitDispatcherImpl::mkdir(
+    InodeNumber dir,
+    PathComponent name,
+    mode_t mode,
+    const ObjectFetchContextPtr& context) {
+  if (overlayDiscards(*mount_, name)) {
+    return discardedName();
+  }
+  return inodeMap_->lookupTreeInode(dir, context)
+      .thenValue([childName = std::move(name), mode, context = context.copy()](
+                     const TreeInodePtr& inode) {
+        auto child = inode->mkdir(childName, mode, InvalidationRequired::No);
+        return statNewChild(child, context);
+      });
+}
+
+ImmediateFuture<std::tuple<InodeNumber, struct stat>>
+FSKitDispatcherImpl::symlink(
+    InodeNumber dir,
+    PathComponent name,
+    folly::StringPiece target,
+    const ObjectFetchContextPtr& context) {
+  if (overlayDiscards(*mount_, name)) {
+    return discardedName();
+  }
+  return inodeMap_->lookupTreeInode(dir, context)
+      .thenValue([childName = std::move(name),
+                  linkContents = target.str(),
+                  context = context.copy()](const TreeInodePtr& inode) {
+        auto child =
+            inode->symlink(childName, linkContents, InvalidationRequired::No);
+        return statNewChild(child, context);
+      });
+}
+
+ImmediateFuture<std::tuple<InodeNumber, struct stat>>
+FSKitDispatcherImpl::mknod(
+    InodeNumber dir,
+    PathComponent name,
+    mode_t mode,
+    dev_t rdev,
+    const ObjectFetchContextPtr& context) {
+  if (overlayDiscards(*mount_, name)) {
+    return discardedName();
+  }
+  return inodeMap_->lookupTreeInode(dir, context)
+      .thenValue(
+          [childName = std::move(name), mode, rdev, context = context.copy()](
+              const TreeInodePtr& inode) {
+            auto child =
+                inode->mknod(childName, mode, rdev, InvalidationRequired::No);
+            return statNewChild(child, context);
+          });
+}
+
+ImmediateFuture<folly::Unit> FSKitDispatcherImpl::unlink(
+    InodeNumber dir,
+    PathComponent name,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupTreeInode(dir, context)
+      .thenValue([childName = std::move(name),
+                  context = context.copy()](const TreeInodePtr& inode) {
+        return inode->unlink(childName, InvalidationRequired::No, context);
+      });
+}
+
+ImmediateFuture<folly::Unit> FSKitDispatcherImpl::rmdir(
+    InodeNumber dir,
+    PathComponent name,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupTreeInode(dir, context)
+      .thenValue([childName = std::move(name),
+                  context = context.copy()](const TreeInodePtr& inode) {
+        return inode->rmdir(childName, InvalidationRequired::No, context);
+      });
 }
 
 ImmediateFuture<FSKitDispatcher::ReaddirRes> FSKitDispatcherImpl::readdir(

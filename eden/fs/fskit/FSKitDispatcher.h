@@ -28,14 +28,16 @@ namespace facebook::eden {
 
 class EdenStats;
 using EdenStatsPtr = RefPtr<EdenStats>;
+struct DesiredMetadata;
 
 /**
  * The inode-facing operation surface for FSKit mounts, shaped like FSKit's
  * FSVolume operations rather than a kernel wire protocol. The RPC channel calls
  * it on behalf of the extension's volume handlers.
  *
- * lookup takes an fs reference on the returned inode, which the extension
- * returns via reclaim() when the FSItem is reclaimed.
+ * lookup and the entry-creating operations take an fs reference on the
+ * returned inode, which the extension returns via reclaim() when the FSItem is
+ * reclaimed.
  */
 class FSKitDispatcher {
  public:
@@ -48,6 +50,11 @@ class FSKitDispatcher {
 
   virtual ImmediateFuture<struct stat> getattr(
       InodeNumber ino,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<struct stat> setattr(
+      InodeNumber ino,
+      const DesiredMetadata& metadata,
       const ObjectFetchContextPtr& context) = 0;
 
   struct LookupRes {
@@ -65,6 +72,10 @@ class FSKitDispatcher {
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
 
+  virtual ImmediateFuture<std::string> readlink(
+      InodeNumber ino,
+      const ObjectFetchContextPtr& context) = 0;
+
   struct ReadRes {
     std::unique_ptr<folly::IOBuf> data;
     bool isEof;
@@ -74,6 +85,60 @@ class FSKitDispatcher {
       InodeNumber ino,
       size_t size,
       FileOffset offset,
+      const ObjectFetchContextPtr& context) = 0;
+
+  /**
+   * Takes ownership of the buffer so wire payloads reach the inode layer
+   * without an intermediate copy.
+   */
+  virtual ImmediateFuture<size_t> write(
+      InodeNumber ino,
+      std::unique_ptr<folly::IOBuf> data,
+      FileOffset offset,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<folly::Unit> fsync(
+      InodeNumber ino,
+      bool datasync,
+      const ObjectFetchContextPtr& context) = 0;
+
+  /**
+   * Entry-creating operations; each returns the new child with one fs
+   * refcount already taken.
+   */
+  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
+      InodeNumber dir,
+      PathComponent name,
+      mode_t mode,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> mkdir(
+      InodeNumber dir,
+      PathComponent name,
+      mode_t mode,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> symlink(
+      InodeNumber dir,
+      PathComponent name,
+      folly::StringPiece target,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<std::tuple<InodeNumber, struct stat>> mknod(
+      InodeNumber dir,
+      PathComponent name,
+      mode_t mode,
+      dev_t rdev,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<folly::Unit> unlink(
+      InodeNumber dir,
+      PathComponent name,
+      const ObjectFetchContextPtr& context) = 0;
+
+  virtual ImmediateFuture<folly::Unit> rmdir(
+      InodeNumber dir,
+      PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
 
   struct ReaddirEntry {
@@ -94,8 +159,8 @@ class FSKitDispatcher {
       const ObjectFetchContextPtr& context) = 0;
 
   /**
-   * Return `count` fs references taken by lookup; called when the extension
-   * reclaims the corresponding FSItem.
+   * Return `count` fs references taken by lookup and the entry-creating
+   * operations; called when the extension reclaims the corresponding FSItem.
    */
   virtual void reclaim(InodeNumber ino, uint64_t count) = 0;
 

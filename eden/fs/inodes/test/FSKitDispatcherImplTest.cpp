@@ -14,11 +14,13 @@
 #include <vector>
 
 #include <folly/io/IOBuf.h>
+#include <folly/test/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/fs/fskit/FSKitDispatcher.h"
 #include "eden/fs/inodes/EdenMount.h"
 #include "eden/fs/inodes/FileInode.h"
+#include "eden/fs/inodes/InodeMetadata.h"
 #include "eden/fs/inodes/TreeInode.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/testharness/FakeBackingStore.h"
@@ -196,6 +198,75 @@ TEST_F(FSKitDispatcherTest, readdirDoesNotWaitForRestrictedDirectoryRecheck) {
   EXPECT_EQ("secret.txt", page.entries.back().name);
 }
 
+TEST_F(FSKitDispatcherTest, createWriteReadUnlink) {
+  auto [ino, st] = get(
+      dispatcher_->create(rootIno(), PathComponent{"new.txt"}, 0644, context_));
+  EXPECT_TRUE(S_ISREG(st.st_mode));
+
+  auto written = get(
+      dispatcher_->write(ino, folly::IOBuf::copyBuffer("abc"), 0, context_));
+  EXPECT_EQ(3, written);
+
+  get(dispatcher_->fsync(ino, false, context_));
+  get(dispatcher_->fsync(ino, true, context_));
+
+  auto res = get(dispatcher_->read(ino, 4096, 0, context_));
+  EXPECT_EQ("abc", res.data->moveToFbString().toStdString());
+
+  DesiredMetadata truncate;
+  truncate.size = 1;
+  auto postStat = get(dispatcher_->setattr(ino, truncate, context_));
+  EXPECT_EQ(1, postStat.st_size);
+
+  get(dispatcher_->unlink(rootIno(), PathComponent{"new.txt"}, context_));
+  EXPECT_THROW(
+      get(dispatcher_->lookup(rootIno(), PathComponent{"new.txt"}, context_)),
+      std::system_error);
+  dispatcher_->reclaim(ino, 1);
+}
+
+TEST_F(FSKitDispatcherTest, symlinkReadlink) {
+  auto [ino, st] = get(dispatcher_->symlink(
+      rootIno(), PathComponent{"link"}, "dir/committed.txt", context_));
+  EXPECT_TRUE(S_ISLNK(st.st_mode));
+  EXPECT_EQ("dir/committed.txt", get(dispatcher_->readlink(ino, context_)));
+
+  dispatcher_->reclaim(ino, 1);
+}
+
+TEST_F(FSKitDispatcherTest, mknodSocket) {
+  auto [ino, st] = get(dispatcher_->mknod(
+      rootIno(), PathComponent{"socket"}, S_IFSOCK | 0600, 0, context_));
+  EXPECT_TRUE(S_ISSOCK(st.st_mode));
+  EXPECT_EQ(0600, st.st_mode & 07777);
+
+  dispatcher_->reclaim(ino, 1);
+}
+
+TEST_F(FSKitDispatcherTest, privilegeBitsFollowNfsDispatcher) {
+  constexpr mode_t kPrivilegeBits = S_ISUID | S_ISGID | S_ISVTX;
+
+  auto [ino, st] = get(dispatcher_->create(
+      rootIno(), PathComponent{"new.txt"}, kPrivilegeBits | 0644, context_));
+  EXPECT_EQ(0644, st.st_mode & 07777);
+
+  DesiredMetadata chmod;
+  chmod.mode = kPrivilegeBits | 0644;
+  auto postStat = get(dispatcher_->setattr(ino, chmod, context_));
+  EXPECT_EQ(kPrivilegeBits | 0644, postStat.st_mode & 07777);
+
+  dispatcher_->reclaim(ino, 1);
+}
+
+TEST_F(FSKitDispatcherTest, mkdirRmdir) {
+  auto [dirIno, dirStat] =
+      get(dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
+  EXPECT_TRUE(S_ISDIR(dirStat.st_mode));
+
+  get(dispatcher_->rmdir(rootIno(), PathComponent{"d1"}, context_));
+  dispatcher_->reclaim(dirIno, 1);
+}
+
 namespace {
 
 constexpr std::string_view kContents = "contents\n";
@@ -248,6 +319,29 @@ TEST_F(FSKitDispatcherImplTest, lateReclaimOfReplacedItemKeepsNewReference) {
   EXPECT_EQ(0u, file->debugGetFsRefcount());
 }
 
+TEST_F(FSKitDispatcherImplTest, unlinkedFileStaysReachableWhileReferenced) {
+  auto ino = lookupTwiceThenReclaimOne();
+
+  // The file is removed while the extension still holds item B, e.g. an open
+  // file that a process keeps reading after rm.
+  dispatcher
+      ->unlink(
+          kRootNodeId,
+          PathComponent{"file.txt"},
+          ObjectFetchContext::getNullContext())
+      .get(0ms);
+
+  const auto st =
+      dispatcher->getattr(ino, ObjectFetchContext::getNullContext()).get(0ms);
+  EXPECT_EQ(static_cast<off_t>(kContents.size()), st.st_size);
+
+  // Reclaiming item B returns the last reference and EdenFS forgets the inode.
+  dispatcher->reclaim(ino, 1);
+  EXPECT_THROW_ERRNO(
+      dispatcher->getattr(ino, ObjectFetchContext::getNullContext()).get(0ms),
+      ESTALE);
+}
+
 TEST(FSKitDispatcherCaseTest, lookupReturnsTheStoredSpelling) {
   TestMount mount{CaseSensitivity::Insensitive};
   mount.setMountProtocol(MountProtocol::FSKIT);
@@ -266,6 +360,55 @@ TEST(FSKitDispatcherCaseTest, lookupReturnsTheStoredSpelling) {
   EXPECT_EQ("README"_pc, found.name);
   EXPECT_EQ(mount.getFileInode("README"_relpath)->getNodeId(), found.ino);
   dispatcher.reclaim(found.ino, 1);
+}
+
+namespace {
+
+struct FSKitDispatcherAppleDoubleTest : ::testing::Test {
+  void initialize(bool allowAppleDouble) {
+    mount.setMountProtocol(MountProtocol::FSKIT);
+    mount.updateEdenConfig(
+        {{"nfs:allow-apple-double", allowAppleDouble ? "true" : "false"}});
+    FakeTreeBuilder builder;
+    mount.initialize(builder);
+    dispatcher =
+        std::make_unique<FSKitDispatcherImpl>(mount.getEdenMount().get());
+  }
+
+  TestMount mount;
+  std::unique_ptr<FSKitDispatcherImpl> dispatcher;
+  ObjectFetchContextPtr context = ObjectFetchContext::getNullContext();
+};
+
+} // namespace
+
+TEST_F(FSKitDispatcherAppleDoubleTest, rejectsNamesTheOverlayDiscards) {
+  initialize(false);
+  const PathComponent name{"._report"};
+
+  EXPECT_THROW_ERRNO(
+      dispatcher->create(kRootNodeId, name, 0644, context).get(0ms), EACCES);
+  EXPECT_THROW_ERRNO(
+      dispatcher->mkdir(kRootNodeId, name, 0755, context).get(0ms), EACCES);
+  EXPECT_THROW_ERRNO(
+      dispatcher->symlink(kRootNodeId, name, "target", context).get(0ms),
+      EACCES);
+
+  EXPECT_THROW_ERRNO(
+      dispatcher->lookup(kRootNodeId, name, context).get(0ms), ENOENT);
+}
+
+TEST_F(FSKitDispatcherAppleDoubleTest, allowedNameSurvivesRemount) {
+  initialize(true);
+  auto [ino, st] =
+      dispatcher->create(kRootNodeId, PathComponent{"._report"}, 0644, context)
+          .get(0ms);
+  dispatcher->reclaim(ino, 1);
+  dispatcher.reset();
+
+  mount.remount();
+
+  EXPECT_TRUE(mount.hasFileAt("._report"));
 }
 
 } // namespace facebook::eden

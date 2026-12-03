@@ -26,15 +26,70 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       InodeNumber ino,
       const ObjectFetchContextPtr& context) override;
 
+  ImmediateFuture<struct stat> setattr(
+      InodeNumber ino,
+      const DesiredMetadata& metadata,
+      const ObjectFetchContextPtr& context) override;
+
   ImmediateFuture<LookupRes> lookup(
       InodeNumber dir,
       PathComponent name,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<std::string> readlink(
+      InodeNumber ino,
       const ObjectFetchContextPtr& context) override;
 
   ImmediateFuture<ReadRes> read(
       InodeNumber ino,
       size_t size,
       FileOffset offset,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<size_t> write(
+      InodeNumber ino,
+      std::unique_ptr<folly::IOBuf> data,
+      FileOffset offset,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<folly::Unit> fsync(
+      InodeNumber ino,
+      bool datasync,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
+      InodeNumber dir,
+      PathComponent name,
+      mode_t mode,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mkdir(
+      InodeNumber dir,
+      PathComponent name,
+      mode_t mode,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> symlink(
+      InodeNumber dir,
+      PathComponent name,
+      folly::StringPiece target,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<std::tuple<InodeNumber, struct stat>> mknod(
+      InodeNumber dir,
+      PathComponent name,
+      mode_t mode,
+      dev_t rdev,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<folly::Unit> unlink(
+      InodeNumber dir,
+      PathComponent name,
+      const ObjectFetchContextPtr& context) override;
+
+  ImmediateFuture<folly::Unit> rmdir(
+      InodeNumber dir,
+      PathComponent name,
       const ObjectFetchContextPtr& context) override;
 
   ImmediateFuture<ReaddirRes> readdir(

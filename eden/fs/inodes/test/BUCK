@@ -267,7 +267,9 @@ cpp_unittest(
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/io:iobuf",
+        "fbsource//xplat/folly/test:test_utils",
         "//eden/fs/fskit:dispatcher",
+        "//eden/fs/inodes:inode_metadata",
         "//eden/fs/inodes:inodes",
         "//eden/fs/store:context",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",

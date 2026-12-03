@@ -172,6 +172,14 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
   }
 
   /**
+   * Whether loading a directory discards its "._" (AppleDouble) entries.
+   * Fixed when the overlay is constructed.
+   */
+  bool filtersAppleDouble() const {
+    return filterAppleDouble_;
+  }
+
+  /**
    * allocateInodeNumber() should only be called by TreeInode.
    *
    * This can be called:
