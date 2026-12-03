@@ -421,7 +421,7 @@ fn generate_key(chunk_id: u32, data: &[u8], suffix: &str) -> String {
 
     format!(
         "streaming_clone-chunk{chunk_id:06}-{hash}-{suffix}",
-        hash = hex::encode(&hash)
+        hash = hex::encode(hash)
     )
 }
 
