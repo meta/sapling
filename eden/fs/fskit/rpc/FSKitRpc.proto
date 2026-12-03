@@ -44,11 +44,13 @@ enum FileType {
   FILE_TYPE_FIFO = 7;
 }
 
+// FSKitRpcChannel::handleReadDirectory() writes this message by hand.
 message Timestamp {
   int64 seconds = 1;
   uint32 nanoseconds = 2;
 }
 
+// FSKitRpcChannel::handleReadDirectory() writes this message by hand.
 message Attributes {
   uint64 inode = 1;
   FileType type = 2;
@@ -117,6 +119,7 @@ message ReadDirectoryRequest {
   uint32 maximum_bytes = 5;
 }
 
+// FSKitRpcChannel::handleReadDirectory() writes this message by hand.
 message DirectoryEntry {
   uint64 inode = 1;
   bytes name = 2;
@@ -125,6 +128,7 @@ message DirectoryEntry {
   Attributes attributes = 5;
 }
 
+// FSKitRpcChannel::handleReadDirectory() writes this message by hand.
 message ReadDirectoryResponse {
   repeated DirectoryEntry entries = 1;
   uint64 verifier = 2;

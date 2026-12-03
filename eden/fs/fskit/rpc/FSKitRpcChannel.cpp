@@ -15,7 +15,9 @@
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
 #include <folly/logging/xlog.h>
 #include <folly/small_vector.h>
+#include <google/protobuf/io/coded_stream.h>
 
+#include <dirent.h>
 #include <sys/event.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -23,7 +25,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
+#include <limits>
 #include <system_error>
 
 #ifdef __APPLE__
@@ -96,6 +100,27 @@ fskit::rpc::v1::FileType fileType(mode_t mode) {
   return fskit::rpc::v1::FILE_TYPE_REGULAR;
 }
 
+fskit::rpc::v1::FileType fileTypeFromDtype(uint8_t type) {
+  switch (type) {
+    case DT_REG:
+      return fskit::rpc::v1::FILE_TYPE_REGULAR;
+    case DT_DIR:
+      return fskit::rpc::v1::FILE_TYPE_DIRECTORY;
+    case DT_BLK:
+      return fskit::rpc::v1::FILE_TYPE_BLOCK_DEVICE;
+    case DT_CHR:
+      return fskit::rpc::v1::FILE_TYPE_CHARACTER_DEVICE;
+    case DT_LNK:
+      return fskit::rpc::v1::FILE_TYPE_SYMLINK;
+    case DT_SOCK:
+      return fskit::rpc::v1::FILE_TYPE_SOCKET;
+    case DT_FIFO:
+      return fskit::rpc::v1::FILE_TYPE_FIFO;
+    default:
+      return fskit::rpc::v1::FILE_TYPE_UNSPECIFIED;
+  }
+}
+
 void setTimestamp(
     const timespec& source,
     fskit::rpc::v1::Timestamp* destination) {
@@ -117,6 +142,207 @@ fskit::rpc::v1::Attributes makeAttributes(const struct stat& stat) {
   setTimestamp(stat.st_mtimespec, attributes.mutable_modification_time());
   setTimestamp(stat.st_ctimespec, attributes.mutable_change_time());
   return attributes;
+}
+
+size_t varintLength(size_t value) {
+  size_t length = 1;
+  while (value >= 0x80) {
+    value >>= 7;
+    ++length;
+  }
+  return length;
+}
+
+// Upper bounds of encoded sizes in a ReadDirectoryResponse. Each field has a
+// one-byte tag. Its value is a varint of at most 10 bytes for a 64-bit field
+// and 5 bytes for a 32-bit field or for the length of a name or an entry, and
+// one byte for a FileType, a bool or the length of a Timestamp or an
+// Attributes.
+constexpr size_t kMaximumTimestampBytes = (1 + 10) + (1 + 5);
+constexpr size_t kMaximumAttributesBytes =
+    3 * (1 + 10) + (1 + 1) + 4 * (1 + 5) + 3 * (1 + 1 + kMaximumTimestampBytes);
+static_assert(kMaximumAttributesBytes < 0x80);
+// An entry apart from the bytes of its name: the tag and length of the entry,
+// the inode, the tag and length of the name, the cookie and the type.
+constexpr size_t kMaximumEntryBytes =
+    (1 + 5) + (1 + 10) + (1 + 5) + (1 + 10) + (1 + 1);
+constexpr size_t kMaximumEntryBytesWithAttributes =
+    kMaximumEntryBytes + (1 + 1) + kMaximumAttributesBytes;
+constexpr size_t kMaximumVerifierAndEofBytes = (1 + 10) + (1 + 1);
+
+/**
+ * Every entry is charged its upper bound, so a page that the dispatcher
+ * returns within this budget fits in `maximumPayload` once it is encoded.
+ */
+FSKitDispatcher::ReaddirBudget readdirBudget(
+    size_t maximumPayload,
+    bool attributes) {
+  return {
+      maximumPayload - std::min(maximumPayload, kMaximumVerifierAndEofBytes),
+      attributes ? kMaximumEntryBytesWithAttributes : kMaximumEntryBytes,
+  };
+}
+
+// handleReadDirectory() writes its reply with the functions below, in the
+// Protobuf wire format, and builds no ReadDirectoryResponse. They must follow
+// Timestamp, Attributes, DirectoryEntry and ReadDirectoryResponse in
+// FSKitRpc.proto, as must the upper bounds above. They write what the
+// generated code serializes: the fields in the order of their numbers, a
+// scalar left out when it is zero, a message that is set even when it is
+// empty.
+//
+// Each function writes at `out` and returns the end of what it wrote. Only
+// writeEntry() is given the end of the buffer. It looks at it once, for the
+// most that it and the functions it calls can write, and writes nothing when
+// that much room is not there.
+using WireOutput = google::protobuf::io::CodedOutputStream;
+
+// The most that each function writes. A field is a one-byte tag and a varint.
+// A Timestamp and an Attributes are a tag, a length byte and their fields. An
+// entry is a tag, its length, four fields apart from the bytes of the name,
+// and an Attributes. Every varint counts as 10 bytes here, whatever its type,
+// so these don't depend on the upper bounds above.
+constexpr size_t kMaximumFieldBytes = 1 + 10;
+constexpr size_t kTimestampRoom = 2 + 2 * kMaximumFieldBytes;
+constexpr size_t kAttributesRoom =
+    2 + 8 * kMaximumFieldBytes + 3 * kTimestampRoom;
+constexpr size_t kEntryRoom =
+    (1 + 10) + 4 * kMaximumFieldBytes + kAttributesRoom;
+
+constexpr uint8_t varintTag(int field) {
+  return static_cast<uint8_t>(field << 3);
+}
+
+constexpr uint8_t lengthTag(int field) {
+  return static_cast<uint8_t>((field << 3) | 2);
+}
+
+// Every tag below is one byte.
+static_assert(fskit::rpc::v1::Attributes::kChangeTimeFieldNumber < 16);
+static_assert(fskit::rpc::v1::DirectoryEntry::kAttributesFieldNumber < 16);
+static_assert(fskit::rpc::v1::ReadDirectoryResponse::kEofFieldNumber < 16);
+// The length of a Timestamp and of an Attributes is one byte.
+static_assert(kMaximumTimestampBytes < 0x80);
+
+uint8_t* writeVarintField(int field, uint64_t value, uint8_t* out) {
+  if (value == 0) {
+    return out;
+  }
+  *out++ = varintTag(field);
+  return WireOutput::WriteVarint64ToArray(value, out);
+}
+
+uint8_t* writeTimestamp(int field, const timespec& time, uint8_t* out) {
+  using fskit::rpc::v1::Timestamp;
+  *out++ = lengthTag(field);
+  uint8_t* const length = out++;
+  out = writeVarintField(
+      Timestamp::kSecondsFieldNumber, static_cast<uint64_t>(time.tv_sec), out);
+  out = writeVarintField(
+      Timestamp::kNanosecondsFieldNumber,
+      static_cast<uint32_t>(time.tv_nsec),
+      out);
+  *length = static_cast<uint8_t>(out - length - 1);
+  return out;
+}
+
+/** The inode is the entry's, as in a lookup reply, and not `stat.st_ino`. */
+uint8_t* writeAttributes(
+    int field,
+    InodeNumber inode,
+    const struct stat& stat,
+    uint8_t* out) {
+  using fskit::rpc::v1::Attributes;
+  *out++ = lengthTag(field);
+  uint8_t* const length = out++;
+  out = writeVarintField(Attributes::kInodeFieldNumber, inode.get(), out);
+  out = writeVarintField(
+      Attributes::kTypeFieldNumber,
+      static_cast<uint64_t>(fileType(stat.st_mode)),
+      out);
+  out = writeVarintField(
+      Attributes::kModeFieldNumber, static_cast<uint32_t>(stat.st_mode), out);
+  out = writeVarintField(
+      Attributes::kLinkCountFieldNumber,
+      static_cast<uint32_t>(stat.st_nlink),
+      out);
+  out = writeVarintField(
+      Attributes::kUidFieldNumber, static_cast<uint32_t>(stat.st_uid), out);
+  out = writeVarintField(
+      Attributes::kGidFieldNumber, static_cast<uint32_t>(stat.st_gid), out);
+  out = writeVarintField(
+      Attributes::kSizeFieldNumber, static_cast<uint64_t>(stat.st_size), out);
+  out = writeVarintField(
+      Attributes::kAllocatedBytesFieldNumber,
+      static_cast<uint64_t>(stat.st_blocks * 512),
+      out);
+  out = writeTimestamp(
+      Attributes::kAccessTimeFieldNumber, stat.st_atimespec, out);
+  out = writeTimestamp(
+      Attributes::kModificationTimeFieldNumber, stat.st_mtimespec, out);
+  out = writeTimestamp(
+      Attributes::kChangeTimeFieldNumber, stat.st_ctimespec, out);
+  *length = static_cast<uint8_t>(out - length - 1);
+  return out;
+}
+
+/**
+ * Writes `entry` as one element of ReadDirectoryResponse.entries. When
+ * kEntryRoom bytes and the name don't fit before `end`, it writes nothing and
+ * returns `end`.
+ */
+uint8_t* writeEntry(
+    const FSKitDispatcher::ReaddirEntry& entry,
+    uint8_t* out,
+    uint8_t* end) {
+  using fskit::rpc::v1::DirectoryEntry;
+  // Signed, so that an `out` behind `end` finds no room.
+  if (end - out < static_cast<std::ptrdiff_t>(kEntryRoom + entry.name.size())) {
+    return end;
+  }
+  *out++ =
+      lengthTag(fskit::rpc::v1::ReadDirectoryResponse::kEntriesFieldNumber);
+  // The body is written for a length of one byte and moved up when the length
+  // takes more: an entry with attributes and a name of 12 to 28 bytes is 90 to
+  // 110 bytes long.
+  uint8_t* const body = out + 1;
+  out = writeVarintField(
+      DirectoryEntry::kInodeFieldNumber, entry.ino.get(), body);
+  if (!entry.name.empty()) {
+    *out++ = lengthTag(DirectoryEntry::kNameFieldNumber);
+    out = WireOutput::WriteVarint64ToArray(entry.name.size(), out);
+    std::memcpy(out, entry.name.data(), entry.name.size());
+    out += entry.name.size();
+  }
+  out = writeVarintField(
+      DirectoryEntry::kCookieFieldNumber,
+      static_cast<uint64_t>(entry.cookie),
+      out);
+  out = writeVarintField(
+      DirectoryEntry::kTypeFieldNumber,
+      static_cast<uint64_t>(fileTypeFromDtype(entry.type)),
+      out);
+  if (entry.attributes) {
+    out = writeAttributes(
+        DirectoryEntry::kAttributesFieldNumber,
+        entry.ino,
+        *entry.attributes,
+        out);
+  }
+  const auto bodySize = static_cast<size_t>(out - body);
+  const auto lengthSize = varintLength(bodySize);
+  if (lengthSize > 1) {
+    std::memmove(body + lengthSize - 1, body, bodySize);
+  }
+  WireOutput::WriteVarint64ToArray(bodySize, body - 1);
+  return out + lengthSize - 1;
+}
+
+/** An upper bound of the bytes writeEntry() writes for this entry. */
+size_t maximumEntryBytes(const FSKitDispatcher::ReaddirEntry& entry) {
+  return (entry.attributes ? kMaximumEntryBytesWithAttributes
+                           : kMaximumEntryBytes) +
+      entry.name.size();
 }
 
 InodeNumber requireInode(uint64_t inode) {
@@ -512,6 +738,9 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
       case fskit::rpc::Opcode::VerifyRoot:
         handleVerifyRoot(request);
         return;
+      case fskit::rpc::Opcode::ReadDirectory:
+        handleReadDirectory(request);
+        return;
       case fskit::rpc::Opcode::Reclaim:
         handleReclaim(request);
         return;
@@ -685,6 +914,84 @@ void FSKitRpcChannel::handleVerifyRoot(const Request& request) {
   fskit::rpc::v1::VerifyRootResponse response;
   *response.mutable_attributes() = makeAttributes(attributes);
   sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleReadDirectory(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::ReadDirectoryRequest>(request.payload);
+  if (message.cookie() >
+          static_cast<uint64_t>(std::numeric_limits<FileOffset>::max()) ||
+      message.verifier() > 1 || message.maximum_bytes() == 0) {
+    throw std::system_error(
+        EINVAL, std::generic_category(), "invalid FSKit RPC readdir request");
+  }
+  const auto maximumPayload = std::min<uint32_t>(
+      message.maximum_bytes(),
+      fskit::rpc::kMaximumFrameBytes - fskit::rpc::kFrameHeaderSize);
+  const auto budget =
+      readdirBudget(maximumPayload, message.requested_attributes() != 0);
+  const auto page = std::move(dispatcher_->readdir(
+                                  requireInode(message.directory_inode()),
+                                  static_cast<FileOffset>(message.cookie()),
+                                  256,
+                                  budget,
+                                  message.requested_attributes(),
+                                  ObjectFetchContext::getNullContext()))
+                        .get();
+
+  using fskit::rpc::v1::ReadDirectoryResponse;
+  // The verifier and the eof flag follow the entries on the wire. Their room
+  // is set aside first, counted with the eof flag the page came with.
+  const size_t trailerSize =
+      (page.verifier != 0 ? 1 + WireOutput::VarintSize64(page.verifier) : 0) +
+      (page.isEof ? 2 : 0);
+  if (trailerSize > maximumPayload) {
+    throw std::system_error(
+        EOVERFLOW,
+        std::generic_category(),
+        "FSKit RPC readdir response limit is too small");
+  }
+  size_t bound = trailerSize;
+  for (const auto& entry : page.entries) {
+    bound += maximumEntryBytes(entry);
+  }
+  const auto capacity = std::min<size_t>(bound, maximumPayload);
+  // The reply takes at most `capacity` bytes. The buffer is kEntryRoom bytes
+  // longer, so that writeEntry() finds room for every entry that fits before
+  // `entriesEnd`.
+  const auto payload =
+      std::make_unique_for_overwrite<uint8_t[]>(capacity + kEntryRoom);
+  uint8_t* const end = payload.get() + capacity + kEntryRoom;
+  uint8_t* const entriesEnd = payload.get() + (capacity - trailerSize);
+  uint8_t* out = payload.get();
+  bool isEof = page.isEof;
+  for (const auto& entry : page.entries) {
+    uint8_t* const next = writeEntry(entry, out, end);
+    if (next > entriesEnd) {
+      isEof = false;
+      if (out == payload.get()) {
+        throw std::system_error(
+            EOVERFLOW,
+            std::generic_category(),
+            "FSKit RPC readdir entry exceeds response limit");
+      }
+      break;
+    }
+    out = next;
+  }
+  out = writeVarintField(
+      ReadDirectoryResponse::kVerifierFieldNumber, page.verifier, out);
+  out = writeVarintField(
+      ReadDirectoryResponse::kEofFieldNumber, isEof ? 1 : 0, out);
+  sendResponse(
+      request.header,
+      std::string_view{
+          reinterpret_cast<const char*>(payload.get()),
+          static_cast<size_t>(out - payload.get())});
 }
 
 void FSKitRpcChannel::handleReclaim(const Request& request) {

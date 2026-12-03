@@ -72,6 +72,7 @@ class FSKitRpcChannel final : public FsChannel {
   void handleSetAttributes(const Request& request);
   void handleLookup(const Request& request);
   void handleVerifyRoot(const Request& request);
+  void handleReadDirectory(const Request& request);
   void handleReclaim(const Request& request);
   void sendResponse(
       const fskit::rpc::FrameHeader& request,

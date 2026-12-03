@@ -9,6 +9,7 @@
 #include <folly/futures/Future.h>
 #include <gtest/gtest.h>
 
+#include <dirent.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -17,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -183,13 +185,98 @@ class MetadataDispatcher final : public FSKitDispatcher {
   }
 
   ImmediateFuture<ReaddirRes> readdir(
-      InodeNumber,
-      FileOffset,
-      uint32_t,
-      ReaddirBudget,
-      uint64_t,
+      InodeNumber dir,
+      FileOffset offset,
+      uint32_t count,
+      ReaddirBudget budget,
+      uint64_t requestedAttributes,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    std::lock_guard guard{mutex_};
+    if (dir == InodeNumber{kScriptedDirectory}) {
+      lastReaddirPage_ = scriptedPage_;
+      return scriptedPage_;
+    }
+    std::vector<ReaddirEntry> listing;
+    if (dir == InodeNumber{1}) {
+      const auto attributes = requestedAttributes == 0
+          ? std::nullopt
+          : std::optional<struct stat>{child_};
+      listing = {
+          ReaddirEntry{InodeNumber{42}, "child", DT_REG, 44, attributes},
+          ReaddirEntry{InodeNumber{43}, "sibling", DT_REG, 45, attributes},
+      };
+    } else if (dir == InodeNumber{kLongDirectory}) {
+      const auto attributes = requestedAttributes == 0
+          ? std::nullopt
+          : std::optional<struct stat>{largeAttributes()};
+      for (uint64_t i = 0; i < kLongNameCount; ++i) {
+        const auto ino = (uint64_t{1} << 62) + i;
+        listing.push_back(
+            ReaddirEntry{
+                InodeNumber{ino},
+                longName(i),
+                DT_REG,
+                static_cast<FileOffset>(ino + 2),
+                attributes});
+      }
+    }
+    auto next = listing.begin();
+    if (offset != 0) {
+      next = std::find_if(next, listing.end(), [&](const ReaddirEntry& entry) {
+        return entry.cookie == offset;
+      });
+    }
+    if (next == listing.end() || count == 0) {
+      throw std::system_error(EINVAL, std::generic_category());
+    }
+    if (offset != 0) {
+      ++next;
+    }
+
+    ReaddirRes page{{}, 1, false};
+    size_t usedBytes = 0;
+    for (; next != listing.end() && page.entries.size() < count; ++next) {
+      const auto entryBytes = budget.entryBytes + next->name.size();
+      if (!page.entries.empty() && usedBytes + entryBytes > budget.bytes) {
+        break;
+      }
+      usedBytes += entryBytes;
+      page.entries.push_back(*next);
+    }
+    page.isEof = next == listing.end();
+    lastReaddirPageSize_ = page.entries.size();
+    lastReaddirPage_ = page;
+    return page;
+  }
+
+  // With attributes, 256 of this directory's entries take more than 64 KiB on
+  // the wire.
+  static constexpr uint64_t kLongDirectory = 2;
+  static constexpr uint64_t kLongNameCount = 300;
+
+  // readdir of this directory returns the page of setScriptedPage() as it is,
+  // whatever the cookie, the count and the budget of the request are.
+  static constexpr uint64_t kScriptedDirectory = 3;
+
+  void setScriptedPage(ReaddirRes page) {
+    std::lock_guard guard{mutex_};
+    scriptedPage_ = std::move(page);
+  }
+
+  ReaddirRes lastReaddirPage() {
+    std::lock_guard guard{mutex_};
+    return lastReaddirPage_;
+  }
+
+  static std::string longName(uint64_t index) {
+    auto name = std::to_string(index);
+    name.insert(0, 250 - name.size(), '0');
+    return name;
+  }
+
+  size_t lastReaddirPageSize() {
+    std::lock_guard guard{mutex_};
+    return lastReaddirPageSize_;
   }
 
   void reclaim(InodeNumber ino, uint64_t count) override {
@@ -225,6 +312,24 @@ class MetadataDispatcher final : public FSKitDispatcher {
     throw std::system_error(ENOTSUP, std::generic_category());
   }
 
+  // The values with the longest encodings a struct stat has on the wire.
+  static struct stat largeAttributes() {
+    struct stat attributes{};
+    attributes.st_mode = S_IFREG | 07777;
+    attributes.st_nlink = std::numeric_limits<nlink_t>::max();
+    attributes.st_uid = std::numeric_limits<uid_t>::max();
+    attributes.st_gid = std::numeric_limits<gid_t>::max();
+    attributes.st_size = std::numeric_limits<off_t>::max();
+    attributes.st_blocks = std::numeric_limits<blkcnt_t>::max() / 512;
+    attributes.st_atimespec = timespec{-1, 999'999'999};
+    attributes.st_mtimespec = attributes.st_atimespec;
+    attributes.st_ctimespec = attributes.st_atimespec;
+    return attributes;
+  }
+
+  ReaddirRes scriptedPage_{{}, 0, false};
+  ReaddirRes lastReaddirPage_{{}, 0, false};
+  size_t lastReaddirPageSize_{0};
   std::mutex mutex_;
   std::condition_variable reclaimedCondition_;
   std::condition_variable blockedGetattrsCondition_;
@@ -719,6 +824,727 @@ TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {
   const auto response = readResponse(clientSocket_.fd());
   EXPECT_EQ(10, response.header.requestId);
   EXPECT_EQ(EINVAL, response.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, readdirStopsAtMaximumBytesAndResumesFromCookie) {
+  completeHello();
+  uint64_t requestId = 10;
+  const auto readDirectory = [&](uint64_t cookie, uint32_t maximumBytes) {
+    fskit::rpc::v1::ReadDirectoryRequest request;
+    request.set_directory_inode(1);
+    request.set_cookie(cookie);
+    request.set_maximum_bytes(maximumBytes);
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::ReadDirectory,
+            requestId++,
+            request.SerializeAsString()));
+    const auto frame = readResponse(clientSocket_.fd());
+    EXPECT_EQ(0, frame.header.error);
+    fskit::rpc::v1::ReadDirectoryResponse response;
+    EXPECT_TRUE(response.ParseFromString(frame.payload));
+    return response;
+  };
+
+  const auto whole = readDirectory(0, 64 << 10);
+  EXPECT_TRUE(whole.eof());
+  ASSERT_EQ(2, whole.entries_size());
+
+  // One byte short of the whole listing, so the second entry does not fit.
+  const auto maximumBytes = static_cast<uint32_t>(whole.ByteSizeLong() - 1);
+  const auto first = readDirectory(0, maximumBytes);
+  EXPECT_LE(first.ByteSizeLong(), maximumBytes);
+  EXPECT_FALSE(first.eof());
+  ASSERT_EQ(1, first.entries_size());
+  EXPECT_EQ(42, first.entries(0).inode());
+
+  const auto rest = readDirectory(first.entries(0).cookie(), maximumBytes);
+  EXPECT_TRUE(rest.eof());
+  ASSERT_EQ(1, rest.entries_size());
+  EXPECT_EQ(43, rest.entries(0).inode());
+}
+
+TEST_F(FSKitRpcChannelTest, readdirSendsThePageTheDispatcherReturns) {
+  completeHello();
+  constexpr uint32_t kMaximumBytes = 64 << 10;
+  std::vector<std::string> expected;
+  for (uint64_t i = 0; i < MetadataDispatcher::kLongNameCount; ++i) {
+    expected.push_back(MetadataDispatcher::longName(i));
+  }
+
+  std::vector<std::string> names;
+  uint64_t requestId = 10;
+  uint64_t cookie = 0;
+  bool eof = false;
+  while (!eof) {
+    fskit::rpc::v1::ReadDirectoryRequest request;
+    request.set_directory_inode(MetadataDispatcher::kLongDirectory);
+    request.set_cookie(cookie);
+    request.set_requested_attributes(std::numeric_limits<uint64_t>::max());
+    request.set_maximum_bytes(kMaximumBytes);
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::ReadDirectory,
+            requestId++,
+            request.SerializeAsString()));
+    const auto frame = readResponse(clientSocket_.fd());
+    ASSERT_EQ(0, frame.header.error);
+    EXPECT_LE(frame.payload.size(), kMaximumBytes);
+    fskit::rpc::v1::ReadDirectoryResponse response;
+    ASSERT_TRUE(response.ParseFromString(frame.payload));
+    ASSERT_FALSE(response.entries().empty());
+
+    // The byte budget ended the page in the dispatcher, so the channel had
+    // nothing to cut.
+    EXPECT_EQ(
+        dispatcher_->lastReaddirPageSize(),
+        static_cast<size_t>(response.entries_size()));
+    if (!response.eof()) {
+      EXPECT_LT(response.entries_size(), 256);
+    }
+    for (const auto& entry : response.entries()) {
+      EXPECT_TRUE(entry.has_attributes());
+      names.push_back(entry.name());
+    }
+    // A listing that repeats entries must not loop forever.
+    ASSERT_LE(names.size(), expected.size());
+    cookie = response.entries().rbegin()->cookie();
+    eof = response.eof();
+  }
+
+  EXPECT_EQ(expected, names);
+}
+
+fskit::rpc::v1::FileType fileTypeOfDtype(uint8_t type) {
+  switch (type) {
+    case DT_FIFO:
+      return fskit::rpc::v1::FILE_TYPE_FIFO;
+    case DT_CHR:
+      return fskit::rpc::v1::FILE_TYPE_CHARACTER_DEVICE;
+    case DT_DIR:
+      return fskit::rpc::v1::FILE_TYPE_DIRECTORY;
+    case DT_BLK:
+      return fskit::rpc::v1::FILE_TYPE_BLOCK_DEVICE;
+    case DT_REG:
+      return fskit::rpc::v1::FILE_TYPE_REGULAR;
+    case DT_LNK:
+      return fskit::rpc::v1::FILE_TYPE_SYMLINK;
+    case DT_SOCK:
+      return fskit::rpc::v1::FILE_TYPE_SOCKET;
+    default:
+      return fskit::rpc::v1::FILE_TYPE_UNSPECIFIED;
+  }
+}
+
+fskit::rpc::v1::FileType fileTypeOfMode(mode_t mode) {
+  switch (mode & S_IFMT) {
+    case S_IFIFO:
+      return fskit::rpc::v1::FILE_TYPE_FIFO;
+    case S_IFCHR:
+      return fskit::rpc::v1::FILE_TYPE_CHARACTER_DEVICE;
+    case S_IFDIR:
+      return fskit::rpc::v1::FILE_TYPE_DIRECTORY;
+    case S_IFBLK:
+      return fskit::rpc::v1::FILE_TYPE_BLOCK_DEVICE;
+    case S_IFLNK:
+      return fskit::rpc::v1::FILE_TYPE_SYMLINK;
+    case S_IFSOCK:
+      return fskit::rpc::v1::FILE_TYPE_SOCKET;
+    default:
+      return fskit::rpc::v1::FILE_TYPE_REGULAR;
+  }
+}
+
+void setTimestamp(const timespec& time, fskit::rpc::v1::Timestamp* message) {
+  message->set_seconds(time.tv_sec);
+  message->set_nanoseconds(static_cast<uint32_t>(time.tv_nsec));
+}
+
+fskit::rpc::v1::DirectoryEntry generatedEntry(
+    const FSKitDispatcher::ReaddirEntry& entry) {
+  fskit::rpc::v1::DirectoryEntry message;
+  message.set_inode(entry.ino.get());
+  message.set_name(entry.name);
+  message.set_cookie(static_cast<uint64_t>(entry.cookie));
+  message.set_type(fileTypeOfDtype(entry.type));
+  if (entry.attributes) {
+    const auto& stat = *entry.attributes;
+    auto* attributes = message.mutable_attributes();
+    attributes->set_inode(entry.ino.get());
+    attributes->set_type(fileTypeOfMode(stat.st_mode));
+    attributes->set_mode(stat.st_mode);
+    attributes->set_link_count(stat.st_nlink);
+    attributes->set_uid(stat.st_uid);
+    attributes->set_gid(stat.st_gid);
+    attributes->set_size(static_cast<uint64_t>(stat.st_size));
+    attributes->set_allocated_bytes(
+        static_cast<uint64_t>(stat.st_blocks) * 512);
+    setTimestamp(stat.st_atimespec, attributes->mutable_access_time());
+    setTimestamp(stat.st_mtimespec, attributes->mutable_modification_time());
+    setTimestamp(stat.st_ctimespec, attributes->mutable_change_time());
+  }
+  return message;
+}
+
+struct ReaddirReply {
+  uint32_t error;
+  std::string payload;
+};
+
+/**
+ * The reply that the channel owes for `page` when the payload may take
+ * `maximumPayload` bytes, built with the generated classes. An entry is kept
+ * while the reply fits, counted with the eof flag the page came with. A page
+ * that loses an entry loses the flag, and a reply that can't hold the first
+ * entry is EOVERFLOW.
+ */
+ReaddirReply generatedReply(
+    const FSKitDispatcher::ReaddirRes& page,
+    size_t maximumPayload) {
+  fskit::rpc::v1::ReadDirectoryResponse response;
+  response.set_verifier(page.verifier);
+  response.set_eof(page.isEof);
+  size_t size = response.ByteSizeLong();
+  if (size > maximumPayload) {
+    return {EOVERFLOW, {}};
+  }
+  for (const auto& entry : page.entries) {
+    fskit::rpc::v1::ReadDirectoryResponse one;
+    *one.add_entries() = generatedEntry(entry);
+    const auto entrySize = one.ByteSizeLong();
+    if (size + entrySize > maximumPayload) {
+      if (response.entries().empty()) {
+        return {EOVERFLOW, {}};
+      }
+      response.set_eof(false);
+      break;
+    }
+    size += entrySize;
+    response.add_entries()->Swap(one.mutable_entries(0));
+  }
+  return {0, response.SerializeAsString()};
+}
+
+::testing::AssertionResult samePayload(
+    std::string_view generated,
+    std::string_view sent) {
+  if (generated == sent) {
+    return ::testing::AssertionSuccess();
+  }
+  const auto offset = static_cast<size_t>(
+      std::mismatch(
+          generated.begin(), generated.end(), sent.begin(), sent.end())
+          .first -
+      generated.begin());
+  const auto hex = [offset](std::string_view bytes) {
+    std::string digits;
+    for (const auto byte : bytes.substr(offset, 16)) {
+      constexpr char kDigits[] = "0123456789abcdef";
+      digits.push_back(kDigits[static_cast<uint8_t>(byte) >> 4]);
+      digits.push_back(kDigits[static_cast<uint8_t>(byte) & 15]);
+    }
+    return digits;
+  };
+  return ::testing::AssertionFailure()
+      << "the generated code writes " << generated.size()
+      << " bytes and the channel sent " << sent.size()
+      << ". They differ from byte " << offset << " on: " << hex(generated)
+      << " against " << hex(sent);
+}
+
+fskit::rpc::v1::ReadDirectoryRequest readDirectoryRequest(
+    uint64_t directory,
+    uint64_t cookie,
+    bool attributes,
+    uint32_t maximumBytes) {
+  fskit::rpc::v1::ReadDirectoryRequest request;
+  request.set_directory_inode(directory);
+  request.set_cookie(cookie);
+  request.set_requested_attributes(attributes ? 1 : 0);
+  request.set_maximum_bytes(maximumBytes);
+  return request;
+}
+
+/**
+ * Sends `request` and expects the reply to be, byte for byte, what the
+ * generated classes serialize for the page that `dispatcher` returned.
+ */
+Response expectGeneratedReply(
+    int fd,
+    MetadataDispatcher& dispatcher,
+    const fskit::rpc::v1::ReadDirectoryRequest& request) {
+  writeAll(
+      fd,
+      makeFrame(
+          fskit::rpc::Opcode::ReadDirectory, 10, request.SerializeAsString()));
+  auto frame = readResponse(fd);
+  const auto generated = generatedReply(
+      dispatcher.lastReaddirPage(),
+      std::min<size_t>(
+          request.maximum_bytes(),
+          fskit::rpc::kMaximumFrameBytes - fskit::rpc::kFrameHeaderSize));
+  EXPECT_EQ(generated.error, frame.header.error);
+  EXPECT_TRUE(samePayload(generated.payload, frame.payload));
+
+  fskit::rpc::v1::ReadDirectoryResponse parsed;
+  EXPECT_TRUE(parsed.ParseFromString(frame.payload));
+  EXPECT_TRUE(samePayload(parsed.SerializeAsString(), frame.payload));
+  return frame;
+}
+
+TEST_F(FSKitRpcChannelTest, readdirReplyIsTheGeneratedEncoding) {
+  completeHello();
+  for (const uint64_t directory :
+       {uint64_t{1}, uint64_t{MetadataDispatcher::kLongDirectory}}) {
+    for (const bool attributes : {false, true}) {
+      SCOPED_TRACE(
+          "directory " + std::to_string(directory) +
+          (attributes ? " with attributes" : " without attributes"));
+      uint64_t cookie = 0;
+      bool eof = false;
+      while (!eof) {
+        const auto frame = expectGeneratedReply(
+            clientSocket_.fd(),
+            *dispatcher_,
+            readDirectoryRequest(directory, cookie, attributes, 64 << 10));
+        ASSERT_EQ(0, frame.header.error);
+        fskit::rpc::v1::ReadDirectoryResponse response;
+        ASSERT_TRUE(response.ParseFromString(frame.payload));
+        ASSERT_FALSE(response.entries().empty());
+        // A listing that repeats a cookie must not loop forever.
+        ASSERT_NE(cookie, response.entries().rbegin()->cookie());
+        cookie = response.entries().rbegin()->cookie();
+        eof = response.eof();
+      }
+    }
+  }
+}
+
+struct stat makeStat(
+    mode_t mode,
+    off_t size,
+    timespec accessTime,
+    timespec modificationTime,
+    timespec changeTime) {
+  struct stat attributes{};
+  attributes.st_mode = mode;
+  attributes.st_nlink = 1;
+  attributes.st_uid = 501;
+  attributes.st_gid = 20;
+  attributes.st_size = size;
+  attributes.st_blocks = (size + 511) / 512;
+  attributes.st_atimespec = accessTime;
+  attributes.st_mtimespec = modificationTime;
+  attributes.st_ctimespec = changeTime;
+  return attributes;
+}
+
+// The largest value of every field. The negative ones are the largest once
+// they are cast to the unsigned type of their field.
+struct stat largestStat() {
+  struct stat attributes{};
+  attributes.st_mode = std::numeric_limits<mode_t>::max();
+  attributes.st_nlink = std::numeric_limits<nlink_t>::max();
+  attributes.st_uid = std::numeric_limits<uid_t>::max();
+  attributes.st_gid = std::numeric_limits<gid_t>::max();
+  attributes.st_size = -1;
+  attributes.st_blocks = -1;
+  attributes.st_atimespec = timespec{-1, -1};
+  attributes.st_mtimespec =
+      timespec{std::numeric_limits<time_t>::min(), 999'999'999};
+  attributes.st_ctimespec =
+      timespec{std::numeric_limits<time_t>::max(), 999'999'999};
+  return attributes;
+}
+
+TEST_F(FSKitRpcChannelTest, readdirWritesEveryFieldAsTheGeneratedCodeDoes) {
+  completeHello();
+  using Entry = FSKitDispatcher::ReaddirEntry;
+  using Page = FSKitDispatcher::ReaddirRes;
+  constexpr timespec kEpoch{0, 0};
+  constexpr timespec kNow{1'795'218'000, 123'456'789};
+  const auto file = makeStat(S_IFREG | 0644, 4096, kNow, kNow, kNow);
+  const struct stat zero{};
+  const auto largestInode = InodeNumber{std::numeric_limits<uint64_t>::max()};
+  const auto largestCookie = std::numeric_limits<FileOffset>::max();
+
+  std::vector<std::pair<std::string, Page>> pages;
+  for (const uint64_t verifier :
+       {uint64_t{0}, uint64_t{1}, std::numeric_limits<uint64_t>::max()}) {
+    for (const bool eof : {false, true}) {
+      const auto trailer = "verifier " + std::to_string(verifier) +
+          (eof ? ", eof" : ", not eof");
+      pages.emplace_back("an empty page, " + trailer, Page{{}, verifier, eof});
+      pages.emplace_back(
+          "one entry, " + trailer,
+          Page{
+              {Entry{InodeNumber{42}, "child", DT_REG, 44, file}},
+              verifier,
+              eof});
+    }
+  }
+
+  pages.emplace_back(
+      "zero values",
+      Page{
+          {
+              Entry{InodeNumber{1}, "", DT_UNKNOWN, 0, std::nullopt},
+              Entry{InodeNumber{1}, "", DT_UNKNOWN, 0, zero},
+          },
+          1,
+          true});
+  pages.emplace_back(
+      "the largest values",
+      Page{
+          {
+              Entry{
+                  largestInode,
+                  std::string(255, 'n'),
+                  DT_SOCK,
+                  largestCookie,
+                  largestStat()},
+              // A cookie is never negative. As a varint this one is the
+              // longest.
+              Entry{largestInode, "n", DT_WHT, -1, largestStat()},
+              Entry{
+                  largestInode,
+                  std::string(20000, 'n'),
+                  DT_SOCK,
+                  largestCookie,
+                  std::nullopt},
+          },
+          std::numeric_limits<uint64_t>::max(),
+          true});
+  pages.emplace_back(
+      "times before 1970 and timestamps that lack a field",
+      Page{
+          {
+              Entry{
+                  InodeNumber{5},
+                  "before",
+                  DT_REG,
+                  7,
+                  makeStat(
+                      S_IFREG | 0444,
+                      1,
+                      timespec{-1, 0},
+                      timespec{-1, 999'999'999},
+                      timespec{-86400 * 365, 5})},
+              Entry{
+                  InodeNumber{6},
+                  "partial",
+                  DT_REG,
+                  8,
+                  makeStat(
+                      S_IFREG | 0444,
+                      0,
+                      kEpoch,
+                      timespec{0, 5},
+                      timespec{7, 0})},
+          },
+          1,
+          false});
+
+  Page types{{}, 1, true};
+  const std::vector<std::pair<uint8_t, mode_t>> kinds{
+      {DT_UNKNOWN, 0},
+      {DT_FIFO, S_IFIFO | 0600},
+      {DT_CHR, S_IFCHR | 0600},
+      {DT_DIR, S_IFDIR | 0755},
+      {DT_BLK, S_IFBLK | 0600},
+      {DT_REG, S_IFREG | 0644},
+      {DT_LNK, S_IFLNK | 0777},
+      {DT_SOCK, S_IFSOCK | 0600},
+      {DT_WHT, S_IFWHT},
+  };
+  for (const auto& [type, mode] : kinds) {
+    const auto ino = 100 + types.entries.size();
+    types.entries.push_back(
+        Entry{
+            InodeNumber{ino},
+            "type" + std::to_string(type),
+            type,
+            static_cast<FileOffset>(ino + 2),
+            makeStat(mode, 12, kNow, kEpoch, kNow)});
+  }
+  pages.emplace_back("every file type", std::move(types));
+
+  // An entry with an even name length has no attributes, as when its stat
+  // failed. The length of an entry takes two bytes from 128 bytes on.
+  Page names{{}, 1, false};
+  for (size_t length = 0; length <= 255; ++length) {
+    const auto ino = 1000 + length;
+    names.entries.push_back(
+        Entry{
+            InodeNumber{ino},
+            std::string(length, 'a'),
+            DT_REG,
+            static_cast<FileOffset>(ino + 2),
+            length % 2 == 0 ? std::nullopt : std::optional<struct stat>{file}});
+  }
+  pages.emplace_back("names of every length", std::move(names));
+
+  for (const auto& [what, page] : pages) {
+    SCOPED_TRACE(what);
+    dispatcher_->setScriptedPage(page);
+    const auto frame = expectGeneratedReply(
+        clientSocket_.fd(),
+        *dispatcher_,
+        readDirectoryRequest(
+            MetadataDispatcher::kScriptedDirectory, 0, true, 1 << 20));
+    EXPECT_EQ(0, frame.header.error);
+  }
+}
+
+// A page that is larger than its budget allows, which FSKitDispatcherImpl
+// never returns: an entry with short values, one with a two-byte length, one
+// without attributes, one with the longest name, and a last short one.
+FSKitDispatcher::ReaddirRes pageOverItsBudget(uint64_t verifier, bool eof) {
+  using Entry = FSKitDispatcher::ReaddirEntry;
+  constexpr timespec kNow{1'795'218'000, 123'456'789};
+  const auto file = makeStat(S_IFREG | 0644, 4096, kNow, kNow, kNow);
+  return {
+      {
+          Entry{InodeNumber{5}, "a", DT_REG, 7, file},
+          Entry{InodeNumber{300}, std::string(130, 'b'), DT_DIR, 302, file},
+          Entry{
+              InodeNumber{70000}, "no-attributes", DT_LNK, 70002, std::nullopt},
+          Entry{
+              InodeNumber{uint64_t{1} << 40},
+              std::string(255, 'c'),
+              DT_REG,
+              (int64_t{1} << 40) + 2,
+              largestStat()},
+          Entry{InodeNumber{9}, "z", DT_REG, 11, std::nullopt},
+      },
+      verifier,
+      eof,
+  };
+}
+
+TEST_F(FSKitRpcChannelTest, readdirCutsAPageThatIsOverItsLimit) {
+  completeHello();
+  for (const bool eof : {true, false}) {
+    SCOPED_TRACE(eof ? "eof" : "not eof");
+    // Without the eof flag and with the verifier 0 nothing follows the
+    // entries in the reply.
+    const auto page = pageOverItsBudget(eof ? 1 : 0, eof);
+    dispatcher_->setScriptedPage(page);
+    const auto wholeSize =
+        generatedReply(page, std::numeric_limits<size_t>::max()).payload.size();
+
+    // How many replies had the index's number of entries.
+    std::vector<size_t> replies(page.entries.size() + 1, 0);
+    size_t errors = 0;
+    for (uint32_t maximumBytes = 1; maximumBytes <= wholeSize + 2;
+         ++maximumBytes) {
+      if (HasFailure()) {
+        // One wrong reply is enough to read.
+        return;
+      }
+      SCOPED_TRACE("maximum_bytes " + std::to_string(maximumBytes));
+      const auto frame = expectGeneratedReply(
+          clientSocket_.fd(),
+          *dispatcher_,
+          readDirectoryRequest(
+              MetadataDispatcher::kScriptedDirectory, 0, true, maximumBytes));
+      EXPECT_LE(frame.payload.size(), maximumBytes);
+      if (frame.header.error != 0) {
+        EXPECT_EQ(EOVERFLOW, frame.header.error);
+        ++errors;
+        continue;
+      }
+      fskit::rpc::v1::ReadDirectoryResponse response;
+      ASSERT_TRUE(response.ParseFromString(frame.payload));
+      const auto entries = static_cast<size_t>(response.entries_size());
+      ASSERT_LT(entries, replies.size());
+      ++replies[entries];
+      // The whole page is sent as soon as its real size fits, which is long
+      // before the upper bounds of its entries do.
+      EXPECT_EQ(maximumBytes >= wholeSize, entries == page.entries.size());
+      EXPECT_EQ(eof && entries == page.entries.size(), response.eof());
+    }
+
+    EXPECT_GT(errors, 0u);
+    EXPECT_EQ(0u, replies[0]);
+    for (size_t entries = 1; entries < replies.size(); ++entries) {
+      EXPECT_GT(replies[entries], 0u) << entries << " entries";
+    }
+    EXPECT_EQ(3u, replies[page.entries.size()]);
+  }
+}
+
+TEST_F(FSKitRpcChannelTest, readdirFailsWhenTheLimitIsBelowVerifierAndEof) {
+  completeHello();
+  // No entries, so the reply is the longest verifier and the eof flag.
+  const FSKitDispatcher::ReaddirRes page{
+      {}, std::numeric_limits<uint64_t>::max(), true};
+  dispatcher_->setScriptedPage(page);
+  const auto wholeSize =
+      generatedReply(page, std::numeric_limits<size_t>::max()).payload.size();
+
+  for (uint32_t maximumBytes = 1; maximumBytes <= wholeSize + 2;
+       ++maximumBytes) {
+    if (HasFailure()) {
+      return;
+    }
+    SCOPED_TRACE("maximum_bytes " + std::to_string(maximumBytes));
+    const auto frame = expectGeneratedReply(
+        clientSocket_.fd(),
+        *dispatcher_,
+        readDirectoryRequest(
+            MetadataDispatcher::kScriptedDirectory, 0, true, maximumBytes));
+    EXPECT_EQ(maximumBytes < wholeSize ? EOVERFLOW : 0, frame.header.error);
+  }
+}
+
+TEST_F(FSKitRpcChannelTest, readdirCutsAPageAtTheFrameLimit) {
+  completeHello();
+  constexpr size_t kMaximumPayload =
+      fskit::rpc::kMaximumFrameBytes - fskit::rpc::kFrameHeaderSize;
+  const auto sizeAtTheLimit = [](const FSKitDispatcher::ReaddirRes& page) {
+    return generatedReply(page, kMaximumPayload).payload.size();
+  };
+  // Not eof, so that the reply needs no room for a flag it doesn't send.
+  FSKitDispatcher::ReaddirRes page{{}, 1, false};
+  for (uint64_t ino = 1000; ino < 13000; ++ino) {
+    page.entries.push_back(
+        FSKitDispatcher::ReaddirEntry{
+            InodeNumber{ino},
+            MetadataDispatcher::longName(ino),
+            DT_REG,
+            static_cast<FileOffset>(ino + 2),
+            largestStat()});
+  }
+  // The first name is made longer by the bytes that the reply leaves free, so
+  // that an entry ends exactly at the limit. Then it is made one byte longer.
+  const auto cutSize = sizeAtTheLimit(page);
+  ASSERT_LT(kMaximumPayload - cutSize, 512u);
+  page.entries[0].name.append(kMaximumPayload - cutSize, 'x');
+  ASSERT_EQ(kMaximumPayload, sizeAtTheLimit(page));
+
+  for (const bool oneByteOver : {false, true}) {
+    SCOPED_TRACE(oneByteOver ? "one byte over the limit" : "at the limit");
+    if (oneByteOver) {
+      page.entries[0].name.push_back('x');
+    }
+    dispatcher_->setScriptedPage(page);
+    const auto frame = expectGeneratedReply(
+        clientSocket_.fd(),
+        *dispatcher_,
+        readDirectoryRequest(
+            MetadataDispatcher::kScriptedDirectory,
+            0,
+            true,
+            std::numeric_limits<uint32_t>::max()));
+    EXPECT_EQ(0, frame.header.error);
+    if (oneByteOver) {
+      EXPECT_LT(frame.payload.size(), kMaximumPayload);
+    } else {
+      EXPECT_EQ(kMaximumPayload, frame.payload.size());
+    }
+  }
+}
+
+// One line for each field of `message`, as FSKitRpc.proto declares it.
+std::vector<std::string> declaredFields(
+    const google::protobuf::Descriptor* message) {
+  std::vector<std::string> fields;
+  for (int index = 0; index < message->field_count(); ++index) {
+    const auto* field = message->field(index);
+    std::string declaration;
+    if (field->is_repeated()) {
+      declaration += "repeated ";
+    } else if (field->has_presence() && field->message_type() == nullptr) {
+      declaration += "optional ";
+    }
+    if (field->message_type() != nullptr) {
+      declaration += std::string{field->message_type()->name()};
+    } else if (field->enum_type() != nullptr) {
+      declaration += std::string{field->enum_type()->name()};
+    } else {
+      declaration += std::string{field->type_name()};
+    }
+    declaration += " " + std::string{field->name()} + " = " +
+        std::to_string(field->number());
+    fields.push_back(std::move(declaration));
+  }
+  return fields;
+}
+
+TEST(FSKitRpcReaddirEncoderTest, messagesHaveTheFieldsTheEncoderWrites) {
+  using Fields = std::vector<std::string>;
+  const auto expectFields = [](const google::protobuf::Descriptor* message,
+                               const Fields& fields) {
+    EXPECT_EQ(fields, declaredFields(message))
+        << "FSKitRpc.proto changed " << message->name()
+        << ". FSKitRpcChannel.cpp writes this message by hand in a"
+        << " ReadDirectory reply and does not use the generated serializer."
+        << " Update writeTimestamp(), writeAttributes(), writeEntry() or"
+        << " handleReadDirectory() there, the kMaximum...Bytes bounds and the"
+        << " k...Room constants, then generatedEntry() and this test's list.";
+  };
+  expectFields(
+      fskit::rpc::v1::Timestamp::descriptor(),
+      Fields{"int64 seconds = 1", "uint32 nanoseconds = 2"});
+  expectFields(
+      fskit::rpc::v1::Attributes::descriptor(),
+      Fields{
+          "uint64 inode = 1",
+          "FileType type = 2",
+          "uint32 mode = 3",
+          "uint32 link_count = 4",
+          "uint32 uid = 5",
+          "uint32 gid = 6",
+          "uint64 size = 7",
+          "uint64 allocated_bytes = 8",
+          "Timestamp access_time = 9",
+          "Timestamp modification_time = 10",
+          "Timestamp change_time = 11",
+      });
+  expectFields(
+      fskit::rpc::v1::DirectoryEntry::descriptor(),
+      Fields{
+          "uint64 inode = 1",
+          "bytes name = 2",
+          "uint64 cookie = 3",
+          "FileType type = 4",
+          "Attributes attributes = 5",
+      });
+  expectFields(
+      fskit::rpc::v1::ReadDirectoryResponse::descriptor(),
+      Fields{
+          "repeated DirectoryEntry entries = 1",
+          "uint64 verifier = 2",
+          "bool eof = 3",
+      });
+}
+
+TEST_F(FSKitRpcChannelTest, readdirReturnsAttributesVerifierAndExactEof) {
+  completeHello();
+  fskit::rpc::v1::ReadDirectoryRequest request;
+  request.set_directory_inode(1);
+  request.set_requested_attributes(std::numeric_limits<uint64_t>::max());
+  request.set_maximum_bytes(64 << 10);
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::ReadDirectory, 10, request.SerializeAsString()));
+
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::ReadDirectoryResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(1, response.verifier());
+  EXPECT_TRUE(response.eof());
+  ASSERT_EQ(2, response.entries_size());
+  EXPECT_EQ(42, response.entries(0).inode());
+  EXPECT_EQ(44, response.entries(0).cookie());
+  EXPECT_TRUE(response.entries(0).has_attributes());
+  EXPECT_EQ(12, response.entries(0).attributes().size());
 }
 
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {
