@@ -104,8 +104,9 @@ monolode knobs list|get|set ...
 Without `-R` these address the Deployment. `config get -R REPO` shows
 the repo's effective config: its RepoSpec layered over the preset it
 names, as the servers resolve it. Values print as dotted
-`path = value` lines with enum values named; on a terminal the repo's
-own values are bold and preset values dimmed. `--raw` shows the
+`path = value` lines with enum values and enum map keys named (`get`
+and `set` accept the names too); on a terminal the repo's own values
+are bold and preset values dimmed. `--raw` shows the
 RepoSpec as written, and `--json` prints JSON. Keys that do not exist
 in the config schema are rejected, including fields inside object
 values passed to `set` and in `edit` saves.

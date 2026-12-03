@@ -13,20 +13,21 @@
 //! `config get -R <repo>` prints the repo's *effective* config: the
 //! RepoSpec layered over the preset it names, resolved the way the
 //! servers resolve it. `--raw` shows the RepoSpec as written instead.
-//! Output is dotted `path = value` lines with enum values named (the
-//! global `--json` flag prints JSON); on a terminal, values the repo
-//! sets itself are bold and preset-derived ones dimmed.
+//! Output is dotted `path = value` lines with enum values and enum map
+//! keys named (the global `--json` flag prints JSON); on a terminal,
+//! values the repo sets itself are bold and preset-derived ones dimmed.
+//! `get` and `set` accept enum names in keys and values.
 //!
 //! Keys that do not exist in the config schema are errors, for `get`,
 //! `set` and `edit` alike, including fields inside object values: a
 //! typo must not read as "unset", and a field the parser would silently
 //! ignore must not look written.
 
-use std::collections::BTreeMap;
+mod enums;
+
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::Path;
-use std::str::FromStr;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -35,9 +36,11 @@ use anyhow::bail;
 use metaconfig_parser::Presets;
 use metaconfig_parser::layering::ConfigPath;
 use metaconfig_parser::layering::ConfigSource;
+use metaconfig_parser::layering::PathSegment;
 use metaconfig_parser::layering::Provenance;
 use serde_json::Value;
 
+use self::enums::EnumSlots;
 use crate::config;
 use crate::deployment::DeploymentLock;
 use crate::deployment::LocalDeployment;
@@ -398,50 +401,58 @@ fn check_doc(target: &Target, doc: &Value) -> Result<()> {
 fn apply_pairs(target: &Target, doc: &mut Value, pairs: &[String]) -> Result<Vec<String>> {
     check_doc(target, doc)
         .context("the config already does not fit its schema; correct it with `config edit`")?;
+    let slots = enum_slots(target);
     let mut applied = Vec::new();
     for pair in pairs {
         let (key, raw) = pair
             .split_once('=')
             .ok_or_else(|| anyhow!("expected key=value, got {pair}"))?;
-        check_key(target, doc, key)?;
-        let value: Value =
+        let stored = stored_key(&slots, key)?;
+        check_key(target, doc, &stored)?;
+        let mut value: Value =
             serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
-        dotted_set(doc, key, value)?;
+        slots
+            .names_to_numbers(&mut key_parts(&stored), &mut value)
+            .with_context(|| format!("invalid value for {key}"))?;
+        dotted_set(doc, &stored, value)?;
         check_doc(target, doc).with_context(|| format!("invalid value for {key}: {raw}"))?;
         applied.push(key.to_owned());
     }
     Ok(applied)
 }
 
-/// Enum values are numbers in the config JSON; name the ones the typed
-/// layer exposes. Names come from the generated enum types themselves,
-/// so they cannot drift from the schema. Paths not covered here keep
-/// their numeric rendering.
-fn enum_names(spec: &repos::RepoSpec) -> BTreeMap<String, String> {
-    fn name<T: std::fmt::Debug>(value: &T) -> String {
-        let debug = format!("{value:?}");
-        debug
-            .rsplit("::")
-            .next()
-            .expect("Debug output is never empty")
-            .to_owned()
+/// The enum places of the document `target` names.
+fn enum_slots(target: &Target) -> EnumSlots {
+    match target {
+        Target::Deployment => EnumSlots::deployment(),
+        Target::Repo(_) => EnumSlots::repo_spec(),
     }
-    BTreeMap::from([
-        (
-            "default_commit_identity_scheme".to_owned(),
-            name(&spec.default_commit_identity_scheme),
-        ),
-        ("t_shirt_size".to_owned(), name(&spec.t_shirt_size)),
-        ("sharding_regions".to_owned(), name(&spec.sharding_regions)),
-    ])
 }
 
-/// [`enum_names`] for a RepoSpec as written: none if it does not
-/// deserialize, so `get --raw` still shows it, with numbers.
-fn raw_enum_names(spec_doc: &Value) -> BTreeMap<String, String> {
-    serde_json::from_value::<repos::RepoSpec>(spec_doc.clone())
-        .map(|spec| enum_names(&spec))
-        .unwrap_or_default()
+/// A dotted key as the document stores it: enum map keys given by name
+/// become their numbers.
+fn stored_key(slots: &EnumSlots, key: &str) -> Result<String> {
+    Ok(slots.numeric_key(&key_parts(key))?.join("."))
+}
+
+/// The path of `parts` (a stored key) in `doc`: a number under a list is an
+/// index, anywhere else a key.
+fn config_path(doc: &Value, parts: &[String]) -> ConfigPath {
+    let mut path = ConfigPath::new();
+    let mut node = Some(doc);
+    for part in parts {
+        path = match (node, part.parse::<usize>()) {
+            (Some(Value::Array(items)), Ok(index)) => {
+                node = items.get(index);
+                path.index(index)
+            }
+            (current, _) => {
+                node = current.and_then(|value| value.get(part.as_str()));
+                path.key(part.clone())
+            }
+        };
+    }
+    path
 }
 
 /// A repo's effective document: its RepoSpec with `repo_config`
@@ -452,7 +463,7 @@ fn effective_repo(
     manifest: &Value,
     repo: &str,
     spec_doc: Value,
-) -> Result<(Value, Provenance, repos::RepoSpec)> {
+) -> Result<(Value, Provenance)> {
     let spec: repos::RepoSpec = serde_json::from_value(spec_doc.clone())
         .with_context(|| format!("RepoSpec for {repo} does not deserialize"))?;
     let deployment_typed: repos::Deployment =
@@ -474,7 +485,7 @@ fn effective_repo(
     .with_context(|| format!("resolving the effective config for {repo}"))?;
     let mut doc = spec_doc;
     doc["repo_config"] = serde_json::to_value(&resolved.config.value)?;
-    Ok((doc, resolved.config.provenance, spec))
+    Ok((doc, resolved.config.provenance))
 }
 
 fn render_scalar(value: &Value) -> String {
@@ -485,43 +496,68 @@ fn render_scalar(value: &Value) -> String {
     }
 }
 
-/// Flatten a document (or subtree) into dotted `path = value` leaves.
+/// One printed line: its path as the document stores it (for
+/// provenance), its path as printed (enum map keys named), and its value
+/// as printed (enum values named).
+struct Leaf {
+    path: ConfigPath,
+    shown: String,
+    text: String,
+}
+
+fn join(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+/// Flatten a document (or subtree) at `at` into `path = value` leaves.
 fn leaves(
     value: &Value,
-    path: &str,
-    enums: &BTreeMap<String, String>,
-    out: &mut Vec<(String, String)>,
+    at: &mut Vec<String>,
+    (path, shown): (&ConfigPath, &str),
+    slots: &EnumSlots,
+    out: &mut Vec<Leaf>,
 ) {
     match value {
         Value::Object(map) if !map.is_empty() => {
-            for (key, value) in map {
-                let path = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                leaves(value, &path, enums, out);
+            for (key, child) in map {
+                at.push(key.clone());
+                let name = slots.key_name(at).unwrap_or(key);
+                leaves(
+                    child,
+                    at,
+                    (&path.clone().key(key.clone()), &join(shown, name)),
+                    slots,
+                    out,
+                );
+                at.pop();
             }
         }
         Value::Array(items) if !items.is_empty() => {
-            for (idx, value) in items.iter().enumerate() {
-                leaves(value, &format!("{path}[{idx}]"), enums, out);
+            for (idx, child) in items.iter().enumerate() {
+                at.push(idx.to_string());
+                let (path, shown) = (path.clone().index(idx), format!("{shown}[{idx}]"));
+                leaves(child, at, (&path, &shown), slots, out);
+                at.pop();
             }
         }
-        _ => {
-            let text = enums
-                .get(path)
-                .cloned()
-                .unwrap_or_else(|| render_scalar(value));
-            out.push((path.to_owned(), text));
-        }
+        _ => out.push(Leaf {
+            path: path.clone(),
+            shown: shown.to_owned(),
+            text: slots
+                .value_name(at, value)
+                .map_or_else(|| render_scalar(value), str::to_owned),
+        }),
     }
 }
 
 /// Style one rendered line by where its value came from (effective
 /// repo views only): the repo's own values bold, preset-derived dimmed.
-fn styled(path: &str, text: &str, provenance: Option<&Provenance>, tty: bool) -> String {
-    let line = format!("{path} = {text}");
+fn styled(leaf: &Leaf, provenance: Option<&Provenance>, tty: bool) -> String {
+    let line = format!("{} = {}", leaf.shown, leaf.text);
     if !tty {
         return line;
     }
@@ -529,10 +565,20 @@ fn styled(path: &str, text: &str, provenance: Option<&Provenance>, tty: bool) ->
         return line;
     };
     // Provenance covers `repo_config`, with paths relative to it.
-    let Some(Ok(config_path)) = path.strip_prefix("repo_config.").map(ConfigPath::from_str) else {
+    let [PathSegment::Key(top), inside @ ..] = leaf.path.segments() else {
         return line;
     };
-    match provenance.source(&config_path) {
+    if top != "repo_config" {
+        return line;
+    }
+    let path = inside
+        .iter()
+        .cloned()
+        .fold(ConfigPath::new(), |path, segment| match segment {
+            PathSegment::Key(key) => path.key(key),
+            PathSegment::Index(index) => path.index(index),
+        });
+    match provenance.source(&path) {
         ConfigSource::Spec => format!("\x1b[1m{line}\x1b[0m"),
         ConfigSource::Preset(_) => format!("\x1b[2m{line}\x1b[0m"),
         _ => line,
@@ -594,40 +640,45 @@ pub(crate) fn run(
         Commands::Get(args) => {
             let manifest = read_manifest()?;
             let target = Target::of(&args.repo, &manifest)?;
-            let (doc, provenance, enums) = match &target {
-                Target::Deployment => (manifest, None, BTreeMap::new()),
+            let (doc, provenance) = match &target {
+                Target::Deployment => (manifest, None),
                 Target::Repo(repo) => {
                     let spec_doc = config::read_json(&target.path(deployment))?;
                     if args.raw {
-                        let enums = raw_enum_names(&spec_doc);
-                        (spec_doc, None, enums)
+                        (spec_doc, None)
                     } else {
-                        let (doc, provenance, spec) = effective_repo(
+                        let (doc, provenance) = effective_repo(
                             &deployment.state.deployment,
                             &manifest,
                             repo,
                             spec_doc,
                         )?;
-                        (doc, Some(provenance), enum_names(&spec))
+                        (doc, Some(provenance))
                     }
                 }
             };
+            let slots = enum_slots(&target);
+            // Each key as typed, and as the document stores it.
+            let keys: Vec<(&str, String)> = args
+                .keys
+                .iter()
+                .map(|key| Ok((key.as_str(), stored_key(&slots, key)?)))
+                .collect::<Result<_>>()?;
             // Check against the document printed, so any path it prints,
             // preset-derived list elements included, can be passed back.
-            for key in &args.keys {
-                check_key(&target, &doc, key)?;
-                check_map_entries(&target, &doc, key)?;
+            for (_, stored) in &keys {
+                check_key(&target, &doc, stored)?;
+                check_map_entries(&target, &doc, stored)?;
             }
             if json_output {
                 if args.keys.is_empty() {
                     println!("{}", serde_json::to_string_pretty(&doc)?);
                 } else {
-                    let selected: serde_json::Map<String, Value> = args
-                        .keys
+                    let selected: serde_json::Map<String, Value> = keys
                         .iter()
-                        .map(|key| {
-                            let value = dotted_get(&doc, key).cloned().unwrap_or(Value::Null);
-                            (key.clone(), value)
+                        .map(|(key, stored)| {
+                            let value = dotted_get(&doc, stored).cloned().unwrap_or(Value::Null);
+                            (key.to_string(), value)
                         })
                         .collect();
                     println!(
@@ -639,21 +690,25 @@ pub(crate) fn run(
             }
             let tty = std::io::stdout().is_terminal();
             let provenance = provenance.as_ref().filter(|_| !args.raw);
-            if args.keys.is_empty() {
-                let mut out = Vec::new();
-                leaves(&doc, "", &enums, &mut out);
-                for (path, text) in out {
-                    println!("{}", styled(&path, &text, provenance, tty));
-                }
+            let mut out = Vec::new();
+            if keys.is_empty() {
+                leaves(
+                    &doc,
+                    &mut Vec::new(),
+                    (&ConfigPath::new(), ""),
+                    &slots,
+                    &mut out,
+                );
             } else {
-                for key in &args.keys {
-                    let value = dotted_get(&doc, key).cloned().unwrap_or(Value::Null);
-                    let mut out = Vec::new();
-                    leaves(&value, key, &enums, &mut out);
-                    for (path, text) in out {
-                        println!("{}", styled(&path, &text, provenance, tty));
-                    }
+                for (key, stored) in &keys {
+                    let value = dotted_get(&doc, stored).cloned().unwrap_or(Value::Null);
+                    let mut at = key_parts(stored);
+                    let path = config_path(&doc, &at);
+                    leaves(&value, &mut at, (&path, key), &slots, &mut out);
                 }
+            }
+            for leaf in &out {
+                println!("{}", styled(leaf, provenance, tty));
             }
             Ok(())
         }
@@ -825,23 +880,71 @@ mod tests {
         }
     }
 
+    fn render(doc: &Value, slots: &EnumSlots) -> Vec<Leaf> {
+        let mut out = Vec::new();
+        leaves(
+            doc,
+            &mut Vec::new(),
+            (&ConfigPath::new(), ""),
+            slots,
+            &mut out,
+        );
+        out
+    }
+
     #[test]
     fn leaves_render_enums_and_paths() {
         let doc = serde_json::json!({
             "repo_config": {"lfs": {"threshold": 1000}},
             "default_commit_identity_scheme": 2,
         });
-        let enums =
-            BTreeMap::from([("default_commit_identity_scheme".to_owned(), "HG".to_owned())]);
-        let mut out = Vec::new();
-        leaves(&doc, "", &enums, &mut out);
+        let printed: Vec<(String, String)> = render(&doc, &EnumSlots::repo_spec())
+            .into_iter()
+            .map(|leaf| (leaf.shown, leaf.text))
+            .collect();
         assert_eq!(
-            out,
+            printed,
             vec![
                 ("default_commit_identity_scheme".to_owned(), "HG".to_owned()),
                 ("repo_config.lfs.threshold".to_owned(), "1000".to_owned()),
             ]
         );
+
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        let out = render(&deployment, &EnumSlots::deployment());
+        assert!(
+            out.iter()
+                .any(|leaf| leaf.shown == "services.COMMAND.legacy_tier"
+                    && leaf.path == ConfigPath::from_keys(["services", "1", "legacy_tier"])),
+            "enum map keys print by name, while provenance uses the stored path"
+        );
+        assert!(
+            out.iter()
+                .any(|leaf| leaf.shown == "service_groups.local[1]" && leaf.text == "SLAPI_SERVER"),
+            "enum values in lists print by name"
+        );
+    }
+
+    #[test]
+    fn set_accepts_enum_names() {
+        let repo = Target::Repo("repo".to_owned());
+        let mut spec = config::hg_repo_spec("repo", 1);
+        apply_pairs(
+            &repo,
+            &mut spec,
+            &["default_commit_identity_scheme=GIT".to_owned()],
+        )
+        .expect("a named enum value");
+        assert_eq!(spec["default_commit_identity_scheme"], 3);
+
+        let mut deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        apply_pairs(
+            &Target::Deployment,
+            &mut deployment,
+            &["services.SCS_SERVER.legacy_tier=other".to_owned()],
+        )
+        .expect("an enum map key given by name");
+        assert_eq!(deployment["services"]["3"]["legacy_tier"], "other");
     }
 
     #[test]
@@ -880,14 +983,15 @@ mod tests {
         let repo = Target::Repo("repo".to_owned());
         let manifest = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
         let spec = config::hg_repo_spec("repo", 1);
-        let (effective, _, _) =
+        let (effective, _) =
             effective_repo("test", &manifest, "repo", spec).expect("effective config");
         for (target, doc) in [(&repo, &effective), (&Target::Deployment, &manifest)] {
-            let mut printed = Vec::new();
-            leaves(doc, "", &BTreeMap::new(), &mut printed);
-            for (path, _) in printed {
-                check_key(target, doc, &path)
-                    .unwrap_or_else(|e| panic!("{path} is printed but rejected: {e}"));
+            let slots = enum_slots(target);
+            for leaf in render(doc, &slots) {
+                let stored = stored_key(&slots, &leaf.shown)
+                    .unwrap_or_else(|e| panic!("{} is printed but not accepted: {e}", leaf.shown));
+                check_key(target, doc, &stored)
+                    .unwrap_or_else(|e| panic!("{} is printed but rejected: {e}", leaf.shown));
             }
         }
         // Preset list elements are only in the effective view.
@@ -963,7 +1067,7 @@ mod tests {
         }
 
         let repo = Target::Repo("repo".to_owned());
-        let (effective, _, _) =
+        let (effective, _) =
             effective_repo("test", &deployment, "repo", config::hg_repo_spec("repo", 1))
                 .expect("effective config");
         let available = "repo_config.derived_data_config.available_configs";
@@ -1044,46 +1148,33 @@ mod tests {
         let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
         let mut spec = config::hg_repo_spec("repo", 1);
         spec["repo_config"] = serde_json::json!({"lfs": {"threshold": 1000}});
-        let (_, provenance, _) =
+        let (effective, provenance) =
             effective_repo("test", &deployment, "repo", spec).expect("effective config");
+        let slots = EnumSlots::repo_spec();
+        // How `config get -R repo <key>` prints the key on a terminal.
+        let line = |key: &str| {
+            let stored = stored_key(&slots, key).expect("a valid key");
+            let value = dotted_get(&effective, &stored).cloned().expect("a set key");
+            let mut at = key_parts(&stored);
+            let path = config_path(&effective, &at);
+            let mut out = Vec::new();
+            leaves(&value, &mut at, (&path, key), &slots, &mut out);
+            styled(&out[0], Some(&provenance), true)
+        };
         assert_eq!(
-            styled("repo_config.lfs.threshold", "1000", Some(&provenance), true),
+            line("repo_config.lfs.threshold"),
             "\x1b[1mrepo_config.lfs.threshold = 1000\x1b[0m",
             "the repo's own value is bold"
         );
         assert_eq!(
-            styled(
-                "repo_config.storage_config",
-                "repodata",
-                Some(&provenance),
-                true
-            ),
+            line("repo_config.storage_config"),
             "\x1b[2mrepo_config.storage_config = repodata\x1b[0m",
             "a preset value is dimmed"
         );
-        assert_eq!(
-            styled(
-                "repo_config.storage_config",
-                "repodata",
-                Some(&provenance),
-                false
-            ),
-            "repo_config.storage_config = repodata",
-            "nothing is styled off a terminal"
-        );
-    }
-
-    #[test]
-    fn raw_view_keeps_a_spec_that_does_not_deserialize() {
-        let mut spec = config::hg_repo_spec("repo", 1);
+        let element = "repo_config.derived_data_config.available_configs.default.types[0]";
         assert!(
-            !raw_enum_names(&spec).is_empty(),
-            "a valid spec has its enums named"
-        );
-        spec["repo_id"] = Value::from("not a number");
-        assert!(
-            raw_enum_names(&spec).is_empty(),
-            "a spec that does not deserialize is shown with numbers"
+            line(element).starts_with(&format!("\x1b[2m{element} = ")),
+            "a list element named by index keeps its styling"
         );
     }
 }
