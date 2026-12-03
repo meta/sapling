@@ -347,10 +347,10 @@ int trace_hg(
 
   auto outstandingHgEventsFuture =
       client.semifuture_debugOutstandingHgEvents(mountRoot.asString())
-          .via(evbThread.getEventBase());
+          .via(evbThread.getEventBaseKeepAlive());
   apache::thrift::ClientBufferedStream<HgEvent> traceHgStream =
       client.semifuture_traceHgEvents(mountRoot.asString())
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .get();
 
   std::move(outstandingHgEventsFuture)
@@ -394,7 +394,7 @@ int trace_hg_retroactive(
   GetRetroactiveHgEventsParams params{};
   params.mountPoint() = mountRoot.view();
   auto future = client->semifuture_getRetroactiveHgEvents(params).via(
-      evbThread.getEventBase());
+      evbThread.getEventBaseKeepAlive());
 
   std::move(future)
       .thenValue([](GetRetroactiveHgEventsResult allEvents) {
@@ -442,7 +442,7 @@ int trace_fs(
   apache::thrift::Client<StreamingEdenService> client{std::move(channel)};
   apache::thrift::ClientBufferedStream<FsEvent> traceFsStream =
       client.semifuture_traceFsEvents(mountRoot.asString(), mask)
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .get();
 
   // TODO (liuz): Rather than issuing one call per filesystem interface, it
@@ -453,7 +453,7 @@ int trace_fs(
 #ifndef _WIN32
   outstandingCallFutures.emplace_back(
       client.semifuture_debugOutstandingFuseCalls(mountRoot.asString())
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .thenValue([](std::vector<FuseCall> outstandingCalls) {
             if (outstandingCalls.empty()) {
               return;
@@ -468,7 +468,7 @@ int trace_fs(
 
   outstandingCallFutures.emplace_back(
       client.semifuture_debugOutstandingNfsCalls(mountRoot.asString())
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .thenValue([](std::vector<NfsCall> outstandingCalls) {
             if (outstandingCalls.empty()) {
               return;
@@ -670,10 +670,10 @@ int trace_thrift(
   apache::thrift::Client<StreamingEdenService> client{std::move(channel)};
 
   auto future = client.semifuture_debugOutstandingThriftRequests().via(
-      evbThread.getEventBase());
+      evbThread.getEventBaseKeepAlive());
   apache::thrift::ClientBufferedStream<ThriftRequestEvent> traceThriftStream =
       client.semifuture_traceThriftRequestEvents()
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .get();
 
   std::move(future)
@@ -719,7 +719,7 @@ int trace_thrift_retroactive(
       std::make_unique<apache::thrift::Client<EdenService>>(std::move(channel));
 
   auto future = client->semifuture_getRetroactiveThriftRequestEvents().via(
-      evbThread.getEventBase());
+      evbThread.getEventBaseKeepAlive());
 
   std::move(future)
       .thenValue([](GetRetroactiveThriftRequestEventsResult allEvents) {
@@ -788,7 +788,7 @@ int trace_inode(
 
   apache::thrift::ClientBufferedStream<InodeEvent> traceInodeStream =
       client.semifuture_traceInodeEvents(mountRoot.asString())
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .get();
 
   size_t inode_width = kStartingInodeWidth;
@@ -814,7 +814,7 @@ int trace_task(
 
   apache::thrift::ClientBufferedStream<TaskEvent> traceTaskStream =
       client.semifuture_traceTaskEvents(TraceTaskEventsRequest{})
-          .via(evbThread.getEventBase())
+          .via(evbThread.getEventBaseKeepAlive())
           .get();
   std::unordered_set<uint64_t> metadataPrinted;
 
@@ -883,7 +883,7 @@ int trace_inode_retroactive(
   GetRetroactiveInodeEventsParams params{};
   params.mountPoint() = mountRoot.view();
   auto future = client->semifuture_getRetroactiveInodeEvents(params).via(
-      evbThread.getEventBase());
+      evbThread.getEventBaseKeepAlive());
 
   std::move(future)
       .thenValue([](GetRetroactiveInodeEventsResult allEvents) {
@@ -953,7 +953,7 @@ int run(folly::ScopedEventBaseThread& evbThread) {
   }
 
   auto channel = folly::via(
-                     evbThread.getEventBase(),
+                     evbThread.getEventBaseKeepAlive(),
                      [&]() -> apache::thrift::RocketClientChannel::Ptr {
                        auto address = folly::SocketAddress::makeFromPath(
                            socketPath.view());
