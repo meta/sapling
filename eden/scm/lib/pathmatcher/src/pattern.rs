@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::str::FromStr;
 
+use anyhow::Context;
 use anyhow::Result;
 use types::RepoPathBuf;
 
@@ -360,11 +361,22 @@ where
     } else {
         Box::new(fs_err::File::open(path)?)
     };
-    let contents = std::io::read_to_string(stream)?;
+    let contents = std::io::read_to_string(stream)
+        .with_context(|| format!("cannot read {}:{}", kind.name(), path))?;
+    // An empty entry, such as a blank line or the NUL that ends `find -print0`
+    // output, names no file.
     let patterns = if kind == PatternKind::ListFile {
-        contents.lines().map(str::to_string).collect()
+        contents
+            .lines()
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect()
     } else {
-        contents.split('\0').map(str::to_string).collect()
+        contents
+            .split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect()
     };
     Ok(patterns)
 }
@@ -833,6 +845,46 @@ mod tests {
             [format!(
                 "empty listfile {} matches nothing",
                 empty.display()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_listfile_read_error_names_the_file() {
+        let dir = TempDir::new().unwrap();
+        let bad = dir.path().join("bad.txt");
+        fs::write(&bad, b"\xff\n").unwrap();
+        let patterns = [format!("listfile:{}", bad.display())];
+        let err = expand_listfiles(&patterns, Glob, &mut std::io::empty()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("cannot read listfile:{}", bad.display()),
+            "the error names the list file that is not UTF-8"
+        );
+    }
+
+    #[test]
+    fn test_listfile_skips_empty_entries() {
+        let dir = TempDir::new().unwrap();
+        let lines = dir.path().join("lines.txt");
+        fs::write(&lines, "a\n\nb\n\n").unwrap();
+        let nul = dir.path().join("nul.txt");
+        fs::write(&nul, "c\0\0d\0").unwrap();
+        let onlynul = dir.path().join("onlynul.txt");
+        fs::write(&onlynul, "\0").unwrap();
+
+        let patterns = [
+            format!("listfile:{}", lines.display()),
+            format!("listfile0:{}", nul.display()),
+            format!("listfile0:{}", onlynul.display()),
+        ];
+        let (got, warnings) = expand_listfiles(&patterns, Glob, &mut std::io::empty()).unwrap();
+        assert_eq!(got, ["a", "b", "c", "d"], "empty entries give no pattern");
+        assert_eq!(
+            warnings,
+            [format!(
+                "empty listfile0 {} matches nothing",
+                onlynul.display()
             )]
         );
     }
