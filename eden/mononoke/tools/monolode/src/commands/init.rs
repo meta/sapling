@@ -144,7 +144,8 @@ fn staged_binary(binary: Binary, path: PathBuf) -> Result<(Binary, PathBuf)> {
 }
 
 /// Files under `dir`, at most `depth` levels down, whose names `wanted`
-/// accepts: shallowest first, then in name order. Staged directories
+/// accepts: the directory's own matches in name order, then each
+/// subdirectory's, depth-first and in name order. Staged directories
 /// (buck filegroups) may nest their files a few levels down.
 fn find_files_shallow(dir: &Path, depth: usize, wanted: &impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {

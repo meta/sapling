@@ -666,9 +666,13 @@ pub(crate) fn run(
                 .collect::<Result<_>>()?;
             // Check against the document printed, so any path it prints,
             // preset-derived list elements included, can be passed back.
-            for (_, stored) in &keys {
-                check_key(&target, &doc, stored)?;
-                check_map_entries(&target, &doc, stored)?;
+            // A raw read skips the schema check: it shows the file as
+            // written, including a RepoSpec that no longer deserializes.
+            if !args.raw {
+                for (_, stored) in &keys {
+                    check_key(&target, &doc, stored)?;
+                    check_map_entries(&target, &doc, stored)?;
+                }
             }
             if json_output {
                 if args.keys.is_empty() {
