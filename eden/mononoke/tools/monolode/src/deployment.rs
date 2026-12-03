@@ -45,6 +45,10 @@ pub(crate) struct DeploymentState {
     /// reuses it), for buck/save/prod deployments.
     #[serde(default)]
     pub(crate) buck_mode: Option<String>,
+    /// The fbsource checkout the binaries were built from, so `binaries
+    /// refresh` works from outside it, for buck/save/prod deployments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout: Option<PathBuf>,
     #[serde(default)]
     pub(crate) ports: BTreeMap<Service, u16>,
 }
@@ -318,20 +322,56 @@ pub(crate) fn find_checkout_file(rel: &str) -> Option<PathBuf> {
     None
 }
 
-/// Point `<deployment>/bin/monolode` at this executable, so a buck-mode
-/// deployment is self-contained: `cd` into it and `./bin/monolode ...`
-/// works without remembering how the tool was invoked.
+/// Point `<deployment>/bin/monolode` at this executable, so a deployment is
+/// self-contained: `cd` into it and `./bin/monolode ...` works without
+/// remembering how the tool was invoked.
 #[cfg(unix)]
 pub(crate) fn link_self_into_bin(deployment_dir: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("locating the monolode executable")?;
+    link_into_bin(&exe, deployment_dir)
+}
+
+/// Point `<deployment>/bin/monolode` at `exe`. When it already is `exe` (a
+/// saved copy being run), it is left alone: replacing it would delete the
+/// binary and leave a link to itself.
+#[cfg(unix)]
+fn link_into_bin(exe: &Path, deployment_dir: &Path) -> Result<()> {
     let bin_dir = deployment_dir.join("bin");
     std::fs::create_dir_all(&bin_dir).with_context(|| format!("creating {}", bin_dir.display()))?;
     let link = bin_dir.join("monolode");
+    if is_saved_copy(exe, &link) {
+        return Ok(());
+    }
     if link.symlink_metadata().is_ok() {
         std::fs::remove_file(&link).with_context(|| format!("replacing {}", link.display()))?;
     }
-    std::os::unix::fs::symlink(&exe, &link)
+    std::os::unix::fs::symlink(exe, &link)
         .with_context(|| format!("linking {} to {}", link.display(), exe.display()))?;
+    Ok(())
+}
+
+/// Whether `dest` is already a saved copy of the running `exe`. The
+/// `bin/monolode` symlink other modes leave also resolves to `exe`, so only
+/// a regular file counts.
+pub(crate) fn is_saved_copy(exe: &Path, dest: &Path) -> bool {
+    !dest.is_symlink()
+        && matches!(
+            (exe.canonicalize(), dest.canonicalize()),
+            (Ok(exe), Ok(dest)) if exe == dest
+        )
+}
+
+/// Save a stripped copy of the running Monolode as `<deployment>/bin/monolode`,
+/// replacing a symlink, so a deployment with saved binaries stays drivable
+/// after the buck-out Monolode was built in is gone.
+pub(crate) fn save_self_into_bin(deployment_dir: &Path) -> Result<()> {
+    let bin_dir = deployment_dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).with_context(|| format!("creating {}", bin_dir.display()))?;
+    let dest = bin_dir.join("monolode");
+    let exe = std::env::current_exe().context("locating the running monolode")?;
+    if !is_saved_copy(&exe, &dest) {
+        save_stripped(&exe, &dest)?;
+    }
     Ok(())
 }
 
@@ -373,6 +413,49 @@ pub(crate) fn write_binaries_file(deployment: &Path, binaries: &Binaries) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_is_recorded_only_when_known() {
+        let mut state = DeploymentState {
+            version: 1,
+            deployment: "test".to_owned(),
+            binary_mode: BinaryMode::BinDir,
+            buck_mode: None,
+            checkout: None,
+            ports: Default::default(),
+        };
+        let json = serde_json::to_value(&state).expect("serialize");
+        assert!(
+            json.get("checkout").is_none(),
+            "a deployment without a checkout writes no checkout key: {json}"
+        );
+        state.checkout = Some(PathBuf::from("/data/fbsource"));
+        let json = serde_json::to_value(&state).expect("serialize");
+        let back: DeploymentState = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back.checkout, Some(PathBuf::from("/data/fbsource")));
+    }
+
+    #[test]
+    fn only_a_regular_file_is_a_saved_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("monolode");
+        std::fs::write(&exe, b"binary").expect("write exe");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&exe, &link).expect("symlink");
+
+        assert!(
+            !is_saved_copy(&exe, &link),
+            "a symlink to the running binary must be replaced"
+        );
+        assert!(
+            is_saved_copy(&exe, &exe),
+            "the running binary as a regular file is already saved"
+        );
+        assert!(
+            !is_saved_copy(&exe, &dir.path().join("missing")),
+            "a missing destination is not saved"
+        );
+    }
 
     #[test]
     fn link_self_into_bin_creates_working_link() {
@@ -419,6 +502,7 @@ mod tests {
                 deployment: "test".to_owned(),
                 binary_mode,
                 buck_mode: None,
+                checkout: None,
                 ports: Default::default(),
             },
         };
@@ -475,5 +559,25 @@ mod tests {
         );
         drop(lock);
         DeploymentLock::acquire(dir.path()).expect("acquire after release");
+    }
+
+    #[test]
+    fn a_running_saved_copy_is_not_replaced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let saved = dir.path().join("bin/monolode");
+        std::fs::create_dir_all(dir.path().join("bin")).expect("bin dir");
+        std::fs::write(&saved, b"saved monolode").expect("saved copy");
+
+        link_into_bin(&saved, dir.path()).expect("link from the saved copy");
+        assert!(!saved.is_symlink(), "the running saved copy stays a file");
+        assert_eq!(std::fs::read(&saved).expect("read"), b"saved monolode");
+
+        let other = dir.path().join("other-monolode");
+        std::fs::write(&other, b"other monolode").expect("other binary");
+        link_into_bin(&other, dir.path()).expect("link from another binary");
+        assert!(
+            saved.is_symlink(),
+            "another monolode replaces it with a link"
+        );
     }
 }

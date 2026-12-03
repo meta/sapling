@@ -8,6 +8,8 @@
 //! `binaries status|refresh`: what the deployment is running, and the manual
 //! rebuild trigger for buck mode (rebuilds and regenerates binaries.txt).
 
+use std::path::PathBuf;
+
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -16,6 +18,7 @@ use serde_json::json;
 use crate::deployment::Binaries;
 use crate::deployment::DeploymentLock;
 use crate::deployment::LocalDeployment;
+use crate::deployment::save_self_into_bin;
 use crate::deployment::save_stripped;
 use crate::deployment::write_binaries_file;
 use crate::facebook::buck;
@@ -43,15 +46,10 @@ pub(crate) struct RefreshArgs {
     pub(crate) mode: Option<String>,
 }
 
-/// Whether `dest` is already a saved copy of the running `exe`. The
-/// `bin/monolode` symlink buck mode leaves also resolves to `exe`, so only
-/// a regular file counts.
-fn is_saved_copy(exe: &std::path::Path, dest: &std::path::Path) -> bool {
-    !dest.is_symlink()
-        && matches!(
-            (exe.canonicalize(), dest.canonicalize()),
-            (Ok(exe), Ok(dest)) if exe == dest
-        )
+/// The checkout to build from: the one the current directory is in, else
+/// the one recorded at init.
+fn checkout(deployment: &LocalDeployment) -> Result<PathBuf> {
+    buck::find_fbsource_root().or_else(|err| deployment.state.checkout.clone().ok_or(err))
 }
 
 pub(crate) fn run(
@@ -91,43 +89,46 @@ pub(crate) fn run(
                     .clone()
                     .unwrap_or_else(|| buck::buck_mode(false, false, None))
             };
-            let result = match deployment.state.binary_mode {
+            let root = checkout(deployment);
+            let result: Result<PathBuf> = match deployment.state.binary_mode {
                 crate::deployment::BinaryMode::Buck => {
-                    let root = buck::find_fbsource_root()?;
+                    let root = root?;
                     let binaries = buck::buck_build_binaries(&root, &mode)?;
                     write_binaries_file(&deployment.dir, &binaries)?;
                     crate::deployment::link_self_into_bin(&deployment.dir)?;
                     println!("rebuilt binaries and regenerated binaries.txt");
-                    Ok(())
+                    Ok(root)
                 }
                 crate::deployment::BinaryMode::Save => {
-                    let root = buck::find_fbsource_root()?;
+                    let root = root?;
                     let binaries = buck::save_binaries(&root, &deployment.dir, &mode)?;
                     write_binaries_file(&deployment.dir, &binaries)?;
+                    save_self_into_bin(&deployment.dir)?;
                     println!(
                         "rebuilt binaries, saved stripped copies and regenerated binaries.txt"
                     );
-                    Ok(())
+                    Ok(root)
                 }
                 crate::deployment::BinaryMode::Prod => {
-                    let root = buck::find_fbsource_root()?;
+                    let root = root?;
                     let tools = buck::buck_build_tools(&root, &mode)?;
                     let binaries =
                         crate::facebook::prod::prod_binaries(&deployment.dir, tools, true)?;
                     write_binaries_file(&deployment.dir, &binaries)?;
+                    crate::deployment::link_self_into_bin(&deployment.dir)?;
                     println!("refetched production packages and regenerated binaries.txt");
-                    Ok(())
+                    Ok(root)
                 }
                 mode => bail!(
                     "binaries refresh does not apply to {} local deployments",
                     mode.as_str()
                 ),
             };
-            if result.is_ok() {
-                deployment.state.buck_mode = Some(mode);
-                deployment.save_state()?;
-            }
-            result
+            let root = result?;
+            deployment.state.buck_mode = Some(mode);
+            deployment.state.checkout = Some(root);
+            deployment.save_state()?;
+            Ok(())
         }
         Commands::Save => {
             let _lock = DeploymentLock::acquire(&deployment.dir)?;
@@ -143,44 +144,10 @@ pub(crate) fn run(
                     Ok((*binary, dest))
                 })
                 .collect::<Result<Binaries>>()?;
-            // Save monolode itself too, replacing the bin/monolode
-            // symlink buck mode leaves, so the saved deployment stays
-            // drivable after the buck-out it was built in is gone.
-            let dest = bin_dir.join("monolode");
-            let exe = std::env::current_exe().context("locating the running monolode")?;
-            if !is_saved_copy(&exe, &dest) {
-                save_stripped(&exe, &dest)?;
-            }
+            save_self_into_bin(&deployment.dir)?;
             write_binaries_file(&deployment.dir, &saved)?;
             println!("saved stripped binaries into bin/ and regenerated binaries.txt");
             Ok(())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_regular_file_is_a_saved_copy() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let exe = dir.path().join("monolode");
-        std::fs::write(&exe, b"binary").expect("write exe");
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&exe, &link).expect("symlink");
-
-        assert!(
-            !is_saved_copy(&exe, &link),
-            "a symlink to the running binary must be replaced"
-        );
-        assert!(
-            is_saved_copy(&exe, &exe),
-            "the running binary as a regular file is already saved"
-        );
-        assert!(
-            !is_saved_copy(&exe, &dir.path().join("missing")),
-            "a missing destination is not saved"
-        );
     }
 }

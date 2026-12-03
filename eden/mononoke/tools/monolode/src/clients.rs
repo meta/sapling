@@ -117,6 +117,7 @@ mod tests {
                 deployment: "test".to_owned(),
                 binary_mode: BinaryMode::BinDir,
                 buck_mode: None,
+                checkout: None,
                 ports: Default::default(),
             },
         };

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -208,13 +209,24 @@ fn copy_cert_files(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The binary modes that build with Buck.
+#[derive(Clone, Copy)]
+enum BuckBuild {
+    Buck,
+    Save,
+    Prod,
+}
+
 /// Where a new deployment's binaries come from, decided from the
 /// arguments before anything is created.
 enum BinarySource {
-    /// Built or fetched once the deployment exists, with this Buck mode.
-    Buck(String),
-    Save(String),
-    Prod(String),
+    /// Built (or for prod, fetched) once the deployment exists, from the
+    /// checkout found up front, with this Buck mode.
+    Build {
+        kind: BuckBuild,
+        mode: String,
+        checkout: PathBuf,
+    },
     /// Already on disk: found and checked before anything is created.
     Ready(BinaryMode, Binaries),
 }
@@ -223,14 +235,19 @@ impl BinarySource {
     /// From the binary-mode flags, else the binaries a test runner
     /// staged (read through `var`).
     fn from_args(args: &Args, var: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
-        let buck_mode =
-            || crate::facebook::buck::buck_mode(args.oss, args.dev, args.mode.as_deref());
+        let build = |kind| -> Result<Self> {
+            Ok(Self::Build {
+                kind,
+                mode: crate::facebook::buck::buck_mode(args.oss, args.dev, args.mode.as_deref()),
+                checkout: find_fbsource_root()?,
+            })
+        };
         Ok(if args.buck {
-            Self::Buck(buck_mode())
+            build(BuckBuild::Buck)?
         } else if args.save {
-            Self::Save(buck_mode())
+            build(BuckBuild::Save)?
         } else if args.prod {
-            Self::Prod(buck_mode())
+            build(BuckBuild::Prod)?
         } else if let Some(bin_dir) = &args.bin_dir {
             Self::Ready(BinaryMode::BinDir, binaries_in_dir(bin_dir)?)
         } else if let Some(file) = &args.binaries_file {
@@ -244,17 +261,20 @@ impl BinarySource {
 
     fn mode(&self) -> BinaryMode {
         match self {
-            Self::Buck(_) => BinaryMode::Buck,
-            Self::Save(_) => BinaryMode::Save,
-            Self::Prod(_) => BinaryMode::Prod,
+            Self::Build { kind, .. } => match kind {
+                BuckBuild::Buck => BinaryMode::Buck,
+                BuckBuild::Save => BinaryMode::Save,
+                BuckBuild::Prod => BinaryMode::Prod,
+            },
             Self::Ready(mode, _) => *mode,
         }
     }
 
-    /// The Buck mode to record, for the modes `binaries refresh` rebuilds.
-    fn buck_mode(&self) -> Option<String> {
+    /// The Buck mode and checkout to record, for the modes `binaries
+    /// refresh` rebuilds.
+    fn build(&self) -> Option<(String, PathBuf)> {
         match self {
-            Self::Buck(mode) | Self::Save(mode) | Self::Prod(mode) => Some(mode.clone()),
+            Self::Build { mode, checkout, .. } => Some((mode.clone(), checkout.clone())),
             Self::Ready(..) => None,
         }
     }
@@ -262,14 +282,18 @@ impl BinarySource {
     /// Obtain the binaries for the deployment in `dir`.
     fn binaries(self, dir: &Path) -> Result<Binaries> {
         match self {
-            Self::Buck(mode) => buck_build_binaries(&find_fbsource_root()?, &mode),
-            Self::Save(mode) => {
-                crate::facebook::buck::save_binaries(&find_fbsource_root()?, dir, &mode)
-            }
-            Self::Prod(mode) => {
-                let tools = crate::facebook::buck::buck_build_tools(&find_fbsource_root()?, &mode)?;
-                crate::facebook::prod::prod_binaries(dir, tools, false)
-            }
+            Self::Build {
+                kind,
+                mode,
+                checkout,
+            } => match kind {
+                BuckBuild::Buck => buck_build_binaries(&checkout, &mode),
+                BuckBuild::Save => crate::facebook::buck::save_binaries(&checkout, dir, &mode),
+                BuckBuild::Prod => {
+                    let tools = crate::facebook::buck::buck_build_tools(&checkout, &mode)?;
+                    crate::facebook::prod::prod_binaries(dir, tools, false)
+                }
+            },
             Self::Ready(_, binaries) => Ok(binaries),
         }
     }
@@ -454,10 +478,12 @@ pub(crate) fn run(args: Args) -> Result<()> {
     write_acls(&dir)?;
 
     let mode = source.mode();
-    let buck_mode = source.buck_mode();
+    let (buck_mode, checkout) = source.build().unzip();
     let binaries = source.binaries(&dir)?;
     write_binaries_file(&dir, &binaries)?;
-    if mode == BinaryMode::Buck {
+    if mode == BinaryMode::Save {
+        crate::deployment::save_self_into_bin(&dir)?;
+    } else {
         crate::deployment::link_self_into_bin(&dir)?;
     }
     let local = LocalDeployment {
@@ -467,6 +493,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
             deployment: deployment.clone(),
             binary_mode: mode,
             buck_mode,
+            checkout,
             ports: BTreeMap::new(),
         },
     };
@@ -476,6 +503,12 @@ pub(crate) fn run(args: Args) -> Result<()> {
         local.dir.display(),
         mode.as_str()
     );
+    if std::io::stdout().is_terminal() {
+        println!(
+            "next: cd {} && ./bin/monolode create-repo REPO --hg && ./bin/monolode start",
+            local.dir.display()
+        );
+    }
     Ok(())
 }
 

@@ -794,6 +794,7 @@ mod tests {
                 deployment: "test".to_owned(),
                 binary_mode: crate::deployment::BinaryMode::BinDir,
                 buck_mode: None,
+                checkout: None,
                 ports: Default::default(),
             },
         };
