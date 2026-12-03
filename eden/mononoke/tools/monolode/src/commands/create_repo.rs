@@ -8,7 +8,6 @@
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
-use serde_json::json;
 
 use crate::config;
 use crate::deployment::DeploymentLock;
@@ -53,14 +52,7 @@ pub(crate) fn run(deployment: &LocalDeployment, Args { name, hg, git, id }: &Arg
     manifest["repos"]
         .as_array_mut()
         .ok_or_else(|| anyhow!("manifest repos is not an array"))?
-        .push(json!({
-            "repo_name": name,
-            "repo_id": repo_id,
-            "spec_path": config::spec_path(name),
-            "is_deep_sharded": false,
-            "service_groups": ["local"],
-            "enabled": true
-        }));
+        .push(config::deployment_repo(name, repo_id));
     config::validate(&manifest, &[])?;
     config::write_json_atomic(&deployment.deployment_path(), &manifest)?;
     println!("created repo {name} (id {repo_id})");

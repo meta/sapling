@@ -9,31 +9,67 @@
 //! Deployment plus one RepoSpec per repo, written as JSON under the
 //! deployment's `--config` root (`deployments/` and `repos/`).
 //!
-//! Values are built as JSON, then deserialized into the generated thrift
-//! types and run through `metaconfig_parser` before anything is written, so
-//! a bad config fails in Monolode instead of in a server.
+//! Configs are built as the generated thrift types and written as thrift
+//! SimpleJSON (the format the servers read), then run through
+//! `metaconfig_parser` before anything is written, so a bad config fails
+//! in Monolode instead of in a server.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::anyhow;
 use anyhow::bail;
+use fbthrift::ThriftEnum;
+use fbthrift::simplejson_protocol;
 use metaconfig_parser::parse_manifest_common_and_storage;
 use metaconfig_parser::parse_repo_spec;
 use repos::Deployment;
+use repos::DeploymentRepo;
+use repos::MononokeService;
+use repos::RawAllowlistIdentity;
+use repos::RawAsyncRequestsConfig;
+use repos::RawBlobstoreConfig;
+use repos::RawBlobstoreFilePath;
+use repos::RawBubbleDeletionMode;
+use repos::RawCommitIdentityScheme;
+use repos::RawCommonConfig;
+use repos::RawDbConfig;
+use repos::RawDbLocal;
+use repos::RawDerivedDataConfig;
+use repos::RawDerivedDataTypesConfig;
+use repos::RawEphemeralBlobstoreConfig;
+use repos::RawFilestoreParams;
+use repos::RawGitBundleURIConfig;
+use repos::RawGitConfigs;
+use repos::RawGitDeltaManifestV3Config;
+use repos::RawHookManagerParams;
+use repos::RawInfinitepushParams;
+use repos::RawMetadataConfig;
+use repos::RawRedactionConfig;
+use repos::RawRepoConfig;
+use repos::RawSourceControlServiceParams;
+use repos::RawStorageConfig;
+use repos::RawUriGeneratorType;
 use repos::RepoSpec;
+use repos::ServiceConfig;
+use repos::ShardingRegions;
+use repos::TShirtSize;
 use repos::TierManifest;
 use serde_json::Value;
-use serde_json::json;
+use strum::VariantArray;
+
+use crate::services::Service;
 
 /// Derived data types every Monolode repo derives. Mirrors the production
 /// new-repo template (`scm/mononoke/repos/common/default_git_repo_spec`)
-/// plus the Mercurial types, `ccsm` (pushrebase's case-conflict check reads
-/// it under the test JustKnobs) and `skeleton_manifests_v2`. The smoke test
-/// derives all of these; if this list drifts from what the servers can
-/// derive, that test is what fails.
-pub(crate) const DERIVED_DATA_TYPES: &[&str] = &[
+/// plus `ccsm` (pushrebase's case-conflict check reads it under the test
+/// JustKnobs) and `skeleton_manifests_v2`. The smoke test derives all of
+/// these; if this list drifts from what the servers can derive, that
+/// test is what fails.
+const DERIVED_DATA_TYPES: &[&str] = &[
     "blame",
     "blame_v3",
     "bssm_v3",
@@ -48,13 +84,24 @@ pub(crate) const DERIVED_DATA_TYPES: &[&str] = &[
     "history_manifests",
     "skeleton_manifests",
     "unodes",
+    "ccsm",
+    "skeleton_manifests_v2",
+];
+
+/// The Mercurial types Mercurial-personality repos derive as well.
+const HG_DERIVED_DATA_TYPES: &[&str] = &[
     "hgchangesets",
     "filenodes",
     "hg_augmented_manifests",
     "acl_manifests",
-    "ccsm",
-    "skeleton_manifests_v2",
 ];
+
+/// A config value as JSON in the format the servers read: thrift
+/// SimpleJSON, which leaves unset optional fields out.
+pub(crate) fn to_json<T: simplejson_protocol::Serializable>(value: T) -> Value {
+    serde_json::from_slice(&simplejson_protocol::serialize(value))
+        .expect("thrift SimpleJSON is valid JSON")
+}
 
 /// The deployment file under a `--config` root.
 pub(crate) fn deployment_path(config_dir: &Path, deployment: &str) -> std::path::PathBuf {
@@ -74,163 +121,215 @@ pub(crate) fn repo_spec_path(config_dir: &Path, repo_name: &str) -> std::path::P
         .join(format!("{}.json", spec_path(repo_name)))
 }
 
-pub(crate) fn storage_config(deployment_dir: &Path) -> Value {
-    let data = deployment_dir.join("data");
-    let sqlite = data.join("sqlite");
-    json!({
-        "repodata": {
-            "blobstore": {"blob_files": {"path": data.join("blobs")}},
-            "mutable_blobstore": {"blob_files": {"path": data.join("mutable_blobs")}},
-            "metadata": {"local": {"local_db_path": sqlite}},
-            "ephemeral_blobstore": {
-                "blobstore": {"blob_files": {"path": data.join("ephemeral_blobs")}},
-                "metadata": {"local": {"local_db_path": data.join("sqlite")}},
-                "initial_bubble_lifespan_secs": 1000,
-                "bubble_expiration_grace_secs": 1000,
-                "bubble_deletion_mode": 0
-            }
-        }
+fn blob_files(path: &Path) -> RawBlobstoreConfig {
+    RawBlobstoreConfig::blob_files(RawBlobstoreFilePath {
+        path: path.display().to_string(),
     })
 }
 
-pub(crate) fn common_config(deployment_dir: &Path) -> Value {
+fn local_db(path: &Path) -> RawDbLocal {
+    RawDbLocal {
+        local_db_path: path.display().to_string(),
+    }
+}
+
+fn storage_config(deployment_dir: &Path) -> RawStorageConfig {
     let data = deployment_dir.join("data");
-    json!({
-        "enable_http_control_api": true,
-        "redaction_config": {
-            "blobstore": "repodata",
-            "redaction_sets_location": "scm/mononoke/redaction/redaction_sets"
-        },
-        "internal_identity": {"identity_type": "SERVICE_IDENTITY", "identity_data": "proxy"},
-        "trusted_parties_allowlist": [
-            {"identity_type": "SERVICE_IDENTITY", "identity_data": "proxy"}
-        ],
-        "async_requests_config": {
-            "db_config": {"local": {"local_db_path": data.join("sqlite")}},
-            "blobstore_config": {"blob_files": {"path": data.join("async_requests_blobs")}}
-        }
-    })
+    let sqlite = data.join("sqlite");
+    RawStorageConfig {
+        blobstore: blob_files(&data.join("blobs")),
+        mutable_blobstore: blob_files(&data.join("mutable_blobs")),
+        metadata: RawMetadataConfig::local(local_db(&sqlite)),
+        ephemeral_blobstore: Some(RawEphemeralBlobstoreConfig {
+            blobstore: blob_files(&data.join("ephemeral_blobs")),
+            metadata: RawDbConfig::local(local_db(&sqlite)),
+            initial_bubble_lifespan_secs: 1000,
+            bubble_expiration_grace_secs: 1000,
+            bubble_deletion_mode: RawBubbleDeletionMode::DISABLED,
+        }),
+        ..Default::default()
+    }
+}
+
+/// The identity the servers trust as each other: the test certificates'
+/// `proxy` service identity.
+fn proxy_identity() -> RawAllowlistIdentity {
+    RawAllowlistIdentity {
+        identity_type: "SERVICE_IDENTITY".to_owned(),
+        identity_data: "proxy".to_owned(),
+    }
+}
+
+fn common_config(deployment_dir: &Path) -> RawCommonConfig {
+    let data = deployment_dir.join("data");
+    RawCommonConfig {
+        enable_http_control_api: Some(true),
+        redaction_config: Some(RawRedactionConfig {
+            blobstore: "repodata".to_owned(),
+            redaction_sets_location: "scm/mononoke/redaction/redaction_sets".to_owned(),
+            ..Default::default()
+        }),
+        internal_identity: Some(proxy_identity()),
+        trusted_parties_allowlist: Some(vec![proxy_identity()]),
+        async_requests_config: Some(RawAsyncRequestsConfig {
+            db_config: RawDbConfig::local(local_db(&data.join("sqlite"))),
+            blobstore_config: blob_files(&data.join("async_requests_blobs")),
+        }),
+        ..Default::default()
+    }
 }
 
 /// The shared repo config a preset name selects: storage, derived data,
 /// hooks and service settings. Each RepoSpec then only adds its identity
 /// and the preset name.
-fn preset_config(types: &[&str]) -> Value {
-    json!({
-        "storage_config": "repodata",
-        "derived_data_config": {
-            "enabled_config_name": "default",
-            "available_configs": {
-                "default": {
-                    "types": types,
-                    "hg_set_committer_extra": true,
-                    "mapping_key_prefixes": {"git_delta_manifests_v3": "r5."},
-                    "git_delta_manifest_version": 3,
-                    "git_delta_manifest_v3_config": {
-                        "max_inlined_object_size": 100000,
-                        "max_inlined_delta_size": 100000,
-                        "delta_chunk_size": 1000000,
-                        "entry_chunk_size": 1000000
-                    },
-                    // Local SQLite has one connection: every sharded
-                    // mapping must use shard 0 (the production
-                    // template's 1 and 2 fail to load).
-                    "xdb_mapping_shard_ids": {
-                        "history_manifests": 0,
-                        "blame_v3": 0,
-                        "fastlog_v2": 0
-                    }
-                }
-            }
-        },
-        "hook_manager_params": {"disable_acl_checker": true, "all_hooks_bypassed": false},
-        "infinitepush": {"allow_writes": true, "namespace_pattern": "(^scratch/.*)"},
-        "source_control_service": {
-            "permit_writes": true,
-            "permit_service_writes": true,
-            "permit_commits_without_parents": true
-        },
-        "git_configs": {
-            "git_bundle_uri_config": {
-                "uri_generator_type": {"local_fs": {}},
-                "trusted_only": false
-            }
-        },
-        "filestore": {"chunk_size": 786432, "concurrency": 24}
-    })
+fn preset_config(types: &[&[&str]]) -> RawRepoConfig {
+    let types_config = RawDerivedDataTypesConfig {
+        types: types
+            .iter()
+            .flat_map(|t| t.iter())
+            .map(|t| t.to_string())
+            .collect(),
+        hg_set_committer_extra: Some(true),
+        mapping_key_prefixes: BTreeMap::from([(
+            "git_delta_manifests_v3".to_owned(),
+            "r5.".to_owned(),
+        )]),
+        git_delta_manifest_version: Some(3),
+        git_delta_manifest_v3_config: Some(RawGitDeltaManifestV3Config {
+            max_inlined_object_size: 100_000,
+            max_inlined_delta_size: 100_000,
+            delta_chunk_size: 1_000_000,
+            entry_chunk_size: 1_000_000,
+        }),
+        // Local SQLite has one connection: every sharded mapping must use
+        // shard 0 (the production template's 1 and 2 fail to load).
+        xdb_mapping_shard_ids: Some(
+            ["history_manifests", "blame_v3", "fastlog_v2"]
+                .into_iter()
+                .map(|t| (t.to_owned(), 0))
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    RawRepoConfig {
+        storage_config: Some("repodata".to_owned()),
+        derived_data_config: Some(RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(BTreeMap::from([("default".to_owned(), types_config)])),
+            ..Default::default()
+        }),
+        hook_manager_params: Some(RawHookManagerParams {
+            disable_acl_checker: true,
+            all_hooks_bypassed: false,
+            ..Default::default()
+        }),
+        infinitepush: Some(RawInfinitepushParams {
+            allow_writes: true,
+            namespace_pattern: Some("(^scratch/.*)".to_owned()),
+        }),
+        source_control_service: Some(RawSourceControlServiceParams {
+            permit_writes: true,
+            permit_service_writes: true,
+            permit_commits_without_parents: true,
+            ..Default::default()
+        }),
+        git_configs: Some(RawGitConfigs {
+            git_bundle_uri_config: Some(RawGitBundleURIConfig {
+                uri_generator_type: RawUriGeneratorType::local_fs(Default::default()),
+                trusted_only: false,
+            }),
+            ..Default::default()
+        }),
+        filestore: Some(RawFilestoreParams {
+            chunk_size: 786432,
+            concurrency: 24,
+        }),
+        ..Default::default()
+    }
 }
 
-/// The MononokeService values (repos.thrift) a local deployment runs:
-/// COMMAND for one-shot tools, then the servers.
-pub(crate) const LOCAL_SERVICES: &[i32] = &[1, 2, 3, 4, 5, 7];
+/// The MononokeServices a local deployment runs: COMMAND for one-shot
+/// tools, then each service.
+fn local_services() -> Vec<MononokeService> {
+    let mut services = vec![MononokeService::COMMAND];
+    services.extend(Service::VARIANTS.iter().map(|s| s.mononoke_service()));
+    services
+}
 
 pub(crate) fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value {
-    let services: serde_json::Map<String, Value> = LOCAL_SERVICES
-        .iter()
-        .map(|s| (s.to_string(), json!({"legacy_tier": deployment})))
-        .collect();
-    json!({
-        "common": common_config(deployment_dir),
-        "storage": storage_config(deployment_dir),
-        "services": services,
-        "repos": [],
-        "service_groups": {"local": LOCAL_SERVICES},
-        "presets": {
-            "hg": preset_config(DERIVED_DATA_TYPES),
-            "git": preset_config(GIT_DERIVED_DATA_TYPES)
-        }
+    let services = local_services();
+    to_json(&Deployment {
+        common: common_config(deployment_dir),
+        storage: BTreeMap::from([("repodata".to_owned(), storage_config(deployment_dir))]),
+        services: services
+            .iter()
+            .map(|service| {
+                let config = ServiceConfig {
+                    legacy_tier: deployment.to_owned(),
+                    ..Default::default()
+                };
+                (*service, config)
+            })
+            .collect(),
+        repos: Vec::new(),
+        service_groups: Some(BTreeMap::from([("local".to_owned(), services)])),
+        presets: Some(BTreeMap::from([
+            (
+                "hg".to_owned(),
+                preset_config(&[DERIVED_DATA_TYPES, HG_DERIVED_DATA_TYPES]),
+            ),
+            ("git".to_owned(), preset_config(&[DERIVED_DATA_TYPES])),
+        ])),
+        ..Default::default()
     })
 }
 
-pub(crate) const GIT_DERIVED_DATA_TYPES: &[&str] = &[
-    "blame",
-    "blame_v3",
-    "bssm_v3",
-    "changeset_info",
-    "content_manifests",
-    "deleted_manifest",
-    "fastlog",
-    "fastlog_v2",
-    "fsnodes",
-    "git_commits",
-    "git_delta_manifests_v3",
-    "history_manifests",
-    "skeleton_manifests",
-    "unodes",
-    "ccsm",
-    "skeleton_manifests_v2",
-];
-
-fn repo_spec(repo_name: &str, repo_id: i32, scheme: i32, preset: &str) -> Value {
-    json!({
-        "repo_id": repo_id,
-        "repo_name": repo_name,
-        "hipster_acl": "default",
-        "enabled": true,
-        "readonly": false,
-        "default_commit_identity_scheme": scheme,
-        "tiers": [],
-        "t_shirt_size": 0,
-        "sharding_regions": 1,
-        "preset": preset
+/// The Deployment's entry for a repo, served by every local service.
+pub(crate) fn deployment_repo(repo_name: &str, repo_id: i32) -> Value {
+    to_json(&DeploymentRepo {
+        repo_name: repo_name.to_owned(),
+        repo_id,
+        spec_path: spec_path(repo_name),
+        is_deep_sharded: false,
+        service_groups: Some(vec!["local".to_owned()]),
+        enabled: Some(true),
+        ..Default::default()
     })
 }
 
-/// A Mercurial-personality RepoSpec. Commit identity scheme 2 is
-/// `RawCommitIdentityScheme::HG`.
+fn repo_spec(
+    repo_name: &str,
+    repo_id: i32,
+    scheme: RawCommitIdentityScheme,
+    preset: &str,
+) -> Value {
+    to_json(&RepoSpec {
+        repo_id,
+        repo_name: repo_name.to_owned(),
+        hipster_acl: "default".to_owned(),
+        enabled: true,
+        readonly: false,
+        default_commit_identity_scheme: scheme,
+        tiers: Vec::new(),
+        t_shirt_size: TShirtSize::SMALL,
+        sharding_regions: ShardingRegions::BGM_ONLY_REGIONS,
+        preset: Some(preset.to_owned()),
+        ..Default::default()
+    })
+}
+
+/// A Mercurial-personality RepoSpec.
 pub(crate) fn hg_repo_spec(repo_name: &str, repo_id: i32) -> Value {
-    repo_spec(repo_name, repo_id, 2, "hg")
+    repo_spec(repo_name, repo_id, RawCommitIdentityScheme::HG, "hg")
 }
 
-/// A Git-personality RepoSpec. Commit identity scheme 3 is
-/// `RawCommitIdentityScheme::GIT`. Bookmarks for git repos live under
+/// A Git-personality RepoSpec. Bookmarks for git repos live under
 /// `heads/` (the git server serves only `heads/*` as branches).
 pub(crate) fn git_repo_spec(repo_name: &str, repo_id: i32) -> Value {
-    repo_spec(repo_name, repo_id, 3, "git")
+    repo_spec(repo_name, repo_id, RawCommitIdentityScheme::GIT, "git")
 }
 
-/// Commit identity scheme of a repo, from its RepoSpec
-/// (`default_commit_identity_scheme`: 2 is Mercurial, 3 is Git).
+/// A repo's personality: the commit identity scheme its RepoSpec names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RepoScheme {
     Hg,
@@ -238,16 +337,17 @@ pub(crate) enum RepoScheme {
 }
 
 pub(crate) fn repo_scheme(config_dir: &Path, repo_name: &str) -> Result<RepoScheme> {
-    let spec = read_json(&repo_spec_path(config_dir, repo_name))?;
-    let scheme = spec["default_commit_identity_scheme"]
-        .as_i64()
-        .ok_or_else(|| anyhow::anyhow!("RepoSpec for {repo_name} has no commit identity scheme"))?;
-    match scheme {
-        2 => Ok(RepoScheme::Hg),
-        3 => Ok(RepoScheme::Git),
-        other => {
-            anyhow::bail!("RepoSpec for {repo_name} has unknown commit identity scheme {other}")
-        }
+    let spec: RepoSpec = serde_json::from_value(read_json(&repo_spec_path(config_dir, repo_name))?)
+        .with_context(|| format!("RepoSpec for {repo_name} does not deserialize"))?;
+    match spec.default_commit_identity_scheme {
+        RawCommitIdentityScheme::HG => Ok(RepoScheme::Hg),
+        RawCommitIdentityScheme::GIT => Ok(RepoScheme::Git),
+        other => Err(anyhow!(
+            "RepoSpec for {repo_name} has commit identity scheme {}, which Monolode does not serve",
+            other
+                .variant_name()
+                .map_or_else(|| other.inner_value().to_string(), str::to_owned)
+        )),
     }
 }
 
@@ -350,6 +450,44 @@ mod tests {
     fn empty_deployment_validates() {
         let deployment = empty_deployment(&deployment_dir(), "test");
         validate(&deployment, &[]).expect("empty deployment should validate");
+        assert!(
+            !deployment.to_string().contains("null"),
+            "unset optional fields are left out, as in production configs"
+        );
+        assert_eq!(
+            deployment["service_groups"]["local"],
+            serde_json::json!([1, 2, 3, 4, 5, 7]),
+            "COMMAND, then the MononokeService of each local service"
+        );
+    }
+
+    #[test]
+    fn hg_preset_adds_the_mercurial_types() {
+        let deployment = empty_deployment(&deployment_dir(), "test");
+        let types = |preset: &str| {
+            deployment["presets"][preset]["derived_data_config"]["available_configs"]["default"]
+                ["types"]
+                .as_array()
+                .expect("types")
+                .len()
+        };
+        assert_eq!(types("git"), DERIVED_DATA_TYPES.len());
+        assert_eq!(
+            types("hg"),
+            DERIVED_DATA_TYPES.len() + HG_DERIVED_DATA_TYPES.len()
+        );
+    }
+
+    #[test]
+    fn repo_scheme_reads_the_spec() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, spec, scheme) in [
+            ("hgrepo", hg_repo_spec("hgrepo", 1), RepoScheme::Hg),
+            ("gitrepo", git_repo_spec("gitrepo", 2), RepoScheme::Git),
+        ] {
+            write_json_atomic(&repo_spec_path(dir.path(), name), &spec).expect("write spec");
+            assert_eq!(repo_scheme(dir.path(), name).expect("scheme"), scheme);
+        }
     }
 
     #[test]
@@ -371,7 +509,7 @@ mod tests {
     fn repo_ids_allocate_sequentially_from_one() {
         let mut manifest = empty_deployment(&deployment_dir(), "test");
         assert_eq!(allocate_repo_id(&manifest, None).unwrap(), 1);
-        manifest["repos"] = json!([{"repo_name": "a", "repo_id": 1}]);
+        manifest["repos"] = serde_json::json!([{"repo_name": "a", "repo_id": 1}]);
         assert_eq!(allocate_repo_id(&manifest, None).unwrap(), 2);
         assert!(allocate_repo_id(&manifest, Some(1)).is_err());
         assert_eq!(allocate_repo_id(&manifest, Some(7)).unwrap(), 7);

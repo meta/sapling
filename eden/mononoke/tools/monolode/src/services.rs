@@ -20,6 +20,8 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use fbthrift::ThriftEnum;
+use repos::MononokeService;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -70,13 +72,13 @@ impl Service {
     }
 
     /// The MononokeService it loads its deployment view as.
-    fn mononoke_service(self) -> &'static str {
+    pub(crate) fn mononoke_service(self) -> MononokeService {
         match self {
-            Self::Slapi => "SLAPI_SERVER",
-            Self::Scs => "SCS_SERVER",
-            Self::Git => "GIT_SERVER",
-            Self::Lfs => "LFS_SERVER",
-            Self::LandService => "LAND_SERVICE",
+            Self::Slapi => MononokeService::SLAPI_SERVER,
+            Self::Scs => MononokeService::SCS_SERVER,
+            Self::Git => MononokeService::GIT_SERVER,
+            Self::Lfs => MononokeService::LFS_SERVER,
+            Self::LandService => MononokeService::LAND_SERVICE,
         }
     }
 }
@@ -251,7 +253,13 @@ pub(crate) fn spawn_service(
     let certs = deployment.certs_dir();
     let mut cmd = Command::new(&binary);
     cmd.args(common_args(deployment))
-        .args(["--service", service.mononoke_service()])
+        .arg("--service")
+        .arg(
+            service
+                .mononoke_service()
+                .variant_name()
+                .expect("every local service is a known MononokeService"),
+        )
         .args(cache_args())
         .args(["--runtime-threads", "6"])
         .arg("--bound-address-file")

@@ -19,6 +19,7 @@ rust_binary(
         "fbsource//third-party/rust:strum",
         "//configerator/structs/scm/mononoke/repos:repos-rust",
         "//eden/mononoke/metaconfig:metaconfig_parser",
+        "//thrift/lib/rust:fbthrift",
     ],
 )
 cram_test(
