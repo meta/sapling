@@ -458,6 +458,18 @@ python_unittest(
 )
 
 python_unittest(
+    name = "mount_root_tree",
+    srcs = ["mount_root_tree_test.py"],
+    env = artifacts["env"],
+    network_access = network_access_utils.all(),
+    supports_static_listing = False,
+    deps = [
+        "//eden/fs/service:thrift-python-types",
+        "//eden/integration/lib:lib",
+    ],
+)
+
+python_unittest(
     name = "notify",
     srcs = ["notify_test.py"],
     env = artifacts["env"],
