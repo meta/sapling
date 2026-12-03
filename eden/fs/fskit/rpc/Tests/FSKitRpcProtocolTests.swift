@@ -5,12 +5,37 @@
  * GNU General Public License version 2.
  */
 
+import Darwin
 @testable import FSKitRpcProto
 import Foundation
 // ast-grep-ignore: swift-testing/swift/no-new-xctest
 import XCTest
 
 final class FSKitRpcProtocolTests: XCTestCase {
+  private final class CompletionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [UInt64: UInt64] = [:]
+    private var errors: [Error] = []
+
+    func recordReply(_ reply: UInt64, to caller: UInt64) {
+      lock.lock()
+      replies[caller] = reply
+      lock.unlock()
+    }
+
+    func recordError(_ error: Error) {
+      lock.lock()
+      errors.append(error)
+      lock.unlock()
+    }
+
+    func snapshot() -> ([UInt64: UInt64], [Error]) {
+      lock.lock()
+      defer { lock.unlock() }
+      return (replies, errors)
+    }
+  }
+
   private func fnv1a64(_ data: Data) -> UInt64 {
     data.reduce(0xcbf29ce484222325) { hash, byte in
       (hash ^ UInt64(byte)) &* 0x100000001b3
@@ -224,5 +249,625 @@ final class FSKitRpcProtocolTests: XCTestCase {
     XCTAssertEqual(fnv1a64(renameBytes), 0x3c539574328bd3a2)
     XCTAssertEqual(readBytes.count, 62)
     XCTAssertEqual(fnv1a64(readBytes), 0x533f936ce675f535)
+  }
+
+  func testClientMatchesOutOfOrderRepliesByRequestID() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    let completion = CompletionBox()
+    let callers = DispatchGroup()
+    for inode in [41, 42] as [UInt64] {
+      callers.enter()
+      DispatchQueue.global().async {
+        defer { callers.leave() }
+        do {
+          var request = EdenFSKitRpcGetAttributesRequest()
+          request.inode = inode
+          let reply: EdenFSKitRpcGetAttributesResponse = try client.call(
+            .getAttributes,
+            request: request,
+            response: EdenFSKitRpcGetAttributesResponse.self,
+            timeout: 2)
+          completion.recordReply(reply.attributes.inode, to: inode)
+        } catch {
+          completion.recordError(error)
+        }
+      }
+    }
+
+    let first = try readFrame(sockets.server)
+    let second = try readFrame(sockets.server)
+    for frame in [second, first] {
+      let request = try EdenFSKitRpcGetAttributesRequest(
+        serializedData: frame.payload)
+      var response = EdenFSKitRpcGetAttributesResponse()
+      response.attributes.inode = request.inode
+      try writeResponse(
+        sockets.server, request: frame.header,
+        payload: response.serializedData())
+    }
+    XCTAssertEqual(callers.wait(timeout: .now() + 2), .success)
+    let result = completion.snapshot()
+    XCTAssertEqual(result.0, [41: 41, 42: 42])
+    XCTAssertTrue(result.1.isEmpty)
+  }
+
+  func testClientTimesOutAndRejectsOversizedPayloads() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+
+    XCTAssertThrowsError(
+      try client.call(
+        .ping, request: EdenFSKitRpcPingRequest(),
+        response: EdenFSKitRpcPingResponse.self, timeout: 0.01)
+        as EdenFSKitRpcPingResponse
+    ) { error in
+      XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, ETIMEDOUT)
+    }
+
+    XCTAssertThrowsError(
+      try client.call(
+        .write, request: EdenFSKitRpcWriteRequest(),
+        raw: Data(repeating: 0, count: fskitRpcMaximumFrameBytes),
+        response: EdenFSKitRpcWriteResponse.self)
+        as EdenFSKitRpcWriteResponse
+    ) { error in
+      XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, E2BIG)
+    }
+  }
+
+  func testClientReadsReplyWrittenOneByteAtATime() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    let completion = CompletionBox()
+    let caller = startGetAttributes(client, inode: 41, completion: completion)
+
+    let request = try readFrame(sockets.server)
+    var response = EdenFSKitRpcGetAttributesResponse()
+    response.attributes = makeAttributes(inode: 41, type: .regular, size: 410)
+    let payload = try response.serializedData()
+    for byte in replyFrame(to: request.header, payload: payload) {
+      try writeAll(sockets.server, data: Data([byte]))
+    }
+
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    let result = completion.snapshot()
+    XCTAssertEqual(result.0, [41: fnv1a64(payload)])
+    XCTAssertTrue(result.1.isEmpty)
+  }
+
+  func testClientReadsTwoRepliesFromOneWrite() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    let completion = CompletionBox()
+    let callers = ([41, 42] as [UInt64]).map {
+      startGetAttributes(client, inode: $0, completion: completion)
+    }
+
+    var frames = Data()
+    var expected: [UInt64: UInt64] = [:]
+    for _ in callers {
+      let frame = try readFrame(sockets.server)
+      let request = try EdenFSKitRpcGetAttributesRequest(
+        serializedData: frame.payload)
+      var response = EdenFSKitRpcGetAttributesResponse()
+      response.attributes = makeAttributes(
+        inode: request.inode, type: .regular, size: request.inode * 10)
+      let payload = try response.serializedData()
+      frames += replyFrame(to: frame.header, payload: payload)
+      expected[request.inode] = fnv1a64(payload)
+    }
+    try writeAll(sockets.server, data: frames)
+
+    for caller in callers {
+      XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    }
+    let result = completion.snapshot()
+    XCTAssertEqual(expected.count, 2)
+    XCTAssertEqual(result.0, expected)
+    XCTAssertTrue(result.1.isEmpty)
+  }
+
+  func testClientReadsRawDataThatArrivesInPieces() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    let raw = Data((0..<200_000).map { UInt8($0 % 251) })
+    let completion = CompletionBox()
+    let received = ReadReplyBox()
+    let caller = DispatchGroup()
+    caller.enter()
+    DispatchQueue.global().async {
+      defer { caller.leave() }
+      var bytes = [UInt8](repeating: 0, count: raw.count)
+      do {
+        let reply = try bytes.withUnsafeMutableBytes { destination in
+          try client.callWithRawResponse(
+            .read, request: EdenFSKitRpcReadRequest(),
+            response: EdenFSKitRpcReadResponse.self, into: destination,
+            timeout: 10)
+        }
+        received.set(reply.response, raw: Array(bytes[..<reply.rawBytes]))
+      } catch {
+        completion.recordError(error)
+      }
+    }
+
+    let request = try readFrame(sockets.server)
+    var response = EdenFSKitRpcReadResponse()
+    response.attributes = makeAttributes(inode: 42, type: .regular, size: 420)
+    let frame = replyFrame(
+      to: request.header, payload: try response.serializedData(), raw: raw)
+    // The first piece ends inside the header. The second one has the rest of
+    // the header, the payload and the first raw bytes.
+    var offset = 0
+    for count in [10, 3_000, 1, 20_000, 70_000, frame.count] {
+      let end = min(offset + count, frame.count)
+      try writeAll(sockets.server, data: frame.subdata(in: offset..<end))
+      offset = end
+      usleep(20_000)
+    }
+
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    XCTAssertTrue(completion.snapshot().1.isEmpty)
+    let reply = try XCTUnwrap(received.get())
+    XCTAssertEqual(reply.response, response)
+    XCTAssertEqual(reply.raw.count, raw.count)
+    XCTAssertTrue(reply.raw.elementsEqual(raw))
+  }
+
+  func testClientDropsRefusedRawDataThatIsPartlyBuffered() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    let completion = CompletionBox()
+    let readCaller = DispatchGroup()
+    readCaller.enter()
+    DispatchQueue.global().async {
+      defer { readCaller.leave() }
+      // Smaller than the raw bytes of the reply, so the client drops them.
+      var bytes = [UInt8](repeating: 0, count: 16)
+      do {
+        _ = try bytes.withUnsafeMutableBytes { destination in
+          try client.callWithRawResponse(
+            .read, request: EdenFSKitRpcReadRequest(),
+            response: EdenFSKitRpcReadResponse.self, into: destination,
+            timeout: 10)
+        }
+        completion.recordReply(0, to: 0)
+      } catch {
+        completion.recordError(error)
+      }
+    }
+    let readRequest = try readFrame(sockets.server)
+    let caller = startGetAttributes(client, inode: 42, completion: completion)
+    let attributesRequest = try readFrame(sockets.server)
+
+    let refused = replyFrame(
+      to: readRequest.header, payload: Data(),
+      raw: Data(repeating: 0x5a, count: 40_000))
+    var response = EdenFSKitRpcGetAttributesResponse()
+    response.attributes = makeAttributes(inode: 42, type: .regular, size: 420)
+    let payload = try response.serializedData()
+    // The first write has the header and 1000 of the raw bytes. The second
+    // one has the other raw bytes and, behind them, the next reply.
+    let split = fskitRpcFrameHeaderSize + 1_000
+    try writeAll(sockets.server, data: refused.subdata(in: 0..<split))
+    usleep(20_000)
+    try writeAll(
+      sockets.server,
+      data: refused.subdata(in: split..<refused.count)
+        + replyFrame(to: attributesRequest.header, payload: payload))
+
+    XCTAssertEqual(readCaller.wait(timeout: .now() + 5), .success)
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    let result = completion.snapshot()
+    XCTAssertEqual(result.0, [42: fnv1a64(payload)])
+    XCTAssertEqual(
+      result.1.map { ($0 as? FSKitRpcError)?.errnoValue }, [EPROTO])
+  }
+
+  func testShutdownReturnsWhileTheReaderWaitsForAReply() throws {
+    for _ in 0..<100 {
+      let sockets = try makeSocketPair()
+      defer { close(sockets.server) }
+      let client = try FSKitRpcClient(
+        fileDescriptor: sockets.client, performHello: false)
+      let completion = CompletionBox()
+      let caller = startGetAttributes(client, inode: 41, completion: completion)
+      let request = try readFrame(sockets.server)
+      try writeResponse(
+        sockets.server, request: request.header, payload: Data())
+      XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+
+      let finished = DispatchGroup()
+      finished.enter()
+      DispatchQueue.global().async {
+        client.shutdown()
+        finished.leave()
+      }
+      guard finished.wait(timeout: .now() + 5) == .success else {
+        return XCTFail("shutdown() did not return")
+      }
+      XCTAssertThrowsError(try client.ping(timeout: 1)) { error in
+        XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, EIO)
+      }
+    }
+  }
+
+  func testSecondShutdownWaitsForTheReader() throws {
+    let sockets = try makeSocketPair()
+    defer { close(sockets.server) }
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    // ast-grep-ignore: common/swift/discourage-dispatch-semaphore
+    let inCallback = DispatchSemaphore(value: 0)
+    // ast-grep-ignore: common/swift/discourage-dispatch-semaphore
+    let release = DispatchSemaphore(value: 0)
+
+    // The late reply runs on the reader thread. It shuts the client down and
+    // then keeps the reader busy.
+    XCTAssertThrowsError(
+      try client.call(
+        .ping, request: EdenFSKitRpcPingRequest(),
+        response: EdenFSKitRpcPingResponse.self, timeout: 0.01,
+        lateReply: { _, _ in
+          client.shutdown()
+          inCallback.signal()
+          release.wait()
+        })
+        as EdenFSKitRpcPingResponse
+    ) { error in
+      XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, ETIMEDOUT)
+    }
+    let request = try readFrame(sockets.server)
+    try writeResponse(sockets.server, request: request.header, payload: Data())
+    XCTAssertEqual(inCallback.wait(timeout: .now() + 5), .success)
+
+    let finished = DispatchGroup()
+    finished.enter()
+    DispatchQueue.global().async {
+      client.shutdown()
+      finished.leave()
+    }
+    XCTAssertEqual(finished.wait(timeout: .now() + 0.2), .timedOut)
+    release.signal()
+    XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+  }
+
+  func testPeerShutdownReleasesABlockedSender() throws {
+    let sockets = try makeSocketPair()
+    defer { close(sockets.server) }
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer { client.shutdown() }
+    let completion = CompletionBox()
+    let caller = startCallThatBlocksInWrite(client, completion: completion)
+    XCTAssertTrue(waitUntilWriterSleeps(sockets.server))
+    // On macOS this does not wake the sender. The client's reader sees the
+    // end of the stream and has to.
+    XCTAssertEqual(Darwin.shutdown(sockets.server, SHUT_RDWR), 0)
+
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    let result = completion.snapshot()
+    XCTAssertTrue(result.0.isEmpty)
+    XCTAssertEqual(result.1.count, 1)
+  }
+
+  func testShutdownReleasesASenderBlockedAfterThePeerShutDown() throws {
+    let sockets = try makeSocketPair()
+    defer { close(sockets.server) }
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    let completion = CompletionBox()
+    let caller = startCallThatBlocksInWrite(client, completion: completion)
+    XCTAssertTrue(waitUntilWriterSleeps(sockets.server))
+    // On macOS this does not wake the sender, and from here on a
+    // shutdown(SHUT_RDWR) of the client's socket fails with ENOTCONN.
+    XCTAssertEqual(Darwin.shutdown(sockets.server, SHUT_RDWR), 0)
+
+    let finished = DispatchGroup()
+    finished.enter()
+    DispatchQueue.global().async {
+      client.shutdown()
+      finished.leave()
+    }
+    guard finished.wait(timeout: .now() + 5) == .success else {
+      return XCTFail("shutdown() did not return")
+    }
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    let result = completion.snapshot()
+    XCTAssertTrue(result.0.isEmpty)
+    XCTAssertEqual(result.1.count, 1)
+  }
+
+  func testClientFailsCallsWhenPeerDisconnects() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer { client.shutdown() }
+    let completion = CompletionBox()
+    let caller = DispatchGroup()
+    caller.enter()
+    DispatchQueue.global().async {
+      defer { caller.leave() }
+      do {
+        let _: EdenFSKitRpcPingResponse = try client.call(
+          .ping,
+          request: EdenFSKitRpcPingRequest(),
+          response: EdenFSKitRpcPingResponse.self,
+          timeout: 10)
+        completion.recordReply(0, to: 1)
+      } catch {
+        completion.recordError(error)
+      }
+    }
+
+    _ = try readFrame(sockets.server)
+    close(sockets.server)
+
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    let result = completion.snapshot()
+    XCTAssertTrue(result.0.isEmpty)
+    XCTAssertEqual(
+      result.1.map { ($0 as? FSKitRpcError)?.errnoValue }, [EIO])
+    XCTAssertThrowsError(try client.ping(timeout: 1)) { error in
+      XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, EIO)
+    }
+  }
+
+  func testSendTimeoutEndsTheSession() throws {
+    let sockets = try makeSocketPair()
+    defer { close(sockets.server) }
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false, sendTimeout: 0.2)
+    defer { client.shutdown() }
+    let waiting = CompletionBox()
+    let waiter = startGetAttributes(client, inode: 41, completion: waiting)
+    _ = try readFrame(sockets.server)
+    // From here on nothing reads the server end.
+    let blocked = CompletionBox()
+    let sender = startCallThatBlocksInWrite(client, completion: blocked)
+
+    XCTAssertEqual(sender.wait(timeout: .now() + 5), .success)
+    XCTAssertEqual(
+      blocked.snapshot().1.map { ($0 as? FSKitRpcError)?.errnoValue },
+      [ETIMEDOUT])
+    XCTAssertEqual(waiter.wait(timeout: .now() + 5), .success)
+    XCTAssertEqual(
+      waiting.snapshot().1.map { ($0 as? FSKitRpcError)?.errnoValue }, [EIO])
+    XCTAssertThrowsError(try client.ping(timeout: 1)) { error in
+      XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, EIO)
+    }
+  }
+
+  func testReadTimesOutWhenThePeerStallsInsideTheRawData() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    let completion = CompletionBox()
+    let caller = DispatchGroup()
+    caller.enter()
+    DispatchQueue.global().async {
+      defer { caller.leave() }
+      var bytes = [UInt8](repeating: 0, count: 4_096)
+      do {
+        _ = try bytes.withUnsafeMutableBytes { destination in
+          try client.callWithRawResponse(
+            .read, request: EdenFSKitRpcReadRequest(),
+            response: EdenFSKitRpcReadResponse.self, into: destination,
+            timeout: 0.2)
+        }
+        completion.recordReply(0, to: 0)
+      } catch {
+        completion.recordError(error)
+      }
+    }
+
+    let request = try readFrame(sockets.server)
+    let reply = replyFrame(
+      to: request.header, payload: Data(),
+      raw: Data(repeating: 0x5a, count: 4_096))
+    // The header and 1000 of the raw bytes, and then nothing. The server end
+    // stays open.
+    try writeAll(
+      sockets.server,
+      data: reply.subdata(in: 0..<fskitRpcFrameHeaderSize + 1_000))
+
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+    let result = completion.snapshot()
+    XCTAssertTrue(result.0.isEmpty)
+    XCTAssertEqual(
+      result.1.map { ($0 as? FSKitRpcError)?.errnoValue }, [ETIMEDOUT])
+  }
+
+  private func makeSocketPair() throws -> (client: Int32, server: Int32) {
+    var descriptors = [Int32](repeating: -1, count: 2)
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+      throw FSKitRpcError(errnoValue: errno)
+    }
+    return (descriptors[0], descriptors[1])
+  }
+
+  private func readFrame(
+    _ fileDescriptor: Int32
+  ) throws -> (header: FSKitRpcFrameHeader, payload: Data) {
+    let headerData = try readExactly(fileDescriptor, count: fskitRpcFrameHeaderSize)
+    let header = try FSKitRpcFrameHeader.decode(headerData)
+    return (
+      header,
+      try readExactly(fileDescriptor, count: Int(header.payloadLength))
+    )
+  }
+
+  private func writeResponse(
+    _ fileDescriptor: Int32, request: FSKitRpcFrameHeader, payload: Data
+  ) throws {
+    try writeAll(
+      fileDescriptor,
+      data: FSKitRpcFrameHeader(
+        kind: .response,
+        opcode: request.opcode,
+        requestID: request.requestID,
+        payloadLength: UInt32(payload.count)
+      ).encode() + payload)
+  }
+
+  private func readExactly(_ fileDescriptor: Int32, count: Int) throws -> Data {
+    var bytes = [UInt8](repeating: 0, count: count)
+    try bytes.withUnsafeMutableBytes { buffer in
+      var offset = 0
+      while offset < count {
+        let result = read(
+          fileDescriptor, buffer.baseAddress! + offset, count - offset)
+        guard result > 0 else { throw FSKitRpcError(errnoValue: EIO) }
+        offset += result
+      }
+    }
+    return Data(bytes)
+  }
+
+  private func writeAll(_ fileDescriptor: Int32, data: Data) throws {
+    try data.withUnsafeBytes { bytes in
+      var offset = 0
+      while offset < bytes.count {
+        let result = write(
+          fileDescriptor, bytes.baseAddress! + offset, bytes.count - offset)
+        guard result > 0 else { throw FSKitRpcError(errnoValue: EIO) }
+        offset += result
+      }
+    }
+  }
+
+  /// Whether the bytes waiting at `fileDescriptor` stopped growing within 10
+  /// seconds. From then on the socket is full and its writer sleeps in
+  /// write().
+  private func waitUntilWriterSleeps(_ fileDescriptor: Int32) -> Bool {
+    var previous: Int32 = 0
+    for _ in 0..<500 {
+      usleep(20_000)
+      var waiting: Int32 = 0
+      var size = socklen_t(MemoryLayout<Int32>.size)
+      guard
+        getsockopt(fileDescriptor, SOL_SOCKET, SO_NREAD, &waiting, &size) == 0
+      else {
+        return false
+      }
+      if waiting != 0 && waiting == previous {
+        return true
+      }
+      previous = waiting
+    }
+    return false
+  }
+
+  /// Issues a Lookup on another queue whose request is twice the socket
+  /// buffer. Nothing reads the server end, so the call blocks in write().
+  private func startCallThatBlocksInWrite(
+    _ client: FSKitRpcClient, completion: CompletionBox
+  ) -> DispatchGroup {
+    let caller = DispatchGroup()
+    caller.enter()
+    DispatchQueue.global().async {
+      defer { caller.leave() }
+      do {
+        var request = EdenFSKitRpcLookupRequest()
+        request.name = Data(count: 2 << 20)
+        let _: EdenFSKitRpcLookupResponse = try client.call(
+          .lookup, request: request,
+          response: EdenFSKitRpcLookupResponse.self, timeout: 10)
+        completion.recordReply(0, to: 1)
+      } catch {
+        completion.recordError(error)
+      }
+    }
+    return caller
+  }
+
+  private final class ReadReplyBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reply: (response: EdenFSKitRpcReadResponse, raw: [UInt8])?
+
+    func set(_ response: EdenFSKitRpcReadResponse, raw: [UInt8]) {
+      lock.lock()
+      reply = (response, raw)
+      lock.unlock()
+    }
+
+    func get() -> (response: EdenFSKitRpcReadResponse, raw: [UInt8])? {
+      lock.lock()
+      defer { lock.unlock() }
+      return reply
+    }
+  }
+
+  /// Issues GetAttributes for `inode` on another queue and records the hash of
+  /// the reply's payload under `inode`.
+  private func startGetAttributes(
+    _ client: FSKitRpcClient, inode: UInt64, completion: CompletionBox
+  ) -> DispatchGroup {
+    let caller = DispatchGroup()
+    caller.enter()
+    DispatchQueue.global().async {
+      defer { caller.leave() }
+      do {
+        var request = EdenFSKitRpcGetAttributesRequest()
+        request.inode = inode
+        let reply: EdenFSKitRpcGetAttributesResponse = try client.call(
+          .getAttributes,
+          request: request,
+          response: EdenFSKitRpcGetAttributesResponse.self,
+          timeout: 10)
+        completion.recordReply(
+          self.fnv1a64(try reply.serializedData()), to: inode)
+      } catch {
+        completion.recordError(error)
+      }
+    }
+    return caller
+  }
+
+  private func replyFrame(
+    to request: FSKitRpcFrameHeader, payload: Data, raw: Data = Data()
+  ) -> Data {
+    FSKitRpcFrameHeader(
+      kind: .response,
+      opcode: request.opcode,
+      requestID: request.requestID,
+      payloadLength: UInt32(payload.count),
+      rawLength: UInt32(raw.count)
+    ).encode() + payload + raw
   }
 }

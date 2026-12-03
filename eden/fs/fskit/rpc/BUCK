@@ -80,6 +80,7 @@ cpp_library(
 fb_apple_library(
     name = "FSKitRpcProto",
     srcs = [
+        "swift/FSKitRpcClient.swift",
         "swift/FSKitRpcProtocol.swift",
         ":FSKitRpcProtoSwiftSources[FSKitRpc.pb.swift]",
     ],

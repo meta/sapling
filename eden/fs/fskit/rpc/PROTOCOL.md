@@ -59,3 +59,8 @@ and a bounded 64-slot executor with sixteen dispatch workers, the same count
 as FuseChannel. Replies are written under one lock and may complete out of
 request order. A valid opcode that the channel does not serve returns
 `EOPNOTSUPP`. Malformed frames close the session.
+
+The Swift `FSKitRpcClient` performs the Hello exchange during connection,
+matches replies by request ID, uses a 120-second default timeout, and wakes all
+pending callers on disconnect. The channel and client remain unreachable from
+mount configuration at this stage.
