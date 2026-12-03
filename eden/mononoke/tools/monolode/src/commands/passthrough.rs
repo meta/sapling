@@ -26,11 +26,18 @@ pub(crate) struct Args {
 }
 
 fn run_binary(deployment: &LocalDeployment, binary_name: &str, args: &[String]) -> Result<()> {
-    let binaries = deployment.binaries()?;
-    let binary = binaries
-        .get(binary_name)
-        .ok_or_else(|| anyhow!("no {binary_name} binary in binaries.txt"))?;
-    let mut cmd = Command::new(binary);
+    let binary = deployment.binary(binary_name)?;
+    let mut cmd = Command::new(&binary);
+    // One-shot tools at WARN by default: config-load INFO lines
+    // ("Loading the deployment at ...") are noise for a command whose
+    // output is the point. Left out when the user picks a level, since
+    // `--debug` and `--log-level` are mutually exclusive.
+    let sets_level = args
+        .iter()
+        .any(|a| a == "--debug" || a == "--log-level" || a.starts_with("--log-level="));
+    if !sets_level {
+        cmd.args(["--log-level", "WARN"]);
+    }
     cmd.args(services::common_args(deployment));
     cmd.args(services::cache_args());
     cmd.args(args);
@@ -49,11 +56,8 @@ pub(crate) fn testtool(deployment: &LocalDeployment, args: Args) -> Result<()> {
 }
 
 pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
-    let binaries = deployment.binaries()?;
-    let binary = binaries
-        .get("scsc")
-        .ok_or_else(|| anyhow!("no scsc binary in binaries.txt"))?;
-    let mut cmd = Command::new(binary);
+    let binary = deployment.binary("scsc")?;
+    let mut cmd = Command::new(&binary);
     // The deployment knows its certs and the port SCS bound; spare the
     // user the five environment variables and --host by setting both
     // here (an explicit --host/-H in the args wins).

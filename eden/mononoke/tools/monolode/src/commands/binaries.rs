@@ -117,8 +117,8 @@ pub(crate) fn run(
                     .clone()
                     .unwrap_or_else(|| buck::buck_mode(false, false, None))
             };
-            let result = match deployment.state.binary_mode.as_str() {
-                "buck" => {
+            let result = match deployment.state.binary_mode {
+                crate::deployment::BinaryMode::Buck => {
                     let root = buck::find_fbsource_root()?;
                     let binaries = buck::buck_build_binaries(&root, &mode)?;
                     write_binaries_file(&deployment.dir, &binaries)?;
@@ -126,7 +126,7 @@ pub(crate) fn run(
                     println!("rebuilt binaries and regenerated binaries.txt");
                     Ok(())
                 }
-                "save" => {
+                crate::deployment::BinaryMode::Save => {
                     let root = buck::find_fbsource_root()?;
                     let binaries = buck::save_binaries(&root, &deployment.dir, &mode)?;
                     write_binaries_file(&deployment.dir, &binaries)?;
@@ -135,7 +135,7 @@ pub(crate) fn run(
                     );
                     Ok(())
                 }
-                "prod" => {
+                crate::deployment::BinaryMode::Prod => {
                     let root = buck::find_fbsource_root()?;
                     let tools = buck::buck_build_tools(&root, &mode)?;
                     let binaries =
@@ -144,7 +144,10 @@ pub(crate) fn run(
                     println!("refetched production packages and regenerated binaries.txt");
                     Ok(())
                 }
-                other => bail!("binaries refresh does not apply to {other} local deployments"),
+                mode => bail!(
+                    "binaries refresh does not apply to {} local deployments",
+                    mode.as_str()
+                ),
             };
             if result.is_ok() {
                 deployment.state.buck_mode = Some(mode);

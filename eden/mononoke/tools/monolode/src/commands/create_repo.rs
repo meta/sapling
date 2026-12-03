@@ -117,7 +117,7 @@ mod tests {
             state: DeploymentState {
                 version: 1,
                 deployment: "test".to_owned(),
-                binary_mode: "bin-dir".to_owned(),
+                binary_mode: crate::deployment::BinaryMode::BinDir,
                 buck_mode: None,
                 ports: BTreeMap::new(),
             },

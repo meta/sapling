@@ -19,7 +19,6 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use anyhow::bail;
 
 use crate::deployment::LocalDeployment;
@@ -179,12 +178,9 @@ fn boh_opt_out_args() -> Vec<String> {
 }
 
 pub(crate) fn spawn_service(deployment: &LocalDeployment, service: &str, port: u16) -> Result<i32> {
-    let binaries = deployment.binaries()?;
-    let binary = binaries
-        .get(service_binary(service))
-        .ok_or_else(|| anyhow!("no {} binary in binaries.txt", service_binary(service)))?;
+    let binary = deployment.binary(service_binary(service))?;
     let certs = deployment.certs_dir();
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(&binary);
     cmd.args(common_args(deployment));
     cmd.args(["--service", service_name(service)]);
     cmd.env("GLOG_minloglevel", "5");
@@ -675,7 +671,7 @@ mod tests {
             state: crate::deployment::DeploymentState {
                 version: 1,
                 deployment: "test".to_owned(),
-                binary_mode: "bin-dir".to_owned(),
+                binary_mode: crate::deployment::BinaryMode::BinDir,
                 buck_mode: None,
                 ports: Default::default(),
             },

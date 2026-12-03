@@ -74,6 +74,22 @@ Buck builds default to `@fbcode//mode/opt`. `--oss` selects
 and `--mode MODE` passes any other Buck mode through (applied at
 `init --buck/--save/--prod` and `binaries refresh`).
 
+### Inputs from the environment
+
+Each `init` input that has no flag falls back to the environment, so a
+test runner can stage everything once: `MONOLODE_CERTS_DIR`,
+`MONOLODE_JUST_KNOBS`, and, when no binary mode flag is given,
+`MONOLODE_BIN_DIR` or `MONOLODE_BINARIES_FILE`. Explicit flags always
+win.
+
+Inside a test (`TESTTMP` set), the Mononoke integration runner's own
+variables are read too: `TEST_CERTS`, `JUST_KNOBS_DEFAULTS` (a file
+or a directory holding `just_knobs.json`), and the binaries it stages
+one per variable (`MONONOKE_SERVER`, `SCS_SERVER`, `SCS_CLIENT`, ...).
+A test group stages only the binaries its BUCK target depends on, so
+the deployment holds just those; starting a service whose binary was
+not staged fails with a message naming the variable to add.
+
 ## Repos, config, knobs
 
 ```sh
@@ -100,7 +116,13 @@ eval "$(monolode env)"       # SLAPI/SCS/GIT/LFS/LAND_SERVICE ports + scsc env
 monolode admin ...           # mononoke_admin with the local deployment's config flags
 monolode testtool drawdag -R repo --derive-all
 monolode logs [-f] SERVICE
+monolode port SERVICE        # the port SERVICE is bound to
+monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
 ```
+
+`admin` and `testtool` run at `--log-level WARN` unless the arguments
+pass `--log-level` or `--debug`. `debug scs bookmark-wait` polls SCS until the
+bookmark exists (at `COMMIT`, if given) and prints where it points.
 
 `--hg` names the Mononoke commit-identity scheme (RawCommitIdentity
 HG), the same HG as the production config; there is deliberately no

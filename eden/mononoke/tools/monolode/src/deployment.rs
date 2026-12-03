@@ -31,13 +31,40 @@ use serde::Serialize;
 pub(crate) struct DeploymentState {
     pub(crate) version: u32,
     pub(crate) deployment: String,
-    pub(crate) binary_mode: String,
+    pub(crate) binary_mode: BinaryMode,
     /// The Buck mode the binaries were built with (`binaries refresh`
     /// reuses it), for buck/save/prod deployments.
     #[serde(default)]
     pub(crate) buck_mode: Option<String>,
     #[serde(default)]
     pub(crate) ports: BTreeMap<String, u16>,
+}
+
+/// How a local deployment's binaries were obtained, recorded in
+/// deployment.json at `init` and read back by `binaries refresh`.
+/// Serialises as the mode name (`buck`, `bin-dir`, ...), as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum BinaryMode {
+    Buck,
+    Save,
+    Prod,
+    BinDir,
+    File,
+    Env,
+}
+
+impl BinaryMode {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Buck => "buck",
+            Self::Save => "save",
+            Self::Prod => "prod",
+            Self::BinDir => "bin-dir",
+            Self::File => "file",
+            Self::Env => "env",
+        }
+    }
 }
 
 pub(crate) struct LocalDeployment {
@@ -66,6 +93,22 @@ impl LocalDeployment {
     pub(crate) fn binaries(&self) -> Result<BTreeMap<String, PathBuf>> {
         parse_binaries_file(&self.dir.join("binaries.txt"))
     }
+    /// The path of binary `name`, or an error saying how to provide it.
+    pub(crate) fn binary(&self, name: &str) -> Result<PathBuf> {
+        if let Some(path) = self.binaries()?.remove(name) {
+            return Ok(path);
+        }
+        let staged_var = STAGED_BINARY_VARS
+            .iter()
+            .find(|(binary, _)| *binary == name)
+            .map(|(_, var)| *var);
+        match (self.state.binary_mode, staged_var) {
+            (BinaryMode::Env, Some(var)) => bail!(
+                "no {name} binary: this test group does not stage it ({var}); add it to the group's deps in BUCK"
+            ),
+            _ => bail!("no {name} binary in binaries.txt"),
+        }
+    }
     pub(crate) fn save_state(&self) -> Result<()> {
         let text = serde_json::to_string_pretty(&self.state)?;
         write_atomic(&self.dir.join("deployment.json"), &format!("{text}\n"))
@@ -93,6 +136,21 @@ pub(crate) const BINARY_NAMES: [&str; 8] = [
     "admin",
     "testtool",
     "scsc",
+];
+
+/// The variable the Mononoke integration-test runner stages each binary
+/// in. The Mononoke test extension
+/// (`eden/scm/sapling/testing/ext/mononoke.py`, `MONOLODE_ENVVARS`)
+/// passes the same variables into tests: keep the two lists in step.
+pub(crate) const STAGED_BINARY_VARS: [(&str, &str); 8] = [
+    ("mononoke", "MONONOKE_SERVER"),
+    ("scs_server", "SCS_SERVER"),
+    ("git_server", "MONONOKE_GIT_SERVER"),
+    ("lfs_server", "LFS_SERVER"),
+    ("land_service", "LAND_SERVICE"),
+    ("admin", "MONONOKE_ADMIN"),
+    ("testtool", "MONONOKE_TESTTOOL"),
+    ("scsc", "SCS_CLIENT"),
 ];
 
 /// Binaries a `--bin-dir` or `--binaries-file` may omit: the
@@ -260,6 +318,44 @@ mod tests {
         let parsed = parse_binaries_file(&file).expect("parse");
         assert_eq!(parsed["mononoke"], PathBuf::from("/a/b/mononoke"));
         assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn missing_binary_hint_depends_on_the_binary_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("binaries.txt"), "mononoke=/a/mononoke\n")
+            .expect("binaries.txt");
+        let deployment = |binary_mode| LocalDeployment {
+            dir: dir.path().to_path_buf(),
+            state: DeploymentState {
+                version: 1,
+                deployment: "test".to_owned(),
+                binary_mode,
+                buck_mode: None,
+                ports: Default::default(),
+            },
+        };
+        assert_eq!(
+            deployment(BinaryMode::Env)
+                .binary("mononoke")
+                .expect("staged"),
+            PathBuf::from("/a/mononoke")
+        );
+        assert_eq!(
+            deployment(BinaryMode::Env)
+                .binary("git_server")
+                .expect_err("not staged")
+                .to_string(),
+            "no git_server binary: this test group does not stage it (MONONOKE_GIT_SERVER); add it to the group's deps in BUCK"
+        );
+        assert_eq!(
+            deployment(BinaryMode::BinDir)
+                .binary("git_server")
+                .expect_err("absent")
+                .to_string(),
+            "no git_server binary in binaries.txt",
+            "outside tests the message names no test machinery"
+        );
     }
 
     #[test]

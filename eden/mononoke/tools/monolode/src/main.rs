@@ -90,6 +90,19 @@ enum Commands {
     Testtool(commands::passthrough::Args),
     /// Run scsc against the local deployment's SCS server
     Scsc(commands::passthrough::Args),
+    /// Print the port a service is bound to
+    Port(commands::port::Args),
+    /// Observe server state (waits, debug interfaces)
+    Debug {
+        #[command(subcommand)]
+        command: DebugCommand,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum DebugCommand {
+    /// SCS debug interfaces
+    Scs(commands::debug::ScsArgs),
 }
 
 fn main() -> Result<()> {
@@ -133,5 +146,11 @@ fn main() -> Result<()> {
         Commands::Scsc(args) => {
             commands::passthrough::scsc(&find_deployment(cli.deployment_dir)?, args)
         }
+        Commands::Port(args) => commands::port::run(&find_deployment(cli.deployment_dir)?, args),
+        Commands::Debug { command } => match command {
+            DebugCommand::Scs(args) => {
+                commands::debug::scs(&find_deployment(cli.deployment_dir)?, args)
+            }
+        },
     }
 }

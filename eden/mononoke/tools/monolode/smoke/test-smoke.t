@@ -39,9 +39,8 @@ Derive everything: catches derived-data preset drift.
   > A-B
   > # bookmark: B main
   > EOF
-  I* Loading the deployment * (glob)
-  A=* (glob)
-  B=* (glob)
+  A=aa53d24251ff3f54b1b2c29ae02826701b2abeb0079f1bb13b8434b54cd87675
+  B=f8c75e41a0c4d29281df765f39de47bca1dcadfdc55ada4ccc2f6df567201658
 
 Clone with Sapling, commit, and pushrebase to main:
 
@@ -74,9 +73,8 @@ before starting the git server, then clone and check the history:
   > A-B
   > # bookmark: B heads/main
   > EOF
-  I* Loading the deployment * (glob)
-  A=* (glob)
-  B=* (glob)
+  A=aa53d24251ff3f54b1b2c29ae02826701b2abeb0079f1bb13b8434b54cd87675
+  B=f8c75e41a0c4d29281df765f39de47bca1dcadfdc55ada4ccc2f6df567201658
 
   $ monolode admin git-symref -R gitrepo create --symref-name HEAD --ref-name main --ref-type branch
   Symbolic ref HEAD pointing to branch main has been added
