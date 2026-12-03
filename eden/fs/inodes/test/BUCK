@@ -257,6 +257,25 @@ cpp_unittest(
 )
 
 cpp_unittest(
+    name = "fskit_dispatcher",
+    srcs = ["FSKitDispatcherImplTest.cpp"],
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    network_access = network_access_utils.none(),
+    supports_static_listing = False,
+    deps = [
+        "fbsource//third-party/googletest:gtest",
+        "fbsource//xplat/folly/io:iobuf",
+        "//eden/fs/fskit:dispatcher",
+        "//eden/fs/inodes:inodes",
+        "//eden/fs/store:context",
+        "//eden/fs/testharness:fake_backing_store_and_tree_builder",
+        "//eden/fs/testharness:test_mount",
+    ],
+)
+
+cpp_unittest(
     name = "fuse",
     srcs = ["FuseTest.cpp"],
     # TODO: This doesn't pass on macOS yet, remove once fixed.

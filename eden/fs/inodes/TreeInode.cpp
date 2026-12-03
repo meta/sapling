@@ -4058,6 +4058,24 @@ std::tuple<NfsDirList, bool> TreeInode::nfsReaddir(
   return {std::move(list), isEof};
 }
 
+#ifdef EDEN_HAVE_FSKIT
+ImmediateFuture<folly::Unit> TreeInode::fskitPrepareReaddir(
+    const ObjectFetchContextPtr& context) {
+  return recheckPermissionIfExpired(context);
+}
+
+bool TreeInode::fskitReaddir(
+    off_t off,
+    folly::FunctionRef<bool(StringPiece, const DirEntry&, uint64_t)> add) {
+  bool isEof = readdirImpl(off, add);
+  if (isEof) {
+    // Like an NFS client, the extension stops at eof.
+    readdirIndex_.wlock()->reset();
+  }
+  return isEof;
+}
+#endif
+
 InodeMap* TreeInode::getInodeMap() const {
   return getMount()->getInodeMap();
 }

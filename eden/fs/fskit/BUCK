@@ -1,0 +1,25 @@
+load("@fbcode_macros//build_defs:cpp_library.bzl", "cpp_library")
+
+oncall("scm_client_infra")
+
+# The FSKit dispatcher interface, served by the RPC channel.
+
+cpp_library(
+    name = "dispatcher",
+    srcs = ["FSKitDispatcher.cpp"],
+    headers = ["FSKitDispatcher.h"],
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    deps = [
+        "//eden/fs/telemetry:stats",
+    ],
+    exported_deps = [
+        "//eden/common/utils:file_utils",
+        "//eden/common/utils:immediate_future",
+        "//eden/common/utils:path",
+        "//eden/common/utils:ref_ptr",
+        "//eden/fs/inodes:inode_number",
+        "//eden/fs/store:context",
+    ],
+)

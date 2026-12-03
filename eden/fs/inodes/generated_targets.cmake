@@ -56,6 +56,11 @@ eden_add_library(eden_fs_inodes_file_content_store
     edencommon::edencommon_utils
 )
 
+set(EDEN_FS_INODES_SELECT_SRCS)
+if (APPLE)
+  list(APPEND EDEN_FS_INODES_SELECT_SRCS FSKitDispatcherImpl.cpp)
+endif ()
+
 set(EDEN_FS_INODES_SELECT_DEPS)
 if (APPLE)
   list(
@@ -103,6 +108,7 @@ eden_add_library(eden_fs_inodes
     Traverse.cpp
     TreeInode.cpp
     VirtualInode.cpp
+    ${EDEN_FS_INODES_SELECT_SRCS}
   DEPS
     ${GFLAGS_LIBRARIES}
     ${RE2_LIBRARY}
@@ -128,7 +134,6 @@ eden_add_library(eden_fs_inodes
     Folly::folly_try
     Folly::folly_unit
     cpptoml
-    eden_build_config
     eden_fs_digest_blake3_hash
     eden_fs_inodes_file_content_store
     eden_fs_inodes_memcatalog_meminodecatalog
@@ -190,6 +195,7 @@ eden_add_library(eden_fs_inodes
     Folly::folly_synchronization_lifo_sem
     Folly::folly_synchronized
     Folly::folly_thread_local
+    eden_build_config
     eden_fs_config
     eden_fs_fuse
     eden_fs_inodes_fs_channel

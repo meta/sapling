@@ -222,6 +222,8 @@ eden_add_test(eden_fs_inodes_test_file_inode
     sigbus_memops
 )
 
+# eden_fs_inodes_test_fskit_dispatcher is left out, because the open-source build has no //eden/fs/fskit:dispatcher.
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   eden_add_test(eden_fs_inodes_test_fuse
     SRCS

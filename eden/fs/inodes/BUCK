@@ -101,7 +101,12 @@ cpp_library(
         "Traverse.cpp",
         "TreeInode.cpp",
         "VirtualInode.cpp",
-    ],
+    ] + select({
+        "DEFAULT": [],
+        "ovr_config//os:macos": [
+            "FSKitDispatcherImpl.cpp",
+        ],
+    }),
     headers = [
         "AclState.h",
         "CacheHint.h",
@@ -113,6 +118,7 @@ cpp_library(
         "EdenDispatcherFactory.h",
         "EdenMount.h",
         "EdenMountHandle.h",
+        "FSKitDispatcherImpl.h",
         "FileInode.h",
         "FuseDispatcherImpl.h",
         "GlobNode.h",
@@ -173,7 +179,6 @@ cpp_library(
         "//eden/common/utils:process",
         "//eden/common/utils:synchronized",
         "//eden/common/utils:system_error",
-        "//eden/fs:config",
         "//eden/fs/digest:blake3_hash",
         "//eden/fs/inodes/memcatalog:meminodecatalog",
         "//eden/fs/nfs:dirlist",
@@ -210,7 +215,13 @@ cpp_library(
             "//eden/fs/inodes/fscatalog:fsinodecatalog",
         ],
     }),
-    exported_deps = [
+    exported_deps = select({
+        "DEFAULT": [],
+        "ovr_config//os:macos": [
+            "//eden/fs/fskit:dispatcher",
+        ],
+    })
+    + [
         "fbsource//xplat/folly:cancellation_token",
         "fbsource//xplat/folly:cpp_attributes",
         "fbsource//xplat/folly:exception_wrapper",
@@ -258,6 +269,7 @@ cpp_library(
         "//eden/common/utils:string",
         "//eden/common/utils:user_info",
         "//eden/common/utils:utils",
+        "//eden/fs:config",
         "//eden/fs/config:config",
         "//eden/fs/fuse:fuse",
         "//eden/fs/inodes/fscatalog:fsinodecatalog",

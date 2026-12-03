@@ -15,6 +15,10 @@
 
 #include "eden/fs/inodes/NfsDispatcherImpl.h"
 
+#ifdef EDEN_HAVE_FSKIT
+#include "eden/fs/inodes/FSKitDispatcherImpl.h"
+#endif
+
 namespace facebook::eden {
 
 #ifndef _WIN32
@@ -34,5 +38,12 @@ std::unique_ptr<NfsDispatcher> EdenDispatcherFactory::makeNfsDispatcher(
     EdenMount* mount) {
   return std::make_unique<NfsDispatcherImpl>(mount);
 }
+
+#ifdef EDEN_HAVE_FSKIT
+std::unique_ptr<FSKitDispatcher> EdenDispatcherFactory::makeFSKitDispatcher(
+    EdenMount* mount) {
+  return std::make_unique<FSKitDispatcherImpl>(mount);
+}
+#endif
 
 } // namespace facebook::eden

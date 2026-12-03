@@ -24,6 +24,7 @@
 #include <vector>
 #include "eden/common/utils/FileOffset.h"
 #include "eden/common/utils/PathFuncs.h"
+#include "eden/fs/eden-config.h"
 #include "eden/fs/fuse/Invalidation.h"
 #include "eden/fs/inodes/CheckoutAction.h"
 #include "eden/fs/inodes/DirEntry.h"
@@ -407,6 +408,27 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
       NfsDirList&& list,
       off_t off,
       const ObjectFetchContextPtr& context);
+
+#ifdef EDEN_HAVE_FSKIT
+  /**
+   * Rechecks the permission of a restricted directory whose check has
+   * expired, which can wait on a fetch. fuseReaddir and nfsReaddir block
+   * their thread on it; a caller of fskitReaddir waits for this future first.
+   */
+  ImmediateFuture<folly::Unit> fskitPrepareReaddir(
+      const ObjectFetchContextPtr& context);
+
+  /**
+   * Call `add` for each entry that follows `off`, in the order and with the
+   * offsets of nfsReaddir, until `add` returns false.
+   *
+   * Returns whether the listing is complete.
+   */
+  bool fskitReaddir(
+      off_t off,
+      folly::FunctionRef<bool(folly::StringPiece, const DirEntry&, uint64_t)>
+          add);
+#endif
 
   /**
    * Acquire a read lock on the contents.
