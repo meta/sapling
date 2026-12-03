@@ -16,8 +16,10 @@ use anyhow::Result;
 use anyhow::anyhow;
 
 use crate::clients;
+use crate::deployment::Binary;
 use crate::deployment::LocalDeployment;
 use crate::services;
+use crate::services::Service;
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -25,8 +27,8 @@ pub(crate) struct Args {
     pub(crate) args: Vec<String>,
 }
 
-fn run_binary(deployment: &LocalDeployment, binary_name: &str, args: &[String]) -> Result<()> {
-    let binary = deployment.binary(binary_name)?;
+fn run_binary(deployment: &LocalDeployment, binary: Binary, args: &[String]) -> Result<()> {
+    let binary = deployment.binary(binary)?;
     let mut cmd = Command::new(&binary);
     // One-shot tools at WARN by default: config-load INFO lines
     // ("Loading the deployment at ...") are noise for a command whose
@@ -54,15 +56,15 @@ fn run_binary(deployment: &LocalDeployment, binary_name: &str, args: &[String]) 
 }
 
 pub(crate) fn admin(deployment: &LocalDeployment, args: Args) -> Result<()> {
-    run_binary(deployment, "admin", &args.args)
+    run_binary(deployment, Binary::Admin, &args.args)
 }
 
 pub(crate) fn testtool(deployment: &LocalDeployment, args: Args) -> Result<()> {
-    run_binary(deployment, "testtool", &args.args)
+    run_binary(deployment, Binary::Testtool, &args.args)
 }
 
 pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
-    let binary = deployment.binary("scsc")?;
+    let binary = deployment.binary(Binary::Scsc)?;
     let mut cmd = Command::new(&binary);
     // The deployment knows its certs and the port SCS bound; spare the
     // user the five environment variables and --host by setting both
@@ -73,7 +75,7 @@ pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<()> {
         .iter()
         .any(|a| a == "--host" || a.starts_with("--host=") || (a.starts_with("-H") && a.len() > 1))
     {
-        let addr = services::read_addr(deployment, "scs")
+        let addr = services::read_addr(deployment, Service::Scs)
             .ok_or_else(|| anyhow!("scs is not running (no bound address)"))?;
         cmd.args(["--host", &addr]);
     }

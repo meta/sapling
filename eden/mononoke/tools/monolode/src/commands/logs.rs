@@ -17,23 +17,20 @@ use std::path::Path;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::bail;
 
 use crate::deployment::LocalDeployment;
 use crate::services;
-use crate::services::SERVICES;
+use crate::services::Service;
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    pub(crate) service: String,
+    #[arg(value_enum)]
+    pub(crate) service: Service,
     #[arg(short, long)]
     pub(crate) follow: bool,
 }
 
 pub(crate) fn run(deployment: &LocalDeployment, args: Args) -> Result<()> {
-    if !SERVICES.contains(&args.service.as_str()) {
-        bail!("unknown service {}", args.service);
-    }
     let path = deployment
         .dir
         .join("logs")

@@ -22,6 +22,8 @@ use anyhow::bail;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::services::Service;
+
 /// Monolode's own state. Everything about repos lives in the Deployment
 /// and RepoSpecs, which are the source of truth; this file only records
 /// what is Monolode-specific: where the config is, where the binaries come
@@ -37,7 +39,7 @@ pub(crate) struct DeploymentState {
     #[serde(default)]
     pub(crate) buck_mode: Option<String>,
     #[serde(default)]
-    pub(crate) ports: BTreeMap<String, u16>,
+    pub(crate) ports: BTreeMap<Service, u16>,
 }
 
 /// How a local deployment's binaries were obtained, recorded in
@@ -90,24 +92,21 @@ impl LocalDeployment {
     pub(crate) fn certs_dir(&self) -> PathBuf {
         self.dir.join("certs")
     }
-    pub(crate) fn binaries(&self) -> Result<BTreeMap<String, PathBuf>> {
+    pub(crate) fn binaries(&self) -> Result<Binaries> {
         parse_binaries_file(&self.dir.join("binaries.txt"))
     }
-    /// The path of binary `name`, or an error saying how to provide it.
-    pub(crate) fn binary(&self, name: &str) -> Result<PathBuf> {
-        if let Some(path) = self.binaries()?.remove(name) {
+    /// The path of `binary`, or an error saying how to provide it.
+    pub(crate) fn binary(&self, binary: Binary) -> Result<PathBuf> {
+        if let Some(path) = self.binaries()?.remove(&binary) {
             return Ok(path);
         }
-        let staged_var = STAGED_BINARY_VARS
-            .iter()
-            .find(|(binary, _)| *binary == name)
-            .map(|(_, var)| *var);
-        match (self.state.binary_mode, staged_var) {
-            (BinaryMode::Env, Some(var)) => bail!(
-                "no {name} binary: this test group does not stage it ({var}); add it to the group's deps in BUCK"
-            ),
-            _ => bail!("no {name} binary in binaries.txt"),
+        if self.state.binary_mode == BinaryMode::Env {
+            bail!(
+                "no {binary} binary: this test group does not stage it ({}); add it to the group's deps in BUCK",
+                binary.staged_var()
+            );
         }
+        bail!("no {binary} binary in binaries.txt")
     }
     pub(crate) fn save_state(&self) -> Result<()> {
         let text = serde_json::to_string_pretty(&self.state)?;
@@ -126,48 +125,73 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// The binaries a local deployment runs, by the name recorded in binaries.txt.
-pub(crate) const BINARY_NAMES: [&str; 8] = [
-    "mononoke",
-    "scs_server",
-    "git_server",
-    "lfs_server",
-    "land_service",
-    "admin",
-    "testtool",
-    "scsc",
-];
+/// A binary a local deployment runs, by the name binaries.txt records.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    strum::Display,
+    strum::EnumString,
+    strum::VariantArray
+)]
+#[strum(serialize_all = "snake_case")]
+pub(crate) enum Binary {
+    Mononoke,
+    ScsServer,
+    GitServer,
+    LfsServer,
+    LandService,
+    Admin,
+    Testtool,
+    Scsc,
+}
 
-/// The variable the Mononoke integration-test runner stages each binary
-/// in. The Mononoke test extension
-/// (`eden/scm/sapling/testing/ext/mononoke.py`, `MONOLODE_ENVVARS`)
-/// passes the same variables into tests: keep the two lists in step.
-pub(crate) const STAGED_BINARY_VARS: [(&str, &str); 8] = [
-    ("mononoke", "MONONOKE_SERVER"),
-    ("scs_server", "SCS_SERVER"),
-    ("git_server", "MONONOKE_GIT_SERVER"),
-    ("lfs_server", "LFS_SERVER"),
-    ("land_service", "LAND_SERVICE"),
-    ("admin", "MONONOKE_ADMIN"),
-    ("testtool", "MONONOKE_TESTTOOL"),
-    ("scsc", "SCS_CLIENT"),
-];
+impl Binary {
+    /// Whether a `--bin-dir` or `--binaries-file` may omit it: the
+    /// on-request-only services.
+    pub(crate) fn is_optional(self) -> bool {
+        matches!(self, Self::LfsServer | Self::LandService)
+    }
 
-/// Binaries a `--bin-dir` or `--binaries-file` may omit: the
-/// on-request-only services.
-pub(crate) const OPTIONAL_BINARY_NAMES: [&str; 2] = ["lfs_server", "land_service"];
+    /// The variable the Mononoke integration-test runner stages it in.
+    /// The Mononoke test extension (`eden/scm/sapling/testing/ext/mononoke.py`,
+    /// `MONOLODE_ENVVARS`) passes the same variables into tests: keep the
+    /// two in step.
+    pub(crate) fn staged_var(self) -> &'static str {
+        match self {
+            Self::Mononoke => "MONONOKE_SERVER",
+            Self::ScsServer => "SCS_SERVER",
+            Self::GitServer => "MONONOKE_GIT_SERVER",
+            Self::LfsServer => "LFS_SERVER",
+            Self::LandService => "LAND_SERVICE",
+            Self::Admin => "MONONOKE_ADMIN",
+            Self::Testtool => "MONONOKE_TESTTOOL",
+            Self::Scsc => "SCS_CLIENT",
+        }
+    }
+}
 
-pub(crate) fn parse_binaries_file(path: &Path) -> Result<BTreeMap<String, PathBuf>> {
+/// A deployment's binaries, as binaries.txt records them.
+pub(crate) type Binaries = BTreeMap<Binary, PathBuf>;
+
+pub(crate) fn parse_binaries_file(path: &Path) -> Result<Binaries> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(text
-        .lines()
+    text.lines()
         .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        .filter_map(|line| {
-            line.split_once('=')
-                .map(|(name, p)| (name.trim().to_owned(), PathBuf::from(p.trim())))
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, p)| {
+            let binary = name
+                .trim()
+                .parse()
+                .with_context(|| format!("{}: unknown binary {name}", path.display()))?;
+            Ok((binary, PathBuf::from(p.trim())))
         })
-        .collect())
+        .collect()
 }
 
 /// Advisory lock for mutating commands, so parallel invocations against one
@@ -279,10 +303,7 @@ pub(crate) fn link_self_into_bin(deployment_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn write_binaries_file(
-    deployment: &Path,
-    binaries: &BTreeMap<String, PathBuf>,
-) -> Result<()> {
+pub(crate) fn write_binaries_file(deployment: &Path, binaries: &Binaries) -> Result<()> {
     let mut text = String::from("# monolode binaries\n");
     for (name, path) in binaries {
         text.push_str(&format!("{name}={}\n", path.display()));
@@ -316,8 +337,14 @@ mod tests {
         )
         .expect("write");
         let parsed = parse_binaries_file(&file).expect("parse");
-        assert_eq!(parsed["mononoke"], PathBuf::from("/a/b/mononoke"));
+        assert_eq!(parsed[&Binary::Mononoke], PathBuf::from("/a/b/mononoke"));
         assert_eq!(parsed.len(), 2);
+
+        std::fs::write(&file, "mononok=/a/b/mononoke\n").expect("write");
+        assert!(
+            parse_binaries_file(&file).is_err(),
+            "a misspelt binary name is an error, not a missing binary"
+        );
     }
 
     #[test]
@@ -337,20 +364,20 @@ mod tests {
         };
         assert_eq!(
             deployment(BinaryMode::Env)
-                .binary("mononoke")
+                .binary(Binary::Mononoke)
                 .expect("staged"),
             PathBuf::from("/a/mononoke")
         );
         assert_eq!(
             deployment(BinaryMode::Env)
-                .binary("git_server")
+                .binary(Binary::GitServer)
                 .expect_err("not staged")
                 .to_string(),
             "no git_server binary: this test group does not stage it (MONONOKE_GIT_SERVER); add it to the group's deps in BUCK"
         );
         assert_eq!(
             deployment(BinaryMode::BinDir)
-                .binary("git_server")
+                .binary(Binary::GitServer)
                 .expect_err("absent")
                 .to_string(),
             "no git_server binary in binaries.txt",

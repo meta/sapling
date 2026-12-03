@@ -11,42 +11,24 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use strum::VariantArray;
 
 use crate::clients;
 use crate::deployment::LocalDeployment;
 use crate::services;
+use crate::services::Service;
 
 pub(crate) fn run(deployment: &LocalDeployment, json_output: bool) -> Result<()> {
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     vars.insert("MONOLODE_DIR".into(), deployment.dir.display().to_string());
-    if let Some(addr) = services::read_addr(deployment, "slapi") {
-        vars.insert("SLAPI_ADDR".into(), addr.clone());
-        if let Some(port) = services::parse_port(&addr) {
-            vars.insert("SLAPI_PORT".into(), port.to_string());
-        }
-    }
-    if let Some(addr) = services::read_addr(deployment, "scs") {
-        vars.insert("SCS_ADDR".into(), addr.clone());
-        if let Some(port) = services::parse_port(&addr) {
-            vars.insert("SCS_PORT".into(), port.to_string());
-        }
-    }
-    if let Some(addr) = services::read_addr(deployment, "git") {
-        vars.insert("GIT_ADDR".into(), addr.clone());
-        if let Some(port) = services::parse_port(&addr) {
-            vars.insert("GIT_PORT".into(), port.to_string());
-        }
-    }
-    if let Some(addr) = services::read_addr(deployment, "lfs") {
-        vars.insert("LFS_ADDR".into(), addr.clone());
-        if let Some(port) = services::parse_port(&addr) {
-            vars.insert("LFS_PORT".into(), port.to_string());
-        }
-    }
-    if let Some(addr) = services::read_addr(deployment, "land_service") {
-        vars.insert("LAND_SERVICE_ADDR".into(), addr.clone());
-        if let Some(port) = services::parse_port(&addr) {
-            vars.insert("LAND_SERVICE_PORT".into(), port.to_string());
+    for service in Service::VARIANTS {
+        // `<SERVICE>_ADDR` and `<SERVICE>_PORT`, e.g. LAND_SERVICE_PORT.
+        let prefix = service.to_string().to_uppercase();
+        if let Some(addr) = services::read_addr(deployment, *service) {
+            if let Some(port) = services::parse_port(&addr) {
+                vars.insert(format!("{prefix}_PORT"), port.to_string());
+            }
+            vars.insert(format!("{prefix}_ADDR"), addr);
         }
     }
     for (k, v) in clients::scsc_env(deployment) {

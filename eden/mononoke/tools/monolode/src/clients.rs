@@ -15,11 +15,12 @@ use anyhow::anyhow;
 use crate::config;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
+use crate::services::Service;
 use crate::services::parse_port;
 use crate::services::read_addr;
 
 pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result<String> {
-    let addr = read_addr(deployment, "slapi")
+    let addr = read_addr(deployment, Service::Slapi)
         .ok_or_else(|| anyhow!("mononoke is not running (no bound address)"))?;
     let port = parse_port(&addr).ok_or_else(|| anyhow!("could not parse port from {addr}"))?;
     let certs = deployment.certs_dir();
@@ -43,7 +44,7 @@ pub(crate) fn generate_client_configs(deployment: &LocalDeployment) -> Result<()
     let dir = deployment.dir.join("client");
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let manifest = config::read_json(&deployment.deployment_path())?;
-    if read_addr(deployment, "slapi").is_some() {
+    if read_addr(deployment, Service::Slapi).is_some() {
         for repo in config::repo_names(&manifest) {
             let content = sapling_config(deployment, &repo)?;
             write_atomic(

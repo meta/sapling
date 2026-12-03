@@ -15,14 +15,14 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use serde_json::json;
+use strum::VariantArray;
 
 use crate::config;
-use crate::deployment::BINARY_NAMES;
+use crate::deployment::Binaries;
+use crate::deployment::Binary;
 use crate::deployment::BinaryMode;
 use crate::deployment::DeploymentState;
 use crate::deployment::LocalDeployment;
-use crate::deployment::OPTIONAL_BINARY_NAMES;
-use crate::deployment::STAGED_BINARY_VARS;
 use crate::deployment::find_checkout_file;
 use crate::deployment::parse_binaries_file;
 use crate::deployment::write_atomic;
@@ -113,33 +113,32 @@ fn with_env_fallbacks(args: Args, env: impl Fn(&str) -> Option<OsString>) -> Arg
 /// the binaries it depends on, so unset variables are left out (using a
 /// binary that was not staged fails with a hint); each variable that is
 /// set must name an existing file, recorded as an absolute path.
-fn env_staged_binaries(
-    var: impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<BTreeMap<String, PathBuf>>> {
+fn env_staged_binaries(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<Binaries>> {
     // A variable set to the empty string counts as unset.
     let var = |key: &str| var(key).filter(|value| !value.is_empty());
     if var("TESTTMP").is_none() {
         return Ok(None);
     }
-    let binaries = STAGED_BINARY_VARS
-        .into_iter()
-        .filter_map(|(name, key)| {
-            var(key).map(|path| staged_binary(name, key, PathBuf::from(path)))
+    let binaries = Binary::VARIANTS
+        .iter()
+        .filter_map(|binary| {
+            var(binary.staged_var()).map(|path| staged_binary(*binary, PathBuf::from(path)))
         })
-        .collect::<Result<BTreeMap<_, _>>>()?;
+        .collect::<Result<Binaries>>()?;
     Ok((!binaries.is_empty()).then_some(binaries))
 }
 
-fn staged_binary(name: &str, key: &str, path: PathBuf) -> Result<(String, PathBuf)> {
+fn staged_binary(binary: Binary, path: PathBuf) -> Result<(Binary, PathBuf)> {
+    let var = binary.staged_var();
     let path = std::path::absolute(&path)
-        .with_context(|| format!("resolving {key}={}", path.display()))?;
+        .with_context(|| format!("resolving {var}={}", path.display()))?;
     if !path.exists() {
         bail!(
-            "{key} names a {name} binary that does not exist: {}",
+            "{var} names a {binary} binary that does not exist: {}",
             path.display()
         );
     }
-    Ok((name.to_owned(), path))
+    Ok((binary, path))
 }
 
 /// Find `name` under `dir`, at most `depth` levels down.
@@ -347,16 +346,20 @@ pub(crate) fn run(args: Args) -> Result<()> {
         // Absolute, so services start from it whatever the caller's cwd.
         let bin_dir = std::path::absolute(&bin_dir)
             .with_context(|| format!("resolving --bin-dir {}", bin_dir.display()))?;
-        let mut binaries = BTreeMap::new();
-        for name in BINARY_NAMES {
-            let p = bin_dir.join(name);
-            if p.exists() {
-                binaries.insert(name.to_owned(), p);
-            } else if !OPTIONAL_BINARY_NAMES.contains(&name) {
-                bail!("--bin-dir {} has no {name} binary", bin_dir.display());
-            }
-        }
-        let binaries = binaries;
+        let binaries = Binary::VARIANTS
+            .iter()
+            .filter_map(|binary| {
+                let path = bin_dir.join(binary.to_string());
+                match (path.exists(), binary.is_optional()) {
+                    (true, _) => Some(Ok((*binary, path))),
+                    (false, true) => None,
+                    (false, false) => Some(Err(anyhow!(
+                        "--bin-dir {} has no {binary} binary",
+                        bin_dir.display()
+                    ))),
+                }
+            })
+            .collect::<Result<Binaries>>()?;
         (BinaryMode::BinDir, binaries)
     } else if let Some(file) = binaries_file {
         // As with --bin-dir: record absolute paths (so services start
@@ -375,12 +378,12 @@ pub(crate) fn run(args: Args) -> Result<()> {
                 }
                 Ok((name, path))
             })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        if let Some(name) = BINARY_NAMES
+            .collect::<Result<Binaries>>()?;
+        if let Some(binary) = Binary::VARIANTS
             .iter()
-            .find(|name| !binaries.contains_key(**name) && !OPTIONAL_BINARY_NAMES.contains(name))
+            .find(|binary| !binary.is_optional() && !binaries.contains_key(binary))
         {
-            bail!("--binaries-file {} has no {name} entry", file.display());
+            bail!("--binaries-file {} has no {binary} entry", file.display());
         }
         (BinaryMode::File, binaries)
     } else if let Some(binaries) = env_staged_binaries(|key| std::env::var_os(key))? {
@@ -560,7 +563,7 @@ mod tests {
     }
 
     /// The binaries staged by `env`, inside a test.
-    fn staged(env: &[(String, OsString)]) -> Result<Option<BTreeMap<String, PathBuf>>> {
+    fn staged(env: &[(String, OsString)]) -> Result<Option<Binaries>> {
         env_staged_binaries(|var| {
             if var == "TESTTMP" {
                 return Some(OsString::from("/tmp/t"));
@@ -606,11 +609,11 @@ mod tests {
             .expect("staged binaries exist")
             .expect("binaries staged");
         assert_eq!(
-            binaries.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["scs_server", "scsc"],
+            binaries.keys().copied().collect::<Vec<_>>(),
+            [Binary::ScsServer, Binary::Scsc],
             "a test stages only the binaries it uses, with or without the SLAPI server"
         );
-        assert_eq!(binaries["scsc"], dir.path().join("scs_client"));
+        assert_eq!(binaries[&Binary::Scsc], dir.path().join("scs_client"));
     }
 
     #[test]

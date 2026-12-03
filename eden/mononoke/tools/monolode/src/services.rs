@@ -20,36 +20,64 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use serde::Deserialize;
+use serde::Serialize;
 
+use crate::deployment::Binary;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
 
-pub(crate) const SERVICES: [&str; 5] = ["slapi", "scs", "git", "lfs", "land_service"];
-
-/// The services `start` brings up when none are named. The rest are
-/// started on request.
-pub(crate) const CORE_SERVICES: [&str; 3] = ["slapi", "scs", "git"];
-
-pub(crate) fn service_binary(service: &str) -> &str {
-    match service {
-        "slapi" => "mononoke",
-        "scs" => "scs_server",
-        "git" => "git_server",
-        "lfs" => "lfs_server",
-        "land_service" => "land_service",
-        other => other,
-    }
+/// A service a local deployment runs. Its name also names its files:
+/// `run/<service>.{pid,addr}` and `logs/<service>.log`.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    clap::ValueEnum,
+    strum::Display,
+    strum::VariantArray
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub(crate) enum Service {
+    Slapi,
+    Scs,
+    Git,
+    Lfs,
+    LandService,
 }
 
-/// The MononokeService a local service loads its deployment view as.
-fn service_name(service: &str) -> &'static str {
-    match service {
-        "slapi" => "SLAPI_SERVER",
-        "scs" => "SCS_SERVER",
-        "git" => "GIT_SERVER",
-        "land_service" => "LAND_SERVICE",
-        "lfs" => "LFS_SERVER",
-        _ => "COMMAND",
+impl Service {
+    /// The services `start` brings up when none are named. The rest are
+    /// started on request.
+    pub(crate) const CORE: [Service; 3] = [Self::Slapi, Self::Scs, Self::Git];
+
+    pub(crate) fn binary(self) -> Binary {
+        match self {
+            Self::Slapi => Binary::Mononoke,
+            Self::Scs => Binary::ScsServer,
+            Self::Git => Binary::GitServer,
+            Self::Lfs => Binary::LfsServer,
+            Self::LandService => Binary::LandService,
+        }
+    }
+
+    /// The MononokeService it loads its deployment view as.
+    fn mononoke_service(self) -> &'static str {
+        match self {
+            Self::Slapi => "SLAPI_SERVER",
+            Self::Scs => "SCS_SERVER",
+            Self::Git => "GIT_SERVER",
+            Self::Lfs => "LFS_SERVER",
+            Self::LandService => "LAND_SERVICE",
+        }
     }
 }
 
@@ -87,8 +115,16 @@ pub(crate) fn cache_args() -> Vec<String> {
     ]
 }
 
-pub(crate) fn read_addr(deployment: &LocalDeployment, service: &str) -> Option<String> {
-    std::fs::read_to_string(deployment.run_dir().join(format!("{service}.addr")))
+fn run_file(deployment: &LocalDeployment, service: Service, ext: &str) -> PathBuf {
+    deployment.run_dir().join(format!("{service}.{ext}"))
+}
+
+fn log_file(deployment: &LocalDeployment, service: Service) -> PathBuf {
+    deployment.dir.join("logs").join(format!("{service}.log"))
+}
+
+pub(crate) fn read_addr(deployment: &LocalDeployment, service: Service) -> Option<String> {
+    std::fs::read_to_string(run_file(deployment, service, "addr"))
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -116,13 +152,13 @@ pub(crate) fn pid_alive(pid: i32) -> bool {
     }
 }
 
-pub(crate) fn read_pid(deployment: &LocalDeployment, service: &str) -> Option<i32> {
+pub(crate) fn read_pid(deployment: &LocalDeployment, service: Service) -> Option<i32> {
     read_pidfile(deployment, service).map(|(pid, _)| pid)
 }
 
 /// The pidfile holds the service's pid, then the binary it was started from.
-fn read_pidfile(deployment: &LocalDeployment, service: &str) -> Option<(i32, Option<PathBuf>)> {
-    let text = std::fs::read_to_string(deployment.run_dir().join(format!("{service}.pid"))).ok()?;
+fn read_pidfile(deployment: &LocalDeployment, service: Service) -> Option<(i32, Option<PathBuf>)> {
+    let text = std::fs::read_to_string(run_file(deployment, service, "pid")).ok()?;
     let mut lines = text.lines().map(str::trim);
     let pid = lines.next()?.parse().ok()?;
     Some((
@@ -148,7 +184,7 @@ pub(crate) fn exe_matches(pid: i32, binary: &Path) -> bool {
 /// binary while the old one keeps running.
 pub(crate) fn is_service_pid(
     deployment: &LocalDeployment,
-    service: &str,
+    service: Service,
     pid: i32,
 ) -> Result<bool> {
     if !pid_alive(pid) {
@@ -156,7 +192,7 @@ pub(crate) fn is_service_pid(
     }
     let binary = match read_pidfile(deployment, service).and_then(|(_, binary)| binary) {
         Some(binary) => Some(binary),
-        None => deployment.binaries()?.remove(service_binary(service)),
+        None => deployment.binaries()?.remove(&service.binary()),
     };
     Ok(binary.is_some_and(|binary| exe_matches(pid, &binary)))
 }
@@ -164,9 +200,7 @@ pub(crate) fn is_service_pid(
 /// Opt out of BetterOverloadHandler memory load shedding for local
 /// thrift services: on a shared host, other tenants' memory pressure
 /// would otherwise shed this deployment's own thrift traffic. fbcode
-/// only — OSS thrift servers reject `--gflag`. Every thrift service
-/// Monolode starts (SCS today; land service, diff service as they are
-/// added) uses this.
+/// only — OSS thrift servers reject `--gflag`.
 #[cfg(fbcode_build)]
 fn boh_opt_out_args() -> Vec<String> {
     vec!["--gflag".to_string(), "boh_mem_util_counter=".to_string()]
@@ -177,148 +211,92 @@ fn boh_opt_out_args() -> Vec<String> {
     Vec::new()
 }
 
-pub(crate) fn spawn_service(deployment: &LocalDeployment, service: &str, port: u16) -> Result<i32> {
-    let binary = deployment.binary(service_binary(service))?;
+/// TLS flags for a server that terminates HTTPS itself (SLAPI, git).
+fn tls_args(certs: &Path) -> Vec<String> {
+    [
+        ("--tls-ca", "root-ca.crt"),
+        ("--tls-private-key", "localhost.key"),
+        ("--tls-certificate", "localhost.crt"),
+        ("--tls-ticket-seeds", "server.pem.seeds"),
+    ]
+    .into_iter()
+    .flat_map(|(flag, file)| [flag.to_owned(), certs.join(file).display().to_string()])
+    .collect()
+}
+
+/// Settings every thrift service (SCS, the land service) shares: TLS
+/// through the environment, `[::1]:port`, debug logs, a scribe directory
+/// and the load-shedding opt-out.
+fn thrift_service(cmd: &mut Command, deployment: &LocalDeployment, port: u16) {
+    let certs = deployment.certs_dir();
+    cmd.env("THRIFT_TLS_SRV_CERT", certs.join("localhost.crt"))
+        .env("THRIFT_TLS_SRV_KEY", certs.join("localhost.key"))
+        .env("THRIFT_TLS_CL_CA_PATH", certs.join("root-ca.crt"))
+        .env("THRIFT_TLS_CL_CERT_PATH", certs.join("proxy.crt"))
+        .env("THRIFT_TLS_CL_KEY_PATH", certs.join("proxy.key"))
+        .env("THRIFT_TLS_TICKETS", certs.join("server.pem.seeds"))
+        .args(["--host", "::1", "--port", &port.to_string()])
+        .args(["--log-level", "DEBUG"])
+        .arg("--scribe-logging-directory")
+        .arg(deployment.dir.join("scribe"))
+        .args(boh_opt_out_args());
+}
+
+pub(crate) fn spawn_service(
+    deployment: &LocalDeployment,
+    service: Service,
+    port: u16,
+) -> Result<i32> {
+    let binary = deployment.binary(service.binary())?;
     let certs = deployment.certs_dir();
     let mut cmd = Command::new(&binary);
-    cmd.args(common_args(deployment));
-    cmd.args(["--service", service_name(service)]);
-    cmd.env("GLOG_minloglevel", "5");
+    cmd.args(common_args(deployment))
+        .args(["--service", service.mononoke_service()])
+        .args(cache_args())
+        .args(["--runtime-threads", "6"])
+        .arg("--bound-address-file")
+        .arg(run_file(deployment, service, "addr"))
+        .env("GLOG_minloglevel", "5");
     match service {
-        "slapi" => {
-            cmd.args(cache_args());
-            cmd.args([
-                "--runtime-threads",
-                "6",
-                "--scribe-logging-directory",
-                &deployment.dir.join("scribe").display().to_string(),
-                "--tls-ca",
-                &certs.join("root-ca.crt").display().to_string(),
-                "--tls-private-key",
-                &certs.join("localhost.key").display().to_string(),
-                "--tls-certificate",
-                &certs.join("localhost.crt").display().to_string(),
-                "--tls-ticket-seeds",
-                &certs.join("server.pem.seeds").display().to_string(),
-                "--land-service-client-cert",
-                &certs.join("proxy.crt").display().to_string(),
-                "--land-service-client-private-key",
-                &certs.join("proxy.key").display().to_string(),
-                "--debug",
-                "--listening-host-port",
-                &format!("[::1]:{port}"),
-                "--bound-address-file",
-                &deployment
-                    .run_dir()
-                    .join("slapi.addr")
-                    .display()
-                    .to_string(),
-                "--no-default-scuba-dataset",
-                "--disable-bookmark-cache-warming",
-            ]);
-        }
-        "scs" => {
-            cmd.env("THRIFT_TLS_SRV_CERT", certs.join("localhost.crt"))
-                .env("THRIFT_TLS_SRV_KEY", certs.join("localhost.key"))
-                .env("THRIFT_TLS_CL_CA_PATH", certs.join("root-ca.crt"))
-                .env("THRIFT_TLS_CL_CERT_PATH", certs.join("proxy.crt"))
-                .env("THRIFT_TLS_CL_KEY_PATH", certs.join("proxy.key"))
-                .env("THRIFT_TLS_TICKETS", certs.join("server.pem.seeds"))
-                .args(cache_args())
+        Service::Slapi => {
+            cmd.args(tls_args(&certs))
+                .arg("--land-service-client-cert")
+                .arg(certs.join("proxy.crt"))
+                .arg("--land-service-client-private-key")
+                .arg(certs.join("proxy.key"))
+                .arg("--scribe-logging-directory")
+                .arg(deployment.dir.join("scribe"))
+                .args(["--listening-host-port", &format!("[::1]:{port}")])
                 .args([
-                    "--runtime-threads",
-                    "6",
-                    "--host",
-                    "::1",
-                    "--port",
-                    &port.to_string(),
-                    "--log-level",
-                    "DEBUG",
-                    "--bound-address-file",
-                    &deployment.run_dir().join("scs.addr").display().to_string(),
-                    "--scribe-logging-directory",
-                    &deployment.dir.join("scribe").display().to_string(),
-                    "--runtime-thread-stack-size",
-                    "8388608",
-                    "--disable-bookmark-cache-warming",
-                ])
-                .args(boh_opt_out_args());
-        }
-        "git" => {
-            cmd.env("THRIFT_TLS_CL_CERT_PATH", certs.join("client0.crt"))
-                .env("THRIFT_TLS_CL_KEY_PATH", certs.join("client0.key"))
-                .env("THRIFT_TLS_CL_CA_PATH", certs.join("root-ca.crt"))
-                .args(cache_args())
-                .args([
-                    "--runtime-threads",
-                    "6",
-                    "--tls-ca",
-                    &certs.join("root-ca.crt").display().to_string(),
-                    "--tls-private-key",
-                    &certs.join("localhost.key").display().to_string(),
-                    "--tls-certificate",
-                    &certs.join("localhost.crt").display().to_string(),
-                    "--tls-ticket-seeds",
-                    &certs.join("server.pem.seeds").display().to_string(),
-                    "--listen-port",
-                    &port.to_string(),
-                    "--scuba-log-file",
-                    &deployment
-                        .dir
-                        .join("logs/git_scuba.json")
-                        .display()
-                        .to_string(),
-                    "--log-level",
-                    "DEBUG",
-                    "--bound-address-file",
-                    &deployment.run_dir().join("git.addr").display().to_string(),
-                    // External admin/testtool writes must be visible immediately.
+                    "--debug",
+                    "--no-default-scuba-dataset",
                     "--disable-bookmark-cache-warming",
                 ]);
         }
-        "lfs" => {
-            cmd.args(cache_args());
-            cmd.args([
-                "--runtime-threads",
-                "6",
-                "--listen-port",
-                &port.to_string(),
-                "--bound-address-file",
-                &deployment.run_dir().join("lfs.addr").display().to_string(),
-                "--test-friendly-logging",
-            ]);
+        Service::Scs => {
+            thrift_service(&mut cmd, deployment, port);
+            cmd.args(["--runtime-thread-stack-size", "8388608"])
+                .arg("--disable-bookmark-cache-warming");
         }
-        "land_service" => {
-            cmd.env("THRIFT_TLS_SRV_CERT", certs.join("localhost.crt"))
-                .env("THRIFT_TLS_SRV_KEY", certs.join("localhost.key"))
+        Service::Git => {
+            cmd.env("THRIFT_TLS_CL_CERT_PATH", certs.join("client0.crt"))
+                .env("THRIFT_TLS_CL_KEY_PATH", certs.join("client0.key"))
                 .env("THRIFT_TLS_CL_CA_PATH", certs.join("root-ca.crt"))
-                .env("THRIFT_TLS_CL_CERT_PATH", certs.join("proxy.crt"))
-                .env("THRIFT_TLS_CL_KEY_PATH", certs.join("proxy.key"))
-                .env("THRIFT_TLS_TICKETS", certs.join("server.pem.seeds"))
-                .args(cache_args())
-                .args([
-                    "--runtime-threads",
-                    "6",
-                    "--host",
-                    "::1",
-                    "--port",
-                    &port.to_string(),
-                    "--log-level",
-                    "DEBUG",
-                    "--scribe-logging-directory",
-                    &deployment.dir.join("scribe").display().to_string(),
-                    "--bound-address-file",
-                    &deployment
-                        .run_dir()
-                        .join("land_service.addr")
-                        .display()
-                        .to_string(),
-                ])
-                .args(boh_opt_out_args());
+                .args(tls_args(&certs))
+                .args(["--listen-port", &port.to_string()])
+                .args(["--log-level", "DEBUG"])
+                .arg("--scuba-log-file")
+                .arg(deployment.dir.join("logs/git_scuba.json"))
+                // External admin/testtool writes must be visible immediately.
+                .arg("--disable-bookmark-cache-warming");
         }
-        other => bail!("unknown service {other}"),
+        Service::Lfs => {
+            cmd.args(["--listen-port", &port.to_string()])
+                .arg("--test-friendly-logging");
+        }
+        Service::LandService => thrift_service(&mut cmd, deployment, port),
     }
-    let log_path = deployment.dir.join("logs").join(format!("{service}.log"));
+    let log_path = log_file(deployment, service);
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -347,17 +325,17 @@ pub(crate) fn spawn_service(deployment: &LocalDeployment, service: &str, port: u
     // kills the service; pid_alive reaps it if it exits early.
     let exe = binary.canonicalize().unwrap_or_else(|_| binary.clone());
     write_atomic(
-        &deployment.run_dir().join(format!("{service}.pid")),
+        &run_file(deployment, service, "pid"),
         &format!("{pid}\n{}\n", exe.display()),
     )?;
     Ok(pid)
 }
 
-pub(crate) fn probe_ready(deployment: &LocalDeployment, service: &str, addr: &str) -> bool {
+pub(crate) fn probe_ready(deployment: &LocalDeployment, service: Service, addr: &str) -> bool {
     let Some(port) = parse_port(addr) else {
         return false;
     };
-    if service == "lfs" {
+    if service == Service::Lfs {
         // --fail: a 5xx from /health_check is not readiness. --max-time:
         // a server that accepts the connection but stalls must not
         // block the probe (wait_ready has its own deadline, but each
@@ -377,7 +355,7 @@ pub(crate) fn probe_ready(deployment: &LocalDeployment, service: &str, addr: &st
             return status.success();
         }
     }
-    if service == "slapi" {
+    if service == Service::Slapi {
         // The server speaks HTTPS with the test certificates; /health_check
         // is the readiness signal the integration tests use too.
         let certs = deployment.certs_dir();
@@ -412,7 +390,7 @@ pub(crate) fn probe_ready(deployment: &LocalDeployment, service: &str, addr: &st
 
 pub(crate) fn wait_ready(
     deployment: &LocalDeployment,
-    service: &str,
+    service: Service,
     pid: i32,
     timeout: Duration,
 ) -> Result<String> {
@@ -421,10 +399,7 @@ pub(crate) fn wait_ready(
         if !pid_alive(pid) {
             bail!(
                 "{service} server exited while starting; last log lines:\n{}",
-                tail(
-                    &deployment.dir.join("logs").join(format!("{service}.log")),
-                    30
-                )
+                tail(&log_file(deployment, service), 30)
             );
         }
         if let Some(addr) = read_addr(deployment, service) {
@@ -435,10 +410,7 @@ pub(crate) fn wait_ready(
         if Instant::now() > deadline {
             bail!(
                 "{service} server did not become ready within {timeout:?}; last log lines:\n{}",
-                tail(
-                    &deployment.dir.join("logs").join(format!("{service}.log")),
-                    30
-                )
+                tail(&log_file(deployment, service), 30)
             );
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -485,9 +457,25 @@ pub(crate) fn tail(path: &Path, lines: usize) -> String {
         .join("\n")
 }
 
+/// Remove a service's pid and address files.
+fn clear_run_files(deployment: &LocalDeployment, service: Service) {
+    for ext in ["pid", "addr"] {
+        std::fs::remove_file(run_file(deployment, service, ext)).ok();
+    }
+}
+
+/// Record the port a service bound, for reuse on restart.
+fn record_port(deployment: &mut LocalDeployment, service: Service, addr: &str) -> Result<()> {
+    if let Some(port) = parse_port(addr) {
+        deployment.state.ports.insert(service, port);
+        deployment.save_state()?;
+    }
+    Ok(())
+}
+
 pub(crate) fn start_one(
     deployment: &mut LocalDeployment,
-    service: &str,
+    service: Service,
     no_wait: bool,
 ) -> Result<()> {
     if let Some(pid) = read_pid(deployment, service) {
@@ -504,13 +492,11 @@ pub(crate) fn start_one(
             );
         }
     }
-    for ext in ["pid", "addr"] {
-        std::fs::remove_file(deployment.run_dir().join(format!("{service}.{ext}"))).ok();
-    }
+    clear_run_files(deployment, service);
     // Restarting on the previous port keeps generated client configs (and
     // anything that recorded the address) valid; fall back to a fresh port
     // if the old one has been taken in the meantime.
-    let preferred = deployment.state.ports.get(service).copied().unwrap_or(0);
+    let preferred = deployment.state.ports.get(&service).copied().unwrap_or(0);
     let pid = spawn_service(deployment, service, preferred)?;
     if no_wait {
         println!("{service} server started (pid {pid}, not waiting for readiness)");
@@ -518,10 +504,7 @@ pub(crate) fn start_one(
     }
     match wait_ready(deployment, service, pid, Duration::from_secs(120)) {
         Ok(addr) => {
-            if let Some(port) = parse_port(&addr) {
-                deployment.state.ports.insert(service.to_owned(), port);
-                deployment.save_state()?;
-            }
+            record_port(deployment, service, &addr)?;
             println!("{service} server is up at {addr} (pid {pid})");
             Ok(())
         }
@@ -535,10 +518,7 @@ pub(crate) fn start_one(
             stop_one(deployment, service)?;
             let pid = spawn_service(deployment, service, 0)?;
             let addr = wait_ready(deployment, service, pid, Duration::from_secs(120))?;
-            if let Some(port) = parse_port(&addr) {
-                deployment.state.ports.insert(service.to_owned(), port);
-                deployment.save_state()?;
-            }
+            record_port(deployment, service, &addr)?;
             println!("{service} server is up at {addr} (pid {pid})");
             Ok(())
         }
@@ -546,7 +526,7 @@ pub(crate) fn start_one(
     }
 }
 
-pub(crate) fn stop_one(deployment: &LocalDeployment, service: &str) -> Result<()> {
+pub(crate) fn stop_one(deployment: &LocalDeployment, service: Service) -> Result<()> {
     let Some(pid) = read_pid(deployment, service) else {
         println!("{service} server not running (no pidfile)");
         return Ok(());
@@ -587,27 +567,46 @@ pub(crate) fn stop_one(deployment: &LocalDeployment, service: &str) -> Result<()
             }
         }
     }
-    for ext in ["pid", "addr"] {
-        std::fs::remove_file(deployment.run_dir().join(format!("{service}.{ext}"))).ok();
-    }
+    clear_run_files(deployment, service);
     println!("{service} server stopped");
     Ok(())
 }
 
-pub(crate) fn resolve_services(services: Vec<String>) -> Result<Vec<String>> {
+/// The services a command acts on: those named, else the core ones.
+pub(crate) fn resolve_services(services: Vec<Service>) -> Vec<Service> {
     if services.is_empty() {
-        return Ok(CORE_SERVICES.iter().map(|s| s.to_string()).collect());
+        Service::CORE.to_vec()
+    } else {
+        services
     }
-    for s in &services {
-        if !SERVICES.contains(&s.as_str()) {
-            bail!("unknown service {s} (known: {})", SERVICES.join(", "));
-        }
-    }
-    Ok(services)
 }
+
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
+    use strum::VariantArray;
+
     use super::*;
+
+    #[test]
+    fn service_names_match_their_files_and_flags() {
+        for service in Service::VARIANTS {
+            let flag_name = service
+                .to_possible_value()
+                .expect("every service is a command-line value");
+            assert_eq!(
+                flag_name.get_name(),
+                service.to_string(),
+                "the command line and the file names use one name"
+            );
+        }
+        assert_eq!(Service::LandService.to_string(), "land_service");
+        assert_eq!(
+            serde_json::to_string(&Service::LandService).expect("serialize"),
+            "\"land_service\"",
+            "deployment.json records ports under the same names"
+        );
+    }
 
     #[test]
     fn cache_mode_matches_build() {
@@ -692,9 +691,10 @@ mod tests {
         let pidfile = deployment.run_dir().join("slapi.pid");
 
         std::fs::write(&pidfile, format!("{pid}\n{}\n", exe.display())).expect("pidfile");
-        let recognised = is_service_pid(&deployment, "slapi", pid).expect("check");
+        let recognised = is_service_pid(&deployment, Service::Slapi, pid).expect("check");
         std::fs::write(&pidfile, format!("{pid}\n")).expect("pidfile without binary");
-        let recognised_without_binary = is_service_pid(&deployment, "slapi", pid).expect("check");
+        let recognised_without_binary =
+            is_service_pid(&deployment, Service::Slapi, pid).expect("check");
 
         child.kill().expect("kill sleep");
         child.wait().expect("wait sleep");

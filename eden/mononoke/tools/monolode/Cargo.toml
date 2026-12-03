@@ -15,6 +15,7 @@ metaconfig_parser = { version = "0.1.0", path = "../../metaconfig/parser" }
 repos = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/repos" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+strum = { version = "0.28.0", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

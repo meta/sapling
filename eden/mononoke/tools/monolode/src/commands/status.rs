@@ -9,39 +9,49 @@
 //! reuse (the pid must be the expected binary).
 
 use anyhow::Result;
-use serde_json::json;
+use serde::Serialize;
+use strum::VariantArray;
 
 use crate::deployment::LocalDeployment;
 use crate::services;
-use crate::services::SERVICES;
+use crate::services::Service;
+
+#[derive(Serialize)]
+struct Row {
+    service: Service,
+    running: bool,
+    pid: Option<i32>,
+    address: Option<String>,
+}
+
+fn row(deployment: &LocalDeployment, service: Service) -> Row {
+    let running_pid = services::read_pid(deployment, service)
+        .filter(|pid| services::is_service_pid(deployment, service, *pid).unwrap_or(false));
+    Row {
+        service,
+        running: running_pid.is_some(),
+        pid: running_pid,
+        address: running_pid.and_then(|_| services::read_addr(deployment, service)),
+    }
+}
 
 pub(crate) fn run(deployment: &LocalDeployment, json_output: bool) -> Result<()> {
-    let mut rows = Vec::new();
-    for service in SERVICES {
-        let pid = services::read_pid(deployment, service);
-        let running = pid
-            .is_some_and(|pid| services::is_service_pid(deployment, service, pid).unwrap_or(false));
-        rows.push(json!({
-            "service": service,
-            "running": running,
-            "pid": if running { pid } else { None },
-            "address": if running { services::read_addr(deployment, service) } else { None },
-        }));
-    }
+    let rows: Vec<Row> = Service::VARIANTS
+        .iter()
+        .map(|service| row(deployment, *service))
+        .collect();
     if json_output {
         println!("{}", serde_json::to_string_pretty(&rows)?);
-    } else {
-        for row in &rows {
-            let state = if row["running"].as_bool().unwrap_or(false) {
-                format!(
-                    "up pid {} at {}",
-                    row["pid"],
-                    row["address"].as_str().unwrap_or("?")
-                )
-            } else {
-                "down".to_owned()
-            };
-            println!("{} server: {state}", row["service"].as_str().unwrap_or("?"));
+        return Ok(());
+    }
+    for row in rows {
+        match row.pid {
+            Some(pid) => println!(
+                "{} server: up pid {pid} at {}",
+                row.service,
+                row.address.as_deref().unwrap_or("?")
+            ),
+            None => println!("{} server: down", row.service),
         }
     }
     Ok(())

@@ -20,6 +20,7 @@ use crate::config;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
 use crate::services;
+use crate::services::Service;
 
 #[derive(clap::Args)]
 pub(crate) struct SaplingrcArgs {
@@ -48,7 +49,7 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<()>
     if scheme == config::RepoScheme::Git {
         // Git personality: clone from the git server with the test
         // certificates passed as git config.
-        let addr = services::read_addr(deployment, "git").unwrap_or_default();
+        let addr = services::read_addr(deployment, Service::Git).unwrap_or_default();
         let port =
             services::parse_port(&addr).ok_or_else(|| anyhow!("git server is not running"))?;
         let certs = deployment.certs_dir();
@@ -74,7 +75,7 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<()>
         .join("client")
         .join(format!("{}.saplingrc", args.repo));
     write_atomic(&saplingrc, &content)?;
-    let addr = services::read_addr(deployment, "slapi").unwrap_or_default();
+    let addr = services::read_addr(deployment, Service::Slapi).unwrap_or_default();
     let port = services::parse_port(&addr).ok_or_else(|| anyhow!("slapi server is not running"))?;
     let status = Command::new("sl")
         .arg("--configfile")

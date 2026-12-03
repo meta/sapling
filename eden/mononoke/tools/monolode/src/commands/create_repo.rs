@@ -71,9 +71,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    use strum::VariantArray;
+
     use super::*;
     use crate::commands::init;
-    use crate::deployment::BINARY_NAMES;
+    use crate::deployment::Binary;
     use crate::deployment::DeploymentState;
 
     #[test]
@@ -94,8 +96,8 @@ mod tests {
         std::fs::write(&knobs, "{}").expect("knobs");
         let bin_dir = dir.path().join("bins");
         std::fs::create_dir_all(&bin_dir).expect("bins");
-        for name in BINARY_NAMES {
-            std::fs::write(bin_dir.join(name), "x").expect("bin");
+        for binary in Binary::VARIANTS {
+            std::fs::write(bin_dir.join(binary.to_string()), "x").expect("bin");
         }
         init::run(init::Args {
             path: lode_dir.clone(),

@@ -21,8 +21,10 @@ use anyhow::bail;
 use clap::Subcommand;
 
 use crate::clients;
+use crate::deployment::Binary;
 use crate::deployment::LocalDeployment;
 use crate::services;
+use crate::services::Service;
 
 #[derive(clap::Args)]
 pub(crate) struct ScsArgs {
@@ -102,8 +104,8 @@ fn wait_for_bookmark(
     args: BookmarkWaitArgs,
     grace: Duration,
 ) -> Result<()> {
-    let scsc = deployment.binary("scsc")?;
-    let addr = services::read_addr(deployment, "scs")
+    let scsc = deployment.binary(Binary::Scsc)?;
+    let addr = services::read_addr(deployment, Service::Scs)
         .ok_or_else(|| anyhow!("scs is not running (no bound address)"))?;
     let deadline = Instant::now() + Duration::from_secs(args.timeout);
     let mut last = String::from("<absent>");

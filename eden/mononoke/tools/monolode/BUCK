@@ -16,6 +16,7 @@ rust_binary(
         "fbsource//third-party/rust:libc",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_json",
+        "fbsource//third-party/rust:strum",
         "//configerator/structs/scm/mononoke/repos:repos-rust",
         "//eden/mononoke/metaconfig:metaconfig_parser",
     ],

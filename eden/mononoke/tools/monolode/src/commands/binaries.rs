@@ -13,6 +13,7 @@ use anyhow::Result;
 use anyhow::bail;
 use serde_json::json;
 
+use crate::deployment::Binaries;
 use crate::deployment::DeploymentLock;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_binaries_file;
@@ -91,7 +92,7 @@ pub(crate) fn run(
             if json_output {
                 let rows: Vec<_> = binaries
                     .iter()
-                    .map(|(n, p)| json!({"name": n, "path": p, "exists": p.exists()}))
+                    .map(|(n, p)| json!({"name": n.to_string(), "path": p, "exists": p.exists()}))
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
@@ -161,12 +162,14 @@ pub(crate) fn run(
             let bin_dir = deployment.dir.join("bin");
             std::fs::create_dir_all(&bin_dir)
                 .with_context(|| format!("creating {}", bin_dir.display()))?;
-            let mut saved = std::collections::BTreeMap::new();
-            for (name, src) in &current {
-                let dest = bin_dir.join(name);
-                save_stripped(src, &dest)?;
-                saved.insert(name.clone(), dest);
-            }
+            let saved = current
+                .iter()
+                .map(|(binary, src)| {
+                    let dest = bin_dir.join(binary.to_string());
+                    save_stripped(src, &dest)?;
+                    Ok((*binary, dest))
+                })
+                .collect::<Result<Binaries>>()?;
             // Save monolode itself too, replacing the bin/monolode
             // symlink buck mode leaves, so the saved deployment stays
             // drivable after the buck-out it was built in is gone.
