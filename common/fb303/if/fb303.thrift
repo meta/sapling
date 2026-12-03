@@ -18,63 +18,22 @@
 
 namespace cpp facebook.fb303
 
+include "fb303/thrift/fb303_core.thrift"
+
 /**
  * Common status reporting mechanism across all services
  */
-include "thrift/annotation/thrift.thrift"
-
-@thrift.AllowLegacyMissingUris
-package;
-
-enum fb_status {
-  DEAD = 0,
-  STARTING = 1,
-  ALIVE = 2,
-  STOPPING = 3,
-  STOPPED = 4,
-  WARNING = 5,
-}
+typedef fb303_core.fb303_status fb_status
 
 /**
- * Standard base service
+ * Standard base service. getStatus, the counter, option and exported-value
+ * methods, and aliveSince come from fb303_core.BaseService.
  */
-service FacebookService {
-  /**
-   * Gets the status of this service
-   */
-  @thrift.Priority{level = thrift.RpcPriority.IMPORTANT}
-  fb_status getStatus();
-
-  /**
-   * Gets the counters for this service
-   */
-  map<string, i64> getCounters();
-
-  /**
-   * Gets the counters that match a given regex
-   */
-  map<string, i64> getRegexCounters(1: string regex);
-
-  /**
-   * Gets the values of the requested counters
-   */
-  map<string, i64> getSelectedCounters(1: list<string> keys);
-
-  /**
-   * Gets an option
-   */
-  string getOption(1: string key);
-
+service FacebookService extends fb303_core.BaseService {
   /**
    * Suggest a shutdown to the server
    */
   oneway void shutdown();
-
-  /**
-   * Returns the unix time that the server has been running since
-   */
-  @thrift.Priority{level = thrift.RpcPriority.IMPORTANT}
-  i64 aliveSince();
 
   /**
    * Returns the pid of the process

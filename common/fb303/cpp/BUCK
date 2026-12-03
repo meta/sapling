@@ -7,8 +7,8 @@ cpp_library(
     srcs = glob(["*.cpp"]),
     headers = glob(["*.h"]),
     exported_deps = [
-        "fbsource//xplat/folly:small_vector",
         "//common/fb303/if:fb303-cpp2-services",
+        "//fb303:base_service",
         "//fb303:service_data",
     ],
     exported_external_deps = [

@@ -18,4 +18,5 @@ thrift_library(
     thrift_srcs = {
         "fb303.thrift": ["FacebookService"],
     },
+    deps = ["//fb303/thrift:fb303_core"],
 )

@@ -9,16 +9,13 @@
  */
 #pragma once
 
-#include <time.h>
+#include <unistd.h>
 
-#include <memory>
-#include <stdexcept>
 #include <string>
-#include <vector>
 
 #include <common/fb303/if/gen-cpp2/FacebookService.h>
+#include <fb303/BaseService.h>
 #include <fb303/ServiceData.h>
-#include <folly/small_vector.h>
 
 namespace folly {
 class EventBaseManager;
@@ -27,66 +24,15 @@ class EventBaseManager;
 namespace facebook {
 namespace fb303 {
 
-enum ThriftFuncAction {
-  FIRST_ACTION = 0,
-  READ = FIRST_ACTION,
-  WRITE,
-  PROCESS,
-  BYTES_READ,
-  BYTES_WRITTEN,
-  LAST_ACTION
-};
-
-class FacebookBase2 : virtual public cpp2::FacebookServiceSvIf {
-  time_t startTime;
-
+// Counters, options, exported values and aliveSince are served by
+// fb303::BaseService, as in the internal FacebookBase2.
+class FacebookBase2
+    : public BaseService,
+      virtual public apache::thrift::ServiceHandler<cpp2::FacebookService> {
  public:
-  explicit FacebookBase2(std::string name) {
-    startTime = time(nullptr);
-  }
+  explicit FacebookBase2(std::string name) : BaseService{std::move(name)} {}
 
   void setEventBaseManager(folly::EventBaseManager*) {}
-
-  void getCounters(std::map<std::string, int64_t>& _return) override {
-    fbData->getCounters(_return);
-  }
-
-  void getSelectedCounters(
-      std::map<std::string, int64_t>& _return,
-      std::unique_ptr<std::vector<std::string>> keys) override {
-    if (keys) {
-      fbData->getSelectedCounters(_return, *keys);
-    }
-  }
-
-  void getRegexCounters(
-      std::map<std::string, int64_t>& _return,
-      std::unique_ptr<std::string> regex) override {
-    if (regex) {
-      fbData->getRegexCounters(_return, *regex);
-    }
-  }
-
-  void getOption(std::string& _return, std::unique_ptr<std::string> key)
-      override {
-    _return.clear();
-    if (key) {
-      getOption(_return, *key);
-    }
-  }
-
-  void getOption(std::string& _return, const std::string& key) {
-    try {
-      _return = fbData->getOption(key);
-    } catch (const std::invalid_argument&) {
-      _return.clear();
-    }
-  }
-
-  int64_t aliveSince() override {
-    // crude implementation because QsfpCache depends on it
-    return (uint64_t)startTime;
-  }
 
   int64_t getPid() override {
     return getpid();
