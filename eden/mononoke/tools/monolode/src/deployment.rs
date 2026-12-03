@@ -27,10 +27,6 @@ use crate::services::Service;
 /// Monolode's own state file in a local deployment directory.
 pub(crate) const STATE_FILE: &str = "monolode.json";
 
-/// The state file's name in local deployments made by earlier versions,
-/// recognised only to say how to update them.
-const OLD_STATE_FILE: &str = "deployment.json";
-
 /// Monolode's own state. Everything about repos lives in the Deployment
 /// and RepoSpecs, which are the source of truth; this file only records
 /// what is Monolode-specific: where the config is, where the binaries come
@@ -246,17 +242,12 @@ impl DeploymentLock {
     }
 }
 
-/// Whether `dir` is a local deployment made before the state file was
-/// renamed: the old state file beside the deployment's config tree.
-fn is_old_deployment(dir: &Path) -> bool {
-    !dir.join(STATE_FILE).exists()
-        && dir.join(OLD_STATE_FILE).is_file()
-        && dir.join("config/deployments").is_dir()
-}
-
-/// Whether `dir` holds a local deployment, of this or an earlier version.
+/// Whether `dir` holds a local deployment: the state file beside the
+/// deployment's config tree. The tree is what tells the deployment root
+/// apart from `config/deployments` itself, where a Deployment named
+/// `monolode` is also `monolode.json`.
 pub(crate) fn is_deployment_dir(dir: &Path) -> bool {
-    dir.join(STATE_FILE).is_file() || is_old_deployment(dir)
+    dir.join(STATE_FILE).is_file() && dir.join("config/deployments").is_dir()
 }
 
 pub(crate) fn find_deployment(explicit: Option<PathBuf>) -> Result<LocalDeployment> {
@@ -281,14 +272,6 @@ pub(crate) fn find_deployment(explicit: Option<PathBuf>) -> Result<LocalDeployme
     } else {
         std::env::current_dir()?.join(dir)
     };
-    if is_old_deployment(&dir) {
-        bail!(
-            "{} was made by an earlier Monolode, whose state file was {OLD_STATE_FILE}; rename it: mv {}/{OLD_STATE_FILE} {}/{STATE_FILE}",
-            dir.display(),
-            dir.display(),
-            dir.display()
-        );
-    }
     let state_path = dir.join(STATE_FILE);
     let state: DeploymentState = serde_json::from_str(
         &std::fs::read_to_string(&state_path)
@@ -530,22 +513,17 @@ mod tests {
     }
 
     #[test]
-    fn old_state_file_gets_a_rename_hint() {
+    fn a_deployment_named_monolode_is_found_at_its_root() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(dir.path().join("config/deployments")).expect("config");
-        std::fs::write(dir.path().join(OLD_STATE_FILE), "{}").expect("old state file");
-        assert!(is_deployment_dir(dir.path()));
-        let err = find_deployment(Some(dir.path().to_path_buf()))
-            .err()
-            .expect("an old deployment is not loaded")
-            .to_string();
-        assert!(err.contains("mv "), "{err}");
-        assert!(err.ends_with(STATE_FILE), "{err}");
-
-        std::fs::write(dir.path().join(STATE_FILE), "{}").expect("new state file");
+        let deployments = dir.path().join("config/deployments");
+        std::fs::create_dir_all(&deployments).expect("config");
+        std::fs::write(dir.path().join(STATE_FILE), "{}").expect("state file");
+        // The Deployment config of a deployment named `monolode`.
+        std::fs::write(deployments.join(STATE_FILE), "{}").expect("deployment config");
+        assert!(is_deployment_dir(dir.path()), "the root is the deployment");
         assert!(
-            !is_old_deployment(dir.path()),
-            "with monolode.json present, deployment.json is not consulted"
+            !is_deployment_dir(&deployments),
+            "the Deployment config's directory is not a local deployment"
         );
     }
 

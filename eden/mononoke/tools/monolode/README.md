@@ -12,8 +12,7 @@ A local deployment holds, under one directory: `monolode.json`
 use), `config/`, `configerator/`, `certs/`, `data/`, `run/` (pid and
 bound-address files), `logs/`, and `bin/` for saved binaries.
 `monolode.json` is only a pointer file: the Deployment and RepoSpecs
-are the source of truth for repos. (Local deployments made before it
-was renamed from `deployment.json` need that file renamed.)
+are the source of truth for repos.
 
 ## Quick start
 
