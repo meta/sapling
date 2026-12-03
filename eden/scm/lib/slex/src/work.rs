@@ -1492,7 +1492,7 @@ impl FoldLanePermit {
     /// Claim one DFS lane if this fold has not reached its lane limit.
     fn claim(active_lanes: &Arc<AtomicUsize>, max_lanes: usize) -> Option<Self> {
         active_lanes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                 if active < max_lanes {
                     Some(active + 1)
                 } else {
@@ -2633,7 +2633,7 @@ mod tests {
             move |item, scope| -> anyhow::Result<()> {
                 let active = active_worker.fetch_add(1, Ordering::AcqRel) + 1;
                 max_seen_worker
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |max_seen| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |max_seen| {
                         Some(max_seen.max(active))
                     })
                     .expect("max update should not fail");

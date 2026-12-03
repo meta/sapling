@@ -39,7 +39,7 @@ impl RequestClaimer {
 
         let mut available_requests = 0;
         self.in_flight_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |in_flight| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |in_flight| {
                 available_requests = match max_requests {
                     None => want,
                     Some(limit) => limit.saturating_sub(in_flight).min(want),

@@ -159,7 +159,7 @@ impl LimitedSpawner {
     fn claim(&self, want: usize) -> usize {
         let mut claimed = 0;
         self.available
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |available| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |available| {
                 claimed = available.min(want);
                 Some(available - claimed)
             })
