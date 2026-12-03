@@ -51,3 +51,11 @@ is not the requested name byte for byte, as on a case-insensitive mount.
 
 The initial Hello exchange advertises protocol version, feature bits, and the
 three size limits. The mount fails when this exchange cannot complete.
+
+## Session core
+
+`FSKitRpcChannel` owns one connected stream socket, a single framing reader,
+and a bounded 64-slot executor with sixteen dispatch workers, the same count
+as FuseChannel. Replies are written under one lock and may complete out of
+request order. A valid opcode that the channel does not serve returns
+`EOPNOTSUPP`. Malformed frames close the session.

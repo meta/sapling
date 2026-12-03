@@ -48,6 +48,35 @@ cpp_library(
     ],
 )
 
+cpp_library(
+    name = "rpc_channel",
+    srcs = ["FSKitRpcChannel.cpp"],
+    headers = ["FSKitRpcChannel.h"],
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    deps = [
+        "fbsource//xplat/folly:exception",
+        "fbsource//xplat/folly:small_vector",
+        "fbsource//xplat/folly/chrono:conv",
+        "fbsource//xplat/folly/executors:cpu_thread_pool_executor",
+        "fbsource//xplat/folly/executors/task_queue:lifo_sem_mpmc_queue",
+        "fbsource//xplat/folly/executors/thread_factory:init_thread_factory",
+        "fbsource//xplat/folly/executors/thread_factory:named_thread_factory",
+        "fbsource//xplat/folly/logging:logging",
+        ":fskit_rpc_proto-cpp",
+        "//eden/common/utils:process_info_cache",
+        "//eden/fs/fskit:dispatcher",
+    ],
+    exported_deps = [
+        "fbsource//xplat/folly:file",
+        "fbsource//xplat/folly/futures:core",
+        ":protocol",
+        "//eden/fs/inodes:fs_channel",
+        "//eden/fs/utils:process_access_log",
+    ],
+)
+
 fb_apple_library(
     name = "FSKitRpcProto",
     srcs = [

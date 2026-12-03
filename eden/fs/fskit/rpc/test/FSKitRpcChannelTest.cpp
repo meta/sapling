@@ -1,0 +1,373 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+#include <folly/File.h>
+#include <folly/futures/Future.h>
+#include <gtest/gtest.h>
+
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <optional>
+#include <set>
+#include <span>
+#include <vector>
+
+#include "eden/common/utils/ProcessInfoCache.h"
+#include "eden/fs/fskit/FSKitDispatcher.h"
+#include "eden/fs/fskit/rpc/FSKitRpc.pb.h"
+#include "eden/fs/fskit/rpc/FSKitRpcChannel.h"
+#include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
+
+namespace facebook::eden {
+namespace {
+
+using namespace std::chrono_literals;
+
+void writeAll(int fd, std::span<const uint8_t> bytes) {
+  size_t offset = 0;
+  while (offset < bytes.size()) {
+    const auto result =
+        ::write(fd, bytes.data() + offset, bytes.size() - offset);
+    ASSERT_GT(result, 0);
+    offset += static_cast<size_t>(result);
+  }
+}
+
+bool readAll(int fd, std::span<uint8_t> bytes) {
+  size_t offset = 0;
+  while (offset < bytes.size()) {
+    const auto result =
+        ::read(fd, bytes.data() + offset, bytes.size() - offset);
+    if (result == 0) {
+      return false;
+    }
+    EXPECT_GT(result, 0);
+    if (result < 0) {
+      return false;
+    }
+    offset += static_cast<size_t>(result);
+  }
+  return true;
+}
+
+// Whether `fd` has a frame to read, or reached EOF, within `timeout`.
+bool isReadable(int fd, std::chrono::milliseconds timeout) {
+  pollfd descriptor{.fd = fd, .events = POLLIN, .revents = 0};
+  return ::poll(&descriptor, 1, static_cast<int>(timeout.count())) > 0;
+}
+
+std::vector<uint8_t> makeFrame(
+    fskit::rpc::Opcode opcode,
+    uint64_t requestId,
+    std::string_view payload = {}) {
+  const auto header = fskit::rpc::encodeFrameHeader(
+      fskit::rpc::FrameHeader{
+          .kind = fskit::rpc::FrameKind::Request,
+          .opcode = opcode,
+          .requestId = requestId,
+          .payloadLength = static_cast<uint32_t>(payload.size()),
+      });
+  std::vector<uint8_t> frame(header.begin(), header.end());
+  frame.insert(frame.end(), payload.begin(), payload.end());
+  return frame;
+}
+
+struct Response {
+  fskit::rpc::FrameHeader header;
+  std::string payload;
+};
+
+Response readResponse(int fd) {
+  std::array<uint8_t, fskit::rpc::kFrameHeaderSize> headerBytes;
+  EXPECT_TRUE(readAll(fd, headerBytes));
+  const auto decoded = fskit::rpc::decodeFrameHeader(headerBytes);
+  EXPECT_TRUE(decoded.hasValue);
+  std::string payload(decoded.header.payloadLength, '\0');
+  if (!payload.empty()) {
+    EXPECT_TRUE(readAll(
+        fd,
+        std::span<uint8_t>{
+            reinterpret_cast<uint8_t*>(payload.data()), payload.size()}));
+  }
+  return Response{decoded.header, std::move(payload)};
+}
+
+class FSKitRpcChannelTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    int sockets[2];
+    ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    channel_.reset(new FSKitRpcChannel(
+        folly::File{sockets[0], true},
+        nullptr,
+        std::make_shared<ProcessInfoCache>(),
+        peerTimeout_));
+    clientSocket_ = folly::File{sockets[1], true};
+    stopFuture_.emplace(channel_->initialize().get());
+  }
+
+  void TearDown() override {
+    clientSocket_.close();
+    if (stopFuture_) {
+      std::move(*stopFuture_).get(10s);
+    }
+    channel_.reset();
+  }
+
+  std::string helloPayload() {
+    fskit::rpc::v1::HelloRequest hello;
+    hello.set_minimum_version(1);
+    hello.set_maximum_version(1);
+    hello.set_maximum_frame_bytes(fskit::rpc::kMaximumFrameBytes);
+    hello.set_maximum_read_bytes(fskit::rpc::kMaximumReadBytes);
+    hello.set_maximum_write_bytes(fskit::rpc::kMaximumWriteBytes);
+    return hello.SerializeAsString();
+  }
+
+  void completeHello(uint64_t requestId = 1) {
+    const auto frame =
+        makeFrame(fskit::rpc::Opcode::Hello, requestId, helloPayload());
+    writeAll(clientSocket_.fd(), frame);
+    const auto response = readResponse(clientSocket_.fd());
+    ASSERT_EQ(requestId, response.header.requestId);
+    ASSERT_EQ(0, response.header.error);
+  }
+
+  std::chrono::nanoseconds peerTimeout_{1min};
+  folly::File clientSocket_;
+  std::unique_ptr<FSKitRpcChannel, FsChannelDeleter> channel_;
+  std::optional<FsChannel::StopFuture> stopFuture_;
+};
+
+TEST_F(FSKitRpcChannelTest, fragmentedHelloNegotiatesVersionAndLimits) {
+  const auto frame = makeFrame(fskit::rpc::Opcode::Hello, 7, helloPayload());
+  writeAll(clientSocket_.fd(), std::span<const uint8_t>{frame}.first(5));
+  writeAll(clientSocket_.fd(), std::span<const uint8_t>{frame}.subspan(5));
+
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(fskit::rpc::FrameKind::Response, response.header.kind);
+  EXPECT_EQ(fskit::rpc::Opcode::Hello, response.header.opcode);
+  EXPECT_EQ(7, response.header.requestId);
+  EXPECT_EQ(0, response.header.error);
+  fskit::rpc::v1::HelloResponse hello;
+  ASSERT_TRUE(hello.ParseFromString(response.payload));
+  EXPECT_EQ(fskit::rpc::kProtocolVersion, hello.version());
+  EXPECT_EQ(fskit::rpc::kMaximumFrameBytes, hello.maximum_frame_bytes());
+  EXPECT_EQ(fskit::rpc::kMaximumReadBytes, hello.maximum_read_bytes());
+  EXPECT_EQ(fskit::rpc::kMaximumWriteBytes, hello.maximum_write_bytes());
+}
+
+TEST_F(FSKitRpcChannelTest, coalescedPipelinedPingsUseRequestIds) {
+  completeHello();
+  const auto first = makeFrame(fskit::rpc::Opcode::Ping, 11);
+  const auto second = makeFrame(fskit::rpc::Opcode::Ping, 12);
+  std::vector<uint8_t> requests(first);
+  requests.insert(requests.end(), second.begin(), second.end());
+
+  writeAll(clientSocket_.fd(), requests);
+
+  const auto firstResponse = readResponse(clientSocket_.fd());
+  const auto secondResponse = readResponse(clientSocket_.fd());
+  EXPECT_EQ(0, firstResponse.header.error);
+  EXPECT_EQ(0, secondResponse.header.error);
+  EXPECT_EQ(
+      (std::set<uint64_t>{11, 12}),
+      (std::set<uint64_t>{
+          firstResponse.header.requestId, secondResponse.header.requestId}));
+}
+
+using Replies = std::set<std::pair<uint64_t, uint32_t>>;
+
+// The request ID and the error of each of the next `count` replies. A reply
+// that does not come fails the test instead of blocking it.
+Replies readReplies(int fd, int count) {
+  Replies replies;
+  for (int reply = 0; reply < count; ++reply) {
+    if (!isReadable(fd, 10s)) {
+      ADD_FAILURE() << "reply " << reply << " did not arrive";
+      break;
+    }
+    const auto response = readResponse(fd);
+    replies.emplace(response.header.requestId, response.header.error);
+  }
+  return replies;
+}
+
+// The tests below send a second Hello where they need a frame with a payload.
+// The channel answers it with EALREADY once it has parsed and checked the
+// payload, and with EPROTO when the payload is damaged.
+
+TEST_F(FSKitRpcChannelTest, frameWrittenOneByteAtATimeIsServed) {
+  completeHello();
+  const auto frame = makeFrame(fskit::rpc::Opcode::Hello, 7, helloPayload());
+
+  for (const auto& byte : frame) {
+    writeAll(clientSocket_.fd(), std::span<const uint8_t>{&byte, 1});
+  }
+
+  EXPECT_EQ((Replies{{7, EALREADY}}), readReplies(clientSocket_.fd(), 1));
+}
+
+TEST_F(FSKitRpcChannelTest, payloadWrittenAfterAPauseIsServed) {
+  completeHello();
+  const auto frame = makeFrame(fskit::rpc::Opcode::Hello, 7, helloPayload());
+  const std::span<const uint8_t> bytes{frame};
+
+  writeAll(clientSocket_.fd(), bytes.first(fskit::rpc::kFrameHeaderSize));
+  // By now the channel has the header and has found nothing behind it. A
+  // frame that is not complete gets no reply.
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 100ms));
+  writeAll(clientSocket_.fd(), bytes.subspan(fskit::rpc::kFrameHeaderSize));
+
+  EXPECT_EQ((Replies{{7, EALREADY}}), readReplies(clientSocket_.fd(), 1));
+}
+
+TEST_F(FSKitRpcChannelTest, frameBehindAPayloadInOneWriteIsServed) {
+  completeHello();
+  auto frames = makeFrame(fskit::rpc::Opcode::Hello, 11, helloPayload());
+  const auto ping = makeFrame(fskit::rpc::Opcode::Ping, 12);
+  frames.insert(frames.end(), ping.begin(), ping.end());
+
+  writeAll(clientSocket_.fd(), frames);
+
+  EXPECT_EQ(
+      (Replies{{11, EALREADY}, {12, 0}}), readReplies(clientSocket_.fd(), 2));
+}
+
+TEST_F(FSKitRpcChannelTest, payloadLargerThanTheReadBufferIsReadInPieces) {
+  completeHello();
+  // 48 KiB of an unknown field (number 1000, length-delimited), then the
+  // Hello fields. The parser finds the Hello fields only if exactly the bytes
+  // of the unknown field are in front of them.
+  std::string payload{"\xc2\x3e\x80\x80\x03"};
+  for (size_t index = 0; index < (48 << 10); ++index) {
+    payload.push_back(static_cast<char>(index % 251));
+  }
+  payload += helloPayload();
+  auto frames = makeFrame(fskit::rpc::Opcode::Hello, 21, payload);
+  const auto ping = makeFrame(fskit::rpc::Opcode::Ping, 22);
+  frames.insert(frames.end(), ping.begin(), ping.end());
+  const std::span<const uint8_t> bytes{frames};
+
+  // Pieces smaller and larger than the channel's 16 KiB read buffer. The last
+  // one has the end of the payload and the Ping.
+  size_t sent = 0;
+  for (const auto piece : std::array<size_t, 4>{100, 7000, 30000, 5}) {
+    writeAll(clientSocket_.fd(), bytes.subspan(sent, piece));
+    sent += piece;
+    // Lets the channel take this piece before the next one arrives.
+    EXPECT_FALSE(isReadable(clientSocket_.fd(), 20ms));
+  }
+  writeAll(clientSocket_.fd(), bytes.subspan(sent));
+
+  EXPECT_EQ(
+      (Replies{{21, EALREADY}, {22, 0}}), readReplies(clientSocket_.fd(), 2));
+}
+
+TEST_F(FSKitRpcChannelTest, streamEndInsideAFrameEndsTheSession) {
+  completeHello();
+  const auto frame = makeFrame(fskit::rpc::Opcode::Hello, 7, helloPayload());
+
+  writeAll(
+      clientSocket_.fd(),
+      std::span<const uint8_t>{frame}.first(frame.size() - 1));
+  clientSocket_.close();
+
+  auto stopData = std::move(*stopFuture_).get(10s);
+  stopFuture_.reset();
+  EXPECT_TRUE(stopData->isUnmounted());
+}
+
+TEST_F(FSKitRpcChannelTest, unmountEndsASessionThatWaitsForAFrame) {
+  for (int round = 0; round < 300; ++round) {
+    if (round != 0) {
+      TearDown();
+      SetUp();
+    }
+    // The session thread goes back to wait for the next frame while the
+    // reply to Hello is on its way.
+    completeHello();
+
+    std::move(channel_->unmount(UnmountOptions{})).get(10s);
+
+    auto stopData = std::move(*stopFuture_).get(10s);
+    stopFuture_.reset();
+    ASSERT_TRUE(stopData->isUnmounted());
+  }
+}
+
+// Sends Pings and reads no reply, until the channel has taken no byte for a
+// second. By then its socket is full of replies, and one of its threads
+// sleeps in a send.
+void sendPingsUntilTheChannelStalls(int fd) {
+  for (uint64_t requestId = 100; requestId < 1'000'000; ++requestId) {
+    const auto ping = makeFrame(fskit::rpc::Opcode::Ping, requestId);
+    std::span<const uint8_t> rest{ping};
+    while (!rest.empty()) {
+      // On macOS send() waits for room even with MSG_DONTWAIT, so each send
+      // follows a poll() that saw room.
+      pollfd descriptor{.fd = fd, .events = POLLOUT, .revents = 0};
+      if (::poll(&descriptor, 1, 1000) == 0) {
+        return;
+      }
+      const auto sent = ::send(fd, rest.data(), rest.size(), 0);
+      ASSERT_GT(sent, 0);
+      rest = rest.subspan(static_cast<size_t>(sent));
+    }
+  }
+  FAIL() << "the channel never stopped taking Pings";
+}
+
+TEST_F(FSKitRpcChannelTest, unmountAfterPeerShutdownEndsABlockedSend) {
+  completeHello();
+  ASSERT_NO_FATAL_FAILURE(sendPingsUntilTheChannelStalls(clientSocket_.fd()));
+  // On macOS this does not wake the blocked send, and from here on a
+  // shutdown(SHUT_RDWR) of the channel's socket fails with ENOTCONN.
+  ASSERT_EQ(0, ::shutdown(clientSocket_.fd(), SHUT_RDWR));
+
+  std::move(channel_->unmount(UnmountOptions{})).get(10s);
+
+  auto stopData = std::move(*stopFuture_).get(10s);
+  stopFuture_.reset();
+  EXPECT_TRUE(stopData->isUnmounted());
+}
+
+TEST_F(FSKitRpcChannelTest, rejectsRequestsBeforeHello) {
+  const auto frame = makeFrame(fskit::rpc::Opcode::Ping, 9);
+
+  writeAll(clientSocket_.fd(), frame);
+
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(9, response.header.requestId);
+  EXPECT_EQ(EPROTO, response.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {
+  const auto frame = fskit::rpc::encodeFrameHeader(
+      fskit::rpc::FrameHeader{
+          .kind = fskit::rpc::FrameKind::Request,
+          .opcode = fskit::rpc::Opcode::Ping,
+          .requestId = 1,
+          .payloadLength = fskit::rpc::kMaximumFrameBytes,
+      });
+
+  writeAll(clientSocket_.fd(), frame);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  std::array<uint8_t, 1> byte;
+  EXPECT_EQ(0, ::read(clientSocket_.fd(), byte.data(), byte.size()));
+  auto stopData = std::move(*stopFuture_).get(10s);
+  stopFuture_.reset();
+  EXPECT_TRUE(stopData->isUnmounted());
+}
+
+} // namespace
+} // namespace facebook::eden

@@ -16,3 +16,22 @@ cpp_unittest(
         "//eden/fs/fskit/rpc:protocol",
     ],
 )
+
+cpp_unittest(
+    name = "rpc_channel_test",
+    srcs = ["FSKitRpcChannelTest.cpp"],
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    network_access = network_access_utils.none(),
+    deps = [
+        "fbsource//third-party/googletest:gtest",
+        "fbsource//xplat/folly:file",
+        "fbsource//xplat/folly/futures:core",
+        "//eden/common/utils:process_info_cache",
+        "//eden/fs/fskit:dispatcher",
+        "//eden/fs/fskit/rpc:fskit_rpc_proto-cpp",
+        "//eden/fs/fskit/rpc:protocol",
+        "//eden/fs/fskit/rpc:rpc_channel",
+    ],
+)

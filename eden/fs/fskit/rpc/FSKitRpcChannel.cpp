@@ -1,0 +1,521 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+#include "eden/fs/fskit/rpc/FSKitRpcChannel.h"
+
+#include <folly/Exception.h>
+#include <folly/chrono/Conv.h>
+#include <folly/executors/CPUThreadPoolExecutor.h>
+#include <folly/executors/task_queue/LifoSemMPMCQueue.h>
+#include <folly/executors/thread_factory/InitThreadFactory.h>
+#include <folly/executors/thread_factory/NamedThreadFactory.h>
+#include <folly/logging/xlog.h>
+#include <folly/small_vector.h>
+
+#include <sys/event.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <system_error>
+
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
+#include "eden/common/utils/ProcessInfoCache.h"
+#include "eden/fs/fskit/FSKitDispatcher.h"
+#include "eden/fs/fskit/rpc/FSKitRpc.pb.h"
+
+namespace facebook::eden {
+namespace {
+
+// Each dispatch thread blocks on one request, so this bounds the mount's
+// operation concurrency. FuseChannel uses the same worker count.
+constexpr size_t kDispatchThreadCount = 16;
+constexpr size_t kDispatchQueueCapacity = 64;
+// Refuse peers that negotiate frames too small to carry a readdir page or an
+// invalidation batch.
+constexpr uint32_t kMinimumNegotiatedFrameBytes = 64 << 10;
+// Darwin's unix-socket buffers default to 8KiB (net.local.stream.*space);
+// bulk frames run up to 1MiB of raw bytes, so each would otherwise drain
+// through the socket in ~8KiB producer/consumer wakeup cycles.
+constexpr int kSocketBufferBytes = 1 << 20;
+
+// These threads sit on the synchronous path of every filesystem operation;
+// Darwin schedules default-QoS threads on efficiency cores, which lengthens
+// each request's wakeup chain. No-op elsewhere.
+void markServiceThread() {
+#ifdef __APPLE__
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
+}
+
+using DispatchQueue = folly::LifoSemMPMCQueue<
+    folly::CPUThreadPoolExecutor::CPUTask,
+    folly::QueueBehaviorIfFull::BLOCK>;
+
+struct FSKitRpcStopData final : FsStopData {
+  bool isUnmounted() override {
+    return true;
+  }
+
+  FsChannelInfo extractTakeoverInfo() override {
+    return FSKitChannelData{};
+  }
+};
+
+void writeFully(int fd, const iovec* input, size_t count) {
+  folly::small_vector<iovec, 4> buffers(input, input + count);
+  size_t index = 0;
+  while (index < buffers.size()) {
+    msghdr message{};
+    message.msg_iov = &buffers[index];
+    message.msg_iovlen =
+        static_cast<decltype(message.msg_iovlen)>(buffers.size() - index);
+#ifdef MSG_NOSIGNAL
+    constexpr int flags = MSG_NOSIGNAL;
+#else
+    constexpr int flags = 0;
+#endif
+    const auto result = ::sendmsg(fd, &message, flags);
+    if (result < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        throw std::system_error(
+            ETIMEDOUT,
+            std::generic_category(),
+            "FSKit RPC peer stopped reading");
+      }
+      folly::throwSystemError("writing FSKit RPC socket");
+    }
+    size_t written = static_cast<size_t>(result);
+    while (index < buffers.size() && written >= buffers[index].iov_len) {
+      written -= buffers[index].iov_len;
+      ++index;
+    }
+    if (index < buffers.size() && written != 0) {
+      buffers[index].iov_base =
+          static_cast<uint8_t*>(buffers[index].iov_base) + written;
+      buffers[index].iov_len -= written;
+    }
+  }
+}
+
+// SO_SNDTIMEO bounds each sendmsg() call, so a slow peer that keeps draining
+// never trips it; only a peer that makes no progress for the whole timeout
+// does.
+void setSendTimeout(int fd, std::chrono::nanoseconds timeout) {
+  if (timeout == std::chrono::nanoseconds::zero()) {
+    return;
+  }
+  const auto value = folly::to<struct timeval>(timeout);
+  if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &value, sizeof(value)) != 0) {
+    XLOGF(
+        WARN,
+        "FSKit RPC sends will have no deadline: {}",
+        std::error_code{errno, std::generic_category()}.message());
+  }
+}
+
+} // namespace
+
+/**
+ * Reads the session socket for the session thread. One receive takes whatever
+ * the socket holds, so a frame that has arrived in full costs one receive.
+ *
+ * This never sleeps in a receive. It waits in kevent() and receives with
+ * MSG_DONTWAIT, because on macOS a blocking read() that enters the kernel
+ * during a shutdown() of the socket or of its peer can miss the wake-up and
+ * stay blocked.
+ */
+class FSKitRpcChannel::SessionReader {
+ public:
+  explicit SessionReader(int fd) : fd_{fd} {
+    const int queue = ::kqueue();
+    folly::checkUnixError(queue, "creating FSKit RPC kqueue");
+    queue_ = folly::File{queue, /*ownsFd=*/true};
+    struct kevent change;
+    EV_SET(&change, fd_, EVFILT_READ, EV_ADD, 0, 0, nullptr);
+    while (::kevent(queue_.fd(), &change, 1, nullptr, 0, nullptr) < 0) {
+      if (errno != EINTR) {
+        folly::throwSystemError("registering FSKit RPC socket");
+      }
+    }
+  }
+
+  /**
+   * Fills `bytes`. `frameStart` says that these are the first bytes of a
+   * frame. The stream may end only there, and then this returns false.
+   */
+  bool readFully(std::span<uint8_t> bytes, bool frameStart) {
+    if (frameStart) {
+      starved_ = false;
+    }
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+      if (begin_ == end_) {
+        const bool betweenFrames = frameStart && offset == 0;
+        // Between frames the socket is usually empty, and inside a frame the
+        // rest is usually there. Once a receive inside a frame found nothing,
+        // the peer is slower than this thread, and the rest of that frame
+        // waits first too.
+        //
+        // TODO: receive first here while frame starts keep finding bytes in
+        // the socket. With Writes queued that saved 5 to 6% of this thread's
+        // instructions. With one request at a time a receive-first rule costs
+        // one more system call per request, so how often a frame start finds
+        // bytes under a real workload decides it.
+        const bool waitFirst = betweenFrames || starved_;
+        const auto wanted = bytes.size() - offset;
+        // A remainder as large as the buffer goes straight to its
+        // destination.
+        const bool direct = wanted >= buffer_.size();
+        const auto received = direct
+            ? receiveSome(bytes.data() + offset, wanted, waitFirst)
+            : receiveSome(buffer_.data(), buffer_.size(), waitFirst);
+        if (received == 0) {
+          if (betweenFrames) {
+            return false;
+          }
+          throw std::system_error(
+              ECONNRESET,
+              std::generic_category(),
+              "FSKit RPC peer closed a partial frame");
+        }
+        if (direct) {
+          offset += received;
+          continue;
+        }
+        begin_ = 0;
+        end_ = received;
+      }
+      const auto count = std::min(bytes.size() - offset, end_ - begin_);
+      std::memcpy(bytes.data() + offset, buffer_.data() + begin_, count);
+      begin_ += count;
+      offset += count;
+    }
+    return true;
+  }
+
+ private:
+  void waitUntilReadable() {
+    struct kevent event;
+    while (::kevent(queue_.fd(), nullptr, 0, &event, 1, nullptr) < 0) {
+      if (errno != EINTR) {
+        folly::throwSystemError("waiting on FSKit RPC kqueue");
+      }
+    }
+  }
+
+  /**
+   * Receives at least one byte, or returns 0 at the end of the stream. Waits
+   * before the first receive when `waitFirst` is set, and after every receive
+   * that found nothing.
+   */
+  size_t receiveSome(uint8_t* data, size_t size, bool waitFirst) {
+    for (;;) {
+      if (waitFirst) {
+        waitUntilReadable();
+      }
+      const auto result = ::recv(fd_, data, size, MSG_DONTWAIT);
+      if (result >= 0) {
+        return static_cast<size_t>(result);
+      }
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        starved_ = true;
+        waitFirst = true;
+        continue;
+      }
+      if (errno != EINTR) {
+        folly::throwSystemError("reading FSKit RPC socket");
+      }
+    }
+  }
+
+  int fd_;
+  // A kqueue that keeps its EVFILT_READ registration for the socket, where
+  // poll() sets one up on every call.
+  folly::File queue_;
+  size_t begin_{0};
+  size_t end_{0};
+  bool starved_{false};
+  std::array<uint8_t, 16 << 10> buffer_;
+};
+
+FSKitRpcChannel::FSKitRpcChannel(
+    folly::File socket,
+    std::unique_ptr<FSKitDispatcher> dispatcher,
+    std::shared_ptr<ProcessInfoCache> processInfoCache,
+    std::chrono::nanoseconds peerTimeout)
+    : socket_{std::move(socket)},
+      dispatcher_{std::move(dispatcher)},
+      processAccessLog_{
+          std::make_shared<ProcessAccessLog>(std::move(processInfoCache))},
+      peerTimeout_{peerTimeout} {
+#ifdef SO_NOSIGPIPE
+  int enabled = 1;
+  setsockopt(socket_.fd(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+  // Best effort; the protocol tolerates any buffer size.
+  int bufferBytes = kSocketBufferBytes;
+  setsockopt(
+      socket_.fd(), SOL_SOCKET, SO_SNDBUF, &bufferBytes, sizeof(bufferBytes));
+  setsockopt(
+      socket_.fd(), SOL_SOCKET, SO_RCVBUF, &bufferBytes, sizeof(bufferBytes));
+  setSendTimeout(socket_.fd(), peerTimeout_);
+}
+
+FSKitRpcChannel::~FSKitRpcChannel() {
+  requestStop();
+  if (sessionThread_.joinable()) {
+    sessionThread_.join();
+  }
+}
+
+void FSKitRpcChannel::destroy() {
+  delete this;
+}
+
+const char* FSKitRpcChannel::getName() const {
+  return "fskit";
+}
+
+folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
+  dispatchPool_ = std::make_unique<folly::CPUThreadPoolExecutor>(
+      kDispatchThreadCount,
+      std::make_unique<DispatchQueue>(kDispatchQueueCapacity),
+      std::make_shared<folly::InitThreadFactory>(
+          std::make_shared<folly::NamedThreadFactory>("FSKitRpcDispatch"),
+          [] { markServiceThread(); }));
+  sessionThread_ = std::thread([this] {
+    markServiceThread();
+    processSession();
+  });
+  return folly::makeFuture<StopFuture>(stopPromise_.getSemiFuture());
+}
+
+folly::SemiFuture<folly::Unit> FSKitRpcChannel::unmount(
+    UnmountOptions /*options*/) {
+  requestStop();
+  return folly::makeSemiFuture();
+}
+
+bool FSKitRpcChannel::takeoverStop() {
+  return false;
+}
+
+const std::shared_ptr<ProcessAccessLog>&
+FSKitRpcChannel::getProcessAccessLog() {
+  return processAccessLog_;
+}
+
+ImmediateFuture<folly::Unit> FSKitRpcChannel::waitForPendingWrites() {
+  return folly::unit;
+}
+
+folly::coro::now_task<folly::Unit> FSKitRpcChannel::co_waitForPendingWrites() {
+  co_return folly::unit;
+}
+
+ImmediateFuture<folly::Unit> FSKitRpcChannel::completeInvalidations() {
+  return folly::unit;
+}
+
+folly::coro::now_task<folly::Unit> FSKitRpcChannel::co_completeInvalidations() {
+  co_return folly::unit;
+}
+
+void FSKitRpcChannel::processSession() {
+  try {
+    reader_ = std::make_unique<SessionReader>(socket_.fd());
+    while (!stopRequested_.load(std::memory_order_acquire)) {
+      std::array<uint8_t, fskit::rpc::kFrameHeaderSize> headerBytes;
+      if (!reader_->readFully(headerBytes, true)) {
+        break;
+      }
+      const auto decoded = fskit::rpc::decodeFrameHeader(headerBytes);
+      if (!decoded.hasValue ||
+          decoded.header.kind != fskit::rpc::FrameKind::Request ||
+          decoded.header.requestId == 0 || decoded.header.error != 0) {
+        throw std::system_error(
+            EPROTO, std::generic_category(), "invalid FSKit RPC frame");
+      }
+      Request request{
+          .header = decoded.header,
+          .payload = std::vector<uint8_t>(decoded.header.payloadLength),
+          .raw = {},
+      };
+      if (!request.payload.empty()) {
+        reader_->readFully(request.payload, false);
+      }
+      if (decoded.header.rawLength != 0) {
+        if (decoded.header.kind != fskit::rpc::FrameKind::Request ||
+            decoded.header.opcode != fskit::rpc::Opcode::Write) {
+          throw std::system_error(
+              EPROTO,
+              std::generic_category(),
+              "unexpected raw bytes on FSKit RPC frame");
+        }
+        request.raw.resize(decoded.header.rawLength);
+        reader_->readFully(request.raw, false);
+      }
+      dispatchPool_->add([this, request = std::move(request)]() mutable {
+        try {
+          dispatchRequest(std::move(request));
+        } catch (const std::exception& error) {
+          if (!stopRequested_.load(std::memory_order_acquire)) {
+            XLOGF(WARN, "FSKit RPC dispatch failed: {}", error.what());
+          }
+          requestStop();
+        }
+      });
+    }
+  } catch (const std::exception& error) {
+    if (!stopRequested_.load(std::memory_order_acquire)) {
+      XLOGF(WARN, "FSKit RPC session failed: {}", error.what());
+    }
+  }
+
+  requestStop();
+  dispatchPool_->join();
+  dispatchPool_.reset();
+  finishSession();
+}
+
+void FSKitRpcChannel::dispatchRequest(Request request) {
+  switch (request.header.opcode) {
+    case fskit::rpc::Opcode::Hello:
+      handleHello(request);
+      return;
+    case fskit::rpc::Opcode::Ping:
+      handlePing(request);
+      return;
+    default:
+      sendResponse(request.header, {}, EOPNOTSUPP);
+      return;
+  }
+}
+
+void FSKitRpcChannel::handleHello(const Request& request) {
+  fskit::rpc::v1::HelloRequest hello;
+  if (!hello.ParseFromArray(
+          request.payload.data(), static_cast<int>(request.payload.size())) ||
+      hello.minimum_version() > fskit::rpc::kProtocolVersion ||
+      hello.maximum_version() < fskit::rpc::kProtocolVersion ||
+      hello.maximum_frame_bytes() < kMinimumNegotiatedFrameBytes ||
+      hello.maximum_read_bytes() == 0 || hello.maximum_write_bytes() == 0) {
+    sendResponse(request.header, {}, EPROTO);
+    return;
+  }
+
+  bool expected = false;
+  if (!helloComplete_.compare_exchange_strong(expected, true)) {
+    sendResponse(request.header, {}, EALREADY);
+    return;
+  }
+
+  const auto frameBytes =
+      std::min(hello.maximum_frame_bytes(), fskit::rpc::kMaximumFrameBytes);
+  const auto readBytes =
+      std::min(hello.maximum_read_bytes(), fskit::rpc::kMaximumReadBytes);
+  const auto writeBytes =
+      std::min(hello.maximum_write_bytes(), fskit::rpc::kMaximumWriteBytes);
+  negotiatedFrameBytes_.store(frameBytes, std::memory_order_release);
+  negotiatedReadBytes_.store(readBytes, std::memory_order_release);
+  negotiatedWriteBytes_.store(writeBytes, std::memory_order_release);
+
+  fskit::rpc::v1::HelloResponse response;
+  response.set_version(fskit::rpc::kProtocolVersion);
+  response.set_features(0);
+  response.set_maximum_frame_bytes(frameBytes);
+  response.set_maximum_read_bytes(readBytes);
+  response.set_maximum_write_bytes(writeBytes);
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handlePing(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire)) {
+    sendResponse(request.header, {}, EPROTO);
+    return;
+  }
+  fskit::rpc::v1::PingRequest ping;
+  if (!ping.ParseFromArray(
+          request.payload.data(), static_cast<int>(request.payload.size()))) {
+    sendResponse(request.header, {}, EPROTO);
+    return;
+  }
+  sendResponse(request.header, {});
+}
+
+void FSKitRpcChannel::sendResponse(
+    const fskit::rpc::FrameHeader& request,
+    std::string_view payload,
+    uint32_t error) {
+  const auto header = fskit::rpc::encodeFrameHeader(
+      fskit::rpc::FrameHeader{
+          .kind = fskit::rpc::FrameKind::Response,
+          .opcode = request.opcode,
+          .requestId = request.requestId,
+          .payloadLength = static_cast<uint32_t>(payload.size()),
+          .error = error,
+      });
+  std::array<iovec, 2> buffers{
+      iovec{
+          .iov_base = const_cast<uint8_t*>(header.data()),
+          .iov_len = header.size(),
+      },
+      iovec{
+          .iov_base = const_cast<char*>(payload.data()),
+          .iov_len = payload.size(),
+      },
+  };
+  writeFrame(buffers.data(), buffers.size());
+}
+
+void FSKitRpcChannel::writeFrame(const iovec* buffers, size_t count) {
+  std::lock_guard<std::mutex> guard{writeMutex_};
+  // requestStop() sets the flag before it shuts the socket down, so the socket
+  // may still take bytes here, behind another writer's partial frame.
+  if (stopRequested_.load(std::memory_order_acquire)) {
+    throw std::system_error(
+        EPIPE, std::generic_category(), "FSKit RPC session stopped");
+  }
+  try {
+    writeFully(socket_.fd(), buffers, count);
+  } catch (const std::exception& error) {
+    if (!stopRequested_.load(std::memory_order_acquire)) {
+      XLOGF(WARN, "FSKit RPC write failed; disconnecting: {}", error.what());
+    }
+    // The failed write may have left a partial frame on the stream. Stop
+    // before releasing the lock so no other frame can follow it, and so
+    // waiting writers fail at once rather than each timing out.
+    requestStop();
+    throw;
+  }
+}
+
+void FSKitRpcChannel::requestStop() {
+  if (!stopRequested_.exchange(true, std::memory_order_acq_rel)) {
+    shutdown(socket_.fd(), SHUT_RDWR);
+    // After the peer's shutdown() the call above fails and wakes no sender.
+    shutdown(socket_.fd(), SHUT_WR);
+  }
+}
+
+void FSKitRpcChannel::finishSession() {
+  if (!sessionFinished_.exchange(true, std::memory_order_acq_rel)) {
+    stopPromise_.setValue(std::make_unique<FSKitRpcStopData>());
+  }
+}
+
+} // namespace facebook::eden
