@@ -28,6 +28,8 @@ from .. import (
     context,
     copies,
     error,
+    hunkpatterns,
+    hunkpatternutil,
     mutation,
     rewriteutil,
     scmutil,
@@ -40,7 +42,15 @@ from .cmdtable import command
 
 @command(
     "uncommit|unc",
-    [("", "keep", False, _("allow an empty commit after uncommiting"))]
+    [
+        ("", "keep", False, _("allow an empty commit after uncommiting")),
+        (
+            "",
+            "dry-run",
+            None,
+            _("list the changes that would be uncommitted and change nothing"),
+        ),
+    ]
     + cmdutil.walkopts,
     _("[OPTION]... [FILE]..."),
     legacyaliases=["unco", "uncom", "uncomm", "uncommi"],
@@ -71,6 +81,19 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
     the list of changed files in the current commit, but are not modified on
     disk, so they appear as pending changes in the working copy.
 
+    To uncommit only part of a file's changes, name it with a hunk pattern such
+    as ``FILE@@-10,2+10,2``, with line numbers from :prog:`diff -c .` (see
+    :prog:`help patterns`). The chosen changes are removed from the commit
+    and left as pending changes; the files on disk are not modified.
+    ``--dry-run`` lists the changes that would be uncommitted. Renames,
+    copies, deletions, mode changes and binary files are uncommitted whole.
+
+    .. container:: agent
+
+       To move some changes of the current commit back to the working copy,
+       name them with hunk patterns. Check with ``--dry-run``, then run the
+       same command without it.
+
     .. note::
 
        Running :prog:`uncommit` is similar to running :prog:`undo --keep`
@@ -78,6 +101,9 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
        only undo a commit if it was the last operation you performed,
        :prog:`uncommit` can uncommit any draft commit you check out.
     """
+
+    hunkpatternutil.enabled(ui, opts, ("dry_run",))
+    partial = hunkpatternutil.used(ui, pats, opts)
 
     with repo.wlock(), repo.lock():
         if not pats and not repo.ui.configbool("experimental", "uncommitondirtywdir"):
@@ -88,8 +114,14 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
             raise error.Abort(_("cannot uncommit merge changeset"))
         descendants = list(repo.nodes("descendants(%n) - %n", old.node(), old.node()))
 
+        if partial:
+            return _uncommitselected(ui, repo, old, pats, opts, descendants)
+
+        match = scmutil.match(old, pats, opts)
+        if opts.get("dry_run"):
+            return _previewfiles(ui, repo, old, match, opts.get("keep"), descendants)
+
         with repo.transaction("uncommit"):
-            match = scmutil.match(old, pats, opts)
             newid = commitfilteredctx(repo, old, match, opts.get("keep"))
             if newid is None:
                 ui.status(_("nothing to uncommit\n"))
@@ -97,25 +129,95 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
             if descendants and newid == old.p1().node():
                 raise _removalabort()
 
-            mapping = {}
-            if newid != old.p1().node():
-                # Move local changes on filtered changeset
-                mapping[old.node()] = (newid,)
-            else:
-                # Fully removed the old commit
-                mapping[old.node()] = ()
-
-            scmutil.cleanupnodes(repo, mapping, "uncommit")
-
-            with repo.dirstate.parentchange():
-                repo.dirstate.setparents(newid, nullid)
-                s = repo.status(old.p1(), old, match=match)
-                fixdirstate(repo, old, repo[newid], s)
+            _replace(repo, old, newid, repo.status(old.p1(), old, match=match))
 
         if descendants and newid != old.p1().node():
             rewriteutil.restackdescendants(
                 ui, repo, old.node(), descendants, "uncommit"
             )
+
+
+def _replace(repo, old, newid, status) -> None:
+    """Replace ``old`` with ``newid`` (its parent if it was fully uncommitted)
+    and make the working copy's pending changes relative to it.
+
+    ``status`` is the status from ``newid`` to ``old``, or one that lists the
+    same files.
+    """
+    if newid != old.p1().node():
+        # Move local changes on filtered changeset
+        mapping = {old.node(): (newid,)}
+    else:
+        # Fully removed the old commit
+        mapping = {old.node(): ()}
+
+    scmutil.cleanupnodes(repo, mapping, "uncommit")
+
+    with repo.dirstate.parentchange():
+        repo.dirstate.setparents(newid, nullid)
+        fixdirstate(repo, old, repo[newid], status)
+
+
+def _uncommitselected(ui, repo, old, pats, opts, descendants) -> int:
+    """Uncommit the changes file patterns choose.
+
+    The new commit is ``old`` without the chosen changes, built in memory;
+    the files on disk are not modified. ``descendants`` of ``old`` are
+    restacked onto it as for a partial uncommit by file.
+    """
+    base = old.p1()
+    patterns, _bodies = hunkpatternutil.parseargs(
+        ui, pats, opts, "uncommit", content=False
+    )
+    # All of the commit's changes, so renames show as renames.
+    changes = hunkpatternutil.selectable(
+        ui, repo, base, old, scmutil.match(old, [], opts)
+    )
+    selection = hunkpatternutil.choose(changes, patterns, old)
+    whole, partial, kept = hunkpatternutil.remaining(ui, repo, changes, selection, base)
+    touched = {
+        path for header in whole + partial for path in hunkpatterns.selectpaths(header)
+    }
+    files, filectx = _remaining(repo, old, touched, kept)
+    if descendants and not files and not opts.get("keep"):
+        raise _removalabort()
+    if opts.get("dry_run"):
+        hunkpatternutil.show(ui, changes, selection)
+        return 0
+
+    ui.metrics.inc("uncommit.partial", 1)
+    with repo.transaction("uncommit"):
+        if files or opts.get("keep"):
+            newid = _recommit(repo, old, files, lambda _r, _m, path: filectx(path))
+        else:
+            newid = base.node()
+        _replace(repo, old, newid, repo.status(repo[newid], old))
+    hunkpatternutil.report(ui, changes, selection)
+    if descendants and newid != base.node():
+        rewriteutil.restackdescendants(ui, repo, old.node(), descendants, "uncommit")
+    return 0
+
+
+def _remaining(repo, old, touched, kept):
+    """What is left of ``old`` when the files in ``touched`` get the content
+    of ``kept``.
+
+    Return ``(files, filectx)``: the files that still differ from the parent,
+    and a function giving the new content of a file (None if it is absent).
+    """
+    base = old.p1()
+
+    def filectx(path):
+        if path in touched:
+            return kept[path]
+        return old[path] if path in old else None
+
+    files = sorted(
+        path
+        for path in set(old.files()) | touched
+        if cmdutil.filediffers(base[path] if path in base else None, filectx(path))
+    )
+    return files, filectx
 
 
 def _removalabort():
@@ -126,20 +228,45 @@ def _removalabort():
     )
 
 
-def commitfilteredctx(repo, ctx, match, allowempty):
-    """Recommit ctx with changed files not in match. Return the new
-    node identifier, or None if nothing changed.
-    """
-    base = ctx.p1()
-    # ctx
+def _filesplan(ctx, match):
+    """Which files uncommitting the files ``match`` matches takes out of
+    ``ctx`` and which stay: ``(exclude, files)``, or None if it changes
+    nothing"""
     initialfiles = set(ctx.visiblefiles())
     exclude = set(f for f in initialfiles if match(f))
 
     # No files matched commit, so nothing excluded
     if initialfiles and not exclude:
         return None
+    return exclude, initialfiles - exclude
 
-    files = initialfiles - exclude
+
+def _previewfiles(ui, repo, old, match, keep, descendants) -> int:
+    """List the changes uncommitting the files ``match`` matches would take
+    out of ``old``, as ``commitfilteredctx`` takes them"""
+    plan = _filesplan(old, match)
+    if plan is None:
+        ui.status(_("nothing to uncommit\n"))
+        return 1
+    exclude, files = plan
+    if descendants and not files and not keep:
+        raise _removalabort()
+    status = repo.status(old.p1(), old, match=scmutil.matchfiles(repo, exclude))
+    for letter, paths in zip("MAR", (status.modified, status.added, status.removed)):
+        for path in paths:
+            ui.write("%s %s\n" % (letter, path))
+    return 0
+
+
+def commitfilteredctx(repo, ctx, match, allowempty):
+    """Recommit ctx with changed files not in match. Return the new
+    node identifier, or None if nothing changed.
+    """
+    base = ctx.p1()
+    plan = _filesplan(ctx, match)
+    if plan is None:
+        return None
+    _exclude, files = plan
     # return the p1 so that we don't create an obsmarker later
     if not files and not allowempty:
         return ctx.p1().node()
