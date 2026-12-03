@@ -67,11 +67,11 @@ _EVERYCHANGE = {
 }
 
 
-def changeheaders(ui, repo, base, target, match=None, status=None):
+def changeheaders(ui, repo, base, target, match=None, status=None, copy=None):
     """The patch headers of every change from ``base`` to ``target``, as
     ``cmdutil.selectableheaders`` gives them, whatever the diff options say"""
     return cmdutil.selectableheaders(
-        ui, repo, base, target, match, status=status, opts=_EVERYCHANGE
+        ui, repo, base, target, match, status=status, opts=_EVERYCHANGE, copy=copy
     )
 
 

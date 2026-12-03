@@ -1571,7 +1571,7 @@ def rebase(ui, repo, templ=None, **opts):
     """
 
     if not opts.get("date"):
-        opts["date"] = _defaultdate(ui)
+        opts["date"] = defaultdate(ui)
 
     if not (
         opts.get("continue")
@@ -1657,7 +1657,8 @@ def rebase(ui, repo, templ=None, **opts):
         return _origrebase(ui, repo, rbsrt, **opts)
 
 
-def _defaultdate(ui):
+def defaultdate(ui):
+    """The date of commits rebase creates, or None to keep each commit's own"""
     if ui.configbool("tweakdefaults", "rebasekeepdate"):
         # We want to "keep" the source commit's date. We don't actually enable this
         # anywhere since things like ISL use commit date to infer "liveness", so we want

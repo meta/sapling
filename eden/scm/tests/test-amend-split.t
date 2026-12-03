@@ -33,7 +33,7 @@ Initialize repo.
   o  c20cc4d302fc add a1 and a2
 
 Test that split behaves correctly on error.
-  $ sl split -r 0 1 2
+  $ sl split -r 0 -r 1
   abort: more than one revset is given
   (use either `sl split <rs>` or `sl split --rev <rs>`, not both)
   [255]
@@ -386,9 +386,9 @@ Interactive split edits each message in the editor, so --message and
 --logfile are rejected rather than silently ignored.
   $ sl split -m 'split part'
   abort: interactive split does not support --message or --logfile
-  (each new commit's message is edited in your editor)
+  (to split with given messages and no prompts, give -r REV and file patterns, or --plan (see 'sl help split'))
   [255]
   $ sl split -l $TESTTMP/msg
   abort: interactive split does not support --message or --logfile
-  (each new commit's message is edited in your editor)
+  (to split with given messages and no prompts, give -r REV and file patterns, or --plan (see 'sl help split'))
   [255]

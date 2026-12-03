@@ -647,12 +647,15 @@ def selectedcontents(ui, repo, patchdata, paths):
     return contents
 
 
-def selectableheaders(ui, repo, ctx1, ctx2, match=None, status=None, opts=None):
+def selectableheaders(
+    ui, repo, ctx1, ctx2, match=None, status=None, opts=None, copy=None
+):
     """Parse the changes from ``ctx1`` to ``ctx2`` into patch headers to
     select from, as interactive commit shows them.
 
     ``status`` can give the changes to a working copy ``ctx2``, if they are
     already known. ``opts`` are diff options, such as whitespace handling.
+    ``copy`` maps copied files to their sources, instead of tracing them.
     """
     diffopts = patch.difffeatureopts(ui, opts=opts, whitespace=True)
     diffopts.nodates = True
@@ -661,15 +664,27 @@ def selectableheaders(ui, repo, ctx1, ctx2, match=None, status=None, opts=None):
     if status is None and ctx2.node() is None:
         status = repo.status(node1=ctx1.node(), match=match)
     if status is None:
-        diff = patch.diff(repo, ctx1, ctx2, match=match, opts=diffopts)
+        diff = patch.diff(repo, ctx1, ctx2, match=match, opts=diffopts, copy=copy)
     else:
-        diff = patch.diff(repo, ctx1, ctx2, changes=status, opts=diffopts)
+        diff = patch.diff(repo, ctx1, ctx2, changes=status, opts=diffopts, copy=copy)
     return patch.parsepatch(diff)
 
 
-def applyselected(ui, repo, patchdata, base):
+def filediffers(before, after) -> bool:
+    """Whether a file's content or flags differ between two file contexts
+    (None for a missing file)"""
+    if before is None or after is None:
+        return before is not after
+    return before.flags() != after.flags() or before.data() != after.data()
+
+
+def applyselected(ui, repo, patchdata, base, quiet=False):
     """Return a memctx on top of ``base`` with a patch of selected changes
-    applied"""
+    applied.
+
+    ``quiet`` leaves out the notes about each file patched, for a patch
+    built from a selection, which always applies.
+    """
 
     def basefilectx(_repo, _memctx, path):
         return base[path] if path in base else None
@@ -677,10 +692,15 @@ def applyselected(ui, repo, patchdata, base):
     mctx = context.memctx(repo, [base], "", [], basefilectx)
     store = patch.mempatchstore(mctx)
     backend = patch.mempatchbackend(ui, mctx, store)
+    if quiet:
+        ui.pushbuffer()
     try:
         ret = patch.applydiff(ui, io.BytesIO(patchdata), backend, store)
     except error.PatchError as err:
         raise error.Abort(str(err)) from err
+    finally:
+        if quiet:
+            ui.popbuffer()
     if ret < 0:
         # Only a hunk edited during selection can fail to apply.
         raise error.Abort(

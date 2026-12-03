@@ -282,6 +282,204 @@ def bodylines(where: str, text: str) -> list[str]:
     return text.split("\n")
 
 
+@dataclass
+class Part:
+    """One part of a ``--plan``: patterns and a message, or ``rest`` for the
+    changes no other part selects"""
+
+    patterns: list[Pattern]
+    message: str | None = None
+    rest: bool = False
+
+
+@dataclass
+class Plan:
+    """A ``--plan``: its parts, the new content their patterns give, and the
+    commit it rewrites, if it names one"""
+
+    parts: list[Part]
+    bodies: dict[Pattern, list[str]] = field(default_factory=dict)
+    rev: str | None = None
+
+
+_PLANKEYS = {"version", "parts", "rev"}
+_PARTKEYS = {"hunks", "replace", "message"}
+
+
+def readplan(
+    ui,
+    path: str,
+    command: str,
+    keys: Iterable[str] = ("replace", "message"),
+    rest: bool = False,
+    plankeys: Iterable[str] = (),
+) -> Plan:
+    """Read a ``--plan`` for ``command`` from a file (``-`` for stdin).
+
+    ``keys`` are the part keys besides ``hunks`` that ``command`` takes;
+    without ``replace``, patterns cannot give new content either. With
+    ``rest``, the last of several parts can select the changes no other part
+    selects. ``plankeys`` are the keys besides ``version`` and ``parts`` that
+    the plan can have, such as ``rev``, the commit to rewrite. A plan looks
+    like::
+
+      {"version": 1,
+       "rev": ".^",
+       "parts": [{"hunks": ["src/a.py@@-10,2+10,2", "tests"],
+                  "replace": [{"hunk": "src/b.py@@{TIMEOUT}",
+                               "lines": ["TIMEOUT = 30"]}],
+                  "message": "Fix the timeout"},
+                 {"hunks": "rest", "message": "Log more"}]}
+
+    ``replace`` gives the one block a pattern selects new content, like
+    ``=>``.
+    """
+    try:
+        data = ui.fin.read() if path == "-" else util.readfile(path)
+    except IOError as ex:
+        raise error.Abort(_("cannot read %s: %s") % (path, ex.strerror))
+    try:
+        plan = json.loads(data)
+    except ValueError as ex:
+        raise error.Abort(_("invalid JSON in %s: %s") % (path, ex))
+    parsed = parseplan(plan, command, keys, rest, plankeys)
+    patterns = [pattern for part in parsed.parts for pattern in part.patterns]
+    if "replace" not in keys:
+        rejectcontent(patterns, command)
+    if path == "-" and any(pattern.body == "@-" for pattern in patterns):
+        raise error.Abort(
+            _("'=>@-' cannot be used when the plan is read from standard input")
+        )
+    parsed.bodies = readbodies(ui, patterns)
+    return parsed
+
+
+def parseplan(
+    plan,
+    command: str,
+    keys: Iterable[str] = ("replace", "message"),
+    rest: bool = False,
+    plankeys: Iterable[str] = (),
+) -> Plan:
+    """Parse a ``--plan`` (see ``readplan``); the new content is read later
+
+    >>> parsed = parseplan({"version": 1, "rev": ".^", "parts": [
+    ...     {"hunks": "a.py@@-1+1", "replace": [{"hunk": "b@@{x}", "lines": ["y"]}],
+    ...      "message": "m"}]}, "split", plankeys=("rev",))
+    >>> [p.text for p in parsed.parts[0].patterns], parsed.parts[0].message, parsed.rev
+    (['a.py@@-1+1', 'b@@{x}=>"y\\\\n"'], 'm', '.^')
+    >>> parseplan({"version": 1, "diff_hash": "abc", "parts": []}, "split")
+    Traceback (most recent call last):
+    ...
+    sapling.error.Abort: unknown key in the plan: diff_hash
+    >>> parseplan({"version": 1, "rev": ".", "parts": []}, "absorb")
+    Traceback (most recent call last):
+    ...
+    sapling.error.Abort: the plan for absorb takes no "rev"
+    >>> parseplan({"version": 1, "parts": [{"hunks": "a", "message": "m"}]},
+    ...           "split", keys=())
+    Traceback (most recent call last):
+    ...
+    sapling.error.Abort: part 1: split does not take "message"
+    """
+    if not isinstance(plan, dict):
+        raise error.Abort(_("the plan must be a JSON object"))
+    unknown = sorted(set(plan) - _PLANKEYS)
+    if unknown:
+        raise error.Abort(_("unknown key in the plan: %s") % unknown[0])
+    refused = sorted(set(plan) - {"version", "parts", *plankeys})
+    if refused:
+        raise error.Abort(_('the plan for %s takes no "%s"') % (command, refused[0]))
+    if plan.get("version") != 1:
+        raise error.Abort(_('the plan must have "version": 1'))
+    rev = plan.get("rev")
+    if rev is not None and (not isinstance(rev, str) or not rev.strip()):
+        raise error.Abort(_('"rev" in the plan must be a revision'))
+    rawparts = plan.get("parts")
+    if not isinstance(rawparts, list) or not rawparts:
+        raise error.Abort(_('"parts" must be a non-empty list'))
+    parts = []
+    for partno, raw in enumerate(rawparts, 1):
+        if not isinstance(raw, dict):
+            raise error.Abort(_("part %d must be a JSON object") % partno)
+        unknown = sorted(set(raw) - _PARTKEYS)
+        if unknown:
+            raise error.Abort(_("unknown key in part %d: %s") % (partno, unknown[0]))
+        refused = sorted(set(raw) - {"hunks", *keys})
+        if refused:
+            raise error.Abort(
+                _('part %d: %s does not take "%s"') % (partno, command, refused[0])
+            )
+        message = raw.get("message")
+        if message is not None and not isinstance(message, str):
+            raise error.Abort(_('"message" of part %d must be a string') % partno)
+        hunks = raw.get("hunks", [])
+        if hunks == "rest":
+            if not rest:
+                raise error.Abort(_('%s takes no "rest" part') % command)
+            if partno != len(rawparts) or partno == 1:
+                raise error.Abort(_('only the last of several parts can be "rest"'))
+            if "replace" in raw:
+                raise error.Abort(_('the "rest" part cannot replace content'))
+            parts.append(Part([], message, rest=True))
+            continue
+        if isinstance(hunks, str):
+            hunks = [hunks]
+        if not isinstance(hunks, list) or not all(isinstance(h, str) for h in hunks):
+            raise error.Abort(
+                _('"hunks" of part %d must be a string or a list of strings') % partno
+            )
+        patterns = parseall(hunks)
+        patterns += _replacepatterns(raw.get("replace"), partno)
+        if not patterns:
+            raise error.Abort(_("part %d selects nothing") % partno)
+        parts.append(Part(patterns, message))
+    return Plan(parts, rev=rev)
+
+
+def _replacepatterns(value, partno: int) -> list[Pattern]:
+    """Patterns with new content for a part's ``"replace"`` list"""
+    if value is None:
+        return []
+    where = _("part %d") % partno
+    if not isinstance(value, list) or not value:
+        raise error.Abort(_('%s: "replace" must be a non-empty list') % where)
+    result = []
+    for item in value:
+        if not isinstance(item, dict) or sorted(item) != ["hunk", "lines"]:
+            raise error.Abort(
+                _('%s: each "replace" entry must have exactly "hunk" and "lines"')
+                % where
+            )
+        hunk, lines = item["hunk"], item["lines"]
+        if not isinstance(hunk, str):
+            raise error.Abort(_('%s: "hunk" must be a string') % where)
+        if not isinstance(lines, list) or not all(isinstance(l, str) for l in lines):
+            raise error.Abort(
+                _('%s: "lines" for %s must be a list of strings') % (where, hunk)
+            )
+        if any("\n" in line or "\r" in line for line in lines):
+            raise error.Abort(
+                _('%s: "lines" for %s must not contain line breaks') % (where, hunk)
+            )
+        pattern = parse(hunk)
+        if not pattern.partial or pattern.body is not None:
+            raise error.Abort(
+                _(
+                    '%s: "hunk" must be a pattern that selects one change, such as '
+                    "a.py@@{def f} (without '=>'), not %s"
+                )
+                % (where, hunk)
+            )
+        body = json.dumps("".join(line + "\n" for line in lines))
+        result.append(
+            Pattern(
+                f"{hunk}=>{body}", pattern.path, pattern.windows, pattern.regex, body
+            )
+        )
+    return result
+
+
 def rejectcontent(patterns: Iterable[Pattern], command: str) -> None:
     """Abort if any of ``patterns`` gives new content, which ``command``
     does not take"""
@@ -930,13 +1128,18 @@ class Changes:
     def _rows(self, block, selection: Selection) -> set[int]:
         return {row for row in range(block.rows) if (block.key, row) in selection.units}
 
-    def selectedblocks(self, selection: Selection) -> list[tuple]:
+    def headerof(self, key: int):
+        """The header of the file the block with ``key`` changes"""
+        block = self.blocks[key]
+        return block.header if isinstance(block, WholeFile) else block.hunk.header
+
+    def selectedblocks(self, selection: Selection, headers=None) -> list[tuple]:
         """``(header, block, rows)`` for each block ``selection`` selects, in
         order. ``rows`` are the selected rows of a block selected in part,
         or None. A file that can only be selected whole is one ``WholeFile``
-        block."""
+        block. ``headers``, in order, limits this to those files."""
         result = []
-        for header in self.headers:
+        for header in self.headers if headers is None else headers:
             for block in self._fileblocks[id(header)]:
                 if not self.isselected(block, selection):
                     continue
@@ -973,12 +1176,13 @@ class Changes:
                 minus, plus = [], []
         return ops + minus + plus
 
-    def chunks(self, selection: Selection) -> list:
-        """Patch headers and hunks for ``selection``"""
+    def chunks(self, selection: Selection, headers=None) -> list:
+        """Patch headers and hunks for ``selection``, in the files of
+        ``headers`` if given"""
         chunks = []
         current = None
         delta = 0
-        for header, block, _rows in self.selectedblocks(selection):
+        for header, block, _rows in self.selectedblocks(selection, headers):
             if header is not current:
                 chunks.append(header)
                 current, delta = header, 0
@@ -991,8 +1195,8 @@ class Changes:
             delta -= sum(sign == b"-" for sign, _line in ops)
         return chunks
 
-    def patch(self, selection: Selection) -> bytes:
-        """The patch for ``selection``
+    def patch(self, selection: Selection, headers=None) -> bytes:
+        """The patch for ``selection``, in the files of ``headers`` if given
 
         Rows of a block that are not selected stay as context, and each hunk
         is numbered after what the selected hunks before it add or remove:
@@ -1081,7 +1285,7 @@ class Changes:
         <no newline>
         """
         fp = io.BytesIO()
-        for chunk in self.chunks(selection):
+        for chunk in self.chunks(selection, headers):
             chunk.write(fp)
         return fp.getvalue()
 
@@ -1148,6 +1352,135 @@ class Changes:
             else:
                 whole.append(header)
         return whole, partial, Selection(rest)
+
+
+def selectparts(
+    changes: Changes,
+    groups: list[list[Pattern]],
+    matcher: Callable[[str], Callable[[str], bool]],
+    bodies: dict[Pattern, list[str]] | None = None,
+    nomatchhint: str | None = None,
+) -> list[Selection]:
+    """The changes each group of patterns selects, as for ``Changes.select``.
+    No change can be selected, or given new content, by two groups."""
+    owner: dict[tuple, int] = {}
+    replacedby: dict[int, int] = {}
+    parts = []
+    for partno, group in enumerate(groups, 1):
+        part = changes.select(group, matcher, bodies, nomatchhint)
+        if not part:
+            raise error.Abort(_("part %d selects no changes") % partno)
+        for unit in part.units:
+            previous = owner.setdefault(unit, partno)
+            if previous != partno:
+                raise error.Abort(
+                    _("%s is selected by part %d and part %d")
+                    % (_unitname(changes, unit), previous, partno)
+                )
+        for key in part.replaced:
+            previous = replacedby.setdefault(key, partno)
+            if previous != partno:
+                raise error.Abort(
+                    _("%s is given new content by part %d and part %d")
+                    % (changes.blocks[key].location(), previous, partno)
+                )
+        parts.append(part)
+    return parts
+
+
+@dataclass
+class SplitStates:
+    """The parts of a split, and what the commit has after each (see
+    ``splitstates``)"""
+
+    parts: list[Selection]
+    # The part, from 1, that each unit is in
+    owner: dict[tuple, int]
+    # The new content given to each block, by key: (the part that gives it,
+    # the later part that selects the block and so ends it, the lines)
+    replacements: dict[int, tuple[int, int, list[bytes]]]
+    # The position of each header in ``Changes.headers``, by id
+    positions: dict[int, int]
+
+    def changed(self, changes: Changes, partno: int) -> list:
+        """The headers of the files part ``partno`` selects changes to or
+        gives new content, in order: the only files whose content it changes"""
+        part = self.parts[partno - 1]
+        keys = {unit[0] for unit in part.units} | part.replaced.keys()
+        found = {self.positions[id(changes.headerof(key))] for key in keys}
+        return [changes.headers[position] for position in sorted(found)]
+
+    def state(self, changes: Changes, partno: int, headers) -> Selection:
+        """The changes to the files of ``headers`` that the parts up to
+        ``partno`` contain, with the new content in effect then"""
+        units = {
+            unit
+            for header in headers
+            for unit in changes.units(header)
+            if self.owner[unit] <= partno
+        }
+        keys = {block.key for header in headers for block in changes.fileblocks(header)}
+        replaced = {}
+        for key in keys & self.replacements.keys():
+            first, end, lines = self.replacements[key]
+            if first <= partno < end:
+                replaced[key] = lines
+        return Selection(units, replaced)
+
+
+def splitstates(changes: Changes, parts: list[Selection]) -> SplitStates:
+    """The parts of a split, and what the commit has after each.
+
+    ``parts`` select distinct changes (see ``selectparts``). Changes no part
+    selects form a last part, so the last part always ends with the
+    commit's content. New content given to a block lasts until a later part
+    selects the block, which must take it whole.
+    """
+    owner = {
+        unit: partno for partno, part in enumerate(parts, 1) for unit in part.units
+    }
+    rest = changes.allunits() - set(owner)
+    parts = list(parts)
+    if rest:
+        parts.append(Selection(rest))
+        for unit in rest:
+            owner[unit] = len(parts)
+
+    for partno, part in enumerate(parts, 1):
+        for key in part.replaced:
+            block = changes.blocks[key]
+            # Every unit has an owner here, and a part cannot select a block
+            # it gives new content (see Changes.select).
+            owners = {owner[unit] for unit in block.units()}
+            earlier = sorted(o for o in owners if o < partno)
+            if earlier:
+                raise error.Abort(
+                    _("%s is given new content in part %d after part %d selected it")
+                    % (block.location(), partno, earlier[0])
+                )
+            if len(owners) > 1:
+                raise error.Abort(
+                    _(
+                        "%s is given new content in part %d, so a later part must "
+                        "select all of it"
+                    )
+                    % (block.location(), partno)
+                )
+
+    # Every unit has an owner, and the one later part that selects a block
+    # given new content selects all of it (checked above).
+    replacements = {
+        key: (partno, owner[changes.blocks[key].units()[0]], lines)
+        for partno, part in enumerate(parts, 1)
+        for key, lines in part.replaced.items()
+    }
+    positions = {id(header): k for k, header in enumerate(changes.headers)}
+    return SplitStates(parts, owner, replacements, positions)
+
+
+def _unitname(changes: Changes, unit: tuple) -> str:
+    block = changes.blocks[unit[0]]
+    return block.location() if unit[1] is None else block.location([unit[1]])
 
 
 class _selectedhunk(patch.recordhunk):

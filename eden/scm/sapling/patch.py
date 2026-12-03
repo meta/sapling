@@ -722,7 +722,9 @@ class mempatchbackend(abstractbackend):
         return self.store.getfile(fname)
 
     def exists(self, fname):
-        return fname in self.ctx
+        # A lookup, not "fname in self.ctx", which rebuilds the memctx's
+        # manifest after each file is set.
+        return self.ctx[fname] is not None
 
     def setfile(self, fname, data, mode, copysource):
         if data is None:
@@ -744,11 +746,14 @@ class mempatchstore:
         return fctx.data(), (fctx.islink(), fctx.isexec())
 
     def setfile(self, fname, data, mode, copysource=None):
-        # Don't lose copy info when patching a copied file.
-        if copysource is None and fname in self.ctx:
-            copysource = self.ctx[fname].renamed()
-            if copysource:
-                copysource = copysource[0]
+        # Don't lose copy info when patching a copied file. The file is
+        # looked up, since "fname in self.ctx" rebuilds the memctx's manifest
+        # after each file is set.
+        if copysource is None:
+            existing = self.ctx[fname]
+            renamed = existing.renamed() if existing is not None else None
+            if renamed:
+                copysource = renamed[0]
 
         # Avoid "can't find ancestor for <file>" warning when renaming
         # a file in the commit it was added.
