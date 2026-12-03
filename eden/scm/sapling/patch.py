@@ -1199,11 +1199,13 @@ def getmessages():
             "apply": _("apply change %d/%d to '%s'?"),
             "discard": _("discard change %d/%d to '%s'?"),
             "record": _("record change %d/%d to '%s'?"),
+            "uncommit": _("uncommit change %d/%d to '%s'?"),
         },
         "single": {
             "apply": _("apply this change to '%s'?"),
             "discard": _("discard this change to '%s'?"),
             "record": _("record this change to '%s'?"),
+            "uncommit": _("uncommit this change to '%s'?"),
         },
         "help": {
             "apply": _(
@@ -1240,6 +1242,18 @@ def getmessages():
                 "$$ &Done, skip remaining changes and files"
                 "$$ Record &all changes to all remaining files"
                 "$$ &Quit, recording no changes"
+                "$$ &? (display help)"
+            ),
+            "uncommit": _(
+                "[Ynesfdaq?]"
+                "$$ &Yes, uncommit this change"
+                "$$ &No, skip this change"
+                "$$ &Edit this change manually"
+                "$$ &Skip remaining changes to this file"
+                "$$ Uncommit remaining changes to this &file"
+                "$$ &Done, skip remaining changes and files"
+                "$$ Uncommit &all changes to all remaining files"
+                "$$ &Quit, uncommitting no changes"
                 "$$ &? (display help)"
             ),
         },

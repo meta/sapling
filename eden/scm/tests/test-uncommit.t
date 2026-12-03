@@ -46,10 +46,11 @@ Help for uncommit
   
       To uncommit only part of a file's changes, name it with a hunk pattern
       such as "FILE@@-10,2+10,2", with line numbers from 'sl diff -c .' (see 'sl
-      help patterns'). The chosen changes are removed from the commit and left
-      as pending changes; the files on disk are not modified. "--dry-run" lists
-      the changes that would be uncommitted. Renames, copies, deletions, mode
-      changes and binary files are uncommitted whole.
+      help patterns'), or use "--interactive" to choose the changes in a UI. The
+      chosen changes are removed from the commit and left as pending changes;
+      the files on disk are not modified. "--dry-run" lists the changes that
+      would be uncommitted. Renames, copies, deletions, mode changes and binary
+      files are uncommitted whole.
   
       Note:
          Running 'sl uncommit' is similar to running 'sl undo --keep'
@@ -60,6 +61,7 @@ Help for uncommit
   Options ([+] can be repeated):
   
       --keep                allow an empty commit after uncommiting
+   -i --interactive         choose the changes to uncommit interactively
       --dry-run             list the changes that would be uncommitted and
                             change nothing
    -I --include PATTERN [+] include files matching the given patterns

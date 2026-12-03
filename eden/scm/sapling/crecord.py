@@ -598,6 +598,7 @@ def testchunkselector(testfn, ui, headerlist, operation=None):
 _headermessages: Dict[Optional[str], str] = {  # {operation: text}
     "apply": _("Select hunks to apply"),
     "discard": _("Select hunks to discard"),
+    "uncommit": _("Select hunks to uncommit"),
     None: _("Select hunks to record"),
 }
 

@@ -1,7 +1,7 @@
 #require no-eden
 
 uncommit can move part of a commit's changes back to the working copy, named
-with file patterns.
+with hunk patterns or chosen with -i.
 
   $ eagerepo
   $ enable amend
@@ -136,6 +136,22 @@ Errors.
   $ sl uncommit 'a@@-1+1=>"x"'
   abort: a@@-1+1=>"x": uncommit takes no new content ('=>')
   [255]
+  $ sl uncommit -i 'a@@-1+1'
+  abort: cannot select part of a file with --interactive
+  [255]
+  $ sl uncommit -i --dry-run --config ui.interactive=true
+  abort: --interactive cannot be used with --dry-run
+  [255]
+  $ sl uncommit -i --config ui.interface=text < /dev/null
+  abort: running non-interactively
+  (name the changes to uncommit with hunk patterns instead; see 'sl help uncommit')
+  [255]
+  $ HGPLAIN=1 sl uncommit -i < /dev/null
+  abort: running non-interactively
+  (name the changes to uncommit with hunk patterns instead; see 'sl help uncommit')
+  [255]
+  $ sl log -r . -T '{desc}\n'
+  work
 
 Uncommitting one block leaves it pending.
 
@@ -148,6 +164,103 @@ Uncommitting one block leaves it pending.
   -a9
   +A8
   +A9
+  $ sl amend -q
+  $ sl status
+
+-i chooses the changes interactively.
+
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface=text << EOF
+  > y
+  > n
+  > y
+  > n
+  > n
+  > n
+  > n
+  > n
+  > EOF
+  diff --git a/a b/a
+  2 hunks, 3 lines changed
+  examine changes to 'a'? [Ynesfdaq?] y
+  
+  @@ -1,7 +1,7 @@
+  -a1
+  +A1
+   a2
+   a3
+   a4
+   a5
+   a6
+   a7
+  uncommit change 1/5 to 'a'? [Ynesfdaq?] n
+  
+  @@ -2,8 +2,8 @@
+   a2
+   a3
+   a4
+   a5
+   a6
+   a7
+  -a8
+  -a9
+  +A8
+  +A9
+  uncommit change 2/5 to 'a'? [Ynesfdaq?] y
+  
+  diff --git a/del b/del
+  deleted file mode 100644
+  examine changes to 'del'? [Ynesfdaq?] n
+  
+  diff --git a/keep b/keep
+  1 hunks, 2 lines changed
+  examine changes to 'keep'? [Ynesfdaq?] n
+  
+  diff --git a/moveme b/moved
+  rename from moveme
+  rename to moved
+  examine changes to 'moveme' and 'moved'? [Ynesfdaq?] n
+  
+  diff --git a/new b/new
+  new file mode 100644
+  examine changes to 'new'? [Ynesfdaq?] n
+  
+  M a  +2 -2  (1 of 2 hunks)
+  $ sl log -r . -T '{desc}: {files}\n'
+  work: a del keep moved moveme new
+  $ sl diff -r .^ -r . a
+  diff --git a/a b/a
+  --- a/a
+  +++ b/a
+  @@ -1,4 +1,4 @@
+  -a1
+  +A1
+   a2
+   a3
+   a4
+  $ sl diff a
+  diff --git a/a b/a
+  --- a/a
+  +++ b/a
+  @@ -5,5 +5,5 @@
+   a5
+   a6
+   a7
+  -a8
+  -a9
+  +A8
+  +A9
+
+-i is not a hunk pattern feature, so it works with record.hunk-patterns=false.
+
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface=text --config record.hunk-patterns=false << EOF
+  > q
+  > EOF
+  diff --git a/a b/a
+  1 hunks, 1 lines changed
+  examine changes to 'a'? [Ynesfdaq?] q
+  
+  abort: user quit
+  [255]
 
 A commit with descendants is restacked, and uncommitting all of it needs
 --keep.
@@ -158,11 +271,11 @@ A commit with descendants is restacked, and uncommitting all of it needs
   $ echo child > child
   $ sl commit -qAm child
   $ sl prev -q
-  [7016e3] work
+  [6f1cdd] work
   $ sl uncommit 'a@@-1+1'
   M a  +1 -1  (1 of 2 hunks)
   restacking children automatically (unless they conflict)
-  rebasing bdc55431a9df "child"
+  rebasing 116174721d3d "child"
   $ sl log -G -r 'all()' -T '{desc}\n'
   o  child
   │
@@ -278,3 +391,164 @@ commit would lose the merge's second parent.
   $ sl uncommit 'f@@+2' --dry-run
   abort: cannot uncommit while merging
   [255]
+
+The REPL and the screen interface work for -i too. Changes are chosen as file
+patterns choose them: the removed and added line of a pair go together, so what
+stays keeps its order, even at the end of a file with no final newline.
+
+  $ newclientrepo uiselect
+  $ printf 'a\nb\nc' > f
+  $ echo g > g
+  $ sl commit -qAm base
+  $ printf 'A\nB\nC' > f
+  $ echo G > g
+  $ sl commit -qm change
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface.chunkselector=repl << 'EOF' > $TESTTMP/out
+  > select F1.H1.L2
+  > confirm
+  > EOF
+  abort: cannot uncommit only one side of f@@-2,1+2,1
+  (choose its removed and added line together)
+  [255]
+  $ tail -2 $TESTTMP/out
+  Selection: files 0/2 (+1 partial), hunks 0/2 (+1 partial), lines 1/8
+  chunk-select> confirm
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface.chunkselector=repl << 'EOF' > $TESTTMP/out
+  > select F1.H1.L2,F1.H1.L5,F1.H1.L3,F1.H1.L6
+  > confirm
+  > EOF
+  $ tail -1 $TESTTMP/out
+  M f  +2 -2  (1 of 1 hunk, 1 partial)
+  $ sl cat -r . f
+  A
+  b
+  c (no-eol)
+  $ sl diff f
+  diff --git a/f b/f
+  --- a/f
+  +++ b/f
+  @@ -1,3 +1,3 @@
+   A
+  -b
+  -c
+  \ No newline at end of file
+  +B
+  +C
+  \ No newline at end of file
+#if tic
+  $ cat > $TESTTMP/curses << 'EOF'
+  > A
+  > TOGGLE
+  > X
+  > EOF
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface=curses --config experimental.crecordtest=$TESTTMP/curses
+  M f  +1 -1
+  $ sl log -r . -T '{files}\n'
+  g
+  $ sl status
+  M f
+#endif
+
+A rename is chosen whole, with its edits: declining one of its hunks aborts.
+
+  $ newclientrepo uirename
+  $ printf '1\n2\n3\n' > a
+  $ sl commit -qAm base
+  $ sl mv -q a b
+  $ printf '1\nTWO\n3\n' > b
+  $ sl commit -qm 'rename and edit'
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface=text << 'EOF'
+  > y
+  > n
+  > EOF
+  diff --git a/a b/b
+  rename from a
+  rename to b
+  1 hunks, 1 lines changed
+  examine changes to 'a' and 'b'? [Ynesfdaq?] y
+  
+  @@ -1,3 +1,3 @@
+   1
+  -2
+  +TWO
+   3
+  uncommit this change to 'b'? [Ynesfdaq?] n
+  
+  abort: cannot uncommit part of b, a renamed file
+  (choose all of its changes or none)
+  [255]
+  $ sl log -r . -T '{files}\n'
+  a b
+#if tic
+  $ cat > $TESTTMP/curses << 'EOF'
+  > l
+  > j
+  > TOGGLE
+  > X
+  > EOF
+  $ sl uncommit -i --config ui.interactive=true --config ui.interface=curses --config experimental.crecordtest=$TESTTMP/curses
+  abort: cannot uncommit part of b, a renamed file
+  (choose all of its changes or none)
+  [255]
+#endif
+
+Naming a rename's destination offers the whole rename, so uncommitting it
+takes both sides out of the commit.
+
+  $ newclientrepo uirenamedst
+  $ echo src > src
+  $ echo keep > keep
+  $ sl commit -qAm base
+  $ sl mv -q src dst
+  $ echo KEEP > keep
+  $ sl commit -qm 'Rename src and edit keep'
+  $ sl uncommit -i dst --config ui.interactive=true --config ui.interface=text << 'EOF'
+  > y
+  > EOF
+  diff --git a/src b/dst
+  rename from src
+  rename to dst
+  examine changes to 'src' and 'dst'? [Ynesfdaq?] y
+  
+  R dst (from src)  +0 -0
+  $ sl status --change .
+  M keep
+  $ sl status -C
+  A dst
+    src
+  R src
+
+An edited hunk cannot be expressed as a choice of changes, so it aborts and
+the commit is left alone.
+
+  $ newclientrepo uiedit
+  $ echo g > g
+  $ sl commit -qAm base
+  $ echo G > g
+  $ sl commit -qm change
+  $ cat > $TESTTMP/editor.py << 'EOF'
+  > import sys
+  > path = sys.argv[1]
+  > with open(path, "rb") as f:
+  >     data = f.read().replace(b"+G\n", b"+H\n")
+  > with open(path, "wb") as f:
+  >     f.write(data)
+  > EOF
+  $ HGEDITOR="python \"$TESTTMP/editor.py\"" sl uncommit -i --config ui.interactive=true --config ui.interface=text << 'EOF'
+  > y
+  > e
+  > EOF
+  diff --git a/g b/g
+  1 hunks, 1 lines changed
+  examine changes to 'g'? [Ynesfdaq?] y
+  
+  @@ -1,1 +1,1 @@
+  -g
+  +G
+  uncommit this change to 'g'? [Ynesfdaq?] e
+  
+  abort: edited hunks cannot be used here
+  (select the changes without editing them)
+  [255]
+  $ sl log -r . -T '{files}\n'
+  g

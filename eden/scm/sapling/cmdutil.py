@@ -11,6 +11,7 @@
 # GNU General Public License version 2 or any later version.
 
 
+import contextlib
 import errno
 import io
 import itertools
@@ -359,6 +360,63 @@ def filterchunks(ui, originalhunks, interface, testfile, operation=None):
     return crecordmod.filterpatch(ui, originalhunks, recordfn, operation)
 
 
+def selectinteractively(ui, headers, operation=None):
+    """Let the user choose among ``headers`` (``uiheader`` objects) with the
+    configured chunk selector, leaving the choice in their applied flags.
+
+    Edited hunks cannot be expressed as a choice among ``headers`` and abort.
+    """
+    hunks = [list(header.hunks) for header in headers]
+    with _chunkselectorinterface(ui) as interface:
+        recordfn = _uichunkselector(interface, ui.config("experimental", "crecordtest"))
+        if recordfn is None:
+            _selecttext(ui, headers, operation)
+        else:
+            recordfn(ui, headers, operation=operation)
+    for header, before in zip(headers, hunks):
+        if len(header.hunks) != len(before) or any(
+            after is not hunk for after, hunk in zip(header.hunks, before)
+        ):
+            raise error.Abort(
+                _("edited hunks cannot be used here"),
+                hint=_("select the changes without editing them"),
+            )
+
+
+def _selecttext(ui, headers, operation):
+    """``selectinteractively`` with the text interface's prompts"""
+    # Hunks are matched by their lines, which survive the copy the prompts
+    # make to adjust line offsets.
+    nodes = {}
+    for header in headers:
+        nodes[id(header.nonuiheader)] = header
+        for hunk in header.hunks:
+            nodes[id(hunk._hunk.hunk)] = hunk
+    chunks, _opts = patch.filterpatch(
+        ui, [header.nonuiheader for header in headers], operation
+    )
+    chosen = []
+    special = []
+    for chunk in chunks:
+        node = nodes.get(id(chunk.hunk if ishunk(chunk) else chunk))
+        if node is None:
+            raise error.Abort(
+                _("edited hunks cannot be used here"),
+                hint=_("select the changes without editing them"),
+            )
+        if ishunk(chunk):
+            chosen.append(node)
+        elif chunk.special():
+            special.append(node)
+    crecordmod.setappliednodes(headers, False)
+    crecordmod.setappliednodes(chosen, True)
+    # A rename, copy or mode change is chosen on its own: choosing it does not
+    # choose the hunks declined after it.
+    for header in special:
+        header.applied = True
+        header.partial = not all(hunk.applied for hunk in header.hunks)
+
+
 def recordfilter(ui, originalhunks, operation=None):
     """Prompts the user to filter the originalhunks and return a list of
     selected hunks.
@@ -366,21 +424,25 @@ def recordfilter(ui, originalhunks, operation=None):
     kind of filtering they are doing: reverting, committing, shelving, etc.
     (see patch.filterpatch).
     """
+    with _chunkselectorinterface(ui) as interface:
+        testfile = ui.config("experimental", "crecordtest")
+        return filterchunks(ui, originalhunks, interface, testfile, operation)
+
+
+@contextlib.contextmanager
+def _chunkselectorinterface(ui):
+    """The configured chunk selector interface, with output set up for it"""
     interface = ui.interface("chunkselector")
     if interface == "curses" and not crecordmod.checkcurses(ui):
         interface = "text"
-    testfile = ui.config("experimental", "crecordtest")
     oldwrite = None
     if interface != "repl":
         oldwrite = setupwrapcolorwrite(ui)
     try:
-        newchunks, newopts = filterchunks(
-            ui, originalhunks, interface, testfile, operation
-        )
+        yield interface
     finally:
         if oldwrite is not None:
             ui.writebytes = oldwrite
-    return newchunks, newopts
 
 
 def dorecord(

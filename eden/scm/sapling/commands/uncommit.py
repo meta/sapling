@@ -27,6 +27,7 @@ from .. import (
     cmdutil,
     context,
     copies,
+    crecord,
     error,
     hunkpatterns,
     hunkpatternutil,
@@ -44,6 +45,7 @@ from .cmdtable import command
     "uncommit|unc",
     [
         ("", "keep", False, _("allow an empty commit after uncommiting")),
+        ("i", "interactive", None, _("choose the changes to uncommit interactively")),
         (
             "",
             "dry-run",
@@ -83,16 +85,17 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
 
     To uncommit only part of a file's changes, name it with a hunk pattern such
     as ``FILE@@-10,2+10,2``, with line numbers from :prog:`diff -c .` (see
-    :prog:`help patterns`). The chosen changes are removed from the commit
-    and left as pending changes; the files on disk are not modified.
+    :prog:`help patterns`), or use ``--interactive`` to choose the changes
+    in a UI. The chosen changes are removed from the commit and left as
+    pending changes; the files on disk are not modified.
     ``--dry-run`` lists the changes that would be uncommitted. Renames,
     copies, deletions, mode changes and binary files are uncommitted whole.
 
     .. container:: agent
 
        To move some changes of the current commit back to the working copy,
-       name them with hunk patterns. Check with ``--dry-run``, then run the
-       same command without it.
+       name them with hunk patterns, not ``-i``, which needs a TTY. Check
+       with ``--dry-run``, then run the same command without it.
 
     .. note::
 
@@ -103,10 +106,14 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
     """
 
     hunkpatternutil.enabled(ui, opts, ("dry_run",))
-    partial = hunkpatternutil.used(ui, pats, opts)
+    partial = opts.get("interactive") or hunkpatternutil.used(ui, pats, opts)
 
     with repo.wlock(), repo.lock():
-        if not pats and not repo.ui.configbool("experimental", "uncommitondirtywdir"):
+        if (
+            not pats
+            and not opts.get("interactive")
+            and not repo.ui.configbool("experimental", "uncommitondirtywdir")
+        ):
             cmdutil.bailifchanged(repo)
         old = repo["."]
         rewriteutil.precheck(repo, [old.rev()], "uncommit")
@@ -159,21 +166,21 @@ def _replace(repo, old, newid, status) -> None:
 
 
 def _uncommitselected(ui, repo, old, pats, opts, descendants) -> int:
-    """Uncommit the changes file patterns choose.
+    """Uncommit the changes chosen with ``--interactive`` or hunk patterns.
 
     The new commit is ``old`` without the chosen changes, built in memory;
     the files on disk are not modified. ``descendants`` of ``old`` are
     restacked onto it as for a partial uncommit by file.
     """
     base = old.p1()
-    patterns, _bodies = hunkpatternutil.parseargs(
-        ui, pats, opts, "uncommit", content=False
-    )
-    # All of the commit's changes, so renames show as renames.
-    changes = hunkpatternutil.selectable(
-        ui, repo, base, old, scmutil.match(old, [], opts)
-    )
-    selection = hunkpatternutil.choose(changes, patterns, old)
+    if opts.get("interactive"):
+        chosen = _chooseinteractively(ui, repo, old, pats, opts)
+        if chosen is None:
+            ui.status(_("nothing to uncommit\n"))
+            return 1
+        changes, selection = chosen
+    else:
+        changes, selection = _choosebyhunkpatterns(ui, repo, old, pats, opts)
     whole, partial, kept = hunkpatternutil.remaining(ui, repo, changes, selection, base)
     touched = {
         path for header in whole + partial for path in hunkpatterns.selectpaths(header)
@@ -196,6 +203,111 @@ def _uncommitselected(ui, repo, old, pats, opts, descendants) -> int:
     if descendants and newid != base.node():
         rewriteutil.restackdescendants(ui, repo, old.node(), descendants, "uncommit")
     return 0
+
+
+def _choosebyhunkpatterns(ui, repo, old, pats, opts):
+    """``(changes, selection)``: the changes of ``old``, and the ones file
+    patterns choose"""
+    patterns, _bodies = hunkpatternutil.parseargs(
+        ui, pats, opts, "uncommit", content=False
+    )
+    # All of the commit's changes, so renames show as renames.
+    match = scmutil.match(old, [], opts)
+    changes = hunkpatternutil.selectable(ui, repo, old.p1(), old, match)
+    return changes, hunkpatternutil.choose(changes, patterns, old)
+
+
+def _chooseinteractively(ui, repo, old, pats, opts):
+    """``(changes, selection)``: the changes of ``old``, and the ones chosen
+    in the chunk selector, or None if none are chosen"""
+    if hunkpatternutil.used(ui, pats, {}):
+        raise error.Abort(_("cannot select part of a file with --interactive"))
+    hunkpatternutil.rejectopts(
+        opts, ("dry_run",), _("--interactive cannot be used with %s")
+    )
+    if not ui.interactive():
+        raise error.Abort(
+            _("running non-interactively"),
+            hint=_(
+                "name the changes to uncommit with hunk patterns instead; see "
+                "'@prog@ help uncommit'"
+            ),
+        )
+    # All of the commit's changes, so renames show as renames, then only
+    # those that touch the named files.
+    changes = hunkpatternutil.selectable(
+        ui, repo, old.p1(), old, scmutil.match(old, [], opts)
+    )
+    match = scmutil.match(old, pats, opts)
+    headers = [
+        crecord.uiheader(h)
+        for h in changes.headers
+        if any(match(path) for path in hunkpatterns.selectpaths(h))
+    ]
+    crecord.patch(headers)
+    if headers:
+        cmdutil.selectinteractively(ui, headers, operation="uncommit")
+    selection = _chosen(changes, headers)
+    return (changes, selection) if selection else None
+
+
+def _chosen(changes, headers):
+    """The changes chosen in ``headers``, the ``uiheader`` objects of
+    ``changes.headers``, as a selection of ``changes``.
+
+    Choices are taken as hunk patterns take them, so that what stays keeps
+    its order: the removed and added line of a pair go together, and other
+    blocks and whole-file changes are chosen whole.
+    """
+    selection = hunkpatterns.Selection()
+    for header in headers:
+        whole = changes.wholefile(header.nonuiheader)
+        if whole is not None:
+            # The header can be chosen apart from its hunks, as for a rename.
+            chosen = [header.applied and not header.partial] + [
+                hunk.applied and not hunk.partial for hunk in header.hunks
+            ]
+            if all(chosen):
+                selection.units.update(whole.units())
+            elif header.applied or any(hunk.applied for hunk in header.hunks):
+                raise error.Abort(
+                    _("cannot uncommit part of %s, %s")
+                    % (header.filename(), whole.reason),
+                    hint=_("choose all of its changes or none"),
+                )
+            continue
+        for hunk in header.hunks:
+            block = changes.blocks[id(hunk._hunk)]
+            sides = [
+                [
+                    line.applied
+                    for line in hunk.changedlines
+                    if line.prettystr()[:1] == sign
+                ]
+                for sign in (b"-", b"+")
+            ]
+            if not block.paired:
+                chosen = sides[0] + sides[1]
+                if all(chosen):
+                    selection.units.update(block.units())
+                elif any(chosen):
+                    raise error.Abort(
+                        _("cannot uncommit part of %s") % block.location(),
+                        hint=_("it removes %d lines and adds %d; choose all of it")
+                        % (len(block.removed), len(block.added)),
+                    )
+                continue
+            for row in range(block.rows):
+                chosen = [side[row] for side in sides if row < len(side)]
+                if all(chosen):
+                    selection.units.add((block.key, row))
+                elif any(chosen):
+                    raise error.Abort(
+                        _("cannot uncommit only one side of %s")
+                        % block.location([row]),
+                        hint=_("choose its removed and added line together"),
+                    )
+    return selection
 
 
 def _remaining(repo, old, touched, kept):
