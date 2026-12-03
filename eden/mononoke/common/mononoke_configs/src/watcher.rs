@@ -40,7 +40,6 @@ use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::SharedGenerations;
 use metaconfig_parser::StorageConfigs;
-use metaconfig_parser::configerator_repo_spec_handle;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
@@ -54,12 +53,12 @@ use tracing::info;
 use tracing::warn;
 
 use crate::RepoHandles;
-use crate::RepoSpecHandle;
 use crate::STATS;
 use crate::Swappable;
 use crate::manifest_source::ManifestSource;
 use crate::receiver::ConfigUpdateReceiver;
 use crate::source_of;
+use crate::spec_provider::RepoSpecHandle;
 
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -768,7 +767,7 @@ async fn handle_per_repo_fire(
 }
 
 /// Adds preload handles for new non-deep-sharded entries; removes handles
-/// whose repo is gone from the manifest; and moves a handle whose entry names a
+/// whose source no longer keeps the repo; and moves a handle whose entry names a
 /// new spec path (see [`move_repo_handles`]). The add/remove filters are
 /// asymmetric on purpose: deep-sharded repos are loaded on-demand by
 /// ShardManager via `load_repo_config_handle` and must survive manifest
@@ -788,42 +787,33 @@ pub(crate) fn sync_repo_handles(
 ) -> Result<Vec<(String, ConfigUpdateWatcher<RepoSpec>)>> {
     let moved = move_repo_handles(manifest, repo_handles, config_store)?;
 
-    let current_repos: HashSet<String> = repo_handles
-        .read()
-        .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
-        .keys()
-        .cloned()
-        .collect();
-
-    let to_remove = compute_handles_to_remove(&current_repos, manifest);
+    let (current_repos, to_remove) = {
+        let handles = repo_handles
+            .read()
+            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?;
+        let current_repos: HashSet<String> = handles.keys().cloned().collect();
+        (current_repos, compute_handles_to_remove(&handles, manifest))
+    };
 
     let new_handles: Vec<_> = manifest
         .repos()
         .iter()
         .filter(|entry| !entry.is_deep_sharded && !current_repos.contains(&entry.repo_name))
-        .filter_map(
-            |entry| match configerator_repo_spec_handle(&entry.config_path, config_store) {
-                Ok(handle) => {
-                    if bootstrap {
-                        debug!("Added config handle for repo: {}", entry.repo_name);
-                    } else {
-                        info!("Added config handle for new repo: {}", entry.repo_name);
-                    }
-                    Some((
-                        entry.repo_name.clone(),
-                        RepoSpecHandle {
-                            config_path: entry.config_path.clone(),
-                            handle,
-                        },
-                    ))
+        .filter_map(|entry| match RepoSpecHandle::listed(entry, config_store) {
+            Ok(handle) => {
+                if bootstrap {
+                    debug!("Added config handle for repo: {}", entry.repo_name);
+                } else {
+                    info!("Added config handle for new repo: {}", entry.repo_name);
                 }
-                Err(e) => {
-                    error!("Failed to load config for {}: {e:?}", entry.repo_name);
-                    STATS::refresh_failure_count.add_value(1);
-                    None
-                }
-            },
-        )
+                Some((entry.repo_name.clone(), handle))
+            }
+            Err(e) => {
+                error!("Failed to load config for {}: {e:?}", entry.repo_name);
+                STATS::refresh_failure_count.add_value(1);
+                None
+            }
+        })
         .collect();
 
     // Derive watchers BEFORE handing handle ownership to the HashMap. Log
@@ -905,16 +895,9 @@ pub(crate) fn move_repo_handles(
 
     let new_handles: Vec<_> = moved_entries
         .into_iter()
-        .filter_map(|(entry, old_path)| {
-            match configerator_repo_spec_handle(&entry.config_path, config_store) {
-                Ok(handle) => Some((
-                    entry.repo_name.clone(),
-                    old_path,
-                    RepoSpecHandle {
-                        config_path: entry.config_path.clone(),
-                        handle,
-                    },
-                )),
+        .filter_map(
+            |(entry, old_path)| match RepoSpecHandle::listed(entry, config_store) {
+                Ok(subscription) => Some((entry.repo_name.clone(), old_path, subscription)),
                 Err(e) => {
                     warn!(
                         "The spec of repo {} moved from {old_path} to {}, which cannot be read; \
@@ -924,8 +907,8 @@ pub(crate) fn move_repo_handles(
                     STATS::repo_spec_move_failure_count.add_value(1);
                     None
                 }
-            }
-        })
+            },
+        )
         .collect();
 
     let mut handles = repo_handles
@@ -958,16 +941,17 @@ pub(crate) fn move_repo_handles(
     Ok(moved)
 }
 
-/// Names in `current_repos` no longer present in the manifest. Pure helper
-/// extracted to make the diff testable without a `ConfigStore`.
+/// Names of the `handles` whose source no longer keeps the repo under
+/// `manifest`. Pure helper extracted to make the diff testable without a
+/// `ConfigStore`.
 fn compute_handles_to_remove(
-    current_repos: &HashSet<String>,
+    handles: &HashMap<String, RepoSpecHandle>,
     manifest: &ServiceManifest,
 ) -> Vec<String> {
-    current_repos
+    handles
         .iter()
-        .filter(|name| manifest.repo(name).is_none())
-        .cloned()
+        .filter(|(name, handle)| !handle.keeps(name, manifest))
+        .map(|(name, _)| name.clone())
         .collect()
 }
 

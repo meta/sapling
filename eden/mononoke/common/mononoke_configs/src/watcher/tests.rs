@@ -17,6 +17,7 @@ use repos::TierManifest;
 use repos::TierRepoEntry;
 
 use super::*;
+use crate::spec_provider::SpecSource;
 
 mod model;
 
@@ -43,10 +44,7 @@ fn test_compute_handles_to_remove_preserves_deep_sharded() {
         tier_entry("non_sharded_repo", false),
         tier_entry("deep_sharded_repo", true),
     ]);
-    let current: HashSet<String> = ["non_sharded_repo", "deep_sharded_repo"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let current = listed_handles(&["non_sharded_repo", "deep_sharded_repo"]);
     let to_remove = compute_handles_to_remove(&current, &manifest);
     assert!(
         to_remove.is_empty(),
@@ -57,10 +55,7 @@ fn test_compute_handles_to_remove_preserves_deep_sharded() {
 #[mononoke::test]
 fn test_compute_handles_to_remove_drops_repos_missing_from_manifest() {
     let manifest = manifest_with(vec![tier_entry("still_present", true)]);
-    let current: HashSet<String> = ["still_present", "gone_from_manifest"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let current = listed_handles(&["still_present", "gone_from_manifest"]);
     let to_remove = compute_handles_to_remove(&current, &manifest);
     assert_eq!(
         to_remove,
@@ -72,7 +67,7 @@ fn test_compute_handles_to_remove_drops_repos_missing_from_manifest() {
 #[mononoke::test]
 fn test_compute_handles_to_remove_empty_manifest() {
     let manifest = manifest_with(vec![]);
-    let current: HashSet<String> = ["a", "b"].iter().map(|s| s.to_string()).collect();
+    let current = listed_handles(&["a", "b"]);
     let mut to_remove = compute_handles_to_remove(&current, &manifest);
     to_remove.sort();
     assert_eq!(to_remove, vec!["a".to_string(), "b".to_string()]);
@@ -81,7 +76,7 @@ fn test_compute_handles_to_remove_empty_manifest() {
 #[mononoke::test]
 fn test_compute_handles_to_remove_empty_current() {
     let manifest = manifest_with(vec![tier_entry("a", false), tier_entry("b", true)]);
-    let current: HashSet<String> = HashSet::new();
+    let current = listed_handles(&[]);
     let to_remove = compute_handles_to_remove(&current, &manifest);
     assert!(to_remove.is_empty());
 }
@@ -356,8 +351,9 @@ async fn test_apply_per_repo_update_receiver_error_does_not_block_others() {
 // failure paths without needing a watcher mock.
 // -------------------------------------------------------------------------
 
-fn make_repo_handles(names: &[&str]) -> Arc<RepoHandles> {
-    let map: HashMap<String, RepoSpecHandle> = names
+/// Handles of repos the manifest lists, one per name.
+fn listed_handles(names: &[&str]) -> HashMap<String, RepoSpecHandle> {
+    names
         .iter()
         .map(|n| {
             (
@@ -365,11 +361,15 @@ fn make_repo_handles(names: &[&str]) -> Arc<RepoHandles> {
                 RepoSpecHandle {
                     config_path: String::new(),
                     handle: make_static_handle(),
+                    source: SpecSource::Listed,
                 },
             )
         })
-        .collect();
-    Arc::new(RwLock::new(map))
+        .collect()
+}
+
+fn make_repo_handles(names: &[&str]) -> Arc<RepoHandles> {
+    Arc::new(RwLock::new(listed_handles(names)))
 }
 
 /// Static handle that can never produce a watcher. Used to populate
@@ -541,6 +541,7 @@ async fn test_handle_per_repo_fire_defers_repo_missing_from_manifest() {
         RepoSpecHandle {
             config_path: String::new(),
             handle: ConfigHandle::from_json(&valid_repo_spec_json(7, "foo")).expect("spec parses"),
+            source: SpecSource::Listed,
         },
     )])));
     let configs = empty_repo_configs();

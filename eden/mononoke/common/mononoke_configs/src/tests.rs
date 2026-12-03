@@ -31,6 +31,7 @@ use repos::TierManifest;
 use repos::TierRepoEntry;
 
 use super::*;
+use crate::spec_provider::SpecSource;
 
 const TEST_TIER: &str = "scs";
 pub(crate) const TEST_STORAGE: &str = "test_storage";
@@ -60,6 +61,7 @@ fn static_handle() -> RepoSpecHandle {
     RepoSpecHandle {
         config_path: String::new(),
         handle: ConfigHandle::from_json("{}").expect("RepoSpec::default serializes as {}"),
+        source: SpecSource::Listed,
     }
 }
 

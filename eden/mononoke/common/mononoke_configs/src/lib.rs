@@ -15,11 +15,14 @@
 //!   per-repo wait fan-in) is in `watcher`
 //! - Where the repo list comes from, a tier manifest or one service's view of a
 //!   deployment, is in `manifest_source`
+//! - Where each repo's spec comes from, and whether that source keeps the repo
+//!   served, is in `spec_provider`
 //!
 //! `MononokeConfigs` itself owns the `ArcSwap` state and the task handles.
 
 mod manifest_source;
 mod receiver;
+mod spec_provider;
 mod watcher;
 
 use std::collections::BTreeSet;
@@ -62,6 +65,7 @@ use tracing::warn;
 
 use crate::manifest_source::ManifestSource;
 pub use crate::receiver::ConfigUpdateReceiver;
+use crate::spec_provider::RepoSpecHandle;
 use crate::watcher::ConfigSource;
 use crate::watcher::RepoHandleEvent;
 use crate::watcher::liveness_updater;
@@ -118,13 +122,6 @@ pub struct SubscriptionDrift {
     pub missing: Vec<String>,
     /// Repos it is subscribed to and should not be, sorted.
     pub extra: Vec<String>,
-}
-
-/// A subscription to one repo's `RepoSpec`, and the config path it reads.
-#[derive(Clone)]
-pub(crate) struct RepoSpecHandle {
-    pub(crate) config_path: String,
-    pub(crate) handle: ConfigHandle<RepoSpec>,
 }
 
 /// The `RepoSpec` subscriptions, by repo name.
@@ -663,9 +660,27 @@ impl MononokeConfigs {
         Ok(())
     }
 
+    /// Subscribes to the spec of the repo called `name`, from the first
+    /// source that has it. `None` when no source has it, and when there is
+    /// no manifest (a static config).
+    fn find_spec(&self, name: &str) -> Result<Option<RepoSpecHandle>> {
+        let Some(manifest_source) = self.manifest_source.as_ref() else {
+            return Ok(None);
+        };
+        let manifest = manifest_source.get();
+        let Some(entry) = manifest.repo(name) else {
+            return Ok(None);
+        };
+        let config_store = self
+            .repo_config_store
+            .as_ref()
+            .context("No config store available")?;
+        RepoSpecHandle::listed(entry, config_store).map(Some)
+    }
+
     /// Idempotent best-effort subscription of a per-repo `ConfigHandle`.
-    /// No-op when already registered, when there is no manifest, or when the
-    /// repo is not in the manifest (a static config). Subscription
+    /// No-op when already registered, when there is no manifest, or when no
+    /// spec source has the repo (a static config). Subscription
     /// failure is the only `Err` path. Closes the gap that caused
     /// S678887.
     pub fn ensure_repo_config_handle(&self, repo_name: &str) -> Result<()> {
@@ -678,32 +693,16 @@ impl MononokeConfigs {
             return Ok(());
         }
 
-        let Some(manifest_source) = self.manifest_source.as_ref() else {
-            return Ok(());
-        };
-        let manifest = manifest_source.get();
-
-        let Some(entry) = manifest.repo(repo_name) else {
-            return Ok(());
-        };
-
-        let config_store = self
-            .repo_config_store
-            .as_ref()
-            .context("No config store available")?;
-
-        let handle = configerator_repo_spec_handle(&entry.config_path, config_store)
+        let Some(handle) = self
+            .find_spec(repo_name)
             .inspect_err(|_| {
                 STATS::ensure_repo_handle_failure_count.add_value(1);
             })
-            .with_context(|| {
-                format!(
-                    "ensure_repo_config_handle: failed to subscribe to repo {repo_name} \
-                     (config_path={})",
-                    entry.config_path
-                )
-            })?;
-        let watcher = handle.watcher();
+            .context("ensure_repo_config_handle")?
+        else {
+            return Ok(());
+        };
+        let watcher = handle.handle.watcher();
 
         // Check-under-write-lock: if a concurrent caller won the race,
         // drop our handle — its configerator subscription cancels on Drop.
@@ -715,13 +714,7 @@ impl MononokeConfigs {
             if handles.contains_key(repo_name) {
                 false
             } else {
-                handles.insert(
-                    repo_name.to_owned(),
-                    RepoSpecHandle {
-                        config_path: entry.config_path.clone(),
-                        handle,
-                    },
-                );
+                handles.insert(repo_name.to_owned(), handle);
                 true
             }
         };
