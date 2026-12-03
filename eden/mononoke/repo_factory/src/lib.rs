@@ -1844,6 +1844,7 @@ impl RepoFactory {
         repo_event_publisher: &ArcRepoEventPublisher,
         phases: &ArcPhases,
         repo_config: &ArcRepoConfig,
+        common_config: &ArcCommonConfig,
     ) -> Result<ArcBookmarksCache> {
         let cache = self
             .build_bookmarks_cache_impl(
@@ -1854,6 +1855,7 @@ impl RepoFactory {
                 repo_event_publisher,
                 phases,
                 repo_config,
+                common_config,
             )
             .await?;
         Ok(cache as ArcBookmarksCache)
@@ -1879,6 +1881,7 @@ impl RepoFactory {
         repo_event_publisher: &ArcRepoEventPublisher,
         phases: &ArcPhases,
         repo_config: &ArcRepoConfig,
+        common_config: &ArcCommonConfig,
     ) -> Result<Arc<dyn CombinedBookmarksCache + Send + Sync>> {
         let (effective_cache_kind, effective_derived_data) =
             self.effective_bookmark_cache_options(repo_config)?;
@@ -1901,11 +1904,10 @@ impl RepoFactory {
                     warmer_requirement,
                 );
                 #[cfg(fbcode_build)]
-                if let Some(metadata) = repo_config.metadata_cache_config.as_ref() {
-                    wbc_builder.set_event_router_configured(
-                        metadata.wbc_event_router_scribe_category().is_some(),
-                    );
-                }
+                wbc_builder
+                    .set_event_router_configured(common_config.bookmark_events_category.is_some());
+                #[cfg(not(fbcode_build))]
+                let _ = common_config;
 
                 match effective_derived_data {
                     BookmarkCacheDerivedData::HgOnly => {
@@ -1991,6 +1993,7 @@ impl RepoFactory {
         repo_event_publisher: &ArcRepoEventPublisher,
         phases: &ArcPhases,
         repo_config: &ArcRepoConfig,
+        common_config: &ArcCommonConfig,
     ) -> Result<ArcScopedBookmarksCache> {
         let cache = self
             .build_bookmarks_cache_impl(
@@ -2001,6 +2004,7 @@ impl RepoFactory {
                 repo_event_publisher,
                 phases,
                 repo_config,
+                common_config,
             )
             .await?;
         Ok(cache as ArcScopedBookmarksCache)

@@ -176,7 +176,8 @@ pub struct CommonConfig {
     /// repo root. A manifest repo absent here uses its format's default.
     pub multi_repo_land_pinned_manifest_paths: BTreeMap<String, String>,
     /// Scribe category of the process-wide bookmark event fan-out reader.
-    /// `None` keeps the per-repository bookmark event listeners.
+    /// Local warm bookmark caches follow bookmark moves from it when it is
+    /// set, and poll the bookmarks table when it is `None`.
     pub bookmark_events_category: Option<String>,
     /// The Perforce servers p4_sync imports from, by the alias repos name in
     /// `p4_source.server_alias`.
@@ -2797,8 +2798,6 @@ pub enum MetadataCacheUpdateMode {
 pub struct MetadataCacheConfig {
     /// Legacy warm bookmark cache notification mode. Parsed but no longer read.
     pub wbc_update_mode: Option<MetadataCacheUpdateMode>,
-    /// Mode for updating the warm bookmark metadata cache from EventRouter notifications
-    pub wbc_event_router_update_mode: Option<MetadataCacheUpdateMode>,
     /// Mode for updating the tags metadata cache
     pub tags_update_mode: Option<MetadataCacheUpdateMode>,
     /// Mode for updating the content refs metadata cache
@@ -2806,14 +2805,6 @@ pub struct MetadataCacheConfig {
 }
 
 impl MetadataCacheConfig {
-    /// Returns the EventRouter scribe category to tail for warm bookmark cache updates
-    pub fn wbc_event_router_scribe_category(&self) -> Option<String> {
-        match &self.wbc_event_router_update_mode {
-            Some(MetadataCacheUpdateMode::Tailing { category }) => Some(category.to_string()),
-            _ => None,
-        }
-    }
-
     /// Returns the scribe category to tail for tags cache updates if it exists
     pub fn tags_scribe_category(&self) -> Option<String> {
         match &self.tags_update_mode {

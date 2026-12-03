@@ -22,10 +22,6 @@ fn converts_update_modes() {
             category: "legacy_bookmarks".to_string(),
             ..Default::default()
         })),
-        wbc_event_router_update_mode: Some(RawMetadataCacheUpdateMode::tailing(RawTailing {
-            category: "event_router_bookmarks".to_string(),
-            ..Default::default()
-        })),
         tags_update_mode: Some(RawMetadataCacheUpdateMode::polling(RawPolling::default())),
         content_refs_update_mode: Some(RawMetadataCacheUpdateMode::tailing(RawTailing {
             category: "content_refs".to_string(),
@@ -40,9 +36,6 @@ fn converts_update_modes() {
         MetadataCacheConfig {
             wbc_update_mode: Some(MetadataCacheUpdateMode::Tailing {
                 category: "legacy_bookmarks".to_string(),
-            }),
-            wbc_event_router_update_mode: Some(MetadataCacheUpdateMode::Tailing {
-                category: "event_router_bookmarks".to_string(),
             }),
             tags_update_mode: Some(MetadataCacheUpdateMode::Polling),
             content_refs_update_mode: Some(MetadataCacheUpdateMode::Tailing {

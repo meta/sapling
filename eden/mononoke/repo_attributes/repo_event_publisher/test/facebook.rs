@@ -10,8 +10,6 @@ use fbinit::FacebookInit;
 use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::StorageConfigs;
 use metaconfig_types::CommonConfig;
-use metaconfig_types::MetadataCacheConfig;
-use metaconfig_types::MetadataCacheUpdateMode;
 use metaconfig_types::RepoConfig;
 use mononoke_configs::MononokeConfigs;
 use mononoke_macros::mononoke;
@@ -39,15 +37,6 @@ fn mononoke_configs() -> Arc<MononokeConfigs> {
     ))
 }
 
-fn event_router_metadata() -> MetadataCacheConfig {
-    MetadataCacheConfig {
-        wbc_event_router_update_mode: Some(MetadataCacheUpdateMode::Tailing {
-            category: "event_router_bookmark_events".to_owned(),
-        }),
-        ..Default::default()
-    }
-}
-
 #[mononoke::fbinit_test]
 async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> anyhow::Result<()> {
     let (consumer, _producer) = create_consumer_producer_pair(
@@ -72,7 +61,7 @@ async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> a
             storage: HashMap::new(),
         },
     ));
-    let publisher = ScribeRepoEventPublisher::new(fb, configs, Some(&event_router_metadata()))?
+    let publisher = ScribeRepoEventPublisher::new(fb, configs, None)?
         .with_bookmark_event_fanout_listener(Arc::new(OnceLock::from(reader)));
 
     let _receiver =
@@ -82,13 +71,12 @@ async fn subscribes_to_eventrouter_bookmark_notifications(fb: FacebookInit) -> a
 
 #[mononoke::fbinit_test]
 async fn missing_eventrouter_stream_returns_error(fb: FacebookInit) -> anyhow::Result<()> {
-    let publisher =
-        ScribeRepoEventPublisher::new(fb, mononoke_configs(), Some(&event_router_metadata()))?;
+    let publisher = ScribeRepoEventPublisher::new(fb, mononoke_configs(), None)?;
     assert!(
         publisher
             .subscribe_for_bookmark_event_notifications(&"test_repo".to_owned())
             .is_err(),
-        "a repository's own EventRouter category is not a stream without the common category"
+        "a subscription needs the common bookmark events category"
     );
     Ok(())
 }

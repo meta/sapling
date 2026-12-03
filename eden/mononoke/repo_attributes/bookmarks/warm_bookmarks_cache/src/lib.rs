@@ -384,7 +384,8 @@ impl WarmBookmarksCacheBuilder {
         }
     }
 
-    /// Whether a typed EventRouter notification category is configured.
+    /// Whether the deployment publishes bookmark moves on a bookmark events
+    /// category, so the cache can follow them instead of polling.
     #[cfg(fbcode_build)]
     pub fn set_event_router_configured(&mut self, configured: bool) {
         self.event_router_configured = configured;
