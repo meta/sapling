@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Service::LandService).expect("serialize"),
             "\"land_service\"",
-            "deployment.json records ports under the same names"
+            "monolode.json records ports under the same names"
         );
     }
 

@@ -6,13 +6,14 @@ named presets plus one RepoSpec per repo under a local `--config`
 root. It replaces the old `mononoke-bootstrap` scripts, which
 generated TOML config and used fixed ports.
 
-A local deployment holds, under one directory: `deployment.json`
+A local deployment holds, under one directory: `monolode.json`
 (deployment name, binary mode, last-bound ports), `binaries.txt`
 (`name=path` per binary — the shape the integration tests already
 use), `config/`, `configerator/`, `certs/`, `data/`, `run/` (pid and
 bound-address files), `logs/`, and `bin/` for saved binaries.
-`deployment.json` is only a pointer file: the Deployment and RepoSpecs
-are the source of truth for repos.
+`monolode.json` is only a pointer file: the Deployment and RepoSpecs
+are the source of truth for repos. (Local deployments made before it
+was renamed from `deployment.json` need that file renamed.)
 
 ## Quick start
 
@@ -33,7 +34,7 @@ start on request. `start` blocks until each service passes a real
 readiness probe (Mononoke `/health_check`, LFS `/health_check`, TCP
 for the rest) and fails with the service log tail otherwise — pass
 `--no-wait` to skip that. The first start binds port 0; the bound port
-is recorded in `deployment.json` and reused on restart (with a fresh-port
+is recorded in `monolode.json` and reused on restart (with a fresh-port
 fallback), so client configs do not go stale.
 
 ## Services

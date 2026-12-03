@@ -24,6 +24,7 @@ use crate::deployment::BinaryMode;
 use crate::deployment::DeploymentState;
 use crate::deployment::LocalDeployment;
 use crate::deployment::find_checkout_file;
+use crate::deployment::is_deployment_dir;
 use crate::deployment::parse_binaries_file;
 use crate::deployment::write_atomic;
 use crate::deployment::write_binaries_file;
@@ -217,7 +218,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
     } else {
         std::env::current_dir()?.join(path)
     };
-    if dir.join("deployment.json").exists() {
+    if is_deployment_dir(&dir) {
         bail!("{} is already a local deployment", dir.display());
     }
     let deployment = deployment.unwrap_or_else(|| {

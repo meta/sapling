@@ -24,6 +24,13 @@ use serde::Serialize;
 
 use crate::services::Service;
 
+/// Monolode's own state file in a local deployment directory.
+pub(crate) const STATE_FILE: &str = "monolode.json";
+
+/// The state file's name in local deployments made by earlier versions,
+/// recognised only to say how to update them.
+const OLD_STATE_FILE: &str = "deployment.json";
+
 /// Monolode's own state. Everything about repos lives in the Deployment
 /// and RepoSpecs, which are the source of truth; this file only records
 /// what is Monolode-specific: where the config is, where the binaries come
@@ -43,7 +50,7 @@ pub(crate) struct DeploymentState {
 }
 
 /// How a local deployment's binaries were obtained, recorded in
-/// deployment.json at `init` and read back by `binaries refresh`.
+/// monolode.json at `init` and read back by `binaries refresh`.
 /// Serialises as the mode name (`buck`, `bin-dir`, ...), as before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -110,7 +117,7 @@ impl LocalDeployment {
     }
     pub(crate) fn save_state(&self) -> Result<()> {
         let text = serde_json::to_string_pretty(&self.state)?;
-        write_atomic(&self.dir.join("deployment.json"), &format!("{text}\n"))
+        write_atomic(&self.dir.join(STATE_FILE), &format!("{text}\n"))
     }
 }
 
@@ -232,13 +239,26 @@ impl DeploymentLock {
     }
 }
 
+/// Whether `dir` is a local deployment made before the state file was
+/// renamed: the old state file beside the deployment's config tree.
+fn is_old_deployment(dir: &Path) -> bool {
+    !dir.join(STATE_FILE).exists()
+        && dir.join(OLD_STATE_FILE).is_file()
+        && dir.join("config/deployments").is_dir()
+}
+
+/// Whether `dir` holds a local deployment, of this or an earlier version.
+pub(crate) fn is_deployment_dir(dir: &Path) -> bool {
+    dir.join(STATE_FILE).is_file() || is_old_deployment(dir)
+}
+
 pub(crate) fn find_deployment(explicit: Option<PathBuf>) -> Result<LocalDeployment> {
     let dir = match explicit.or_else(|| std::env::var_os("MONOLODE_DIR").map(PathBuf::from)) {
         Some(dir) => dir,
         None => {
             let mut cur = std::env::current_dir()?;
             loop {
-                if cur.join("deployment.json").is_file() {
+                if is_deployment_dir(&cur) {
                     break cur;
                 }
                 if !cur.pop() {
@@ -254,11 +274,20 @@ pub(crate) fn find_deployment(explicit: Option<PathBuf>) -> Result<LocalDeployme
     } else {
         std::env::current_dir()?.join(dir)
     };
+    if is_old_deployment(&dir) {
+        bail!(
+            "{} was made by an earlier Monolode, whose state file was {OLD_STATE_FILE}; rename it: mv {}/{OLD_STATE_FILE} {}/{STATE_FILE}",
+            dir.display(),
+            dir.display(),
+            dir.display()
+        );
+    }
+    let state_path = dir.join(STATE_FILE);
     let state: DeploymentState = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("deployment.json"))
-            .with_context(|| format!("reading {}/deployment.json", dir.display()))?,
+        &std::fs::read_to_string(&state_path)
+            .with_context(|| format!("reading {}", state_path.display()))?,
     )
-    .context("parsing deployment.json")?;
+    .with_context(|| format!("parsing {}", state_path.display()))?;
     Ok(LocalDeployment { dir, state })
 }
 
@@ -382,6 +411,26 @@ mod tests {
                 .to_string(),
             "no git_server binary in binaries.txt",
             "outside tests the message names no test machinery"
+        );
+    }
+
+    #[test]
+    fn old_state_file_gets_a_rename_hint() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("config/deployments")).expect("config");
+        std::fs::write(dir.path().join(OLD_STATE_FILE), "{}").expect("old state file");
+        assert!(is_deployment_dir(dir.path()));
+        let err = find_deployment(Some(dir.path().to_path_buf()))
+            .err()
+            .expect("an old deployment is not loaded")
+            .to_string();
+        assert!(err.contains("mv "), "{err}");
+        assert!(err.ends_with(STATE_FILE), "{err}");
+
+        std::fs::write(dir.path().join(STATE_FILE), "{}").expect("new state file");
+        assert!(
+            !is_old_deployment(dir.path()),
+            "with monolode.json present, deployment.json is not consulted"
         );
     }
 

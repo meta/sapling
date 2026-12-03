@@ -37,7 +37,7 @@ use crate::deployment::find_deployment;
 #[derive(Parser)]
 #[command(name = "monolode", about = "Local Mononoke deployments")]
 struct Cli {
-    /// Local deployment directory (default: $MONOLODE_DIR, else search upwards for deployment.json)
+    /// Local deployment directory (default: $MONOLODE_DIR, else search upwards for monolode.json)
     #[arg(long, global = true)]
     deployment_dir: Option<PathBuf>,
     /// Machine-readable output where supported
