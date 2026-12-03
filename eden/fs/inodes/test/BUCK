@@ -266,8 +266,10 @@ cpp_unittest(
     supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
+        "fbsource//xplat/folly:scope_guard",
         "fbsource//xplat/folly/io:iobuf",
         "fbsource//xplat/folly/test:test_utils",
+        "//eden/common/utils:fault_injector",
         "//eden/fs/fskit:dispatcher",
         "//eden/fs/inodes:inode_metadata",
         "//eden/fs/inodes:inodes",

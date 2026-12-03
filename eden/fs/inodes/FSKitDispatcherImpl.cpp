@@ -11,8 +11,10 @@
 
 #include <folly/futures/Future.h>
 #include <folly/io/IOBuf.h>
+#include <folly/logging/xlog.h>
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 #include "eden/fs/inodes/EdenMount.h"
 #include "eden/fs/inodes/FileInode.h"
@@ -31,6 +33,103 @@ ImmediateFuture<struct stat> statHelper(
     const InodePtr& inode,
     const ObjectFetchContextPtr& context) {
   return inode->statWithOverlayFallback(context);
+}
+
+void statDirs(
+    const TreeInodePtr& fromTree,
+    const TreeInodePtr& toTree,
+    FSKitDispatcher::RenameRes& result,
+    const ObjectFetchContextPtr& context) {
+  fromTree->markGcRef();
+  result.fromDir = fromTree->statAfterMutation(*context);
+  if (fromTree == toTree) {
+    result.toDir = result.fromDir;
+    return;
+  }
+  toTree->markGcRef();
+  result.toDir = toTree->statAfterMutation(*context);
+}
+
+/**
+ * The result of a rename that happened. The moved item is stat'd again, so
+ * `moved` includes a write that completed while the rename ran. That stat
+ * must not fail the request now, so `movedBefore`, the stat from before the
+ * rename, replaces it when it fails.
+ */
+ImmediateFuture<FSKitDispatcher::RenameRes> statRenamed(
+    InodePtr source,
+    const struct stat& movedBefore,
+    TreeInodePtr fromTree,
+    TreeInodePtr toTree,
+    const ObjectFetchContextPtr& context) {
+  auto movedAfter = statHelper(source, context);
+  return std::move(movedAfter)
+      .thenTry([source = std::move(source),
+                movedBefore,
+                fromTree = std::move(fromTree),
+                toTree = std::move(toTree),
+                context = context.copy()](folly::Try<struct stat>&& moved) {
+        FSKitDispatcher::RenameRes result{};
+        if (moved.hasValue()) {
+          result.moved = moved.value();
+        } else {
+          XLOGF(
+              WARN,
+              "error getting attributes for inode {} ({}) after renaming it: {}",
+              source->getNodeId(),
+              source->getLogPath(),
+              moved.exception().what());
+          result.moved = movedBefore;
+        }
+        statDirs(fromTree, toTree, result, context);
+        return result;
+      });
+}
+
+/**
+ * rename() once both directories are loaded. The moved item stays referenced
+ * until the result is built, so its inode still holds its size for the stat
+ * after the rename.
+ */
+ImmediateFuture<FSKitDispatcher::RenameRes> renameChild(
+    TreeInodePtr fromTree,
+    TreeInodePtr toTree,
+    PathComponent fromName,
+    PathComponent toName,
+    const ObjectFetchContextPtr& context) {
+  auto sourceFuture = fromTree->getOrLoadChild(fromName, context);
+  return std::move(sourceFuture)
+      .thenValue([context = context.copy()](InodePtr&& source) {
+        source->markGcRef();
+        // Fetches the moved file's size if its inode does not hold it. A
+        // failed fetch fails the request here, while nothing is renamed.
+        auto movedBefore = statHelper(source, context);
+        return std::move(movedBefore)
+            .thenValue([source = std::move(source)](struct stat&& st) mutable {
+              return std::pair{std::move(source), st};
+            });
+      })
+      .thenValue([fromTree = std::move(fromTree),
+                  toTree = std::move(toTree),
+                  fromName = std::move(fromName),
+                  toName = std::move(toName),
+                  context = context.copy()](
+                     std::pair<InodePtr, struct stat>&& moved) mutable {
+        auto renamed = fromTree->rename(
+            fromName, toTree, toName, InvalidationRequired::No, context);
+        return std::move(renamed).thenValue(
+            [fromTree = std::move(fromTree),
+             toTree = std::move(toTree),
+             moved = std::move(moved),
+             context = context.copy()](folly::Unit&&) mutable {
+              return statRenamed(
+                  std::move(moved.first),
+                  moved.second,
+                  std::move(fromTree),
+                  std::move(toTree),
+                  context);
+            });
+      });
 }
 
 /**
@@ -262,6 +361,43 @@ ImmediateFuture<folly::Unit> FSKitDispatcherImpl::rmdir(
       .thenValue([childName = std::move(name),
                   context = context.copy()](const TreeInodePtr& inode) {
         return inode->rmdir(childName, InvalidationRequired::No, context);
+      });
+}
+
+ImmediateFuture<FSKitDispatcher::RenameRes> FSKitDispatcherImpl::rename(
+    InodeNumber fromDir,
+    PathComponent fromName,
+    InodeNumber toDir,
+    PathComponent toName,
+    const ObjectFetchContextPtr& context) {
+  if (overlayDiscards(*mount_, toName)) {
+    return makeImmediateFuture<RenameRes>(
+        std::system_error(EACCES, std::generic_category()));
+  }
+  auto fromFuture = inodeMap_->lookupTreeInode(fromDir, context);
+  auto toFuture = fromDir == toDir
+      ? ImmediateFuture<TreeInodePtr>{TreeInodePtr{}}
+      : inodeMap_->lookupTreeInode(toDir, context);
+  return std::move(fromFuture)
+      .thenValue([toFuture = std::move(toFuture),
+                  fromName = std::move(fromName),
+                  toName = std::move(toName),
+                  context = context.copy()](TreeInodePtr&& fromTree) mutable {
+        return std::move(toFuture).thenValue(
+            [fromTree = std::move(fromTree),
+             fromName = std::move(fromName),
+             toName = std::move(toName),
+             context = context.copy()](TreeInodePtr&& toTree) mutable {
+              if (!toTree) {
+                toTree = fromTree;
+              }
+              return renameChild(
+                  std::move(fromTree),
+                  std::move(toTree),
+                  std::move(fromName),
+                  std::move(toName),
+                  context);
+            });
       });
 }
 

@@ -323,6 +323,14 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    * readdir prefetch heuristic.
    */
   struct stat statNewlyCreated(const ObjectFetchContext& context) {
+    return statAfterMutation(context);
+  }
+
+  /**
+   * Attributes for a completed namespace mutation. Read the current
+   * restriction state without starting a permission recheck or tree fetch.
+   */
+  struct stat statAfterMutation(const ObjectFetchContext& context) {
     logAccess(context);
     return statWithCurrentRestrictionState();
   }

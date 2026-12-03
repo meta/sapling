@@ -141,6 +141,27 @@ class FSKitDispatcher {
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
 
+  struct RenameRes {
+    struct stat moved;
+    struct stat fromDir;
+    struct stat toDir;
+  };
+
+  /**
+   * Renames an entry and returns the attributes of the moved item and of both
+   * directories as one operation. All three are read after the rename.
+   *
+   * The moved item is also stat'd before the rename, so a failed fetch of a
+   * file's size fails the request while nothing is renamed. If its stat after
+   * the rename fails, `moved` has the attributes from before the rename.
+   */
+  virtual ImmediateFuture<RenameRes> rename(
+      InodeNumber fromDir,
+      PathComponent fromName,
+      InodeNumber toDir,
+      PathComponent toName,
+      const ObjectFetchContextPtr& context) = 0;
+
   struct ReaddirEntry {
     InodeNumber ino;
     std::string name;

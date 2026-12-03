@@ -92,6 +92,13 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       PathComponent name,
       const ObjectFetchContextPtr& context) override;
 
+  ImmediateFuture<RenameRes> rename(
+      InodeNumber fromDir,
+      PathComponent fromName,
+      InodeNumber toDir,
+      PathComponent toName,
+      const ObjectFetchContextPtr& context) override;
+
   ImmediateFuture<ReaddirRes> readdir(
       InodeNumber dir,
       FileOffset offset,
