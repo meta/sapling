@@ -94,17 +94,26 @@ not staged fails with a message naming the variable to add.
 
 ```sh
 monolode create-repo repo --hg          # or --git; --id N to pick the numeric id
-monolode config get [REPO] [--key dotted.path]
-monolode config set REPO dotted.path VALUE   # JSON value, or a bare word
-monolode config edit REPO               # $EDITOR, revalidated on save
+monolode config get [-R REPO] [--raw] [KEY...]   # dotted paths; all when none given
+monolode config set [-R REPO] KEY=VALUE...       # JSON values, or bare words
+monolode config edit [-R REPO]                   # $EDITOR, revalidated on save
 monolode knobs list|get|set ...
 ```
 
-RepoSpec edits are validated (parsed as the generated thrift types
-and through the metaconfig parser) before anything is written, and
-the running servers pick them up live through the repos-manager
-reconcile loop. Knobs in `configerator/just_knobs.json` take effect
-on the next start.
+Without `-R` these address the Deployment. `config get -R REPO` shows
+the repo's effective config: its RepoSpec layered over the preset it
+names, as the servers resolve it. Values print as dotted
+`path = value` lines with enum values named; on a terminal the repo's
+own values are bold and preset values dimmed. `--raw` shows the
+RepoSpec as written, and `--json` prints JSON. Keys that do not exist
+in the config schema are rejected, including fields inside object
+values passed to `set` and in `edit` saves.
+
+Edits are validated (parsed as the generated thrift types and through
+the metaconfig parser) before anything is written. Running servers
+pick up RepoSpec edits live through the repos-manager reconcile loop;
+Deployment edits and knobs in `configerator/just_knobs.json` take
+effect on the next start.
 
 ## Clients and one-shot tools
 

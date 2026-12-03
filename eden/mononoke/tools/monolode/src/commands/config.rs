@@ -7,14 +7,35 @@
 
 //! `config get|set|edit`: inspect and modify the Deployment and the
 //! per-repo RepoSpecs. Every write is validated with metaconfig_parser
-//! before it lands, and running servers pick changes up through the
-//! config reconcile loop (see the M2a note in commands/init.rs), so no
-//! restart is needed for RepoSpec edits.
+//! before it lands, and running servers pick RepoSpec changes up
+//! through the config reconcile loop, so no restart is needed for them.
+//!
+//! `config get -R <repo>` prints the repo's *effective* config: the
+//! RepoSpec layered over the preset it names, resolved the way the
+//! servers resolve it. `--raw` shows the RepoSpec as written instead.
+//! Output is dotted `path = value` lines with enum values named (the
+//! global `--json` flag prints JSON); on a terminal, values the repo
+//! sets itself are bold and preset-derived ones dimmed.
+//!
+//! Keys that do not exist in the config schema are errors, for `get`,
+//! `set` and `edit` alike, including fields inside object values: a
+//! typo must not read as "unset", and a field the parser would silently
+//! ignore must not look written.
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::io::IsTerminal;
+use std::path::Path;
+use std::str::FromStr;
 
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use metaconfig_parser::Presets;
+use metaconfig_parser::layering::ConfigPath;
+use metaconfig_parser::layering::ConfigSource;
+use metaconfig_parser::layering::Provenance;
 use serde_json::Value;
 
 use crate::config;
@@ -23,30 +44,87 @@ use crate::deployment::LocalDeployment;
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Commands {
-    /// Print the manifest, a RepoSpec, or one dotted-path value from it
-    Get {
-        /// Repo name; omit for the Deployment
-        repo: Option<String>,
-        /// Dotted path, e.g. repo_config.filestore.chunk_size
-        #[arg(long)]
-        key: Option<String>,
-    },
-    /// Set a dotted-path value in a repo's RepoSpec (value is JSON;
-    /// bare words are taken as strings)
-    Set {
-        repo: String,
-        key: String,
-        value: String,
-    },
-    /// Open a repo's RepoSpec in $EDITOR; validated again on save
-    Edit { repo: String },
+    /// Print the Deployment, a RepoSpec, or values from them
+    Get(GetArgs),
+    /// Set values (key=value) in the Deployment or a RepoSpec
+    Set(SetArgs),
+    /// Open the Deployment or a RepoSpec in $EDITOR; validated on save
+    Edit(EditArgs),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct GetArgs {
+    /// Repo to read; the Deployment when omitted
+    #[arg(short = 'R', long)]
+    repo: Option<String>,
+    /// Show a repo's RepoSpec as written, not its effective config
+    #[arg(long)]
+    raw: bool,
+    /// Dotted paths to print; everything when omitted
+    keys: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct SetArgs {
+    /// Repo to modify; the Deployment when omitted
+    #[arg(short = 'R', long)]
+    repo: Option<String>,
+    /// key=value pairs; values are JSON, bare words are strings
+    #[arg(required = true, value_name = "KEY=VALUE")]
+    pairs: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct EditArgs {
+    /// Repo to edit; the Deployment when omitted
+    #[arg(short = 'R', long)]
+    repo: Option<String>,
+}
+
+/// Which document a command addresses: the Deployment manifest, or a
+/// repo's RepoSpec within it.
+enum Target {
+    Deployment,
+    Repo(String),
+}
+
+impl Target {
+    fn of(repo: &Option<String>, manifest: &Value) -> Result<Self> {
+        match repo {
+            None => Ok(Self::Deployment),
+            Some(repo) => {
+                if config::repo_names(manifest).contains(repo) {
+                    Ok(Self::Repo(repo.clone()))
+                } else {
+                    bail!("repo {repo} does not exist in this local deployment")
+                }
+            }
+        }
+    }
+
+    fn path(&self, deployment: &LocalDeployment) -> std::path::PathBuf {
+        match self {
+            Self::Deployment => deployment.deployment_path(),
+            Self::Repo(repo) => config::repo_spec_path(&deployment.config_dir(), repo),
+        }
+    }
+}
+
+/// A dotted key's segments. Array elements may be written `a[0]` (as
+/// `config get` prints them) or `a.0`.
+fn key_parts(key: &str) -> Vec<String> {
+    key.replace('[', ".")
+        .replace(']', "")
+        .split('.')
+        .map(str::to_owned)
+        .collect()
 }
 
 fn dotted_get<'a>(mut value: &'a Value, key: &str) -> Result<&'a Value> {
-    for part in key.split('.') {
+    for part in &key_parts(key) {
         value = match value {
             Value::Object(map) => map
-                .get(part)
+                .get(part.as_str())
                 .ok_or_else(|| anyhow!("no key {part} (at {key})"))?,
             Value::Array(items) => {
                 let idx: usize = part
@@ -63,12 +141,16 @@ fn dotted_get<'a>(mut value: &'a Value, key: &str) -> Result<&'a Value> {
 }
 
 fn dotted_set(value: &mut Value, key: &str, new_value: Value) -> Result<()> {
-    let parts: Vec<&str> = key.split('.').collect();
+    let parts = key_parts(key);
     let mut cur = value;
     for part in &parts[..parts.len() - 1] {
+        if cur.is_null() {
+            // An unset optional struct: setting a field inside it sets it.
+            *cur = Value::Object(Default::default());
+        }
         cur = match cur {
             Value::Object(map) => map
-                .entry(part.to_string())
+                .entry(part.clone())
                 .or_insert_with(|| Value::Object(Default::default())),
             Value::Array(items) => {
                 let idx: usize = part
@@ -81,10 +163,13 @@ fn dotted_set(value: &mut Value, key: &str, new_value: Value) -> Result<()> {
             _ => bail!("cannot descend into a scalar at {part} (at {key})"),
         };
     }
-    let last = parts[parts.len() - 1];
+    let last = &parts[parts.len() - 1];
+    if cur.is_null() {
+        *cur = Value::Object(Default::default());
+    }
     match cur {
         Value::Object(map) => {
-            map.insert(last.to_owned(), new_value);
+            map.insert(last.clone(), new_value);
             Ok(())
         }
         Value::Array(items) => {
@@ -101,11 +186,357 @@ fn dotted_set(value: &mut Value, key: &str, new_value: Value) -> Result<()> {
     }
 }
 
-fn all_specs(deployment: &LocalDeployment, manifest: &Value) -> Result<Vec<Value>> {
+/// The RepoSpecs of the repos `manifest` lists; a listed repo without a
+/// readable RepoSpec is an error.
+fn all_specs(config_dir: &Path, manifest: &Value) -> Result<Vec<Value>> {
     config::repo_names(manifest)
         .iter()
-        .map(|name| config::read_json(&config::repo_spec_path(&deployment.config_dir(), name)))
+        .map(|name| {
+            config::read_json(&config::repo_spec_path(config_dir, name))
+                .with_context(|| format!("repo {name} has no readable RepoSpec"))
+        })
         .collect()
+}
+
+/// The keys a document may contain, as a JSON skeleton built from the
+/// generated config types: every field, with optionals present. Used to
+/// reject keys that do not exist in the schema at all.
+fn skeleton(target: &Target) -> Result<Value> {
+    let mut skeleton = match target {
+        Target::Deployment => serde_json::to_value(repos::Deployment::default())?,
+        Target::Repo(_) => serde_json::to_value(repos::RepoSpec::default())?,
+    };
+    if let Target::Repo(_) = target {
+        // RepoSpec.repo_config is optional, so its skeleton shape comes
+        // from RawRepoConfig itself, whatever the default serialises as.
+        skeleton["repo_config"] = serde_json::to_value(repos::RawRepoConfig::default())?;
+    }
+    Ok(skeleton)
+}
+
+/// Structural first pass: reject a key whose path leaves the skeleton.
+/// Descending into a map (an empty object in the skeleton) or past a
+/// scalar or null stops it: the skeleton cannot say what lives there.
+fn check_key_structure(skeleton: &Value, key: &str) -> Result<()> {
+    let mut node = skeleton;
+    for part in &key_parts(key) {
+        match node {
+            Value::Object(map) if map.is_empty() => return Ok(()),
+            Value::Object(map) => {
+                node = map
+                    .get(part.as_str())
+                    .ok_or_else(|| anyhow!("config has no key {key}"))?;
+            }
+            Value::Array(_) => {
+                part.parse::<usize>()
+                    .with_context(|| format!("{part} is not an array index (at {key})"))?;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
+/// Whether `doc` still deserializes as `target`'s config type, and if so
+/// what it serializes back to.
+fn deserializes(target: &Target, doc: Value) -> Result<Option<Value>> {
+    let round_tripped = match target {
+        Target::Deployment => {
+            serde_json::from_value::<repos::Deployment>(doc).map(serde_json::to_value)
+        }
+        Target::Repo(_) => serde_json::from_value::<repos::RepoSpec>(doc).map(serde_json::to_value),
+    };
+    match round_tripped {
+        Ok(value) => Ok(Some(value?)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Reject a dotted key that names no field of `doc`'s config type.
+///
+/// Optional structs default to null, so the structural pass cannot see
+/// inside them. The key is then set to null in a copy of `doc` and the
+/// copy round-tripped through the generated type: deserializing drops
+/// unknown fields, while a known optional field comes back as null. A
+/// copy that no longer deserializes means either a known field that
+/// cannot be null, or a path running through a scalar; only the first
+/// sits in something that deserializes from an empty object.
+fn check_key(target: &Target, doc: &Value, key: &str) -> Result<()> {
+    check_key_structure(&skeleton(target)?, key)?;
+    let parts = key_parts(key);
+    let parent = parts[..parts.len() - 1].join(".");
+    let last = &parts[parts.len() - 1];
+    if let (Ok(index), false) = (last.parse::<usize>(), parent.is_empty())
+        && let Ok(Value::Array(items)) = dotted_get(doc, &parent)
+    {
+        check_key(target, doc, &parent)?;
+        return if index < items.len() {
+            Ok(())
+        } else {
+            bail!(
+                "config has no key {key}: {parent} has {} elements",
+                items.len()
+            )
+        };
+    }
+    // A path the document already holds after a round trip is a real
+    // field. This covers union variants, which the probe below cannot.
+    if let Some(round_tripped) = deserializes(target, doc.clone())?
+        && dotted_get(&round_tripped, key).is_ok()
+    {
+        return Ok(());
+    }
+    let mut probe = doc.clone();
+    dotted_set(&mut probe, key, Value::Null)?;
+    let known = match deserializes(target, probe)? {
+        Some(round_tripped) => dotted_get(&round_tripped, key).is_ok(),
+        None if parent.is_empty() => true,
+        None => {
+            let mut parent_probe = doc.clone();
+            dotted_set(
+                &mut parent_probe,
+                &parent,
+                Value::Object(Default::default()),
+            )?;
+            deserializes(target, parent_probe)?.is_some()
+        }
+    };
+    if known {
+        Ok(())
+    } else {
+        bail!("config has no key {key}")
+    }
+}
+
+/// A key no config type names: a struct drops it when deserializing,
+/// while a map rejects its null value.
+const MAP_PROBE_KEY: &str = "monolode_map_probe";
+
+/// For reads: reject a key that runs through a map entry `doc` does not
+/// hold. `check_key` accepts any name inside a map, as `set` may add
+/// entries, but reading an absent one would print null for a typo such
+/// as `presets.hgg`.
+fn check_map_entries(target: &Target, doc: &Value, key: &str) -> Result<()> {
+    let parts = key_parts(key);
+    let held = (1..=parts.len())
+        .take_while(|n| dotted_get(doc, &parts[..*n].join(".")).is_ok())
+        .count();
+    if held == 0 || held == parts.len() {
+        return Ok(());
+    }
+    let prefix = parts[..held].join(".");
+    if !matches!(dotted_get(doc, &prefix)?, Value::Object(_) | Value::Null) {
+        return Ok(());
+    }
+    let mut probe = doc.clone();
+    dotted_set(
+        &mut probe,
+        &format!("{prefix}.{MAP_PROBE_KEY}"),
+        Value::Null,
+    )?;
+    match deserializes(target, probe)? {
+        Some(_) => Ok(()),
+        None => bail!(
+            "config has no key {key}: {prefix} has no entry {}",
+            parts[held]
+        ),
+    }
+}
+
+/// Paths in `doc` that its round trip through the config type dropped.
+fn dropped_keys(doc: &Value, round_tripped: &Value, path: &str, out: &mut Vec<String>) {
+    match (doc, round_tripped) {
+        (Value::Object(map), Value::Object(kept)) => {
+            for (key, value) in map {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                match kept.get(key) {
+                    Some(kept_value) => dropped_keys(value, kept_value, &path, out),
+                    None => out.push(path),
+                }
+            }
+        }
+        (Value::Array(items), Value::Array(kept)) => {
+            for (idx, (value, kept_value)) in items.iter().zip(kept).enumerate() {
+                dropped_keys(value, kept_value, &format!("{path}[{idx}]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reject a whole document that does not deserialize as `target`'s config
+/// type, or that holds fields the type does not have. Deserializing drops
+/// unknown fields silently, so one inside an object value or an edited
+/// file would otherwise be written and then ignored.
+fn check_doc(target: &Target, doc: &Value) -> Result<()> {
+    let round_tripped = match target {
+        Target::Deployment => {
+            serde_json::to_value(serde_json::from_value::<repos::Deployment>(doc.clone())?)?
+        }
+        Target::Repo(_) => {
+            serde_json::to_value(serde_json::from_value::<repos::RepoSpec>(doc.clone())?)?
+        }
+    };
+    let mut dropped = Vec::new();
+    dropped_keys(doc, &round_tripped, "", &mut dropped);
+    if dropped.is_empty() {
+        Ok(())
+    } else {
+        bail!("config has no key {}", dropped.join(", "))
+    }
+}
+
+/// Apply `key=value` pairs to `doc` in order. The document must fit its
+/// schema to begin with, and each value must leave it valid before the
+/// next key is checked, so a bad value is reported against its own key
+/// rather than a later one or a fault already in the document.
+fn apply_pairs(target: &Target, doc: &mut Value, pairs: &[String]) -> Result<Vec<String>> {
+    check_doc(target, doc)
+        .context("the config already does not fit its schema; correct it with `config edit`")?;
+    let mut applied = Vec::new();
+    for pair in pairs {
+        let (key, raw) = pair
+            .split_once('=')
+            .ok_or_else(|| anyhow!("expected key=value, got {pair}"))?;
+        check_key(target, doc, key)?;
+        let value: Value =
+            serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        dotted_set(doc, key, value)?;
+        check_doc(target, doc).with_context(|| format!("invalid value for {key}: {raw}"))?;
+        applied.push(key.to_owned());
+    }
+    Ok(applied)
+}
+
+/// Enum values are numbers in the config JSON; name the ones the typed
+/// layer exposes. Names come from the generated enum types themselves,
+/// so they cannot drift from the schema. Paths not covered here keep
+/// their numeric rendering.
+fn enum_names(spec: &repos::RepoSpec) -> BTreeMap<String, String> {
+    fn name<T: std::fmt::Debug>(value: &T) -> String {
+        let debug = format!("{value:?}");
+        debug
+            .rsplit("::")
+            .next()
+            .expect("Debug output is never empty")
+            .to_owned()
+    }
+    BTreeMap::from([
+        (
+            "default_commit_identity_scheme".to_owned(),
+            name(&spec.default_commit_identity_scheme),
+        ),
+        ("t_shirt_size".to_owned(), name(&spec.t_shirt_size)),
+        ("sharding_regions".to_owned(), name(&spec.sharding_regions)),
+    ])
+}
+
+/// [`enum_names`] for a RepoSpec as written: none if it does not
+/// deserialize, so `get --raw` still shows it, with numbers.
+fn raw_enum_names(spec_doc: &Value) -> BTreeMap<String, String> {
+    serde_json::from_value::<repos::RepoSpec>(spec_doc.clone())
+        .map(|spec| enum_names(&spec))
+        .unwrap_or_default()
+}
+
+/// A repo's effective document: its RepoSpec with `repo_config`
+/// replaced by the layered (preset, then spec, then tier override)
+/// resolution the servers perform, plus which layer set each value.
+fn effective_repo(
+    tier: &str,
+    manifest: &Value,
+    repo: &str,
+    spec_doc: Value,
+) -> Result<(Value, Provenance, repos::RepoSpec)> {
+    let spec: repos::RepoSpec = serde_json::from_value(spec_doc.clone())
+        .with_context(|| format!("RepoSpec for {repo} does not deserialize"))?;
+    let deployment_typed: repos::Deployment =
+        serde_json::from_value(manifest.clone()).context("Deployment does not deserialize")?;
+    let storage: HashMap<String, repos::RawStorageConfig> =
+        deployment_typed.storage.clone().into_iter().collect();
+    let presets: Presets = deployment_typed
+        .presets
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let resolved = metaconfig_parser::config::resolve_repo_spec_with_provenance(
+        &spec,
+        tier,
+        &storage,
+        Some(&presets),
+    )
+    .with_context(|| format!("resolving the effective config for {repo}"))?;
+    let mut doc = spec_doc;
+    doc["repo_config"] = serde_json::to_value(&resolved.config.value)?;
+    Ok((doc, resolved.config.provenance, spec))
+}
+
+fn render_scalar(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => "null".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// Flatten a document (or subtree) into dotted `path = value` leaves.
+fn leaves(
+    value: &Value,
+    path: &str,
+    enums: &BTreeMap<String, String>,
+    out: &mut Vec<(String, String)>,
+) {
+    match value {
+        Value::Object(map) if !map.is_empty() => {
+            for (key, value) in map {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                leaves(value, &path, enums, out);
+            }
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for (idx, value) in items.iter().enumerate() {
+                leaves(value, &format!("{path}[{idx}]"), enums, out);
+            }
+        }
+        _ => {
+            let text = enums
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| render_scalar(value));
+            out.push((path.to_owned(), text));
+        }
+    }
+}
+
+/// Style one rendered line by where its value came from (effective
+/// repo views only): the repo's own values bold, preset-derived dimmed.
+fn styled(path: &str, text: &str, provenance: Option<&Provenance>, tty: bool) -> String {
+    let line = format!("{path} = {text}");
+    if !tty {
+        return line;
+    }
+    let Some(provenance) = provenance else {
+        return line;
+    };
+    // Provenance covers `repo_config`, with paths relative to it.
+    let Some(Ok(config_path)) = path.strip_prefix("repo_config.").map(ConfigPath::from_str) else {
+        return line;
+    };
+    match provenance.source(&config_path) {
+        ConfigSource::Spec => format!("\x1b[1m{line}\x1b[0m"),
+        ConfigSource::Preset(_) => format!("\x1b[2m{line}\x1b[0m"),
+        _ => line,
+    }
 }
 
 /// The working copy `config edit` edits instead of the live file, and a
@@ -153,57 +584,128 @@ fn end_edit(path: &std::path::Path, failed: bool) {
     }
 }
 
-pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()> {
+pub(crate) fn run(
+    deployment: &LocalDeployment,
+    command: Commands,
+    json_output: bool,
+) -> Result<()> {
+    let read_manifest = || config::read_json(&deployment.deployment_path());
     match command {
-        Commands::Get { repo, key } => {
-            let doc = match &repo {
-                Some(repo) => {
-                    config::read_json(&config::repo_spec_path(&deployment.config_dir(), repo))?
+        Commands::Get(args) => {
+            let manifest = read_manifest()?;
+            let target = Target::of(&args.repo, &manifest)?;
+            let (doc, provenance, enums) = match &target {
+                Target::Deployment => (manifest, None, BTreeMap::new()),
+                Target::Repo(repo) => {
+                    let spec_doc = config::read_json(&target.path(deployment))?;
+                    if args.raw {
+                        let enums = raw_enum_names(&spec_doc);
+                        (spec_doc, None, enums)
+                    } else {
+                        let (doc, provenance, spec) = effective_repo(
+                            &deployment.state.deployment,
+                            &manifest,
+                            repo,
+                            spec_doc,
+                        )?;
+                        (doc, Some(provenance), enum_names(&spec))
+                    }
                 }
-                None => config::read_json(&deployment.deployment_path())?,
             };
-            match key {
-                Some(key) => println!("{}", dotted_get(&doc, &key)?),
-                None => println!("{}", serde_json::to_string_pretty(&doc)?),
+            // Check against the document printed, so any path it prints,
+            // preset-derived list elements included, can be passed back.
+            for key in &args.keys {
+                check_key(&target, &doc, key)?;
+                check_map_entries(&target, &doc, key)?;
             }
-            Ok(())
-        }
-        Commands::Set { repo, key, value } => {
-            let _lock = DeploymentLock::acquire(&deployment.dir)?;
-            let manifest = config::read_json(&deployment.deployment_path())?;
-            if !config::repo_names(&manifest).contains(&repo) {
-                bail!("repo {repo} does not exist in this local deployment");
+            if json_output {
+                if args.keys.is_empty() {
+                    println!("{}", serde_json::to_string_pretty(&doc)?);
+                } else {
+                    let selected: serde_json::Map<String, Value> = args
+                        .keys
+                        .iter()
+                        .map(|key| {
+                            let value = dotted_get(&doc, key).cloned().unwrap_or(Value::Null);
+                            (key.clone(), value)
+                        })
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&Value::Object(selected))?
+                    );
+                }
+                return Ok(());
             }
-            let path = config::repo_spec_path(&deployment.config_dir(), &repo);
-            let mut spec = config::read_json(&path)?;
-            let parsed: Value =
-                serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value.clone()));
-            dotted_set(&mut spec, &key, parsed)?;
-            // Validate the whole local deployment config, not just the edited spec.
-            let mut specs = all_specs(deployment, &manifest)?;
-            for s in &mut specs {
-                if s["repo_name"].as_str() == Some(repo.as_str()) {
-                    *s = spec.clone();
+            let tty = std::io::stdout().is_terminal();
+            let provenance = provenance.as_ref().filter(|_| !args.raw);
+            if args.keys.is_empty() {
+                let mut out = Vec::new();
+                leaves(&doc, "", &enums, &mut out);
+                for (path, text) in out {
+                    println!("{}", styled(&path, &text, provenance, tty));
+                }
+            } else {
+                for key in &args.keys {
+                    let value = dotted_get(&doc, key).cloned().unwrap_or(Value::Null);
+                    let mut out = Vec::new();
+                    leaves(&value, key, &enums, &mut out);
+                    for (path, text) in out {
+                        println!("{}", styled(&path, &text, provenance, tty));
+                    }
                 }
             }
-            config::validate(&manifest, &specs)?;
-            config::write_json_atomic(&path, &spec)?;
-            println!(
-                "set {key} in RepoSpec for {repo}; running servers pick this up via config reconcile, no restart needed"
-            );
             Ok(())
         }
-        Commands::Edit { repo } => {
+        Commands::Set(args) => {
             let _lock = DeploymentLock::acquire(&deployment.dir)?;
-            let manifest = config::read_json(&deployment.deployment_path())?;
-            if !config::repo_names(&manifest).contains(&repo) {
-                bail!("repo {repo} does not exist in this local deployment");
+            let manifest = read_manifest()?;
+            let target = Target::of(&args.repo, &manifest)?;
+            let path = target.path(deployment);
+            let mut doc = config::read_json(&path)?;
+            let applied = apply_pairs(&target, &mut doc, &args.pairs)?;
+            // Validate the whole local deployment config, not just the
+            // edited document.
+            match &target {
+                Target::Deployment => {
+                    // The specs the edited Deployment lists are the ones
+                    // the servers will load.
+                    let specs = all_specs(&deployment.config_dir(), &doc)?;
+                    config::validate(&doc, &specs)?;
+                    config::write_json_atomic(&path, &doc)?;
+                    for key in &applied {
+                        println!(
+                            "set {key} in the Deployment; running servers keep the config they started with, restart to apply"
+                        );
+                    }
+                }
+                Target::Repo(repo) => {
+                    let mut specs = all_specs(&deployment.config_dir(), &manifest)?;
+                    for s in &mut specs {
+                        if s["repo_name"].as_str() == Some(repo.as_str()) {
+                            *s = doc.clone();
+                        }
+                    }
+                    config::validate(&manifest, &specs)?;
+                    config::write_json_atomic(&path, &doc)?;
+                    for key in &applied {
+                        println!(
+                            "set {key} in RepoSpec for {repo}; running servers pick this up via config reconcile, no restart needed"
+                        );
+                    }
+                }
             }
-            let path = config::repo_spec_path(&deployment.config_dir(), &repo);
+            Ok(())
+        }
+        Commands::Edit(args) => {
+            let _lock = DeploymentLock::acquire(&deployment.dir)?;
+            let manifest = read_manifest()?;
+            let target = Target::of(&args.repo, &manifest)?;
+            let path = target.path(deployment);
             let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
-            // Edit a copy and only replace the live RepoSpec once the
+            // Edit a copy and only replace the live document once the
             // result validates, so a bad edit cannot leave an invalid
-            // spec where reconcile and the next start will read it.
+            // config where reconcile and the next start will read it.
             // $EDITOR goes through sh: values like `code --wait` name a
             // program plus arguments, not a single program.
             let tmp = begin_edit(&path)?;
@@ -215,19 +717,30 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
             let result = (|| -> Result<()> {
                 let status = status?;
                 if !status.success() {
-                    bail!("editor exited with {status}; RepoSpec unchanged");
+                    bail!("editor exited with {status}; config unchanged");
                 }
-                let spec = config::read_json(&tmp)?;
-                let mut specs = all_specs(deployment, &manifest)?;
-                for s in &mut specs {
-                    if s["repo_name"].as_str() == Some(repo.as_str()) {
-                        *s = spec.clone();
+                let edited = config::read_json(&tmp)?;
+                check_doc(&target, &edited)
+                    .context("edited config does not fit its schema; unchanged")?;
+                match &target {
+                    Target::Deployment => {
+                        let specs = all_specs(&deployment.config_dir(), &edited)?;
+                        config::validate(&edited, &specs)
+                            .context("edited Deployment does not validate; unchanged")?;
+                    }
+                    Target::Repo(repo) => {
+                        let mut specs = all_specs(&deployment.config_dir(), &manifest)?;
+                        for s in &mut specs {
+                            if s["repo_name"].as_str() == Some(repo.as_str()) {
+                                *s = edited.clone();
+                            }
+                        }
+                        config::validate(&manifest, &specs)
+                            .context("edited RepoSpec does not validate; unchanged")?;
                     }
                 }
-                config::validate(&manifest, &specs)
-                    .context("edited RepoSpec does not validate; RepoSpec unchanged")?;
-                config::write_json_atomic(&path, &spec)?;
-                println!("RepoSpec for {repo} updated and validated");
+                config::write_json_atomic(&path, &edited)?;
+                println!("config updated and validated");
                 Ok(())
             })();
             end_edit(&path, result.is_err());
@@ -255,6 +768,83 @@ mod tests {
     }
 
     #[test]
+    fn schema_keys() {
+        let repo = Target::Repo("repo".to_owned());
+        let spec = config::hg_repo_spec("repo", 1);
+        // Real keys, including ones under optional structs the spec does
+        // not set.
+        for key in [
+            "repo_config.lfs.threshold",
+            "default_commit_identity_scheme",
+            "t_shirt_size",
+            "preset",
+        ] {
+            check_key(&repo, &spec, key).unwrap_or_else(|e| panic!("{key} should exist: {e}"));
+        }
+        // Keys that do not exist at all must fail, at any depth: the
+        // spec-top-level `lfs` and a typo inside an optional struct were
+        // both written and then silently ignored by the parser.
+        for key in [
+            "lfs.threshold",
+            "repo_config.bogus",
+            "repo_config.lfs.thrshold",
+            "repo_config.lfs.threshold.x",
+            "repo_id.x",
+            "bogus",
+        ] {
+            assert!(
+                check_key(&repo, &spec, key).is_err(),
+                "{key} should not exist"
+            );
+        }
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        for key in [
+            "presets.hg.derived_data_config",
+            "presets.hg.derived_data_config.available_configs.default.types",
+            // Array elements, in the form `config get` prints them and dotted.
+            "presets.hg.derived_data_config.available_configs.default.types[0]",
+            "presets.hg.derived_data_config.available_configs.default.types.1",
+        ] {
+            check_key(&Target::Deployment, &deployment, key)
+                .unwrap_or_else(|e| panic!("{key} should exist: {e}"));
+        }
+        assert!(
+            check_key(
+                &Target::Deployment,
+                &deployment,
+                "presets.hg.derived_data_config.available_configs.default.types[999]"
+            )
+            .is_err(),
+            "an index past the end names nothing"
+        );
+        for key in ["bogus", "presets.hg.bogus"] {
+            assert!(
+                check_key(&Target::Deployment, &deployment, key).is_err(),
+                "{key} should not exist"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_render_enums_and_paths() {
+        let doc = serde_json::json!({
+            "repo_config": {"lfs": {"threshold": 1000}},
+            "default_commit_identity_scheme": 2,
+        });
+        let enums =
+            BTreeMap::from([("default_commit_identity_scheme".to_owned(), "HG".to_owned())]);
+        let mut out = Vec::new();
+        leaves(&doc, "", &enums, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                ("default_commit_identity_scheme".to_owned(), "HG".to_owned()),
+                ("repo_config.lfs.threshold".to_owned(), "1000".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn kept_edit_resumes_only_while_the_live_file_is_unchanged() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("repo.json");
@@ -275,5 +865,225 @@ mod tests {
         );
         end_edit(&path, false);
         assert!(!tmp.exists(), "a finished edit removes its working copy");
+    }
+
+    #[test]
+    fn printed_array_paths_round_trip() {
+        let mut doc = serde_json::json!({"a": {"b": [1, 2]}});
+        assert_eq!(dotted_get(&doc, "a.b[1]").unwrap(), &Value::from(2));
+        dotted_set(&mut doc, "a.b[0]", Value::from(9)).unwrap();
+        assert_eq!(dotted_get(&doc, "a.b.0").unwrap(), &Value::from(9));
+    }
+
+    #[test]
+    fn get_accepts_every_path_it_prints() {
+        let repo = Target::Repo("repo".to_owned());
+        let manifest = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        let spec = config::hg_repo_spec("repo", 1);
+        let (effective, _, _) =
+            effective_repo("test", &manifest, "repo", spec).expect("effective config");
+        for (target, doc) in [(&repo, &effective), (&Target::Deployment, &manifest)] {
+            let mut printed = Vec::new();
+            leaves(doc, "", &BTreeMap::new(), &mut printed);
+            for (path, _) in printed {
+                check_key(target, doc, &path)
+                    .unwrap_or_else(|e| panic!("{path} is printed but rejected: {e}"));
+            }
+        }
+        // Preset list elements are only in the effective view.
+        check_key(
+            &repo,
+            &effective,
+            "repo_config.derived_data_config.available_configs.default.types[0]",
+        )
+        .expect("a preset list element");
+    }
+
+    #[test]
+    fn set_blames_a_bad_value_on_its_own_key() {
+        let repo = Target::Repo("repo".to_owned());
+        let mut spec = config::hg_repo_spec("repo", 1);
+        let err = apply_pairs(
+            &repo,
+            &mut spec,
+            &[
+                "repo_config.lfs.threshold=abc".to_owned(),
+                "repo_config.infinitepush.allow_writes=true".to_owned(),
+            ],
+        )
+        .expect_err("threshold is a number");
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("invalid value for repo_config.lfs.threshold"),
+            "{err}"
+        );
+        assert!(!err.contains("has no key"), "{err}");
+
+        let mut spec = config::hg_repo_spec("repo", 1);
+        apply_pairs(
+            &repo,
+            &mut spec,
+            &[
+                "repo_config.lfs.threshold=1000".to_owned(),
+                "repo_config.infinitepush.allow_writes=true".to_owned(),
+            ],
+        )
+        .expect("both keys and values are valid");
+        assert_eq!(spec["repo_config"]["lfs"]["threshold"], 1000);
+
+        // A fault already in the document is reported as such, not as a
+        // bad value for the valid key being set.
+        let mut spec = config::hg_repo_spec("repo", 1);
+        spec["bogus"] = Value::from(1);
+        let err = apply_pairs(
+            &repo,
+            &mut spec,
+            &["repo_config.lfs.threshold=1000".to_owned()],
+        )
+        .expect_err("the spec already holds an unknown field");
+        let err = format!("{err:#}");
+        assert!(err.contains("already does not fit its schema"), "{err}");
+        assert!(err.contains("config has no key bogus"), "{err}");
+        assert!(!err.contains("invalid value for"), "{err}");
+    }
+
+    #[test]
+    fn get_rejects_absent_map_entries() {
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        for key in ["presets.hgg", "presets.hgg.lfs", "storage.bogus"] {
+            assert!(
+                check_map_entries(&Target::Deployment, &deployment, key).is_err(),
+                "{key} names an absent map entry"
+            );
+        }
+        for key in ["presets.hg", "presets.hg.lfs", "presets.hg.lfs.threshold"] {
+            check_key(&Target::Deployment, &deployment, key)
+                .and_then(|()| check_map_entries(&Target::Deployment, &deployment, key))
+                .unwrap_or_else(|e| panic!("{key} should be readable: {e}"));
+        }
+
+        let repo = Target::Repo("repo".to_owned());
+        let (effective, _, _) =
+            effective_repo("test", &deployment, "repo", config::hg_repo_spec("repo", 1))
+                .expect("effective config");
+        let available = "repo_config.derived_data_config.available_configs";
+        check_map_entries(&repo, &effective, &format!("{available}.default.types"))
+            .expect("an entry the preset sets");
+        assert!(
+            check_map_entries(&repo, &effective, &format!("{available}.no_such_config")).is_err(),
+            "an entry nobody set"
+        );
+    }
+
+    #[test]
+    fn deployment_specs_come_from_its_own_repo_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        config::write_json_atomic(
+            &config::repo_spec_path(dir.path(), "repo"),
+            &config::hg_repo_spec("repo", 1),
+        )
+        .expect("write spec");
+        let mut deployment = config::empty_deployment(dir.path(), "test");
+        deployment["repos"] = serde_json::json!([{"repo_name": "repo", "repo_id": 1}]);
+        assert_eq!(
+            all_specs(dir.path(), &deployment)
+                .expect("one listed spec")
+                .len(),
+            1
+        );
+
+        deployment["repos"]
+            .as_array_mut()
+            .expect("repos is a list")
+            .push(serde_json::json!({"repo_name": "nospec", "repo_id": 2}));
+        let err = all_specs(dir.path(), &deployment).expect_err("nospec has no RepoSpec");
+        assert!(
+            format!("{err:#}").contains("repo nospec has no readable RepoSpec"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn unknown_fields_inside_values_are_rejected() {
+        let repo = Target::Repo("repo".to_owned());
+        let spec = config::hg_repo_spec("repo", 1);
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        check_doc(&repo, &spec).expect("generated RepoSpec has only known fields");
+        check_doc(&repo, &config::git_repo_spec("gitrepo", 1))
+            .expect("generated git RepoSpec has only known fields");
+        check_doc(&Target::Deployment, &deployment)
+            .expect("generated Deployment has only known fields");
+
+        let err = apply_pairs(
+            &repo,
+            &mut spec.clone(),
+            &[r#"repo_config.lfs={"thrshold": 1000}"#.to_owned()],
+        )
+        .expect_err("misspelt field inside an object value");
+        assert!(
+            format!("{err:#}").contains("config has no key repo_config.lfs.thrshold"),
+            "{err:#}"
+        );
+
+        // `config edit` saves go through the same check.
+        let mut edited = spec;
+        edited["repo_config"] = serde_json::json!({"lfs": {"threshold": 1, "bogus": 2}});
+        let err = check_doc(&repo, &edited).expect_err("unknown field in an edit");
+        assert!(
+            err.to_string()
+                .contains("config has no key repo_config.lfs.bogus"),
+            "{err}"
+        );
+        let mut edited = deployment;
+        edited["presets"]["hg"]["bogus"] = Value::from(1);
+        assert!(check_doc(&Target::Deployment, &edited).is_err());
+    }
+
+    #[test]
+    fn styling_follows_where_repo_config_values_come_from() {
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        let mut spec = config::hg_repo_spec("repo", 1);
+        spec["repo_config"] = serde_json::json!({"lfs": {"threshold": 1000}});
+        let (_, provenance, _) =
+            effective_repo("test", &deployment, "repo", spec).expect("effective config");
+        assert_eq!(
+            styled("repo_config.lfs.threshold", "1000", Some(&provenance), true),
+            "\x1b[1mrepo_config.lfs.threshold = 1000\x1b[0m",
+            "the repo's own value is bold"
+        );
+        assert_eq!(
+            styled(
+                "repo_config.storage_config",
+                "repodata",
+                Some(&provenance),
+                true
+            ),
+            "\x1b[2mrepo_config.storage_config = repodata\x1b[0m",
+            "a preset value is dimmed"
+        );
+        assert_eq!(
+            styled(
+                "repo_config.storage_config",
+                "repodata",
+                Some(&provenance),
+                false
+            ),
+            "repo_config.storage_config = repodata",
+            "nothing is styled off a terminal"
+        );
+    }
+
+    #[test]
+    fn raw_view_keeps_a_spec_that_does_not_deserialize() {
+        let mut spec = config::hg_repo_spec("repo", 1);
+        assert!(
+            !raw_enum_names(&spec).is_empty(),
+            "a valid spec has its enums named"
+        );
+        spec["repo_id"] = Value::from("not a number");
+        assert!(
+            raw_enum_names(&spec).is_empty(),
+            "a spec that does not deserialize is shown with numbers"
+        );
     }
 }

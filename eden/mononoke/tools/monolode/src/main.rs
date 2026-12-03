@@ -116,7 +116,7 @@ fn main() -> Result<()> {
             commands::create_repo::run(&find_deployment(cli.deployment_dir)?, &args)
         }
         Commands::Config { command } => {
-            commands::config::run(&find_deployment(cli.deployment_dir)?, command)
+            commands::config::run(&find_deployment(cli.deployment_dir)?, command, cli.json)
         }
         Commands::Knobs { command } => {
             commands::knobs::run(&find_deployment(cli.deployment_dir)?, command)
