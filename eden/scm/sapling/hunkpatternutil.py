@@ -8,9 +8,14 @@
 Parsing the patterns, and the changes they select, is in ``hunkpatterns``.
 """
 
+from bindings import pathmatcher
+
 from . import cmdutil, dirstateguard, error, hunkpatterns, scmutil, util
 from .i18n import _
 from .node import nullid
+
+_LISTFILES = ("listfile:", "listfile0:")
+_STDINLISTFILES = ("listfile:-", "listfile0:-")
 
 
 def enabled(ui, opts, flags=()):
@@ -29,6 +34,36 @@ def rejectopts(opts, names, message, hint=None):
     for name in names:
         if opts.get(name):
             raise error.Abort(message % ("--" + name.replace("_", "-")), hint=hint)
+
+
+def expandlistfiles(ui, pats, opts):
+    """``pats`` with each ``listfile:`` or ``listfile0:`` pattern replaced by
+    the patterns it lists, so that a list file can give hunk patterns too,
+    as if each were an argument. Only one of ``listfile:-``, ``=>@-`` and
+    ``-l -`` can read standard input. If the list files give no patterns at
+    all, ``pats`` is returned as it is, so that an empty list file still
+    matches nothing."""
+    pats = list(pats)
+    if not ui.configbool("record", "hunk-patterns", True) or not any(
+        pat.startswith(_LISTFILES) for pat in pats
+    ):
+        return pats
+    expanded, warnings = pathmatcher.expandlistfiles(pats, "relpath")
+    if any(pat in _STDINLISTFILES for pat in pats):
+        logfiles = opts.get("logfile") or []
+        if isinstance(logfiles, str):
+            logfiles = [logfiles]
+        if "-" in logfiles or any(
+            hunkpatterns.parse(pat).body == "@-" for pat in expanded
+        ):
+            raise error.Abort(
+                _("only one of 'listfile:-', '=>@-' and '-l -' can read standard input")
+            )
+    if not expanded:
+        return pats
+    for warning in warnings:
+        ui.warn(_("warning: %s\n") % warning)
+    return expanded
 
 
 def used(ui, pats, opts, flags=()):

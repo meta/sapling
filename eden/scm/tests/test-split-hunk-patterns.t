@@ -669,3 +669,24 @@ An agent can keep the commit's diff on any part.
   ---
   Add b
   ---
+
+The first part's patterns can come from a list file. With --plan, the
+arguments name the commit, and are not list files.
+
+  $ newclientrepo splitlist
+  $ echo a > a
+  $ echo b > b
+  $ echo c > c
+  $ sl commit -qAm 'Add a, b and c'
+  $ printf 'a\nb\n' > $TESTTMP/part1.txt
+  $ sl split -r . listfile:$TESTTMP/part1.txt -m 'Add a and b' --dry-run
+  part 1/2: Add a and b
+    A a  +1 -0
+    A b  +1 -0
+  part 2/2: (original message) Add a, b and c
+    A c  +1 -0
+  $ echo '{"version": 1, "parts": [{"hunks": "a", "message": "Add a"}]}' | sl split --plan - listfile:$TESTTMP/part1.txt --dry-run
+  sl: parse error at *: syntax error in revset 'listfile:$TESTTMP/part1.txt' (glob)
+  (listfile:$TESTTMP/part1.txt
+  *^ here) (glob)
+  [255]

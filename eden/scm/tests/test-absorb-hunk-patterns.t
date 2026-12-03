@@ -558,3 +558,11 @@ in either order or interleaved, and each commit gets the lines it was sent.
   c
   base
   $ sl status
+
+With --plan, absorb takes its patterns from the plan, as split does, and the
+arguments are not list files.
+
+  $ echo '{"version": 1, "parts": [{"hunks": "f"}]}' > $TESTTMP/fplan.json
+  $ sl absorb --plan $TESTTMP/fplan.json listfile:$TESTTMP/missing.txt
+  abort: give file patterns and --to in the plan or as arguments, not both
+  [255]

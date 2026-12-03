@@ -390,3 +390,66 @@ work with patterns abort.
   $ sl commit 'raw@@-1+1' --dry-run --config record.hunk-patterns=false
   abort: --dry-run cannot be used when record.hunk-patterns is false
   [255]
+
+A list file can give hunk patterns too, as if each were an argument, and
+listfile:- reads them from standard input. Only one pattern or option can read
+standard input.
+
+  $ newclientrepo listfile
+  $ printf 'a1\na2\na3\na4\na5\na6\na7\na8\n' > a
+  $ echo b > b
+  $ echo c > c
+  $ sl commit -qAm base
+  $ printf 'A1\na2\na3\na4\na5\na6\na7\nA8\n' > a
+  $ echo B > b
+  $ echo C > c
+  $ printf 'a@@-1+1\nb\n' > $TESTTMP/pats.txt
+  $ sl commit listfile:$TESTTMP/pats.txt -m 'From a list file' --dry-run
+  M a  +1 -1  (1 of 2 hunks)
+  M b  +1 -1
+  $ printf 'a@@-8+8\n' | sl commit listfile:- -m 'From standard input'
+  $ sl log -r . -T '{desc}: {files}\n'
+  From standard input: a
+  $ printf 'a@@-1+1=>@-\n' | sl commit listfile:- -m x
+  abort: only one of 'listfile:-', '=>@-' and '-l -' can read standard input
+  [255]
+  $ printf 'a@@-1+1\n' | sl commit listfile:- -l -
+  abort: only one of 'listfile:-', '=>@-' and '-l -' can read standard input
+  [255]
+  $ printf '' | sl commit listfile:- -l -
+  abort: only one of 'listfile:-', '=>@-' and '-l -' can read standard input
+  [255]
+  $ : > $TESTTMP/empty.txt
+  $ sl commit listfile:$TESTTMP/empty.txt 'a@@-1+1' -m x --dry-run
+  warning: empty listfile $TESTTMP/empty.txt matches nothing
+  M a  +1 -1
+  $ echo c > $TESTTMP/files.txt
+  $ sl commit listfile:$TESTTMP/files.txt -m 'Whole files from a list file'
+  $ sl log -r . -T '{desc}: {files}\n'
+  Whole files from a list file: c
+
+An empty list file still matches nothing, so a command given only empty list
+files changes nothing.
+
+  $ sl commit listfile:$TESTTMP/empty.txt -m x
+  warning: empty listfile $TESTTMP/empty.txt matches nothing
+  warning: empty listfile $TESTTMP/empty.txt matches nothing
+  nothing changed
+  [1]
+  $ sl amend listfile:$TESTTMP/empty.txt
+  warning: empty listfile $TESTTMP/empty.txt matches nothing
+  nothing changed
+  [1]
+  $ sl uncommit listfile:$TESTTMP/empty.txt
+  warning: empty listfile $TESTTMP/empty.txt matches nothing
+  nothing to uncommit
+  [1]
+  $ sl absorb listfile:$TESTTMP/empty.txt --config extensions.absorb=
+  warning: empty listfile $TESTTMP/empty.txt matches nothing
+  nothing to absorb
+  [1]
+  $ sl log -r . -T '{desc}: {files}\n'
+  Whole files from a list file: c
+  $ sl status
+  M a
+  M b

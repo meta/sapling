@@ -1806,6 +1806,7 @@ def _docommit(ui, repo, *pats, **opts):
             hint=_("run '@prog@ commit' to commit the subtree copy changes"),
         )
 
+    pats = hunkpatternutil.expandlistfiles(ui, pats, opts)
     if hunkpatternutil.used(ui, pats, opts, ("dry_run",)):
         return hunkpatternutil.commit(ui, repo, commit, pats, opts)
 
@@ -5578,6 +5579,7 @@ def revert(ui, repo, *pats, **opts):
 
     ctx = scmutil.revsingle(repo, opts.get("rev"))
 
+    pats = hunkpatternutil.expandlistfiles(ui, pats, opts)
     if hunkpatternutil.used(ui, pats, opts):
         return hunkpatternutil.revert(ui, repo, ctx, (parent, p2), pats, opts)
 

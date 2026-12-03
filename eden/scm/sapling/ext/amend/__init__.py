@@ -341,6 +341,7 @@ def amend(ui, repo, *pats, **opts):
             _("--interactive and --%s are mutually exclusive") % badflags[0]
         )
 
+    pats = hunkpatternutil.expandlistfiles(ui, pats, opts)
     if hunkpatternutil.used(ui, pats, opts, ("dry_run",)):
         if badflags:
             raise error.Abort(

@@ -3703,6 +3703,12 @@ Examples::
   'glob:**.cfg@@{timeout}'       blocks that change a line with "timeout"
   'src/a.py@@{def f}=>@new.txt'  the block that changes "def f", with the
                                  content of new.txt instead
+
+A ``listfile:`` or ``listfile0:`` pattern can list hunk patterns too, as if
+each were given as an argument; ``listfile:-`` reads them from standard
+input::
+
+  @prog@ commit listfile:patterns.txt -m 'Fix the timeout'
 """
 
 

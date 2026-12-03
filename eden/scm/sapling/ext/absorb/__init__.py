@@ -1744,6 +1744,9 @@ def absorbcmd(ui, repo, *pats, **opts):
 
     Returns 0 if anything was absorbed, 1 if nothing was absorbed.
     """
+    if not opts.get("plan"):
+        # With --plan, the plan has the patterns.
+        pats = hunkpatternutil.expandlistfiles(ui, pats, opts)
     if hunkpatternutil.used(ui, pats, opts, ("to", "plan")):
         return absorbhunkpatterns(ui, repo, pats, opts)
     state = absorb(ui, repo, pats=pats, opts=opts)

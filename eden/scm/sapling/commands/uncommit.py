@@ -105,6 +105,7 @@ def uncommit(ui, repo, *pats, **opts) -> Optional[int]:
        :prog:`uncommit` can uncommit any draft commit you check out.
     """
 
+    pats = hunkpatternutil.expandlistfiles(ui, pats, opts)
     hunkpatternutil.enabled(ui, opts, ("dry_run",))
     partial = opts.get("interactive") or hunkpatternutil.used(ui, pats, opts)
 

@@ -126,6 +126,8 @@ def split(ui, repo, *revs, **opts):
     """
     usehunkpatterns = hunkpatternutil.enabled(ui, opts, ("plan", "dry_run"))
     if usehunkpatterns and (opts.get("plan") or (revs and opts.get("rev"))):
+        if not opts.get("plan"):
+            revs = hunkpatternutil.expandlistfiles(ui, revs, opts)
         return splithunkpatterns(ui, repo, revs, opts)
     if opts.get("dry_run"):
         raise error.Abort(
