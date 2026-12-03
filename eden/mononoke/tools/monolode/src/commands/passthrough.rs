@@ -38,6 +38,12 @@ fn run_binary(deployment: &LocalDeployment, binary_name: &str, args: &[String]) 
     if !sets_level {
         cmd.args(["--log-level", "WARN"]);
     }
+    // One-shot tools link C++ logging that chatters on stderr (SMC tier
+    // fetches and friends); the integration-test library has always run
+    // them at FATAL-only, so do the same unless the user set a level.
+    if std::env::var_os("GLOG_minloglevel").is_none() {
+        cmd.env("GLOG_minloglevel", "5");
+    }
     cmd.args(services::common_args(deployment));
     cmd.args(services::cache_args());
     cmd.args(args);
