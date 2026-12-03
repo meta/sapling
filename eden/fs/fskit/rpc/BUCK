@@ -64,6 +64,7 @@ cpp_library(
         "fbsource//xplat/folly/executors/task_queue:lifo_sem_mpmc_queue",
         "fbsource//xplat/folly/executors/thread_factory:init_thread_factory",
         "fbsource//xplat/folly/executors/thread_factory:named_thread_factory",
+        "fbsource//xplat/folly/io:iobuf",
         "fbsource//xplat/folly/logging:logging",
         ":fskit_rpc_proto-cpp",
         "//eden/common/utils:process_info_cache",

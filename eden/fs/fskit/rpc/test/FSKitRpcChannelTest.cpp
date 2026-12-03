@@ -7,6 +7,7 @@
 
 #include <folly/File.h>
 #include <folly/futures/Future.h>
+#include <folly/io/IOBuf.h>
 #include <gtest/gtest.h>
 
 #include <dirent.h>
@@ -50,7 +51,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     child_.st_ino = 42;
     child_.st_mode = S_IFREG | 0644;
     child_.st_nlink = 1;
-    child_.st_size = 12;
+    child_.st_size = contents_.size();
   }
 
   ImmediateFuture<struct stat> getattr(
@@ -109,27 +110,68 @@ class MetadataDispatcher final : public FSKitDispatcher {
   }
 
   ImmediateFuture<std::string> readlink(
-      InodeNumber,
+      InodeNumber ino,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    if (ino != InodeNumber{42}) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    return std::string{"target"};
   }
 
-  ImmediateFuture<ReadRes>
-  read(InodeNumber, size_t, FileOffset, const ObjectFetchContextPtr&) override {
-    unsupported();
+  ImmediateFuture<ReadRes> read(
+      InodeNumber ino,
+      size_t size,
+      FileOffset offset,
+      const ObjectFetchContextPtr&) override {
+    if (ino != InodeNumber{42} || offset < 0) {
+      throw std::system_error(EINVAL, std::generic_category());
+    }
+    std::lock_guard guard{mutex_};
+    const auto start = std::min(static_cast<size_t>(offset), contents_.size());
+    const auto length = std::min(size, contents_.size() - start);
+    // Two segments, so that a read reply carries an IOBuf chain.
+    const auto first = length / 2;
+    auto data = folly::IOBuf::copyBuffer(contents_.data() + start, first);
+    data->appendToChain(
+        folly::IOBuf::copyBuffer(
+            contents_.data() + start + first, length - first));
+    return ReadRes{std::move(data), start + length == contents_.size()};
   }
 
   ImmediateFuture<size_t> write(
-      InodeNumber,
-      std::unique_ptr<folly::IOBuf>,
-      FileOffset,
+      InodeNumber ino,
+      std::unique_ptr<folly::IOBuf> data,
+      FileOffset offset,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    if (ino != InodeNumber{42} || offset < 0) {
+      throw std::system_error(EINVAL, std::generic_category());
+    }
+    std::lock_guard guard{mutex_};
+    const auto range = data->coalesce();
+    const auto start = static_cast<size_t>(offset);
+    if (contents_.size() < start) {
+      contents_.resize(start, '\0');
+    }
+    contents_.replace(
+        start,
+        range.size(),
+        reinterpret_cast<const char*>(range.data()),
+        range.size());
+    child_.st_size = contents_.size();
+    return range.size();
+  }
+
+  std::string contents() {
+    std::lock_guard guard{mutex_};
+    return contents_;
   }
 
   ImmediateFuture<folly::Unit>
-  fsync(InodeNumber, bool, const ObjectFetchContextPtr&) override {
-    unsupported();
+  fsync(InodeNumber ino, bool, const ObjectFetchContextPtr&) override {
+    if (ino != InodeNumber{42}) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    return folly::unit;
   }
 
   ImmediateFuture<std::tuple<InodeNumber, struct stat>> create(
@@ -336,6 +378,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
   bool blockedGetattrsReleased_{false};
   struct stat root_{};
   struct stat child_{};
+  std::string contents_{"hello fskit\n"};
   std::vector<std::pair<uint64_t, uint64_t>> reclaimed_;
 };
 
@@ -375,22 +418,26 @@ bool isReadable(int fd, std::chrono::milliseconds timeout) {
 std::vector<uint8_t> makeFrame(
     fskit::rpc::Opcode opcode,
     uint64_t requestId,
-    std::string_view payload = {}) {
+    std::string_view payload = {},
+    std::string_view raw = {}) {
   const auto header = fskit::rpc::encodeFrameHeader(
       fskit::rpc::FrameHeader{
           .kind = fskit::rpc::FrameKind::Request,
           .opcode = opcode,
           .requestId = requestId,
           .payloadLength = static_cast<uint32_t>(payload.size()),
+          .rawLength = static_cast<uint32_t>(raw.size()),
       });
   std::vector<uint8_t> frame(header.begin(), header.end());
   frame.insert(frame.end(), payload.begin(), payload.end());
+  frame.insert(frame.end(), raw.begin(), raw.end());
   return frame;
 }
 
 struct Response {
   fskit::rpc::FrameHeader header;
   std::string payload;
+  std::string raw;
 };
 
 Response readResponse(int fd) {
@@ -405,7 +452,14 @@ Response readResponse(int fd) {
         std::span<uint8_t>{
             reinterpret_cast<uint8_t*>(payload.data()), payload.size()}));
   }
-  return Response{decoded.header, std::move(payload)};
+  std::string raw(decoded.header.rawLength, '\0');
+  if (!raw.empty()) {
+    EXPECT_TRUE(readAll(
+        fd,
+        std::span<uint8_t>{
+            reinterpret_cast<uint8_t*>(raw.data()), raw.size()}));
+  }
+  return Response{decoded.header, std::move(payload), std::move(raw)};
 }
 
 class FSKitRpcChannelTest : public ::testing::Test {
@@ -1545,6 +1599,137 @@ TEST_F(FSKitRpcChannelTest, readdirReturnsAttributesVerifierAndExactEof) {
   EXPECT_EQ(44, response.entries(0).cookie());
   EXPECT_TRUE(response.entries(0).has_attributes());
   EXPECT_EQ(12, response.entries(0).attributes().size());
+}
+
+TEST_F(FSKitRpcChannelTest, fileDataOperationsReturnPostAttributes) {
+  completeHello();
+
+  fskit::rpc::v1::ReadLinkRequest readLinkRequest;
+  readLinkRequest.set_inode(42);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::ReadLink,
+          10,
+          readLinkRequest.SerializeAsString()));
+  auto readLinkFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, readLinkFrame.header.error);
+  fskit::rpc::v1::ReadLinkResponse readLinkResponse;
+  ASSERT_TRUE(readLinkResponse.ParseFromString(readLinkFrame.payload));
+  EXPECT_EQ("target", readLinkResponse.target());
+  EXPECT_TRUE(readLinkResponse.has_attributes());
+
+  fskit::rpc::v1::WriteRequest writeRequest;
+  writeRequest.set_inode(42);
+  writeRequest.set_requested_attributes(std::numeric_limits<uint64_t>::max());
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Write,
+          11,
+          writeRequest.SerializeAsString(),
+          "bye"));
+  auto writeFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, writeFrame.header.error);
+  fskit::rpc::v1::WriteResponse writeResponse;
+  ASSERT_TRUE(writeResponse.ParseFromString(writeFrame.payload));
+  EXPECT_EQ(3, writeResponse.written());
+  EXPECT_TRUE(writeResponse.has_attributes());
+
+  fskit::rpc::v1::ReadRequest readRequest;
+  readRequest.set_inode(42);
+  readRequest.set_size(5);
+  readRequest.set_requested_attributes(std::numeric_limits<uint64_t>::max());
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Read, 12, readRequest.SerializeAsString()));
+  auto readFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, readFrame.header.error);
+  fskit::rpc::v1::ReadResponse readResponseMessage;
+  ASSERT_TRUE(readResponseMessage.ParseFromString(readFrame.payload));
+  EXPECT_EQ("byelo", readFrame.raw);
+  EXPECT_TRUE(readResponseMessage.has_attributes());
+
+  // Interior chunks request no attributes; the daemon must skip the getattr.
+  fskit::rpc::v1::ReadRequest attrlessRead;
+  attrlessRead.set_inode(42);
+  attrlessRead.set_size(5);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Read, 13, attrlessRead.SerializeAsString()));
+  auto attrlessFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, attrlessFrame.header.error);
+  fskit::rpc::v1::ReadResponse attrlessResponse;
+  ASSERT_TRUE(attrlessResponse.ParseFromString(attrlessFrame.payload));
+  EXPECT_EQ("byelo", attrlessFrame.raw);
+  EXPECT_FALSE(attrlessResponse.has_attributes());
+
+  fskit::rpc::v1::FsyncRequest fsyncRequest;
+  fsyncRequest.set_inode(42);
+  fsyncRequest.set_data_only(true);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Fsync, 14, fsyncRequest.SerializeAsString()));
+  auto fsyncFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, fsyncFrame.header.error);
+  fskit::rpc::v1::FsyncResponse fsyncResponse;
+  ASSERT_TRUE(fsyncResponse.ParseFromString(fsyncFrame.payload));
+}
+
+TEST_F(FSKitRpcChannelTest, largeWriteSentInPiecesReachesTheDispatcherIntact) {
+  completeHello();
+  std::string raw(200'000, '\0');
+  for (size_t index = 0; index < raw.size(); ++index) {
+    raw[index] = static_cast<char>(index % 251);
+  }
+  fskit::rpc::v1::WriteRequest request;
+  request.set_inode(42);
+  const auto frame = makeFrame(
+      fskit::rpc::Opcode::Write, 10, request.SerializeAsString(), raw);
+  const std::span<const uint8_t> bytes{frame};
+
+  // The first piece ends inside the raw bytes. The rest are smaller and larger
+  // than the channel's 16 KiB read buffer.
+  size_t sent = 0;
+  for (const auto piece :
+       std::array<size_t, 6>{100, 5000, 16384, 1, 70000, 100000}) {
+    writeAll(clientSocket_.fd(), bytes.subspan(sent, piece));
+    sent += piece;
+    // Lets the channel take this piece before the next one arrives.
+    EXPECT_FALSE(isReadable(clientSocket_.fd(), 20ms));
+  }
+  writeAll(clientSocket_.fd(), bytes.subspan(sent));
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto reply = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, reply.header.error);
+  fskit::rpc::v1::WriteResponse response;
+  ASSERT_TRUE(response.ParseFromString(reply.payload));
+  EXPECT_EQ(raw.size(), response.written());
+  EXPECT_TRUE(raw == dispatcher_->contents());
+}
+
+TEST_F(FSKitRpcChannelTest, rawBytesOnNonWriteRequestDisconnect) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest request;
+  request.set_inode(1);
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes,
+          10,
+          request.SerializeAsString(),
+          "raw"));
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  std::array<uint8_t, 1> byte;
+  EXPECT_EQ(0, ::read(clientSocket_.fd(), byte.data(), byte.size()));
+  auto stopData = std::move(*stopFuture_).get(10s);
+  stopFuture_.reset();
+  EXPECT_TRUE(stopData->isUnmounted());
 }
 
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {

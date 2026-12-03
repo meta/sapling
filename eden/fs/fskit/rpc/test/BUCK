@@ -28,6 +28,7 @@ cpp_unittest(
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:file",
         "fbsource//xplat/folly/futures:core",
+        "fbsource//xplat/folly/io:iobuf",
         "//eden/common/utils:process_info_cache",
         "//eden/fs/fskit:dispatcher",
         "//eden/fs/fskit/rpc:fskit_rpc_proto-cpp",

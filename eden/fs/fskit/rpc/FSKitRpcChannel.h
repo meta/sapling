@@ -24,7 +24,8 @@ struct iovec;
 
 namespace folly {
 class CPUThreadPoolExecutor;
-}
+class IOBuf;
+} // namespace folly
 
 namespace facebook::eden {
 
@@ -73,11 +74,16 @@ class FSKitRpcChannel final : public FsChannel {
   void handleLookup(const Request& request);
   void handleVerifyRoot(const Request& request);
   void handleReadDirectory(const Request& request);
+  void handleReadLink(const Request& request);
+  void handleRead(const Request& request);
+  void handleWrite(Request& request);
+  void handleFsync(const Request& request);
   void handleReclaim(const Request& request);
   void sendResponse(
       const fskit::rpc::FrameHeader& request,
       std::string_view payload,
-      uint32_t error = 0);
+      uint32_t error = 0,
+      const folly::IOBuf* raw = nullptr);
   void writeFrame(const iovec* buffers, size_t count);
   void requestStop();
   void finishSession();

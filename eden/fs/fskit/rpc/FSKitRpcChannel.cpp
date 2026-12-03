@@ -13,6 +13,7 @@
 #include <folly/executors/task_queue/LifoSemMPMCQueue.h>
 #include <folly/executors/thread_factory/InitThreadFactory.h>
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
+#include <folly/io/IOBuf.h>
 #include <folly/logging/xlog.h>
 #include <folly/small_vector.h>
 #include <google/protobuf/io/coded_stream.h>
@@ -741,6 +742,18 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
       case fskit::rpc::Opcode::ReadDirectory:
         handleReadDirectory(request);
         return;
+      case fskit::rpc::Opcode::ReadLink:
+        handleReadLink(request);
+        return;
+      case fskit::rpc::Opcode::Read:
+        handleRead(request);
+        return;
+      case fskit::rpc::Opcode::Write:
+        handleWrite(request);
+        return;
+      case fskit::rpc::Opcode::Fsync:
+        handleFsync(request);
+        return;
       case fskit::rpc::Opcode::Reclaim:
         handleReclaim(request);
         return;
@@ -994,6 +1007,124 @@ void FSKitRpcChannel::handleReadDirectory(const Request& request) {
           static_cast<size_t>(out - payload.get())});
 }
 
+void FSKitRpcChannel::handleReadLink(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::ReadLinkRequest>(request.payload);
+  const auto inode = requireInode(message.inode());
+  const auto target =
+      std::move(
+          dispatcher_->readlink(inode, ObjectFetchContext::getNullContext()))
+          .get();
+  const auto attributes =
+      std::move(
+          dispatcher_->getattr(inode, ObjectFetchContext::getNullContext()))
+          .get();
+  fskit::rpc::v1::ReadLinkResponse response;
+  response.set_target(target);
+  *response.mutable_attributes() = makeAttributes(attributes);
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleRead(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::ReadRequest>(request.payload);
+  if (message.size() > negotiatedReadBytes_.load(std::memory_order_acquire) ||
+      message.offset() >
+          static_cast<uint64_t>(std::numeric_limits<FileOffset>::max())) {
+    throw std::system_error(
+        EINVAL, std::generic_category(), "invalid FSKit RPC read request");
+  }
+  const auto inode = requireInode(message.inode());
+  auto readResult = std::move(dispatcher_->read(
+                                  inode,
+                                  message.size(),
+                                  static_cast<FileOffset>(message.offset()),
+                                  ObjectFetchContext::getNullContext()))
+                        .get();
+  fskit::rpc::v1::ReadResponse response;
+  if (message.requested_attributes() != 0) {
+    const auto attributes =
+        std::move(
+            dispatcher_->getattr(inode, ObjectFetchContext::getNullContext()))
+            .get();
+    *response.mutable_attributes() = makeAttributes(attributes);
+  }
+  // The file data rides as raw frame bytes straight from the dispatcher's
+  // IOBuf chain; it never passes through Protobuf.
+  sendResponse(
+      request.header, response.SerializeAsString(), 0, readResult.data.get());
+}
+
+void FSKitRpcChannel::handleWrite(Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::WriteRequest>(request.payload);
+  if (request.raw.size() >
+          negotiatedWriteBytes_.load(std::memory_order_acquire) ||
+      request.raw.empty() ||
+      message.offset() >
+          static_cast<uint64_t>(std::numeric_limits<FileOffset>::max())) {
+    throw std::system_error(
+        EINVAL, std::generic_category(), "invalid FSKit RPC write request");
+  }
+  const auto inode = requireInode(message.inode());
+  // Hand the socket buffer itself to the inode layer instead of copying it.
+  auto raw = std::make_unique<std::vector<uint8_t>>(std::move(request.raw));
+  auto* bytes = raw->data();
+  const auto length = raw->size();
+  auto data = folly::IOBuf::takeOwnership(
+      bytes,
+      length,
+      [](void* /*buf*/, void* userData) {
+        delete static_cast<std::vector<uint8_t>*>(userData);
+      },
+      raw.release());
+  const auto written = std::move(dispatcher_->write(
+                                     inode,
+                                     std::move(data),
+                                     static_cast<FileOffset>(message.offset()),
+                                     ObjectFetchContext::getNullContext()))
+                           .get();
+  fskit::rpc::v1::WriteResponse response;
+  response.set_written(static_cast<uint32_t>(written));
+  if (message.requested_attributes() != 0) {
+    const auto attributes =
+        std::move(
+            dispatcher_->getattr(inode, ObjectFetchContext::getNullContext()))
+            .get();
+    *response.mutable_attributes() = makeAttributes(attributes);
+  }
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleFsync(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::FsyncRequest>(request.payload);
+  const auto inode = requireInode(message.inode());
+  std::move(
+      dispatcher_->fsync(
+          inode, message.data_only(), ObjectFetchContext::getNullContext()))
+      .get();
+  // The extension discards post-fsync attributes, so none are fetched.
+  fskit::rpc::v1::FsyncResponse response;
+  sendResponse(request.header, response.SerializeAsString());
+}
+
 void FSKitRpcChannel::handleReclaim(const Request& request) {
   if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
     throw std::system_error(
@@ -1012,24 +1143,42 @@ void FSKitRpcChannel::handleReclaim(const Request& request) {
 void FSKitRpcChannel::sendResponse(
     const fskit::rpc::FrameHeader& request,
     std::string_view payload,
-    uint32_t error) {
+    uint32_t error,
+    const folly::IOBuf* raw) {
+  size_t rawLength = 0;
+  folly::small_vector<iovec, 4> buffers;
+  buffers.push_back(iovec{nullptr, 0});
+  buffers.push_back(
+      iovec{
+          .iov_base = const_cast<char*>(payload.data()),
+          .iov_len = payload.size(),
+      });
+  if (raw != nullptr) {
+    const folly::IOBuf* buffer = raw;
+    do {
+      if (buffer->length() > 0) {
+        buffers.push_back(
+            iovec{
+                .iov_base = const_cast<uint8_t*>(buffer->data()),
+                .iov_len = buffer->length(),
+            });
+        rawLength += buffer->length();
+      }
+      buffer = buffer->next();
+    } while (buffer != raw);
+  }
   const auto header = fskit::rpc::encodeFrameHeader(
       fskit::rpc::FrameHeader{
           .kind = fskit::rpc::FrameKind::Response,
           .opcode = request.opcode,
           .requestId = request.requestId,
           .payloadLength = static_cast<uint32_t>(payload.size()),
+          .rawLength = static_cast<uint32_t>(rawLength),
           .error = error,
       });
-  std::array<iovec, 2> buffers{
-      iovec{
-          .iov_base = const_cast<uint8_t*>(header.data()),
-          .iov_len = header.size(),
-      },
-      iovec{
-          .iov_base = const_cast<char*>(payload.data()),
-          .iov_len = payload.size(),
-      },
+  buffers[0] = iovec{
+      .iov_base = const_cast<uint8_t*>(header.data()),
+      .iov_len = header.size(),
   };
   writeFrame(buffers.data(), buffers.size());
 }
