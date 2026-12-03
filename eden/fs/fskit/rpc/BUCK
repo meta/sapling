@@ -1,0 +1,104 @@
+# @autodeps-skip
+
+load("@fbcode_macros//build_defs:cpp_library.bzl", "cpp_library")
+load("@fbcode_macros//build_defs:protobuf_library.bzl", "CPP", "protobuf_library")
+load("@fbsource//tools/build_defs:fb_native_wrapper.bzl", "fb_native")
+load("@fbsource//tools/build_defs:platform_defs.bzl", "MACOSX")
+load("@fbsource//tools/build_defs/apple:fb_apple_library.bzl", "fb_apple_library")
+load("@fbsource//tools/build_defs/apple:fb_apple_test.bzl", "fb_apple_test")
+load("@fbsource//tools/build_defs/apple:target_platforms.bzl", "apple_target_platforms")
+load("@prelude//platforms/apple:constants.bzl", "mac_platforms")
+
+oncall("scm_client_infra")
+
+protobuf_library(
+    name = "fskit_rpc_proto",
+    srcs = ["FSKitRpc.proto"],
+    base_path = "eden/fs/fskit/rpc",
+    cpp_compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    langs = [CPP],
+)
+
+fb_native.genrule(
+    name = "FSKitRpcProtoSwiftSources",
+    srcs = ["FSKitRpc.proto"],
+    outs = {"FSKitRpc.pb.swift": ["FSKitRpc.pb.swift"]},
+    cmd = "$(exe fbsource//third-party/swift-protobuf:protoc-swift) "
+    + "-I ${SRCDIR} --swift_out=${OUT} --swift_opt=Visibility=Public "
+    + "FSKitRpc.proto && "
+    + "sed -i.back -e 's~// swift-format-ignore-file~// "
+    + "@"
+    + "generated~g' "
+    + "${OUT}/FSKitRpc.pb.swift && rm ${OUT}/FSKitRpc.pb.swift.back",
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    default_outs = ["."],
+    visibility = ["PUBLIC"],
+)
+
+cpp_library(
+    name = "protocol",
+    srcs = ["FSKitRpcProtocol.cpp"],
+    headers = ["FSKitRpcProtocol.h"],
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+)
+
+fb_apple_library(
+    name = "FSKitRpcProto",
+    srcs = [
+        "swift/FSKitRpcProtocol.swift",
+        ":FSKitRpcProtoSwiftSources[FSKitRpc.pb.swift]",
+    ],
+    autoglob = False,
+    frameworks = ["Foundation"],
+    macosx_target_sdk_version = "12.0",
+    sdks = (MACOSX,),
+    swift_compiler_flags = [
+        "-strict-concurrency=minimal",
+        "-swift-version",
+        "5",
+    ],
+    swift_version = "5",
+    exported_deps = [
+        "fbsource//third-party/swift-protobuf:SwiftProtobuf",
+    ],
+)
+
+apple_target_platforms(
+    base_name = "FSKitRpcProtoPlatform",
+    constraint_values = [
+        "ovr_config//version:constraint-value-target-sdk-version-14.0",
+    ],
+    supported_cxx_platforms = [
+        mac_platforms.MACOS_ARM64,
+        mac_platforms.MACOS_UNIVERSAL,
+        mac_platforms.MACOS_X86_64,
+    ],
+    deps = [
+        "ovr_config//toolchain/xcode/constraints:Buck2PikaFatToolchain",
+    ],
+)
+
+fb_apple_test(
+    name = "FSKitRpcProtoTests",
+    srcs = ["Tests/FSKitRpcProtocolTests.swift"],
+    autoglob = False,
+    config_backed_target_platform = ":FSKitRpcProtoPlatform",
+    frameworks = [
+        "$PLATFORM_DIR/Developer/Library/Frameworks/XCTest.framework",
+        "Foundation",
+    ],
+    sdk = MACOSX,
+    swift_compiler_flags = [
+        "-strict-concurrency=minimal",
+        "-swift-version",
+        "5",
+    ],
+    swift_version = "5",
+    deps = [":FSKitRpcProto"],
+)

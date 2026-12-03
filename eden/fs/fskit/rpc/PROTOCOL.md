@@ -1,0 +1,53 @@
+# FSKit RPC protocol v1
+
+FSKit RPC is the versioned transport between the FSKit extension's Swift
+`EdenClient` boundary and the daemon. Apple FSKit objects never cross the
+daemon boundary.
+
+Messages are Protobuf, and the schema is `FSKitRpc.proto`. Protobuf was chosen
+over Thrift because Thrift's Swift support is experimental.
+
+## Frame
+
+Every frame begins with this 32-byte little-endian header:
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 4 | magic (`ERPC`) |
+| 4 | 2 | protocol version |
+| 6 | 1 | frame kind |
+| 7 | 1 | reserved, zero |
+| 8 | 2 | opcode |
+| 10 | 2 | flags |
+| 12 | 8 | request ID |
+| 20 | 4 | payload length (Protobuf message) |
+| 24 | 4 | raw length (bulk bytes after the payload) |
+| 28 | 4 | positive errno, zero on success |
+
+The Protobuf payload carries metadata; file contents ride after it as raw
+frame bytes so neither side serializes, parses, or copies bulk data through
+Protobuf. Version 1 permits a nonzero raw length only on Read responses and
+Write requests; every other frame must set zero. Frames are capped at 4 MiB
+including the header, and version 1 limits both reads and writes to 1 MiB of
+raw bytes. The header codec enforces the 4 MiB frame cap; the session layer
+enforces the per-opcode raw-length rule and the negotiated read/write limits.
+Request IDs allow replies to arrive out of order. A request with request ID 0
+is one-way, so the receiver sends no reply. The extension sends Reclaim this
+way.
+
+A decoder rejects a header whose protocol version is not its own. Hello frames
+therefore always carry version 1, whatever versions the Hello offers, so that a
+later version can still negotiate with a version 1 peer.
+
+## Operations
+
+Version 1 assigns stable opcodes for Hello/Ping; metadata and directory
+operations; file data; create, remove, and rename operations; batched reclaim;
+and invalidation batches/acknowledgements. Directory results carry an exact EOF,
+verifier, cookies, types, and optional attributes. Mutation responses carry the
+child, parent, removed, moved, and overwritten attributes needed by FSKit. A
+Lookup response carries the name as the directory stores it (`name`) when that
+is not the requested name byte for byte, as on a case-insensitive mount.
+
+The initial Hello exchange advertises protocol version, feature bits, and the
+three size limits. The mount fails when this exchange cannot complete.

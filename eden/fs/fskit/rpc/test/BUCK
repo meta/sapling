@@ -1,0 +1,18 @@
+load("@fbcode_macros//build_defs:cpp_unittest.bzl", "cpp_unittest")
+load("@fbsource//tools/build_defs/testinfra:network_access_utils.bzl", "network_access_utils")
+
+oncall("scm_client_infra")
+
+cpp_unittest(
+    name = "protocol_test",
+    srcs = ["FSKitRpcProtocolTest.cpp"],
+    compatible_with = [
+        "ovr_config//os:macos",
+    ],
+    network_access = network_access_utils.none(),
+    deps = [
+        "fbsource//third-party/googletest:gtest",
+        "//eden/fs/fskit/rpc:fskit_rpc_proto-cpp",
+        "//eden/fs/fskit/rpc:protocol",
+    ],
+)

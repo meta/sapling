@@ -1,0 +1,257 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+syntax = "proto3";
+
+package facebook.eden.fskit.rpc.v1;
+
+option cc_enable_arenas = true;
+option swift_prefix = "EdenFSKitRpc";
+
+message HelloRequest {
+  uint32 minimum_version = 1;
+  uint32 maximum_version = 2;
+  uint64 features = 3;
+  uint32 maximum_frame_bytes = 4;
+  uint32 maximum_read_bytes = 5;
+  uint32 maximum_write_bytes = 6;
+}
+
+message HelloResponse {
+  uint32 version = 1;
+  uint64 features = 2;
+  uint32 maximum_frame_bytes = 3;
+  uint32 maximum_read_bytes = 4;
+  uint32 maximum_write_bytes = 5;
+}
+
+message PingRequest {}
+
+message PingResponse {}
+
+enum FileType {
+  FILE_TYPE_UNSPECIFIED = 0;
+  FILE_TYPE_REGULAR = 1;
+  FILE_TYPE_DIRECTORY = 2;
+  FILE_TYPE_BLOCK_DEVICE = 3;
+  FILE_TYPE_CHARACTER_DEVICE = 4;
+  FILE_TYPE_SYMLINK = 5;
+  FILE_TYPE_SOCKET = 6;
+  FILE_TYPE_FIFO = 7;
+}
+
+message Timestamp {
+  int64 seconds = 1;
+  uint32 nanoseconds = 2;
+}
+
+message Attributes {
+  uint64 inode = 1;
+  FileType type = 2;
+  uint32 mode = 3;
+  uint32 link_count = 4;
+  uint32 uid = 5;
+  uint32 gid = 6;
+  uint64 size = 7;
+  uint64 allocated_bytes = 8;
+  Timestamp access_time = 9;
+  Timestamp modification_time = 10;
+  Timestamp change_time = 11;
+}
+
+message SetAttributes {
+  optional uint32 mode = 1;
+  optional uint64 size = 2;
+  Timestamp access_time = 3;
+  Timestamp modification_time = 4;
+}
+
+message GetAttributesRequest {
+  uint64 inode = 1;
+}
+
+message GetAttributesResponse {
+  Attributes attributes = 1;
+}
+
+message SetAttributesRequest {
+  uint64 inode = 1;
+  SetAttributes attributes = 2;
+}
+
+message SetAttributesResponse {
+  Attributes attributes = 1;
+}
+
+message LookupRequest {
+  uint64 parent_inode = 1;
+  bytes name = 2;
+}
+
+message LookupResponse {
+  Attributes attributes = 1;
+  uint64 reference_count = 2;
+  // The name as the directory stores it, set when it is not the requested
+  // name byte for byte, as on a case-insensitive mount.
+  bytes name = 3;
+}
+
+message VerifyRootRequest {
+  uint64 root_inode = 1;
+}
+
+message VerifyRootResponse {
+  Attributes attributes = 1;
+}
+
+message ReadDirectoryRequest {
+  uint64 directory_inode = 1;
+  uint64 cookie = 2;
+  uint64 verifier = 3;
+  // Zero omits entry attributes; nonzero requests the v1 attribute set.
+  uint64 requested_attributes = 4;
+  uint32 maximum_bytes = 5;
+}
+
+message DirectoryEntry {
+  uint64 inode = 1;
+  bytes name = 2;
+  uint64 cookie = 3;
+  FileType type = 4;
+  Attributes attributes = 5;
+}
+
+message ReadDirectoryResponse {
+  repeated DirectoryEntry entries = 1;
+  uint64 verifier = 2;
+  bool eof = 3;
+}
+
+message ReadLinkRequest {
+  uint64 inode = 1;
+}
+
+message ReadLinkResponse {
+  bytes target = 1;
+  Attributes attributes = 2;
+}
+
+message ReadRequest {
+  uint64 inode = 1;
+  uint64 offset = 2;
+  uint32 size = 3;
+  // Zero omits response attributes; nonzero requests the v1 attribute set.
+  uint64 requested_attributes = 4;
+}
+
+// Read data rides as raw frame bytes after this message (FrameHeader
+// rawLength), not as a Protobuf field.
+message ReadResponse {
+  Attributes attributes = 2;
+}
+
+// Write data rides as raw frame bytes after this message (FrameHeader
+// rawLength), not as a Protobuf field.
+message WriteRequest {
+  uint64 inode = 1;
+  uint64 offset = 2;
+  // Zero omits response attributes; nonzero requests the v1 attribute set.
+  uint64 requested_attributes = 4;
+}
+
+message WriteResponse {
+  uint32 written = 1;
+  Attributes attributes = 2;
+}
+
+message FsyncRequest {
+  uint64 inode = 1;
+  bool data_only = 2;
+}
+
+message FsyncResponse {}
+
+message CreateRequest {
+  uint64 parent_inode = 1;
+  bytes name = 2;
+  uint32 mode = 3;
+}
+
+message SymlinkRequest {
+  uint64 parent_inode = 1;
+  bytes name = 2;
+  bytes target = 3;
+}
+
+message CreateResponse {
+  Attributes child_attributes = 1;
+  Attributes parent_attributes = 2;
+  uint64 child_reference_count = 3;
+}
+
+message RemoveRequest {
+  uint64 parent_inode = 1;
+  bytes name = 2;
+  uint64 expected_inode = 3;
+}
+
+message RemoveResponse {
+  Attributes removed_attributes = 1;
+  Attributes parent_attributes = 2;
+}
+
+message RenameRequest {
+  uint64 source_parent_inode = 1;
+  bytes source_name = 2;
+  uint64 expected_source_inode = 3;
+  uint64 destination_parent_inode = 4;
+  bytes destination_name = 5;
+  optional uint64 expected_overwritten_inode = 6;
+}
+
+message RenameResponse {
+  Attributes moved_attributes = 1;
+  Attributes source_parent_attributes = 2;
+  Attributes destination_parent_attributes = 3;
+  Attributes overwritten_attributes = 4;
+}
+
+message InodeReference {
+  uint64 inode = 1;
+  uint64 count = 2;
+}
+
+message ReclaimRequest {
+  repeated InodeReference references = 1;
+}
+
+message InodeInvalidation {
+  uint64 inode = 1;
+  int64 offset = 2;
+  int64 length = 3;
+}
+
+message EntryInvalidation {
+  uint64 parent_inode = 1;
+  bytes name = 2;
+}
+
+message Invalidation {
+  uint64 sequence = 1;
+  oneof target {
+    InodeInvalidation inode = 2;
+    EntryInvalidation entry = 3;
+  }
+}
+
+message InvalidationBatch {
+  repeated Invalidation invalidations = 1;
+}
+
+message InvalidationAck {
+  uint64 highest_contiguous_sequence = 1;
+}
