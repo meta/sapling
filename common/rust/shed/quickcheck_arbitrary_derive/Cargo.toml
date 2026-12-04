@@ -23,4 +23,4 @@ path = "examples/example.rs"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 quickcheck = "1.1"
 quote = "1.0.47"
-syn = { version = "3.0.9", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn = { version = "3.0.10", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
