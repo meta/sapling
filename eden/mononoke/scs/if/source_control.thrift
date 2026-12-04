@@ -4130,6 +4130,12 @@ service SourceControlService {
   /// Resolve a bookmark
   /// The return value may be slightly stale, the served value is only updated
   /// once all the data for new commits is generated and cache warm.
+  ///
+  /// To find out when a bookmark moves, don't poll this method: tail the
+  /// `mononoke_bookmark` Scribe category. It has an entry for each bookmark
+  /// update, with the repo name, the bookmark name and the old and new bonsai
+  /// commit ids. Logging is best effort, so keep an occasional poll (every few
+  /// hours) as a backstop.
   RepoResolveBookmarkResponse repo_resolve_bookmark(
     1: RepoSpecifier repo,
     2: RepoResolveBookmarkParams params,
@@ -4151,6 +4157,9 @@ service SourceControlService {
 
   /// Comprehensive information about bookmark (use repo_resolve_bookmark for
   /// simply resolving bookmark value).
+  ///
+  /// To find out when a bookmark moves, tail the `mononoke_bookmark` Scribe
+  /// category instead of polling this method (see repo_resolve_bookmark).
   RepoBookmarkInfoResponse repo_bookmark_info(
     1: RepoSpecifier repo,
     2: RepoBookmarkInfoParams params,
@@ -4161,6 +4170,9 @@ service SourceControlService {
   );
 
   /// List all bookmarks in the repo.
+  ///
+  /// To find out when bookmarks move, tail the `mononoke_bookmark` Scribe
+  /// category instead of polling this method (see repo_resolve_bookmark).
   RepoListBookmarksResponse repo_list_bookmarks(
     1: RepoSpecifier repo,
     2: RepoListBookmarksParams params,
