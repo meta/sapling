@@ -329,7 +329,16 @@ struct AllowLegacyTypedefUri {}
  * field MUST be in a struct or exception (but NOT a union).
  */
 @scope.Field
-struct AllowUnsafeOptionalCustomDefaultValue {}
+struct AllowUnsafeOptionalCustomDefaultValue {
+  /**
+   * Reserved for controlling thrift-py3's handling of unset field:
+   * When true, accessing an unset field returns the IDL custom default.
+   * When false, accessing the unset field returns None, matching thrift-python.
+   * This option does not affect thrift-python or other languages.
+   * It is not yet honored by code generation.
+   */
+  1: bool honor_deprecated_py3_custom_default = false;
+}
 
 /**
  * Allows the target field of a union to have a custom default value specified
