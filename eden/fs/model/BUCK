@@ -13,15 +13,15 @@ cpp_library(
     ],
     headers = [
         "Blob.h",
-        "BlobAuxData.h",
+        "BlobMetadata.h",
         "EmbeddedMetadata.h",
         "EntryAttributeFlags.h",
         "Hash.h",
         "ObjectId.h",
         "RootId.h",
         "Tree.h",
-        "TreeAuxData.h",
         "TreeEntry.h",
+        "TreeMetadata.h",
     ],
     deps = [
         "fbsource//xplat/folly:conv",
@@ -71,9 +71,9 @@ cpp_library(
 cpp_library(
     name = "model-fwd",
     headers = [
-        "BlobAuxDataFwd.h",
         "BlobFwd.h",
-        "TreeAuxDataFwd.h",
+        "BlobMetadataFwd.h",
         "TreeFwd.h",
+        "TreeMetadataFwd.h",
     ],
 )

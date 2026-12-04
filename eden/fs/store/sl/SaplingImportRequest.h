@@ -15,10 +15,10 @@
 #include "eden/common/utils/Bug.h"
 #include "eden/common/utils/IDGen.h"
 #include "eden/fs/model/Blob.h"
-#include "eden/fs/model/BlobAuxDataFwd.h"
+#include "eden/fs/model/BlobMetadataFwd.h"
 #include "eden/fs/model/Hash.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 #include "eden/fs/store/ImportPriority.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/store/sl/SaplingObjectId.h"
@@ -47,8 +47,8 @@ class SaplingImportRequest {
 
   using BlobImport = BaseImport<BlobPtr>;
   using TreeImport = BaseImport<TreePtr>;
-  using BlobAuxImport = BaseImport<BlobAuxDataPtr>;
-  using TreeAuxImport = BaseImport<TreeAuxDataPtr>;
+  using BlobAuxImport = BaseImport<BlobMetadataPtr>;
+  using TreeAuxImport = BaseImport<TreeMetadataPtr>;
 
   /**
    * Allocate a blob request.
@@ -176,8 +176,8 @@ class SaplingImportRequest {
   using Response = std::variant<
       folly::Promise<BlobPtr>,
       folly::Promise<TreePtr>,
-      folly::Promise<BlobAuxDataPtr>,
-      folly::Promise<TreeAuxDataPtr>>;
+      folly::Promise<BlobMetadataPtr>,
+      folly::Promise<TreeMetadataPtr>>;
 
   Request request_;
   ObjectFetchContextPtr context_;

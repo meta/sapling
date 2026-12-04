@@ -9,7 +9,7 @@
 
 #include <folly/memory/Malloc.h>
 
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/TreeMetadata.h"
 
 namespace facebook::eden {
 

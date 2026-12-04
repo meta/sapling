@@ -17,7 +17,7 @@
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/fs/inodes/FileInode.h"
 #include "eden/fs/inodes/TreeInode.h"
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/testharness/FakeBackingStore.h"
 #include "eden/fs/testharness/FakeInodeAccessLogger.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
@@ -329,20 +329,20 @@ TEST_F(InodeAccessLoggingTest, getBlake3FileNested) {
   EXPECT_EQ(1, getAccessCount());
 }
 
-TEST_F(InodeAccessLoggingTest, getBlobAuxDataFileTopLevel) {
+TEST_F(InodeAccessLoggingTest, getBlobMetadataFileTopLevel) {
   auto fileInode = mount_.getFileInode("toplevel.txt"_relpath);
   resetLogger();
 
-  fileInode->getBlobAuxData(ObjectFetchContext::getNullContext()).get(0ms);
+  fileInode->getBlobMetadata(ObjectFetchContext::getNullContext()).get(0ms);
 
   EXPECT_EQ(1, getAccessCount());
 }
 
-TEST_F(InodeAccessLoggingTest, getBlobAuxDataFileNested) {
+TEST_F(InodeAccessLoggingTest, getBlobMetadataFileNested) {
   auto fileInode = mount_.getFileInode("src/a/b/1.txt"_relpath);
   resetLogger();
 
-  fileInode->getBlobAuxData(ObjectFetchContext::getNullContext()).get(0ms);
+  fileInode->getBlobMetadata(ObjectFetchContext::getNullContext()).get(0ms);
 
   EXPECT_EQ(1, getAccessCount());
 }

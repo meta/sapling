@@ -17,12 +17,12 @@
 
 #include "eden/common/utils/DirType.h"
 #include "eden/common/utils/PathFuncs.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/Hash.h"
 #include "eden/fs/model/ObjectId.h"
 
 namespace facebook::eden {
-class BlobAuxData;
+class BlobMetadata;
 
 /**
  * Represents the allowed types of entries in version control trees.
@@ -248,7 +248,7 @@ class TreeEntry {
     return contentBlake3_;
   }
 
-  std::optional<BlobAuxData> tryGetInlineBlobAuxData(
+  std::optional<BlobMetadata> tryGetInlineBlobMetadata(
       bool blake3Required) const {
     if (!size_.has_value() || !contentSha1_.has_value()) {
       return std::nullopt;
@@ -256,7 +256,7 @@ class TreeEntry {
     if (blake3Required && !contentBlake3_.has_value()) {
       return std::nullopt;
     }
-    return BlobAuxData{*contentSha1_, contentBlake3_, *size_};
+    return BlobMetadata{*contentSha1_, contentBlake3_, *size_};
   }
 
   bool isRestricted() const {

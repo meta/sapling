@@ -186,9 +186,9 @@ struct ObjectStoreTest : public ::testing::TestWithParam<CaseSensitivity> {
     };
   }
 
-  static void expectTreeAuxData(
-      const TreeAuxData& expected,
-      const std::optional<TreeAuxData>& actual) {
+  static void expectTreeMetadata(
+      const TreeMetadata& expected,
+      const std::optional<TreeMetadata>& actual) {
     ASSERT_TRUE(actual.has_value());
     EXPECT_EQ(expected.digestHash, actual->digestHash);
     EXPECT_EQ(expected.digestSize, actual->digestSize);
@@ -201,7 +201,7 @@ struct ObjectStoreTest : public ::testing::TestWithParam<CaseSensitivity> {
       ObjectFetchContext::Origin expectedOrigin) {
     ASSERT_GT(context.requests.size(), index);
     const auto& request = context.requests[index];
-    EXPECT_EQ(ObjectFetchContext::TreeAuxData, request.type);
+    EXPECT_EQ(ObjectFetchContext::TreeMetadata, request.type);
     EXPECT_EQ(expectedId, request.id);
     EXPECT_EQ(expectedOrigin, request.origin);
   }
@@ -317,14 +317,14 @@ TEST_P(ObjectStoreTest, getTree_tracks_second_read_from_cache) {
 
 CO_TEST_P(
     ObjectStoreTest,
-    getTreeAuxData_adapterMatchesCoroutineForBackingStoreAndMemoryCache) {
+    getTreeMetadata_adapterMatchesCoroutineForBackingStoreAndMemoryCache) {
   const ObjectId adapterId{"adapter_tree_aux"};
   const ObjectId coroutineId{"coroutine_tree_aux"};
-  const TreeAuxData expected{Hash32::blake3("tree aux data"_sp), 123};
-  fakeBackingStore->putTreeAuxData(
-      adapterId, std::make_shared<TreeAuxData>(expected));
-  fakeBackingStore->putTreeAuxData(
-      coroutineId, std::make_shared<TreeAuxData>(expected));
+  const TreeMetadata expected{Hash32::blake3("tree aux data"_sp), 123};
+  fakeBackingStore->putTreeMetadata(
+      adapterId, std::make_shared<TreeMetadata>(expected));
+  fakeBackingStore->putTreeMetadata(
+      coroutineId, std::make_shared<TreeMetadata>(expected));
 
   auto adapterContext = makeRefPtr<LoggingFetchContext>();
   auto coroutineContext = makeRefPtr<LoggingFetchContext>();
@@ -332,17 +332,17 @@ CO_TEST_P(
   auto before = getTreeAuxStats();
   auto adapterResult =
       co_await objectStore
-          ->getTreeAuxData(adapterId, adapterContext.as<ObjectFetchContext>())
+          ->getTreeMetadata(adapterId, adapterContext.as<ObjectFetchContext>())
           .semi();
   EXPECT_EQ(TreeAuxStats({0, 1, 0}), getTreeAuxStatsDelta(before));
 
   before = getTreeAuxStats();
-  auto coroutineResult = co_await objectStore->co_getTreeAuxData(
+  auto coroutineResult = co_await objectStore->co_getTreeMetadata(
       coroutineId, coroutineContext.as<ObjectFetchContext>());
   EXPECT_EQ(TreeAuxStats({0, 1, 0}), getTreeAuxStatsDelta(before));
 
-  expectTreeAuxData(expected, adapterResult);
-  expectTreeAuxData(expected, coroutineResult);
+  expectTreeMetadata(expected, adapterResult);
+  expectTreeMetadata(expected, coroutineResult);
   EXPECT_EQ(1, adapterContext->requests.size());
   EXPECT_EQ(1, coroutineContext->requests.size());
   expectTreeAuxFetch(
@@ -353,17 +353,17 @@ CO_TEST_P(
   before = getTreeAuxStats();
   adapterResult =
       co_await objectStore
-          ->getTreeAuxData(adapterId, adapterContext.as<ObjectFetchContext>())
+          ->getTreeMetadata(adapterId, adapterContext.as<ObjectFetchContext>())
           .semi();
   EXPECT_EQ(TreeAuxStats({1, 0, 0}), getTreeAuxStatsDelta(before));
 
   before = getTreeAuxStats();
-  coroutineResult = co_await objectStore->co_getTreeAuxData(
+  coroutineResult = co_await objectStore->co_getTreeMetadata(
       coroutineId, coroutineContext.as<ObjectFetchContext>());
   EXPECT_EQ(TreeAuxStats({1, 0, 0}), getTreeAuxStatsDelta(before));
 
-  expectTreeAuxData(expected, adapterResult);
-  expectTreeAuxData(expected, coroutineResult);
+  expectTreeMetadata(expected, adapterResult);
+  expectTreeMetadata(expected, coroutineResult);
   EXPECT_EQ(2, adapterContext->requests.size());
   EXPECT_EQ(2, coroutineContext->requests.size());
   expectTreeAuxFetch(
@@ -372,11 +372,11 @@ CO_TEST_P(
       *coroutineContext, 1, coroutineId, ObjectFetchContext::FromMemoryCache);
 }
 
-CO_TEST_P(ObjectStoreTest, getTreeAuxData_adapterMatchesCoroutineWhenAbsent) {
+CO_TEST_P(ObjectStoreTest, getTreeMetadata_adapterMatchesCoroutineWhenAbsent) {
   const ObjectId adapterId{"adapter_missing_tree_aux"};
   const ObjectId coroutineId{"coroutine_missing_tree_aux"};
-  fakeBackingStore->putTreeAuxData(adapterId, nullptr);
-  fakeBackingStore->putTreeAuxData(coroutineId, nullptr);
+  fakeBackingStore->putTreeMetadata(adapterId, nullptr);
+  fakeBackingStore->putTreeMetadata(coroutineId, nullptr);
 
   auto adapterContext = makeRefPtr<LoggingFetchContext>();
   auto coroutineContext = makeRefPtr<LoggingFetchContext>();
@@ -384,12 +384,12 @@ CO_TEST_P(ObjectStoreTest, getTreeAuxData_adapterMatchesCoroutineWhenAbsent) {
   auto before = getTreeAuxStats();
   auto adapterResult =
       co_await objectStore
-          ->getTreeAuxData(adapterId, adapterContext.as<ObjectFetchContext>())
+          ->getTreeMetadata(adapterId, adapterContext.as<ObjectFetchContext>())
           .semi();
   EXPECT_EQ(TreeAuxStats({0, 0, 2}), getTreeAuxStatsDelta(before));
 
   before = getTreeAuxStats();
-  auto coroutineResult = co_await objectStore->co_getTreeAuxData(
+  auto coroutineResult = co_await objectStore->co_getTreeMetadata(
       coroutineId, coroutineContext.as<ObjectFetchContext>());
   EXPECT_EQ(TreeAuxStats({0, 0, 2}), getTreeAuxStatsDelta(before));
 
@@ -401,7 +401,7 @@ CO_TEST_P(ObjectStoreTest, getTreeAuxData_adapterMatchesCoroutineWhenAbsent) {
 
 CO_TEST_P(
     ObjectStoreTest,
-    getTreeAuxData_adapterMatchesCoroutineExceptionPropagation) {
+    getTreeMetadata_adapterMatchesCoroutineExceptionPropagation) {
   const ObjectId missingId{"missing_tree_aux"};
   auto adapterContext = makeRefPtr<LoggingFetchContext>();
   auto coroutineContext = makeRefPtr<LoggingFetchContext>();
@@ -411,7 +411,7 @@ CO_TEST_P(
   std::string adapterError;
   try {
     co_await objectStore
-        ->getTreeAuxData(missingId, adapterContext.as<ObjectFetchContext>())
+        ->getTreeMetadata(missingId, adapterContext.as<ObjectFetchContext>())
         .semi();
   } catch (const std::domain_error& error) {
     adapterCaught = true;
@@ -424,7 +424,7 @@ CO_TEST_P(
   bool coroutineCaught = false;
   std::string coroutineError;
   try {
-    co_await objectStore->co_getTreeAuxData(
+    co_await objectStore->co_getTreeMetadata(
         missingId, coroutineContext.as<ObjectFetchContext>());
   } catch (const std::domain_error& error) {
     coroutineCaught = true;
@@ -601,7 +601,7 @@ TEST_P(ObjectStoreTest, getBlobSize_tracks_backing_store_read) {
   objectStore->getBlobSize(readyBlobId, context).get(0ms);
   ASSERT_EQ(1, loggingContext->requests.size());
   auto& request = loggingContext->requests[0];
-  EXPECT_EQ(ObjectFetchContext::BlobAuxData, request.type);
+  EXPECT_EQ(ObjectFetchContext::BlobMetadata, request.type);
   EXPECT_EQ(readyBlobId, request.id);
   EXPECT_EQ(ObjectFetchContext::FromNetworkFetch, request.origin);
 }
@@ -611,7 +611,7 @@ TEST_P(ObjectStoreTest, getBlobSize_tracks_second_read_from_cache) {
   objectStore->getBlobSize(readyBlobId, context).get(0ms);
   ASSERT_EQ(2, loggingContext->requests.size());
   auto& request = loggingContext->requests[1];
-  EXPECT_EQ(ObjectFetchContext::BlobAuxData, request.type);
+  EXPECT_EQ(ObjectFetchContext::BlobMetadata, request.type);
   EXPECT_EQ(readyBlobId, request.id);
   EXPECT_EQ(ObjectFetchContext::FromMemoryCache, request.origin);
 }
@@ -992,7 +992,7 @@ CO_TEST_P(ObjectStoreTest, co_getBlobSha1NotFound) {
 CO_TEST_P(
     ObjectStoreTest,
     co_get_size_and_sha1_and_blake3_only_imports_blob_once) {
-  co_await objectStore->co_getBlobAuxData(readyBlobId, context);
+  co_await objectStore->co_getBlobMetadata(readyBlobId, context);
   co_await objectStore->co_getBlobSha1(readyBlobId, context);
   co_await objectStore->co_getBlobBlake3(readyBlobId, context);
 

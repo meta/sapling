@@ -817,7 +817,7 @@ folly::coro::now_task<bool> FileInode::co_isSameAs(
   // materialized file is at most an fstat away, so a size mismatch settles
   // the comparison without reading and hashing the file.
   auto auxTry = co_await folly::coro::co_awaitTry(
-      getObjectStore().co_getBlobAuxData(blobID, fetchContext));
+      getObjectStore().co_getBlobMetadata(blobID, fetchContext));
   if (auxTry.hasException()) {
     XLOGF(DBG2, "Assuming changed: {}", auxTry.exception());
     co_return false;
@@ -1030,7 +1030,7 @@ folly::coro::now_task<Hash32> FileInode::co_getBlake3(
   XLOGF(FATAL, "FileInode in illegal state: {}", state->tag);
 }
 
-ImmediateFuture<BlobAuxData> FileInode::getBlobAuxData(
+ImmediateFuture<BlobMetadata> FileInode::getBlobMetadata(
     const ObjectFetchContextPtr& fetchContext,
     bool blake3Required) {
   auto state = LockedState{this};
@@ -1039,11 +1039,11 @@ ImmediateFuture<BlobAuxData> FileInode::getBlobAuxData(
     case State::BLOB_NOT_LOADING:
     case State::BLOB_LOADING:
       // If a file is not materialized, it should have a id value.
-      return getObjectStore().getBlobAuxData(
+      return getObjectStore().getBlobMetadata(
           state->nonMaterializedState.id, fetchContext, blake3Required);
     case State::MATERIALIZED_IN_OVERLAY:
       return makeImmediateFutureWith([&] {
-        return BlobAuxData{
+        return BlobMetadata{
             state->materializedState.getSha1(*this),
             state->materializedState.getBlake3(
                 *this, getMount()->getEdenConfig()->blake3Key.getValue()),
@@ -1054,7 +1054,7 @@ ImmediateFuture<BlobAuxData> FileInode::getBlobAuxData(
   XLOGF(FATAL, "FileInode in illegal state: {}", state->tag);
 }
 
-std::optional<BlobAuxData> FileInode::tryGetCachedBlobAuxData(
+std::optional<BlobMetadata> FileInode::tryGetCachedBlobMetadata(
     const ObjectFetchContextPtr& context,
     bool blake3Required) {
   // Pure peek: no logAccess. Callers log at entry.
@@ -1062,7 +1062,7 @@ std::optional<BlobAuxData> FileInode::tryGetCachedBlobAuxData(
   switch (state->tag) {
     case State::BLOB_NOT_LOADING:
     case State::BLOB_LOADING: {
-      return getObjectStore().getBlobAuxDataFromInMemoryCache(
+      return getObjectStore().getBlobMetadataFromInMemoryCache(
           state->nonMaterializedState.id, context, blake3Required);
     }
     case State::MATERIALIZED_IN_OVERLAY:
@@ -1787,12 +1787,12 @@ void FileInode::materializeNow(
   std::optional<Hash20> blobSha1;
   std::optional<Hash32> blobBlake3;
   // Preserve a cached SHA-1 even when the entry does not include BLAKE3.
-  if (auto blobAuxData = getObjectStore().getBlobAuxDataFromInMemoryCache(
+  if (auto blobMetadata = getObjectStore().getBlobMetadataFromInMemoryCache(
           state->nonMaterializedState.id,
           fetchContext,
           false /* blake3Required */)) {
-    blobSha1 = blobAuxData->sha1;
-    blobBlake3 = blobAuxData->blake3;
+    blobSha1 = blobMetadata->sha1;
+    blobBlake3 = blobMetadata->blake3;
   }
 
   getOverlayFileAccess(state)->createFile(

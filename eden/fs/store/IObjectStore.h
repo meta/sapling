@@ -27,7 +27,7 @@ struct Unit;
 namespace facebook::eden {
 
 class Blob;
-class BlobAuxData;
+class BlobMetadata;
 class ObjectId;
 class Hash20;
 class ObjectFetchContext;

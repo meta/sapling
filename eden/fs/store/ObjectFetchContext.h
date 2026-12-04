@@ -49,9 +49,9 @@ class ObjectFetchContext : public RefCounted {
    */
   enum ObjectType : uint8_t {
     Blob,
-    BlobAuxData,
+    BlobMetadata,
     Tree,
-    TreeAuxData,
+    TreeMetadata,
     RootTree,
     ManifestForRoot,
     PrefetchBlob,
@@ -446,12 +446,12 @@ class ObjectFetchContext : public RefCounted {
     switch (type) {
       case Blob:
         return &SaplingBackingStoreStats::fetchBlobLocal;
-      case BlobAuxData:
-        return &SaplingBackingStoreStats::fetchBlobAuxDataLocal;
+      case BlobMetadata:
+        return &SaplingBackingStoreStats::fetchBlobMetadataLocal;
       case Tree:
         return &SaplingBackingStoreStats::fetchTreeLocal;
-      case TreeAuxData:
-        return &SaplingBackingStoreStats::fetchTreeAuxDataLocal;
+      case TreeMetadata:
+        return &SaplingBackingStoreStats::fetchTreeMetadataLocal;
       case RootTree:
         return &SaplingBackingStoreStats::getRootTreeLocal;
       case ManifestForRoot:

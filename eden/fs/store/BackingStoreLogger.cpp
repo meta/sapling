@@ -69,13 +69,13 @@ void BackingStoreLogger::logImport(
     case ObjectFetchContext::ObjectType::Blob:
       typeString = "Blob";
       break;
-    case ObjectFetchContext::ObjectType::BlobAuxData:
+    case ObjectFetchContext::ObjectType::BlobMetadata:
       typeString = "Blob Aux Data";
       break;
     case ObjectFetchContext::ObjectType::Tree:
       typeString = "Tree";
       break;
-    case ObjectFetchContext::ObjectType::TreeAuxData:
+    case ObjectFetchContext::ObjectType::TreeMetadata:
       typeString = "Tree Aux Data";
       break;
     case ObjectFetchContext::RootTree:

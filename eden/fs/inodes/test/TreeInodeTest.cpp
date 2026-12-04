@@ -7,7 +7,7 @@
 
 #include "eden/fs/inodes/TreeInode.h"
 
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/TreeMetadata.h"
 
 #include <fb303/ServiceData.h>
 #include <fmt/format.h>
@@ -1988,19 +1988,19 @@ CO_TEST(TreeInodeTest, co_statOnFileInode) {
   EXPECT_GT(st.st_size, 0);
 }
 
-CO_TEST(TreeInodeTest, co_getTreeAuxDataOnTreeInode) {
+CO_TEST(TreeInodeTest, co_getTreeMetadataOnTreeInode) {
   FakeTreeBuilder builder;
   builder.setFiles({{"dir/file.txt", "contents"}});
   TestMount mount{builder};
-  // No maybeEnableCoroutines: direct co_getTreeAuxData call.
+  // No maybeEnableCoroutines: direct co_getTreeMetadata call.
 
   auto dirInode = mount.getTreeInode("dir"_relpath);
-  // FakeBackingStore does not implement getTreeAuxData, so the underlying
+  // FakeBackingStore does not implement getTreeMetadata, so the underlying
   // backing-store call throws std::domain_error. The futures path
-  // (getTreeAuxData) propagates this exception; the coroutine path mirrors
+  // (getTreeMetadata) propagates this exception; the coroutine path mirrors
   // that behavior.
   auto result = co_await folly::coro::co_awaitTry(
-      dirInode->co_getTreeAuxData(ObjectFetchContext::getNullContext()));
+      dirInode->co_getTreeMetadata(ObjectFetchContext::getNullContext()));
   EXPECT_TRUE(result.hasException());
   EXPECT_TRUE(result.hasException<std::domain_error>());
 }

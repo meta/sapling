@@ -11,7 +11,7 @@
 
 namespace facebook::eden {
 
-class BlobAuxData;
-using BlobAuxDataPtr = std::shared_ptr<const BlobAuxData>;
+class BlobMetadata;
+using BlobMetadataPtr = std::shared_ptr<const BlobMetadata>;
 
 } // namespace facebook::eden

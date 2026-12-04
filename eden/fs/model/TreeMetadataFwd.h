@@ -11,7 +11,7 @@
 
 namespace facebook::eden {
 
-class TreeAuxData;
-using TreeAuxDataPtr = std::shared_ptr<const TreeAuxData>;
+class TreeMetadata;
+using TreeMetadataPtr = std::shared_ptr<const TreeMetadata>;
 
 } // namespace facebook::eden

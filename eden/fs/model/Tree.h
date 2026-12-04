@@ -12,9 +12,9 @@
 #include "eden/common/utils/CaseSensitivity.h"
 #include "eden/common/utils/PathMap.h"
 #include "eden/fs/model/Hash.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
 #include "eden/fs/model/TreeEntry.h"
 #include "eden/fs/model/TreeFwd.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 
 namespace facebook::eden {
 
@@ -51,7 +51,7 @@ class Tree {
   explicit Tree(
       ObjectId id,
       container entries,
-      TreeAuxDataPtr auxData,
+      TreeMetadataPtr auxData,
       AclRootState state = AclRootState::Unknown)
       : id_{std::move(id)},
         entries_{std::move(entries)},
@@ -76,7 +76,7 @@ class Tree {
     return id_;
   }
 
-  const TreeAuxDataPtr getAuxData() const {
+  const TreeMetadataPtr getAuxData() const {
     return auxData_;
   }
 
@@ -149,7 +149,7 @@ class Tree {
 
   ObjectId id_;
   container entries_;
-  TreeAuxDataPtr auxData_;
+  TreeMetadataPtr auxData_;
   AclRootState aclRootState_{AclRootState::Unknown};
 };
 

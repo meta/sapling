@@ -58,10 +58,10 @@ class SaplingImportRequestQueue {
    * Return a future that will complete when the blob aux data request
    * completes.
    */
-  ImmediateFuture<BlobAuxDataPtr> enqueueBlobAux(
+  ImmediateFuture<BlobMetadataPtr> enqueueBlobAux(
       std::shared_ptr<SaplingImportRequest> request);
 
-  folly::coro::Task<BlobAuxDataPtr> co_enqueueBlobAux(
+  folly::coro::Task<BlobMetadataPtr> co_enqueueBlobAux(
       std::shared_ptr<SaplingImportRequest> request);
 
   /**
@@ -70,7 +70,7 @@ class SaplingImportRequestQueue {
    * Return a future that will complete when the tree aux data request
    * completes.
    */
-  ImmediateFuture<TreeAuxDataPtr> enqueueTreeAux(
+  ImmediateFuture<TreeMetadataPtr> enqueueTreeAux(
       std::shared_ptr<SaplingImportRequest> request);
 
   /**
@@ -184,18 +184,18 @@ void SaplingImportRequestQueue::markImportAsFinished(
   if constexpr (std::is_same_v<T, const Tree>) {
     auto* treeImport = import->getRequest<SaplingImportRequest::TreeImport>();
     promises = &treeImport->promises;
-  } else if constexpr (std::is_same_v<T, const TreeAuxData>) {
+  } else if constexpr (std::is_same_v<T, const TreeMetadata>) {
     auto* treeAuxImport =
         import->getRequest<SaplingImportRequest::TreeAuxImport>();
     promises = &treeAuxImport->promises;
-  } else if constexpr (std::is_same_v<T, const BlobAuxData>) {
+  } else if constexpr (std::is_same_v<T, const BlobMetadata>) {
     auto* blobAuxImport =
         import->getRequest<SaplingImportRequest::BlobAuxImport>();
     promises = &blobAuxImport->promises;
   } else {
     static_assert(
         std::is_same_v<T, const Blob>,
-        "markImportAsFinished can only be called with Tree, TreeAuxData, Blob or BlobAuxData types");
+        "markImportAsFinished can only be called with Tree, TreeMetadata, Blob or BlobMetadata types");
     auto* blobImport = import->getRequest<SaplingImportRequest::BlobImport>();
     promises = &blobImport->promises;
   }
@@ -223,14 +223,14 @@ SaplingImportRequestQueue::getImportQueue(
         LockedPtr& state) {
   if constexpr (std::is_same_v<T, const Tree>) {
     return &state->treeQueue;
-  } else if constexpr (std::is_same_v<T, const TreeAuxData>) {
+  } else if constexpr (std::is_same_v<T, const TreeMetadata>) {
     return &state->treeAuxQueue;
-  } else if constexpr (std::is_same_v<T, const BlobAuxData>) {
+  } else if constexpr (std::is_same_v<T, const BlobMetadata>) {
     return &state->blobAuxQueue;
   } else {
     static_assert(
         std::is_same_v<T, const Blob>,
-        "getImportQueue can only be called with Tree, TreeAuxData, Blob or BlobAuxData types");
+        "getImportQueue can only be called with Tree, TreeMetadata, Blob or BlobMetadata types");
     return &state->blobQueue;
   }
 }

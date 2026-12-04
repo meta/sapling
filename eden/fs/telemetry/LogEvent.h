@@ -1165,8 +1165,8 @@ struct FetchMiss : public EdenFSEvent {
   enum MissType : uint8_t {
     Tree = 0,
     Blob = 1,
-    BlobAuxData = 2,
-    TreeAuxData = 3
+    BlobMetadata = 2,
+    TreeMetadata = 3
   };
 
   std::string_view missTypeToString(MissType miss) const {
@@ -1175,9 +1175,9 @@ struct FetchMiss : public EdenFSEvent {
         return "Tree";
       case Blob:
         return "Blob";
-      case BlobAuxData:
+      case BlobMetadata:
         return "BlobAuxData";
-      case TreeAuxData:
+      case TreeMetadata:
         return "TreeAuxData";
       default:
         return "Unknown";
@@ -1208,9 +1208,9 @@ struct FetchMiss : public EdenFSEvent {
       event.addString("miss_type", "tree");
     } else if (miss_type == Blob) {
       event.addString("miss_type", "blob");
-    } else if (miss_type == BlobAuxData) {
+    } else if (miss_type == BlobMetadata) {
       event.addString("miss_type", "blob_aux");
-    } else if (miss_type == TreeAuxData) {
+    } else if (miss_type == TreeMetadata) {
       event.addString("miss_type", "tree_aux");
     } else {
       throw std::range_error(

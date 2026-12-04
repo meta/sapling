@@ -11,7 +11,7 @@
 #include <optional>
 
 #include "eden/fs/model/Hash.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 
 namespace facebook::eden {
 
@@ -19,12 +19,12 @@ namespace facebook::eden {
  * A small struct containing both the size (in bytes) and hash of
  * a Tree's RE CAS digest. Note: digest_size != stat(tree).st_size
  */
-class TreeAuxData {
+class TreeMetadata {
  public:
-  TreeAuxData(Hash32 digestHash, uint64_t digestSize)
+  TreeMetadata(Hash32 digestHash, uint64_t digestSize)
       : digestHash(std::move(digestHash)), digestSize(digestSize) {}
 
-  TreeAuxData(std::optional<Hash32> digestHash, uint64_t digestSize)
+  TreeMetadata(std::optional<Hash32> digestHash, uint64_t digestSize)
       : digestHash(std::move(digestHash)), digestSize(digestSize) {}
 
   // TODO: make it non optional

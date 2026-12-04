@@ -17,13 +17,13 @@
 
 #include "eden/common/utils/ImmediateFuture.h"
 #include "eden/common/utils/PathFuncs.h"
-#include "eden/fs/model/BlobAuxDataFwd.h"
 #include "eden/fs/model/BlobFwd.h"
+#include "eden/fs/model/BlobMetadataFwd.h"
 #include "eden/fs/model/ObjectId.h"
 #include "eden/fs/model/RootId.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
 #include "eden/fs/model/TreeEntry.h"
 #include "eden/fs/model/TreeFwd.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 #include "eden/fs/store/BackingStoreType.h"
 #include "eden/fs/store/ImportPriority.h"
 #include "eden/fs/store/ObjectFetchContext.h"
@@ -109,13 +109,13 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
   };
 
   /**
-   * Return value of the getTreeAuxData method.
+   * Return value of the getTreeMetadata method.
    */
   struct GetTreeAuxResult {
     /**
      * The retrieved tree aux data.
      */
-    TreeAuxDataPtr treeAux;
+    TreeMetadataPtr treeAux;
     /** The fetch origin of the tree aux data. */
     ObjectFetchContext::Origin origin;
   };
@@ -131,16 +131,16 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
   };
 
   /**
-   * Return value of the getBlobAuxData method.
+   * Return value of the getBlobMetadata method.
    */
   struct GetBlobAuxResult {
     /**
      * The retrieved blob aux data.
      *
-     * Setting this to nullptr will make ObjectStore::getBlobAuxData fallback to
-     * fetching the blob from the BackingStore to compute the blob aux data.
+     * Setting this to nullptr will make ObjectStore::getBlobMetadata fallback
+     * to fetching the blob from the BackingStore to compute the blob aux data.
      */
-    BlobAuxDataPtr blobAux;
+    BlobMetadataPtr blobAux;
     /** The fetch origin of the blob aux data. */
     ObjectFetchContext::Origin origin;
   };
@@ -273,21 +273,21 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
    *
    * Return the tree aux data and where it was found.
    */
-  virtual folly::SemiFuture<GetTreeAuxResult> getTreeAuxData(
+  virtual folly::SemiFuture<GetTreeAuxResult> getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) {
     // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
     return folly::coro::co_invoke(
                [this](ObjectId ownedId, ObjectFetchContextPtr ownedContext)
                    -> folly::coro::Task<GetTreeAuxResult> {
-                 co_return co_await co_getTreeAuxData(ownedId, ownedContext);
+                 co_return co_await co_getTreeMetadata(ownedId, ownedContext);
                },
                ObjectId{id},
                context.copy())
         .semi();
   }
 
-  virtual folly::coro::now_task<GetTreeAuxResult> co_getTreeAuxData(
+  virtual folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) = 0;
 
@@ -309,7 +309,7 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
    *
    * Return the blob aux data and where it was found.
    */
-  virtual folly::coro::now_task<GetBlobAuxResult> co_getBlobAuxData(
+  virtual folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) = 0;
 

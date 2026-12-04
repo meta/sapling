@@ -32,7 +32,7 @@
 #include "eden/fs/inodes/Traverse.h"
 #include "eden/fs/model/EntryAttributeFlags.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/utils/MiniTracer.h"
 
@@ -531,10 +531,10 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
   /**
    * Get the tree aux data for this inode.
    */
-  ImmediateFuture<std::optional<TreeAuxData>> getTreeAuxData(
+  ImmediateFuture<std::optional<TreeMetadata>> getTreeMetadata(
       const ObjectFetchContextPtr& fetchContext);
 
-  folly::coro::now_task<std::optional<TreeAuxData>> co_getTreeAuxData(
+  folly::coro::now_task<std::optional<TreeMetadata>> co_getTreeMetadata(
       const ObjectFetchContextPtr& fetchContext);
 
   FileInodePtr symlink(

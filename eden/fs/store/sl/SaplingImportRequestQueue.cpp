@@ -44,22 +44,22 @@ folly::coro::now_task<TreePtr> SaplingImportRequestQueue::co_enqueueTree(
       std::move(request));
 }
 
-ImmediateFuture<BlobAuxDataPtr> SaplingImportRequestQueue::enqueueBlobAux(
+ImmediateFuture<BlobMetadataPtr> SaplingImportRequestQueue::enqueueBlobAux(
     std::shared_ptr<SaplingImportRequest> request) {
-  return enqueue<BlobAuxData, SaplingImportRequest::BlobAuxImport>(
+  return enqueue<BlobMetadata, SaplingImportRequest::BlobAuxImport>(
       std::move(request));
 }
 
-folly::coro::Task<BlobAuxDataPtr> SaplingImportRequestQueue::co_enqueueBlobAux(
+folly::coro::Task<BlobMetadataPtr> SaplingImportRequestQueue::co_enqueueBlobAux(
     std::shared_ptr<SaplingImportRequest> request) {
   co_return co_await co_enqueue<
-      BlobAuxData,
+      BlobMetadata,
       SaplingImportRequest::BlobAuxImport>(std::move(request));
 }
 
-ImmediateFuture<TreeAuxDataPtr> SaplingImportRequestQueue::enqueueTreeAux(
+ImmediateFuture<TreeMetadataPtr> SaplingImportRequestQueue::enqueueTreeAux(
     std::shared_ptr<SaplingImportRequest> request) {
-  return enqueue<TreeAuxData, SaplingImportRequest::TreeAuxImport>(
+  return enqueue<TreeMetadata, SaplingImportRequest::TreeAuxImport>(
       std::move(request));
 }
 

@@ -10,25 +10,25 @@
 #include "folly/Try.h"
 
 #include "eden/fs/inodes/EdenMount.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/ObjectId.h"
 #include "eden/fs/service/ThriftUtil.h"
 
 namespace facebook::eden {
 namespace detail {
-folly::Try<BlobAuxData> transformToTryAuxData(
-    folly::Try<std::optional<BlobAuxData>> auxData,
+folly::Try<BlobMetadata> transformToTryAuxData(
+    folly::Try<std::optional<BlobMetadata>> auxData,
     std::shared_ptr<EdenMount> edenMount,
     ObjectId id) {
   if (auxData.hasException()) {
-    return folly::Try<BlobAuxData>{std::move(auxData).exception()};
+    return folly::Try<BlobMetadata>{std::move(auxData).exception()};
   }
   return transformToTryAuxData(auxData.value(), std::move(edenMount), id);
 }
 } // namespace detail
 
 BlobMetadataWithOrigin transformToBlobMetadataFromOrigin(
-    folly::Try<BlobAuxData> auxData,
+    folly::Try<BlobMetadata> auxData,
     DataFetchOrigin origin) {
   BlobMetadataOrError auxDataOrError;
   if (auxData.hasValue()) {

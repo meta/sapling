@@ -60,7 +60,7 @@ EmptyBackingStore::co_getTree(
 }
 
 folly::coro::now_task<BackingStore::GetTreeAuxResult>
-EmptyBackingStore::co_getTreeAuxData(
+EmptyBackingStore::co_getTreeMetadata(
     const ObjectId& /* id */,
     const ObjectFetchContextPtr& /* context */) {
   co_yield folly::coro::co_error(std::domain_error("empty backing store"));
@@ -73,7 +73,7 @@ folly::coro::Task<BackingStore::GetBlobResult> EmptyBackingStore::co_getBlob(
 }
 
 folly::coro::now_task<BackingStore::GetBlobAuxResult>
-EmptyBackingStore::co_getBlobAuxData(
+EmptyBackingStore::co_getBlobMetadata(
     const ObjectId& /* id */,
     const ObjectFetchContextPtr& /* context */) {
   co_yield folly::coro::co_error(std::domain_error("empty backing store"));

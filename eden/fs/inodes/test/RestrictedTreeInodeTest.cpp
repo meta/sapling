@@ -27,7 +27,7 @@
 #include "eden/fs/inodes/VirtualInode.h"
 #include "eden/fs/journal/Journal.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/nfs/NfsDirList.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/store/ObjectStore.h"
@@ -1580,8 +1580,8 @@ CO_TEST(RestrictedTreeInode, asyncDigestOfRestrictedDirectory) {
   CO_ASSERT_TRUE(restrictedId.has_value());
 
   Hash32 digest;
-  testMount.getBackingStore()->putTreeAuxData(
-      *restrictedId, std::make_shared<TreeAuxData>(digest, 1234));
+  testMount.getBackingStore()->putTreeMetadata(
+      *restrictedId, std::make_shared<TreeMetadata>(digest, 1234));
 
   auto syncResult = restricted.tryGetEntryAttributesSync(
       attrs, "restricted"_relpath, objectStore, checkoutTime, context);

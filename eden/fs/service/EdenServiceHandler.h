@@ -38,7 +38,7 @@ namespace facebook::eden {
 
 class Hash20;
 class Hash32;
-class BlobAuxData;
+class BlobMetadata;
 class EdenMount;
 class EdenServer;
 class TreeInode;

@@ -333,14 +333,14 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getBlob) {
   EXPECT_EQ("foobar", blobContents(*std::move(future6).get(0ms).blob));
 }
 
-CO_TEST_F(FakeSubstringFilteredBackingStoreTest, co_getBlobAuxData) {
+CO_TEST_F(FakeSubstringFilteredBackingStoreTest, co_getBlobMetadata) {
   auto id = makeTestId("1");
   auto filteredId = ObjectId{
       FilteredObjectId{id, FilteredObjectIdType::OBJECT_TYPE_BLOB}.oid()};
   auto* storedBlob = wrappedStore_->putBlob(id, "foobar");
   storedBlob->setReady();
 
-  auto result = co_await filteredStore_->co_getBlobAuxData(
+  auto result = co_await filteredStore_->co_getBlobMetadata(
       filteredId, ObjectFetchContext::getNullContext());
 
   EXPECT_NE(result.blobAux, nullptr);

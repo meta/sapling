@@ -25,7 +25,7 @@ class Try;
 
 namespace facebook::eden {
 class Blob;
-class BlobAuxData;
+class BlobMetadata;
 
 struct DataFetchOriginFlags
     : OptionSet<DataFetchOriginFlags, std::underlying_type_t<DataFetchOrigin>> {
@@ -88,20 +88,20 @@ namespace detail {
 /**
  * Our various methods to get blob aux data through out EdenFS
  * return different types. In fact, no blob aux data fetching method returns the
- * same type as another :( `transformToTryAuxData` converts some BlobAuxData
- * type into a Try<BlobAuxData>. this is an intermediary for converting the
- * data into our thrift type (BlobAuxDataWithOrigin).
+ * same type as another :( `transformToTryAuxData` converts some BlobMetadata
+ * type into a Try<BlobMetadata>. this is an intermediary for converting the
+ * data into our thrift type (BlobMetadataWithOrigin).
  */
 
 template <typename T>
-folly::Try<BlobAuxData> transformToTryAuxData(
+folly::Try<BlobMetadata> transformToTryAuxData(
     T auxData,
     std::shared_ptr<EdenMount> edenMount,
     ObjectId id) {
   if (auxData) {
-    return folly::Try<BlobAuxData>{std::move(*auxData)};
+    return folly::Try<BlobMetadata>{std::move(*auxData)};
   }
-  return folly::Try<BlobAuxData>{newEdenError(
+  return folly::Try<BlobMetadata>{newEdenError(
       ENOENT,
       EdenErrorType::POSIX_ERROR,
       "no blob found for id ",
@@ -117,14 +117,14 @@ folly::Try<BlobAuxData> transformToTryAuxData(
 // https://stackoverflow.com/questions/66986718/c-clang-emit-warning-about-unused-template-variable)
 // Maybe concepts in C++20 will clear this up, but we aren't there yet.
 template <>
-[[maybe_unused]] folly::Try<BlobAuxData> transformToTryAuxData(
-    folly::Try<std::optional<BlobAuxData>> auxData,
+[[maybe_unused]] folly::Try<BlobMetadata> transformToTryAuxData(
+    folly::Try<std::optional<BlobMetadata>> auxData,
     std::shared_ptr<EdenMount> edenMount,
     ObjectId id);
 } // namespace detail
 
 /**
- * Transforms BlobAuxData in some format into a BlobMetadataWithOrigin.
+ * Transforms BlobMetadata in some format into a BlobMetadataWithOrigin.
  */
 template <typename T>
 BlobMetadataWithOrigin transformToBlobMetadataFromOrigin(
@@ -138,6 +138,6 @@ BlobMetadataWithOrigin transformToBlobMetadataFromOrigin(
 }
 
 BlobMetadataWithOrigin transformToBlobMetadataFromOrigin(
-    folly::Try<BlobAuxData> auxData,
+    folly::Try<BlobMetadata> auxData,
     DataFetchOrigin origin);
 } // namespace facebook::eden

@@ -168,31 +168,33 @@ SemiFuture<BackingStore::GetTreeResult> FakeBackingStore::getTree(
       .semi();
 }
 
-void FakeBackingStore::putTreeAuxData(ObjectId id, TreeAuxDataPtr treeAuxData) {
-  data_.wlock()->treeAuxData.insert_or_assign(
-      std::move(id), std::move(treeAuxData));
+void FakeBackingStore::putTreeMetadata(
+    ObjectId id,
+    TreeMetadataPtr treeMetadata) {
+  data_.wlock()->treeMetadata.insert_or_assign(
+      std::move(id), std::move(treeMetadata));
 }
 
 folly::coro::now_task<BackingStore::GetTreeAuxResult>
-FakeBackingStore::co_getTreeAuxData(
+FakeBackingStore::co_getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& /*context*/) {
-  std::optional<TreeAuxDataPtr> treeAuxData;
+  std::optional<TreeMetadataPtr> treeMetadata;
   {
     auto data = data_.rlock();
-    auto it = data->treeAuxData.find(id);
-    if (it != data->treeAuxData.end()) {
-      treeAuxData = it->second;
+    auto it = data->treeMetadata.find(id);
+    if (it != data->treeMetadata.end()) {
+      treeMetadata = it->second;
     }
   }
-  if (!treeAuxData) {
+  if (!treeMetadata) {
     co_yield folly::coro::co_error(
         std::domain_error(fmt::format("tree aux data {} not found", id)));
   }
-  const auto origin = *treeAuxData
+  const auto origin = *treeMetadata
       ? ObjectFetchContext::Origin::FromNetworkFetch
       : ObjectFetchContext::Origin::NotFetched;
-  co_return GetTreeAuxResult{std::move(*treeAuxData), origin};
+  co_return GetTreeAuxResult{std::move(*treeMetadata), origin};
 }
 
 SemiFuture<BackingStore::GetBlobResult> FakeBackingStore::getBlob(
@@ -251,7 +253,7 @@ folly::coro::Task<BackingStore::GetBlobResult> FakeBackingStore::co_getBlob(
 }
 
 folly::coro::now_task<BackingStore::GetBlobAuxResult>
-FakeBackingStore::co_getBlobAuxData(
+FakeBackingStore::co_getBlobMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   {
@@ -261,12 +263,12 @@ FakeBackingStore::co_getBlobAuxData(
 
   if (serverState_) {
     co_await serverState_->getFaultInjector().co_checkAsync(
-        "getBlobAuxData", id);
+        "getBlobMetadata", id);
   }
 
   auto blobResult = co_await co_getBlob(id, context);
   co_return BackingStore::GetBlobAuxResult{
-      std::make_shared<BlobAuxDataPtr::element_type>(
+      std::make_shared<BlobMetadataPtr::element_type>(
           Hash20::sha1(blobResult.blob->getContents()),
           blake3Key_ ? Hash32::keyedBlake3(
                            folly::ByteRange{folly::StringPiece{

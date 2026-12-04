@@ -1122,7 +1122,7 @@ CO_TEST(FileInode, materializationPreservesCachedHashes) {
   auto inode = mount.getFileInode("test.txt");
   auto objectStore = mount.getEdenMount()->getObjectStore();
   auto fetchContext = ObjectFetchContext::getNullContext();
-  auto cachedAuxData = co_await objectStore->co_getBlobAuxData(
+  auto cachedAuxData = co_await objectStore->co_getBlobMetadata(
       inode->getObjectId().value(), fetchContext, true /* blake3Needed */);
   CO_ASSERT_TRUE(cachedAuxData.blake3.has_value());
 

@@ -55,8 +55,8 @@
 #include "eden/fs/inodes/ServerState.h"
 #include "eden/fs/journal/Journal.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxData.h"
 #include "eden/fs/model/TreeEntry.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/model/git/GitIgnoreStack.h"
 #include "eden/fs/nfs/NfsDirList.h"
 #include "eden/fs/nfs/Nfsd3.h"
@@ -2510,10 +2510,10 @@ ImmediateFuture<std::optional<uint64_t>> TreeInode::getDigestSize(
   return ImmediateFuture<std::optional<uint64_t>>{std::nullopt};
 }
 
-ImmediateFuture<std::optional<TreeAuxData>> TreeInode::getTreeAuxData(
+ImmediateFuture<std::optional<TreeMetadata>> TreeInode::getTreeMetadata(
     const ObjectFetchContextPtr& fetchContext) {
   if (isRestricted()) [[unlikely]] {
-    return std::optional<TreeAuxData>(std::nullopt);
+    return std::optional<TreeMetadata>(std::nullopt);
   }
   logAccess(*fetchContext);
   auto state = lockContentsRead();
@@ -2521,17 +2521,17 @@ ImmediateFuture<std::optional<TreeAuxData>> TreeInode::getTreeAuxData(
   if (!state->isMaterialized()) {
     // If a tree is not materialized, it should have aux data.
     return getObjectStore()
-        .getTreeAuxData(state->treeId.value(), fetchContext)
-        .thenValue([](std::optional<TreeAuxData>&& treeAux) {
+        .getTreeMetadata(state->treeId.value(), fetchContext)
+        .thenValue([](std::optional<TreeMetadata>&& treeAux) {
           return std::move(treeAux);
         });
   }
-  return ImmediateFuture<std::optional<TreeAuxData>>{std::nullopt};
+  return ImmediateFuture<std::optional<TreeMetadata>>{std::nullopt};
 }
 
-folly::coro::now_task<std::optional<TreeAuxData>> TreeInode::co_getTreeAuxData(
-    const ObjectFetchContextPtr& fetchContext) {
-  // Mirrors getTreeAuxData() — restricted directories must not expose
+folly::coro::now_task<std::optional<TreeMetadata>>
+TreeInode::co_getTreeMetadata(const ObjectFetchContextPtr& fetchContext) {
+  // Mirrors getTreeMetadata() — restricted directories must not expose
   // aux data, and materialized trees do not have backing-store aux data
   // available.
   if (isRestricted()) [[unlikely]] {
@@ -2547,7 +2547,7 @@ folly::coro::now_task<std::optional<TreeAuxData>> TreeInode::co_getTreeAuxData(
     // If a tree is not materialized, it should have aux data.
     treeId = state->treeId.value();
   }
-  co_return co_await getObjectStore().co_getTreeAuxData(treeId, fetchContext);
+  co_return co_await getObjectStore().co_getTreeMetadata(treeId, fetchContext);
 }
 
 FileInodePtr TreeInode::symlink(

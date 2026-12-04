@@ -40,8 +40,8 @@
 #include "eden/common/utils/UnboundedQueueExecutor.h"
 #include "eden/fs/config/ReloadableConfig.h"
 #include "eden/fs/model/Blob.h"
-#include "eden/fs/model/BlobAuxData.h"
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/service/ThriftUtil.h"
 #include "eden/fs/store/BackingStoreLogger.h"
 #include "eden/fs/store/ObjectFetchContext.h"
@@ -769,15 +769,15 @@ void SaplingBackingStore::processBlobAuxImportRequests(
     XLOGF(DBG4, "Processing blob aux request for {}", blobAuxImport->id);
   }
 
-  getBlobAuxDataBatch(requests, sapling::FetchMode::AllowRemote);
+  getBlobMetadataBatch(requests, sapling::FetchMode::AllowRemote);
 
   {
     for (auto& request : requests) {
-      auto* promise = request->getPromise<BlobAuxDataPtr>();
+      auto* promise = request->getPromise<BlobMetadataPtr>();
       if (promise->isFulfilled()) {
         stats_->addDuration(
-            &SaplingBackingStoreStats::fetchBlobAuxData, watch.elapsed());
-        stats_->increment(&SaplingBackingStoreStats::fetchBlobAuxDataSuccess);
+            &SaplingBackingStoreStats::fetchBlobMetadata, watch.elapsed());
+        stats_->increment(&SaplingBackingStoreStats::fetchBlobMetadataSuccess);
         continue;
       }
 
@@ -785,7 +785,7 @@ void SaplingBackingStore::processBlobAuxImportRequests(
       // compute the blob aux data. We can't trigger a blob fetch here without
       // the risk of running into a deadlock: if all import thread are in this
       // code path, there are no free importer to fetch blobs.
-      stats_->increment(&SaplingBackingStoreStats::fetchBlobAuxDataFailure);
+      stats_->increment(&SaplingBackingStoreStats::fetchBlobMetadataFailure);
       promise->setValue(nullptr);
     }
   }
@@ -813,25 +813,25 @@ void SaplingBackingStore::processTreeAuxImportRequests(
     XLOGF(DBG4, "Processing tree aux request for {}", treeAuxImport->id);
   }
 
-  getTreeAuxDataBatch(requests, sapling::FetchMode::AllowRemote);
+  getTreeMetadataBatch(requests, sapling::FetchMode::AllowRemote);
 
   {
     for (auto& request : requests) {
-      auto* promise = request->getPromise<TreeAuxDataPtr>();
+      auto* promise = request->getPromise<TreeMetadataPtr>();
       if (promise->isFulfilled()) {
         stats_->addDuration(
-            &SaplingBackingStoreStats::fetchTreeAuxData, watch.elapsed());
-        stats_->increment(&SaplingBackingStoreStats::fetchTreeAuxDataSuccess);
+            &SaplingBackingStoreStats::fetchTreeMetadata, watch.elapsed());
+        stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataSuccess);
         continue;
       }
 
-      stats_->increment(&SaplingBackingStoreStats::fetchTreeAuxDataFailure);
+      stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataFailure);
       promise->setValue(nullptr);
     }
   }
 }
 
-void SaplingBackingStore::getTreeAuxDataBatch(
+void SaplingBackingStore::getTreeMetadataBatch(
     const ImportRequestsList& importRequests,
     sapling::FetchMode fetch_mode) {
   auto preparedRequests = prepareRequests<SaplingImportRequest::TreeAuxImport>(
@@ -851,7 +851,7 @@ void SaplingBackingStore::getTreeAuxDataBatch(
         });
   }
 
-  // store_.getTreeAuxDataBatch is blocking, hence we can take these by
+  // store_.getTreeMetadataBatch is blocking, hence we can take these by
   // reference.
   auto callback =
       [&](size_t index,
@@ -879,7 +879,7 @@ void SaplingBackingStore::getTreeAuxDataBatch(
             edenFsEventsLogger_->logEvent(
                 FetchMiss{
                     repoName_,
-                    FetchMiss::TreeAuxData,
+                    FetchMiss::TreeMetadata,
                     auxTry.exception().what().toStdString(),
                     false, // isRetry
                     dogfoodingHost()});
@@ -889,19 +889,19 @@ void SaplingBackingStore::getTreeAuxDataBatch(
         }
 
         const auto& nodeId = requests[index].oid.node();
-        XLOGF(DBG9, "Imported TreeAuxData={}", nodeId);
+        XLOGF(DBG9, "Imported TreeMetadata={}", nodeId);
         auto& [importRequestList, watch] = importRequestsMap[nodeId];
-        folly::Try<TreeAuxDataPtr> result;
+        folly::Try<TreeMetadataPtr> result;
         if (auxTry.hasException()) {
-          result = folly::Try<TreeAuxDataPtr>{auxTry.exception()};
+          result = folly::Try<TreeMetadataPtr>{auxTry.exception()};
         } else {
           auto& aux = auxTry.value();
-          result = folly::Try{std::make_shared<TreeAuxDataPtr::element_type>(
+          result = folly::Try{std::make_shared<TreeMetadataPtr::element_type>(
               Hash32{std::move(aux->digest_hash)}, aux->digest_size)};
         }
         for (auto& importRequest : importRequestList) {
-          importRequest->getPromise<TreeAuxDataPtr>()->setWith(
-              [&]() -> folly::Try<TreeAuxDataPtr> { return result; });
+          importRequest->getPromise<TreeMetadataPtr>()->setWith(
+              [&]() -> folly::Try<TreeMetadataPtr> { return result; });
         }
 
         // Make sure that we're stopping this watch.
@@ -916,7 +916,7 @@ void SaplingBackingStore::getTreeAuxDataBatch(
       std::make_shared<sapling::GetTreeAuxBatchResolver>(callback));
 }
 
-void SaplingBackingStore::getBlobAuxDataBatch(
+void SaplingBackingStore::getBlobMetadataBatch(
     const ImportRequestsList& importRequests,
     sapling::FetchMode fetch_mode) {
   auto preparedRequests = prepareRequests<SaplingImportRequest::BlobAuxImport>(
@@ -937,7 +937,7 @@ void SaplingBackingStore::getBlobAuxDataBatch(
             request.cause,
         });
   }
-  // store_.getBlobAuxDataBatch is blocking, hence we can take these by
+  // store_.getBlobMetadataBatch is blocking, hence we can take these by
   // reference.
   auto callback =
       [&](size_t index,
@@ -966,7 +966,7 @@ void SaplingBackingStore::getBlobAuxDataBatch(
               edenFsEventsLogger_->logEvent(
                   FetchMiss{
                       repoName_,
-                      FetchMiss::BlobAuxData,
+                      FetchMiss::BlobMetadata,
                       auxTry.exception().what().toStdString(),
                       false, // isRetry
                       dogfoodingHost()});
@@ -977,21 +977,21 @@ void SaplingBackingStore::getBlobAuxDataBatch(
         }
 
         const auto& nodeId = requests[index].oid.node();
-        XLOGF(DBG9, "Imported BlobAuxData={}", nodeId);
+        XLOGF(DBG9, "Imported BlobMetadata={}", nodeId);
         auto& [importRequestList, watch] = importRequestsMap[nodeId];
-        folly::Try<BlobAuxDataPtr> result;
+        folly::Try<BlobMetadataPtr> result;
         if (auxTry.hasException()) {
-          result = folly::Try<BlobAuxDataPtr>{auxTry.exception()};
+          result = folly::Try<BlobMetadataPtr>{auxTry.exception()};
         } else {
           auto& aux = auxTry.value();
-          result = folly::Try{std::make_shared<BlobAuxDataPtr::element_type>(
+          result = folly::Try{std::make_shared<BlobMetadataPtr::element_type>(
               Hash20{std::move(aux->content_sha1)},
               Hash32{std::move(aux->content_blake3)},
               aux->total_size)};
         }
         for (auto& importRequest : importRequestList) {
-          importRequest->getPromise<BlobAuxDataPtr>()->setWith(
-              [&]() -> folly::Try<BlobAuxDataPtr> { return result; });
+          importRequest->getPromise<BlobMetadataPtr>()->setWith(
+              [&]() -> folly::Try<BlobMetadataPtr> { return result; });
         }
 
         // Make sure that we're stopping this watch.
@@ -1117,36 +1117,36 @@ std::string SaplingBackingStore::staticRenderObjectId(
 }
 
 folly::SemiFuture<BackingStore::GetTreeAuxResult>
-SaplingBackingStore::getTreeAuxData(
+SaplingBackingStore::getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   DurationScope<EdenStats> scope{
-      stats_, &SaplingBackingStoreStats::getTreeAuxData};
+      stats_, &SaplingBackingStoreStats::getTreeMetadata};
 
   SlOidView slOid{id};
 
   logBackingStoreFetch(
       *context,
       folly::Range{&slOid, 1},
-      ObjectFetchContext::ObjectType::TreeAuxData);
+      ObjectFetchContext::ObjectType::TreeMetadata);
 
-  auto auxData = getLocalTreeAuxData(slOid);
+  auto auxData = getLocalTreeMetadata(slOid);
   if (auxData.hasValue() && auxData.value()) {
-    stats_->increment(&SaplingBackingStoreStats::fetchTreeAuxDataSuccess);
-    stats_->increment(&SaplingBackingStoreStats::fetchTreeAuxDataLocal);
+    stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataSuccess);
+    stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataLocal);
     return folly::makeSemiFuture(
         GetTreeAuxResult{
             std::move(auxData.value()),
             ObjectFetchContext::Origin::FromDiskCache});
   }
 
-  return getTreeAuxDataEnqueue(slOid, context)
+  return getTreeMetadataEnqueue(slOid, context)
       .ensure([scope = std::move(scope)] {})
       .semi();
 }
 
 folly::coro::now_task<BackingStore::GetTreeAuxResult>
-SaplingBackingStore::co_getTreeAuxData(
+SaplingBackingStore::co_getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   // Move the DurationScope into a folly::makeGuard so the duration is
@@ -1155,28 +1155,28 @@ SaplingBackingStore::co_getTreeAuxData(
   // futures path's `.ensure([scope = std::move(scope)] {})`.
   auto scopeGuard = folly::makeGuard(
       [scope = DurationScope<EdenStats>{
-           stats_, &SaplingBackingStoreStats::getTreeAuxData}]() mutable {});
+           stats_, &SaplingBackingStoreStats::getTreeMetadata}]() mutable {});
 
   SlOidView slOid{id};
 
   logBackingStoreFetch(
       *context,
       folly::Range{&slOid, 1},
-      ObjectFetchContext::ObjectType::TreeAuxData);
+      ObjectFetchContext::ObjectType::TreeMetadata);
 
-  auto auxData = getLocalTreeAuxData(slOid);
+  auto auxData = getLocalTreeMetadata(slOid);
   if (auxData.hasValue() && auxData.value()) {
-    stats_->increment(&SaplingBackingStoreStats::fetchTreeAuxDataSuccess);
-    stats_->increment(&SaplingBackingStoreStats::fetchTreeAuxDataLocal);
+    stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataSuccess);
+    stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataLocal);
     co_return GetTreeAuxResult{
         std::move(auxData.value()), ObjectFetchContext::Origin::FromDiskCache};
   }
 
-  co_return co_await getTreeAuxDataEnqueue(slOid, context).semi();
+  co_return co_await getTreeMetadataEnqueue(slOid, context).semi();
 }
 
 ImmediateFuture<BackingStore::GetTreeAuxResult>
-SaplingBackingStore::getTreeAuxDataEnqueue(
+SaplingBackingStore::getTreeMetadataEnqueue(
     const SlOid& slOid,
     const ObjectFetchContextPtr& context) {
   auto self = shared_from_this();
@@ -1217,8 +1217,8 @@ SaplingBackingStore::getTreeAuxDataEnqueue(
   });
 
   return std::move(getTreeAuxFuture)
-      .thenTry([self, slOid](folly::Try<TreeAuxDataPtr>&& result) {
-        self->queue_.markImportAsFinished<TreeAuxDataPtr::element_type>(
+      .thenTry([self, slOid](folly::Try<TreeMetadataPtr>&& result) {
+        self->queue_.markImportAsFinished<TreeMetadataPtr::element_type>(
             slOid, result);
         auto treeAux = std::move(result).value();
         return GetTreeAuxResult{
@@ -1226,13 +1226,13 @@ SaplingBackingStore::getTreeAuxDataEnqueue(
       });
 }
 
-folly::Try<TreeAuxDataPtr> SaplingBackingStore::getLocalTreeAuxData(
+folly::Try<TreeMetadataPtr> SaplingBackingStore::getLocalTreeMetadata(
     SlOidView slOid) {
   auto node = slOid.node();
 
   XLOGF(DBG7, "Importing tree aux data node={} from hgcache", node);
 
-  using GetTreeAuxDataResult = folly::Try<TreeAuxDataPtr>;
+  using GetTreeMetadataResult = folly::Try<TreeMetadataPtr>;
 
   auto result = sapling_backingstore_get_tree_aux(
       *store_.get(),
@@ -1240,16 +1240,16 @@ folly::Try<TreeAuxDataPtr> SaplingBackingStore::getLocalTreeAuxData(
       sapling::FetchMode::LocalOnly);
 
   if (result.error != nullptr) {
-    return GetTreeAuxDataResult{std::move(*result.error)};
+    return GetTreeMetadataResult{std::move(*result.error)};
   }
 
   if (result.data != nullptr) {
-    return GetTreeAuxDataResult{
-        std::make_shared<TreeAuxDataPtr::element_type>(TreeAuxData{
+    return GetTreeMetadataResult{
+        std::make_shared<TreeMetadataPtr::element_type>(TreeMetadata{
             Hash32{std::move(result.data->digest_hash)},
             result.data->digest_size})};
   } else {
-    return GetTreeAuxDataResult{nullptr};
+    return GetTreeMetadataResult{nullptr};
   }
 }
 
@@ -1681,32 +1681,32 @@ SaplingBackingStore::co_getBlobEnqueue(
 }
 
 folly::coro::now_task<BackingStore::GetBlobAuxResult>
-SaplingBackingStore::co_getBlobAuxData(
+SaplingBackingStore::co_getBlobMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   DurationScope<EdenStats> scope{
-      stats_, &SaplingBackingStoreStats::getBlobAuxData};
+      stats_, &SaplingBackingStoreStats::getBlobMetadata};
 
   SlOidView slOid{id};
 
   logBackingStoreFetch(
       *context,
       folly::Range{&slOid, 1},
-      ObjectFetchContext::ObjectType::BlobAuxData);
+      ObjectFetchContext::ObjectType::BlobMetadata);
 
-  auto auxData = getLocalBlobAuxData(slOid);
+  auto auxData = getLocalBlobMetadata(slOid);
   if (auxData.hasValue() && auxData.value()) {
-    stats_->increment(&SaplingBackingStoreStats::fetchBlobAuxDataSuccess);
-    stats_->increment(&SaplingBackingStoreStats::fetchBlobAuxDataLocal);
+    stats_->increment(&SaplingBackingStoreStats::fetchBlobMetadataSuccess);
+    stats_->increment(&SaplingBackingStoreStats::fetchBlobMetadataLocal);
     co_return GetBlobAuxResult{
         std::move(auxData.value()), ObjectFetchContext::Origin::FromDiskCache};
   }
 
-  co_return co_await co_getBlobAuxDataEnqueue(slOid, context);
+  co_return co_await co_getBlobMetadataEnqueue(slOid, context);
 }
 
 folly::coro::now_task<BackingStore::GetBlobAuxResult>
-SaplingBackingStore::co_getBlobAuxDataEnqueue(
+SaplingBackingStore::co_getBlobMetadataEnqueue(
     const SlOid& slOid,
     const ObjectFetchContextPtr& context) {
   if (!config_->getEdenConfig()->fetchHgAuxMetadata.getValue()) {
@@ -1748,7 +1748,7 @@ SaplingBackingStore::co_getBlobAuxDataEnqueue(
   auto result = co_await folly::coro::co_awaitTry(
       self->queue_.co_enqueueBlobAux(std::move(request)));
 
-  self->queue_.markImportAsFinished<BlobAuxDataPtr::element_type>(
+  self->queue_.markImportAsFinished<BlobMetadataPtr::element_type>(
       slOid, result);
 
   if (result.hasException()) {
@@ -1759,11 +1759,11 @@ SaplingBackingStore::co_getBlobAuxDataEnqueue(
       std::move(result).value(), ObjectFetchContext::Origin::FromNetworkFetch};
 }
 
-folly::Try<BlobAuxDataPtr> SaplingBackingStore::getLocalBlobAuxData(
+folly::Try<BlobMetadataPtr> SaplingBackingStore::getLocalBlobMetadata(
     SlOidView slOid) {
   auto node = slOid.node();
 
-  using GetBlobAuxDataResult = folly::Try<BlobAuxDataPtr>;
+  using GetBlobMetadataResult = folly::Try<BlobMetadataPtr>;
 
   XLOGF(DBG7, "Importing blob aux data node={} from hgcache", node);
   auto result = sapling_backingstore_get_file_aux(
@@ -1772,17 +1772,17 @@ folly::Try<BlobAuxDataPtr> SaplingBackingStore::getLocalBlobAuxData(
       sapling::FetchMode::LocalOnly);
 
   if (result.error != nullptr) {
-    return GetBlobAuxDataResult{std::move(*result.error)};
+    return GetBlobMetadataResult{std::move(*result.error)};
   }
 
   if (result.data != nullptr) {
-    return GetBlobAuxDataResult{
-        std::make_shared<BlobAuxDataPtr::element_type>(BlobAuxData{
+    return GetBlobMetadataResult{
+        std::make_shared<BlobMetadataPtr::element_type>(BlobMetadata{
             Hash20{std::move(result.data->content_sha1)},
             Hash32{std::move(result.data->content_blake3)},
             result.data->total_size})};
   } else {
-    return GetBlobAuxDataResult{nullptr};
+    return GetBlobMetadataResult{nullptr};
   }
 }
 
@@ -1901,9 +1901,9 @@ folly::Try<TreePtr> SaplingBackingStore::importTreeManifestSync(
                   : &SaplingBackingStoreStats::importManifestForRootFailure);
       break;
       // The following types cannot get here. It is just for completeness
-    case ObjectFetchContext::TreeAuxData:
+    case ObjectFetchContext::TreeMetadata:
     case ObjectFetchContext::Blob:
-    case ObjectFetchContext::BlobAuxData:
+    case ObjectFetchContext::BlobMetadata:
     case ObjectFetchContext::ObjectType::PrefetchBlob:
     case ObjectFetchContext::kObjectTypeEnumMax:
       break;
@@ -2426,10 +2426,10 @@ int64_t SaplingBackingStore::dropAllPendingRequestsFromQueue() {
       dropImportRequest<TreePtr>(request);
     } else if (request->isType<SaplingImportRequest::BlobAuxImport>()) {
       XLOG(DBG7, "Dropping blob aux data request");
-      dropImportRequest<BlobAuxDataPtr>(request);
+      dropImportRequest<BlobMetadataPtr>(request);
     } else if (request->isType<SaplingImportRequest::TreeAuxImport>()) {
       XLOG(DBG7, "Dropping tree aux data request");
-      dropImportRequest<TreeAuxDataPtr>(request);
+      dropImportRequest<TreeMetadataPtr>(request);
     }
   }
   return requestVec.size();

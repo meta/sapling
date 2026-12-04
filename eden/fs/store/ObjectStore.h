@@ -23,12 +23,12 @@
 #include "eden/common/utils/RefPtr.h"
 #include "eden/fs/config/ReloadableConfig.h"
 #include "eden/fs/config/RestrictedContentMode.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/Hash.h"
 #include "eden/fs/model/RootId.h"
-#include "eden/fs/model/TreeAuxData.h"
 #include "eden/fs/model/TreeEntry.h"
 #include "eden/fs/model/TreeFwd.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/store/BackingStore.h"
 #include "eden/fs/store/IObjectStore.h"
 #include "eden/fs/store/ObjectFetchContext.h"
@@ -240,26 +240,26 @@ class ObjectStore : public IObjectStore,
    * Get aux data about a tree.
    *
    * This returns an ImmediateFuture object that will produce optional
-   * TreeAuxData when it is ready.  Nullopt is returned when TreeAuxData is
+   * TreeMetadata when it is ready.  Nullopt is returned when TreeMetadata is
    * missing from all sources (including the BackingStore). This may return
-   * other exceptions when TreeAuxData is available but other errors occurred.
+   * other exceptions when TreeMetadata is available but other errors occurred.
    */
-  ImmediateFuture<std::optional<TreeAuxData>> getTreeAuxData(
+  ImmediateFuture<std::optional<TreeMetadata>> getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) const;
 
-  folly::coro::now_task<std::optional<TreeAuxData>> co_getTreeAuxData(
+  folly::coro::now_task<std::optional<TreeMetadata>> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) const;
 
   /**
-   * Get aux data about a Tree from EdenFS's in memory TreeAuxData cache.
+   * Get aux data about a Tree from EdenFS's in memory TreeMetadata cache.
    *
-   * This returns an ImmediateFuture object that will produce the TreeAuxData
+   * This returns an ImmediateFuture object that will produce the TreeMetadata
    * when it is ready.  It may result in a std::domain_error if the specified
    * tree does not exist, or possibly other exceptions on error.
    */
-  std::optional<TreeAuxData> getTreeAuxDataFromInMemoryCache(
+  std::optional<TreeMetadata> getTreeMetadataFromInMemoryCache(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) const;
 
@@ -315,35 +315,35 @@ class ObjectStore : public IObjectStore,
   /**
    * Get aux data about a Blob.
    *
-   * This returns an ImmediateFuture object that will produce the BlobAuxData
+   * This returns an ImmediateFuture object that will produce the BlobMetadata
    * when it is ready.  It may result in a std::domain_error if the specified
    * blob does not exist, or possibly other exceptions on error.
    */
-  ImmediateFuture<BlobAuxData> getBlobAuxData(
+  ImmediateFuture<BlobMetadata> getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context,
       bool blake3Needed = false) const;
 
-  folly::coro::now_task<BlobAuxData> co_getBlobAuxData(
+  folly::coro::now_task<BlobMetadata> co_getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context,
       bool blake3Needed = false) const;
 
   /**
-   * Sync peek of the BlobAuxData in-memory cache.
+   * Sync peek of the BlobMetadata in-memory cache.
    *
    * Reads the cache directly. On a satisfying hit, registers didFetch +
    * updateProcessFetch on `context` and returns the value. On bail
    * (cache miss, or blake3-missing when blake3Required=true) returns
    * nullopt with zero side effects, so a subsequent caller invoking
-   * getBlobAuxData() records the fetch exactly once.
+   * getBlobMetadata() records the fetch exactly once.
    *
    * blake3Required=false matches the historical behavior used by the
-   * async getBlobAuxData / co_getBlobAuxData fast paths. blake3Required=true
+   * async getBlobMetadata / co_getBlobMetadata fast paths. blake3Required=true
    * is used by sync peek callers that need to bail when the cached entry
    * lacks a blake3 hash.
    */
-  std::optional<BlobAuxData> getBlobAuxDataFromInMemoryCache(
+  std::optional<BlobMetadata> getBlobMetadataFromInMemoryCache(
       const ObjectId& id,
       const ObjectFetchContextPtr& context,
       bool blake3Required = false) const;
@@ -533,7 +533,7 @@ class ObjectStore : public IObjectStore,
       const BackingStore::GetTreeResult& treeResult) const;
   bool bypassInMemoryTreeCaches(const ObjectFetchContext& context) const;
 
-  folly::coro::now_task<BackingStore::GetTreeAuxResult> co_getTreeAuxDataImpl(
+  folly::coro::now_task<BackingStore::GetTreeAuxResult> co_getTreeMetadataImpl(
       const ObjectId& id,
       const ObjectFetchContextPtr& context,
       folly::stop_watch<std::chrono::milliseconds> watch) const;
@@ -546,7 +546,7 @@ class ObjectStore : public IObjectStore,
       const ObjectId& id,
       const ObjectFetchContextPtr& context) const;
 
-  folly::coro::now_task<BackingStore::GetBlobAuxResult> getBlobAuxDataImpl(
+  folly::coro::now_task<BackingStore::GetBlobAuxResult> getBlobMetadataImpl(
       const ObjectId& id,
       const ObjectFetchContextPtr& context,
       folly::stop_watch<std::chrono::milliseconds> watch) const;
@@ -562,9 +562,9 @@ class ObjectStore : public IObjectStore,
    * some internal fragmentation depending on whether the node fits cleanly
    * into one of jemalloc's size classes.
    */
-  mutable ShardedLruCache<BlobAuxData> blobAuxDataCache_;
+  mutable ShardedLruCache<BlobMetadata> blobMetadataCache_;
 
-  mutable ShardedLruCache<TreeAuxData> treeAuxDataCache_;
+  mutable ShardedLruCache<TreeMetadata> treeMetadataCache_;
 
   /**
    * During glob, we need to read a lot of trees, but we avoid loading inodes,

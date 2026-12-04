@@ -24,7 +24,7 @@
 #include "eden/fs/model/Blob.h"
 #include "eden/fs/model/EmbeddedMetadata.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/store/BackingStore.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/store/TreeCache.h"
@@ -77,10 +77,10 @@ ObjectStore::ObjectStore(
     CaseSensitivity caseSensitive,
     folly::Executor::KeepAlive<> executor,
     std::shared_ptr<WalkDetector> walkDetector)
-    : blobAuxDataCache_{
+    : blobMetadataCache_{
           edenConfig->getEdenConfig()->metadataCacheShards.getValue(),
           edenConfig->getEdenConfig()->metadataCacheSize.getValue()},
-      treeAuxDataCache_{
+      treeMetadataCache_{
           edenConfig->getEdenConfig()->metadataCacheShards.getValue(),
           edenConfig->getEdenConfig()->metadataCacheSize.getValue()},
       treeCache_{std::move(treeCache)},
@@ -375,7 +375,7 @@ void ObjectStore::maybeCacheTreeAuxInMemCache(
           ->warmTreeAuxMemCacheIfTreeFromBackingStore.getValue()) {
     stats_->increment(
         &ObjectStoreStats::prewarmTreeAuxMemCacheForTreeFromBackingStore);
-    treeAuxDataCache_.store(id, *treeResult.tree->getAuxData());
+    treeMetadataCache_.store(id, *treeResult.tree->getAuxData());
   }
 }
 
@@ -407,71 +407,72 @@ folly::coro::now_task<BackingStore::GetTreeResult> ObjectStore::getTreeImpl(
   }
 }
 
-ImmediateFuture<std::optional<TreeAuxData>> ObjectStore::getTreeAuxData(
+ImmediateFuture<std::optional<TreeMetadata>> ObjectStore::getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& fetchContext) const {
   return startInline(
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
           [self = shared_from_this()](ObjectId oid, ObjectFetchContextPtr ctx)
-              -> folly::coro::Task<std::optional<TreeAuxData>> {
-            co_return co_await self->co_getTreeAuxData(oid, ctx);
+              -> folly::coro::Task<std::optional<TreeMetadata>> {
+            co_return co_await self->co_getTreeMetadata(oid, ctx);
           },
           ObjectId{id},
           fetchContext.copy()));
 }
 
 folly::coro::now_task<BackingStore::GetTreeAuxResult>
-ObjectStore::co_getTreeAuxDataImpl(
+ObjectStore::co_getTreeMetadataImpl(
     const ObjectId& id,
     const ObjectFetchContextPtr& context,
     folly::stop_watch<std::chrono::milliseconds> watch) const {
   try {
-    auto result = co_await backingStore_->co_getTreeAuxData(id, context);
+    auto result = co_await backingStore_->co_getTreeMetadata(id, context);
     if (result.treeAux) {
-      stats_->increment(&ObjectStoreStats::getTreeAuxDataFromBackingStore);
+      stats_->increment(&ObjectStoreStats::getTreeMetadataFromBackingStore);
       stats_->addDuration(
-          &ObjectStoreStats::getTreeAuxDataBackingstoreDuration,
+          &ObjectStoreStats::getTreeMetadataBackingstoreDuration,
           watch.elapsed());
       co_return result;
     }
-    stats_->increment(&ObjectStoreStats::getTreeAuxDataFailed);
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFailed);
     co_return BackingStore::GetTreeAuxResult{
         nullptr, ObjectFetchContext::Origin::NotFetched};
   } catch (const std::exception&) {
-    stats_->increment(&ObjectStoreStats::getTreeAuxDataFailed);
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFailed);
     XLOGF(DBG4, "unable to find aux data for {}", id);
     throw;
   }
 }
 
-folly::coro::now_task<std::optional<TreeAuxData>>
-ObjectStore::co_getTreeAuxData(
+folly::coro::now_task<std::optional<TreeMetadata>>
+ObjectStore::co_getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& fetchContext) const {
-  DurationScope<EdenStats> statScope{stats_, &ObjectStoreStats::getTreeAuxData};
+  DurationScope<EdenStats> statScope{
+      stats_, &ObjectStoreStats::getTreeMetadata};
   folly::stop_watch<std::chrono::milliseconds> watch;
 
-  auto inMemoryCacheTreeAuxData =
-      getTreeAuxDataFromInMemoryCache(id, fetchContext);
-  if (inMemoryCacheTreeAuxData) {
-    stats_->increment(&ObjectStoreStats::getTreeAuxDataFromMemory);
+  auto inMemoryCacheTreeMetadata =
+      getTreeMetadataFromInMemoryCache(id, fetchContext);
+  if (inMemoryCacheTreeMetadata) {
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFromMemory);
     stats_->addDuration(
-        &ObjectStoreStats::getTreeAuxDataMemoryDuration, watch.elapsed());
-    co_return std::move(inMemoryCacheTreeAuxData).value();
+        &ObjectStoreStats::getTreeMetadataMemoryDuration, watch.elapsed());
+    co_return std::move(inMemoryCacheTreeMetadata).value();
   }
 
   deprioritizeWhenFetchHeavy(*fetchContext);
 
-  auto result = co_await co_getTreeAuxDataImpl(id, fetchContext, watch);
+  auto result = co_await co_getTreeMetadataImpl(id, fetchContext, watch);
   if (!result.treeAux) {
-    stats_->increment(&ObjectStoreStats::getTreeAuxDataFailed);
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFailed);
     XLOGF(DBG4, "unable to find aux data for {}", id);
     co_return std::nullopt;
   }
   auto auxData = std::move(result.treeAux);
-  treeAuxDataCache_.store(id, *auxData);
-  fetchContext->didFetch(ObjectFetchContext::TreeAuxData, id, result.origin);
+  treeMetadataCache_.store(id, *auxData);
+  fetchContext->didFetch(ObjectFetchContext::TreeMetadata, id, result.origin);
   updateProcessFetch(*fetchContext);
   co_return *auxData;
 }
@@ -479,15 +480,15 @@ ObjectStore::co_getTreeAuxData(
 folly::coro::now_task<std::optional<Hash32>> ObjectStore::co_getTreeDigestHash(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  auto auxData = co_await co_getTreeAuxData(id, context);
+  auto auxData = co_await co_getTreeMetadata(id, context);
   co_return auxData.has_value() ? auxData->digestHash : std::nullopt;
 }
 
 ImmediateFuture<std::optional<uint64_t>> ObjectStore::getTreeDigestSize(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  return getTreeAuxData(id, context)
-      .thenValue([](const std::optional<TreeAuxData>& auxData) {
+  return getTreeMetadata(id, context)
+      .thenValue([](const std::optional<TreeMetadata>& auxData) {
         return auxData.has_value()
             ? std::optional<uint64_t>(auxData->digestSize)
             : std::nullopt;
@@ -585,16 +586,18 @@ folly::coro::now_task<BackingStore::GetBlobResult> ObjectStore::co_getBlobImpl(
   }
 }
 
-std::optional<BlobAuxData> ObjectStore::getBlobAuxDataFromInMemoryCache(
+std::optional<BlobMetadata> ObjectStore::getBlobMetadataFromInMemoryCache(
     const ObjectId& id,
     const ObjectFetchContextPtr& context,
     bool blake3Required) const {
-  auto cached = blobAuxDataCache_.get(id);
+  auto cached = blobMetadataCache_.get(id);
   if (!cached || (blake3Required && !cached->blake3)) {
     return std::nullopt;
   }
   context->didFetch(
-      ObjectFetchContext::BlobAuxData, id, ObjectFetchContext::FromMemoryCache);
+      ObjectFetchContext::BlobMetadata,
+      id,
+      ObjectFetchContext::FromMemoryCache);
   updateProcessFetch(*context);
   return cached;
 }
@@ -602,13 +605,13 @@ std::optional<BlobAuxData> ObjectStore::getBlobAuxDataFromInMemoryCache(
 // TODO: This code is "identical" to the blob code. Though it is small today, it
 // might make sense to refactor into some kind of template and/or helper
 // methods.
-std::optional<TreeAuxData> ObjectStore::getTreeAuxDataFromInMemoryCache(
+std::optional<TreeMetadata> ObjectStore::getTreeMetadataFromInMemoryCache(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  auto ret = treeAuxDataCache_.get(id);
+  auto ret = treeMetadataCache_.get(id);
   if (ret) {
     context->didFetch(
-        ObjectFetchContext::TreeAuxData,
+        ObjectFetchContext::TreeMetadata,
         id,
         ObjectFetchContext::FromMemoryCache);
 
@@ -618,11 +621,11 @@ std::optional<TreeAuxData> ObjectStore::getTreeAuxDataFromInMemoryCache(
   return ret;
 }
 
-ImmediateFuture<BlobAuxData> ObjectStore::getBlobAuxData(
+ImmediateFuture<BlobMetadata> ObjectStore::getBlobMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& fetchContext,
     bool blake3Needed) const {
-  // DEPRECATED: use co_getBlobAuxData directly. Kept only because
+  // DEPRECATED: use co_getBlobMetadata directly. Kept only because
   // EdenServiceHandler.cpp, VirtualInode.cpp, FileInode.cpp, and getBlobSize
   // still consume ImmediateFuture chains;
   // delete once those paths are migrated to coroutines.
@@ -631,46 +634,47 @@ ImmediateFuture<BlobAuxData> ObjectStore::getBlobAuxData(
       folly::coro::co_invoke(
           [self = shared_from_this()](
               ObjectId oid, ObjectFetchContextPtr ctx, bool b3)
-              -> folly::coro::Task<BlobAuxData> {
-            co_return co_await self->co_getBlobAuxData(oid, ctx, b3);
+              -> folly::coro::Task<BlobMetadata> {
+            co_return co_await self->co_getBlobMetadata(oid, ctx, b3);
           },
           ObjectId{id},
           fetchContext.copy(),
           blake3Needed));
 }
 
-folly::coro::now_task<BlobAuxData> ObjectStore::co_getBlobAuxData(
+folly::coro::now_task<BlobMetadata> ObjectStore::co_getBlobMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& fetchContext,
     bool blake3Needed) const {
-  DurationScope<EdenStats> statScope{stats_, &ObjectStoreStats::getBlobAuxData};
+  DurationScope<EdenStats> statScope{
+      stats_, &ObjectStoreStats::getBlobMetadata};
   folly::stop_watch<std::chrono::milliseconds> watch;
 
   // Check in-memory cache
-  auto inMemoryCacheBlobAuxData =
-      getBlobAuxDataFromInMemoryCache(id, fetchContext);
-  if (inMemoryCacheBlobAuxData) {
-    if (blake3Needed && !inMemoryCacheBlobAuxData->blake3) {
+  auto inMemoryCacheBlobMetadata =
+      getBlobMetadataFromInMemoryCache(id, fetchContext);
+  if (inMemoryCacheBlobMetadata) {
+    if (blake3Needed && !inMemoryCacheBlobMetadata->blake3) {
       auto blob = co_await co_getBlob(id, fetchContext);
       auto blake3 = computeBlake3(*blob);
-      inMemoryCacheBlobAuxData->blake3.emplace(blake3);
-      blobAuxDataCache_.store(id, *inMemoryCacheBlobAuxData);
-      stats_->increment(&ObjectStoreStats::getBlobAuxDataFromBlob);
+      inMemoryCacheBlobMetadata->blake3.emplace(blake3);
+      blobMetadataCache_.store(id, *inMemoryCacheBlobMetadata);
+      stats_->increment(&ObjectStoreStats::getBlobMetadataFromBlob);
       stats_->addDuration(
-          &ObjectStoreStats::getBlobAuxDataFromBlobDuration, watch.elapsed());
+          &ObjectStoreStats::getBlobMetadataFromBlobDuration, watch.elapsed());
     } else {
-      stats_->increment(&ObjectStoreStats::getBlobAuxDataFromMemory);
+      stats_->increment(&ObjectStoreStats::getBlobMetadataFromMemory);
       stats_->addDuration(
-          &ObjectStoreStats::getBlobAuxDataMemoryDuration, watch.elapsed());
+          &ObjectStoreStats::getBlobMetadataMemoryDuration, watch.elapsed());
     }
-    co_return std::move(inMemoryCacheBlobAuxData).value();
+    co_return std::move(inMemoryCacheBlobMetadata).value();
   }
 
   deprioritizeWhenFetchHeavy(*fetchContext);
 
-  auto result = co_await getBlobAuxDataImpl(id, fetchContext, watch);
+  auto result = co_await getBlobMetadataImpl(id, fetchContext, watch);
   if (!result.blobAux) {
-    stats_->increment(&ObjectStoreStats::getBlobAuxDataFailed);
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFailed);
     XLOGF(DBG4, "unable to find aux data for {}", id);
     throwf<std::domain_error>("aux data {} not found", id);
   }
@@ -681,50 +685,51 @@ folly::coro::now_task<BlobAuxData> ObjectStore::co_getBlobAuxData(
     auto blake3 = computeBlake3(*blob);
     auto auxDataCopy = *auxData;
     auxDataCopy.blake3.emplace(blake3);
-    blobAuxDataCache_.store(id, auxDataCopy);
-    fetchContext->didFetch(ObjectFetchContext::BlobAuxData, id, result.origin);
+    blobMetadataCache_.store(id, auxDataCopy);
+    fetchContext->didFetch(ObjectFetchContext::BlobMetadata, id, result.origin);
     updateProcessFetch(*fetchContext);
     co_return auxDataCopy;
   } else {
-    blobAuxDataCache_.store(id, *auxData);
-    fetchContext->didFetch(ObjectFetchContext::BlobAuxData, id, result.origin);
+    blobMetadataCache_.store(id, *auxData);
+    fetchContext->didFetch(ObjectFetchContext::BlobMetadata, id, result.origin);
     updateProcessFetch(*fetchContext);
     co_return *auxData;
   }
 }
 
 folly::coro::now_task<BackingStore::GetBlobAuxResult>
-ObjectStore::getBlobAuxDataImpl(
+ObjectStore::getBlobMetadataImpl(
     const ObjectId& id,
     const ObjectFetchContextPtr& context,
     folly::stop_watch<std::chrono::milliseconds> watch) const {
   auto resultTry = co_await folly::coro::co_awaitTry(
-      backingStore_->co_getBlobAuxData(id, context));
+      backingStore_->co_getBlobMetadata(id, context));
   if (resultTry.hasException()) {
-    stats_->increment(&ObjectStoreStats::getBlobAuxDataFailed);
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFailed);
     XLOGF(DBG4, "unable to find aux data for {}", id);
     co_yield folly::coro::co_error(std::move(resultTry).exception());
   }
 
   auto result = std::move(resultTry).value();
   if (result.blobAux && result.blobAux->sha1 != kZeroHash) {
-    stats_->increment(&ObjectStoreStats::getBlobAuxDataFromBackingStore);
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFromBackingStore);
     stats_->addDuration(
-        &ObjectStoreStats::getBlobAuxDataBackingstoreDuration, watch.elapsed());
+        &ObjectStoreStats::getBlobMetadataBackingstoreDuration,
+        watch.elapsed());
     co_return result;
   }
 
   auto blobResultTry =
       co_await folly::coro::co_awaitTry(co_getBlobImpl(id, context));
   if (blobResultTry.hasException()) {
-    stats_->increment(&ObjectStoreStats::getBlobAuxDataFailed);
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFailed);
     XLOGF(DBG4, "unable to find aux data for {}", id);
     co_yield folly::coro::co_error(std::move(blobResultTry).exception());
   }
 
   auto blobResult = std::move(blobResultTry).value();
   if (blobResult.blob) {
-    stats_->increment(&ObjectStoreStats::getBlobAuxDataFromBlob);
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFromBlob);
 
     std::optional<Hash32> blake3;
     if (result.blobAux && result.blobAux->blake3.has_value()) {
@@ -732,17 +737,17 @@ ObjectStore::getBlobAuxDataImpl(
     }
 
     stats_->addDuration(
-        &ObjectStoreStats::getBlobAuxDataFromBlobDuration, watch.elapsed());
+        &ObjectStoreStats::getBlobMetadataFromBlobDuration, watch.elapsed());
 
     co_return BackingStore::GetBlobAuxResult{
-        std::make_shared<BlobAuxData>(
+        std::make_shared<BlobMetadata>(
             Hash20::sha1(blobResult.blob->getContents()),
             std::move(blake3),
             blobResult.blob->getSize()),
         blobResult.origin};
   }
 
-  stats_->increment(&ObjectStoreStats::getBlobAuxDataFailed);
+  stats_->increment(&ObjectStoreStats::getBlobMetadataFailed);
   co_return BackingStore::GetBlobAuxResult{
       nullptr, ObjectFetchContext::Origin::NotFetched};
 }
@@ -768,7 +773,7 @@ folly::coro::now_task<uint64_t> ObjectStore::co_getBlobSize(
   if (auto size = backingStore_->getBlobSizeFromObjectId(id)) {
     co_return *size;
   }
-  auto auxData = co_await co_getBlobAuxData(id, context);
+  auto auxData = co_await co_getBlobMetadata(id, context);
   co_return auxData.size;
 }
 
@@ -809,7 +814,7 @@ Hash32 ObjectStore::computeBlake3(const Blob& blob) const {
 folly::coro::now_task<Hash20> ObjectStore::co_getBlobSha1(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  auto auxData = co_await co_getBlobAuxData(id, context);
+  auto auxData = co_await co_getBlobMetadata(id, context);
   co_return auxData.sha1;
 }
 
@@ -817,7 +822,7 @@ folly::coro::now_task<Hash32> ObjectStore::co_getBlobBlake3(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
   auto auxData =
-      co_await co_getBlobAuxData(id, context, true /* blake3Needed */);
+      co_await co_getBlobMetadata(id, context, true /* blake3Needed */);
   if (auxData.blake3) {
     co_return *auxData.blake3;
   }

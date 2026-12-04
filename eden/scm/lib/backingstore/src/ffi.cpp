@@ -285,7 +285,7 @@ facebook::eden::ObjectId TreeBuilder::make_entry_oid(
 void TreeBuilder::set_aux_data(
     const std::array<uint8_t, 32>& digest,
     uint64_t size) {
-  auxData_ = std::make_shared<facebook::eden::TreeAuxDataPtr::element_type>(
+  auxData_ = std::make_shared<facebook::eden::TreeMetadataPtr::element_type>(
       facebook::eden::Hash32{digest}, size);
 }
 

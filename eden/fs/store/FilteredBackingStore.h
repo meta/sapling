@@ -161,7 +161,7 @@ class FilteredBackingStore
   FOLLY_GTEST_FRIEND_TEST(FakeSubstringFilteredBackingStoreTest, getBlob);
   FOLLY_GTEST_FRIEND_TEST(
       FakeSubstringFilteredBackingStoreTest,
-      co_getBlobAuxData);
+      co_getBlobMetadata);
   FOLLY_GTEST_FRIEND_TEST(FakeSubstringFilteredBackingStoreTest, getTree);
   FOLLY_GTEST_FRIEND_TEST(FakeSubstringFilteredBackingStoreTest, getRootTree);
   FOLLY_GTEST_FRIEND_TEST(
@@ -188,10 +188,10 @@ class FilteredBackingStore
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 
-  folly::SemiFuture<GetTreeAuxResult> getTreeAuxData(
+  folly::SemiFuture<GetTreeAuxResult> getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetTreeAuxResult> co_getTreeAuxData(
+  folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 
@@ -203,7 +203,7 @@ class FilteredBackingStore
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobAuxData(
+  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 

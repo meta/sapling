@@ -942,8 +942,8 @@ ImmediateFuture<SetPathObjectIdResultAndTimes> EdenMount::setPathsToObjectIds(
                   fetchStats.tree.cacheHitRate,
                   fetchStats.blob.accessCount,
                   fetchStats.blob.cacheHitRate,
-                  fetchStats.blobAuxData.accessCount,
-                  fetchStats.blobAuxData.cacheHitRate);
+                  fetchStats.blobMetadata.accessCount,
+                  fetchStats.blobMetadata.cacheHitRate);
 
               return std::move(resultAndTimes);
             });
@@ -1906,8 +1906,8 @@ folly::Try<CheckoutResult> EdenMount::finalizeCheckout(
       fetchStats.tree.cacheHitRate,
       fetchStats.blob.accessCount,
       fetchStats.blob.cacheHitRate,
-      fetchStats.blobAuxData.accessCount,
-      fetchStats.blobAuxData.cacheHitRate);
+      fetchStats.blobMetadata.accessCount,
+      fetchStats.blobMetadata.cacheHitRate);
 
   auto checkoutTimeInSeconds =
       std::chrono::duration<double>{stopWatch.elapsed()};
@@ -1964,10 +1964,10 @@ folly::Try<CheckoutResult> EdenMount::finalizeCheckout(
       result.hasValue(),
       fetchStats.tree.fetchCount,
       fetchStats.blob.fetchCount,
-      fetchStats.blobAuxData.fetchCount,
+      fetchStats.blobMetadata.fetchCount,
       fetchStats.tree.accessCount,
       fetchStats.blob.accessCount,
-      fetchStats.blobAuxData.accessCount,
+      fetchStats.blobMetadata.accessCount,
       numConflicts,
       inodeCounts.treeCount + inodeCounts.fileCount,
       inodeCounts.unloadedInodeCount,

@@ -403,12 +403,12 @@ FilteredBackingStore::getTreeEntryForObjectId(
 }
 
 folly::SemiFuture<BackingStore::GetTreeAuxResult>
-FilteredBackingStore::getTreeAuxData(
+FilteredBackingStore::getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   if (isSlOid(id)) {
     // Raw id from underlying backingstore, meaning unfiltered fast path.
-    return backingStore_->getTreeAuxData(id, context);
+    return backingStore_->getTreeMetadata(id, context);
   }
 
   // TODO(cuev): This is wrong. This is only correct for the case where the
@@ -416,7 +416,7 @@ FilteredBackingStore::getTreeAuxData(
   // what the optimal behavior of this function is (i.e. if it should respect
   // filters or not).
   auto filteredId = FilteredObjectId::fromObjectId(id);
-  return backingStore_->getTreeAuxData(filteredId.object(), context);
+  return backingStore_->getTreeMetadata(filteredId.object(), context);
 }
 
 folly::SemiFuture<BackingStore::GetTreeResult> FilteredBackingStore::getTree(
@@ -493,31 +493,31 @@ FilteredBackingStore::co_getTree(
 }
 
 folly::coro::now_task<BackingStore::GetTreeAuxResult>
-FilteredBackingStore::co_getTreeAuxData(
+FilteredBackingStore::co_getTreeMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   if (isSlOid(id)) {
-    co_return co_await backingStore_->co_getTreeAuxData(id, context);
+    co_return co_await backingStore_->co_getTreeMetadata(id, context);
   }
   // TODO(cuev): This is wrong. This is only correct for the case where the
   // user doesn't care about the filter-ness of the tree. We should figure out
   // what the optimal behavior of this function is (i.e. if it should respect
   // filters or not).
   auto filteredId = FilteredObjectId::fromObjectId(id);
-  co_return co_await backingStore_->co_getTreeAuxData(
+  co_return co_await backingStore_->co_getTreeMetadata(
       filteredId.object(), context);
 }
 
 folly::coro::now_task<BackingStore::GetBlobAuxResult>
-FilteredBackingStore::co_getBlobAuxData(
+FilteredBackingStore::co_getBlobMetadata(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   if (isSlOid(id)) {
-    co_return co_await backingStore_->co_getBlobAuxData(id, context);
+    co_return co_await backingStore_->co_getBlobMetadata(id, context);
   }
 
   auto filteredId = FilteredObjectId::fromObjectId(id);
-  co_return co_await backingStore_->co_getBlobAuxData(
+  co_return co_await backingStore_->co_getBlobMetadata(
       filteredId.object(), context);
 }
 

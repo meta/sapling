@@ -18,7 +18,7 @@
 #include "eden/fs/inodes/InodeTimestamps.h"
 #include "eden/fs/inodes/TreeInode.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxData.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/service/gen-cpp2/eden_types.h"
 #include "eden/fs/store/ObjectStore.h"
 #include "eden/fs/utils/EdenError.h"
@@ -391,7 +391,7 @@ std::optional<TreeEntryType> VirtualInode::tryGetTreeEntryType() const {
   return std::nullopt;
 }
 
-ImmediateFuture<BlobAuxData> VirtualInode::getBlobAuxData(
+ImmediateFuture<BlobMetadata> VirtualInode::getBlobMetadata(
     RelativePathPiece path,
     const std::shared_ptr<ObjectStore>& objectStore,
     const ObjectFetchContextPtr& fetchContext,
@@ -399,88 +399,88 @@ ImmediateFuture<BlobAuxData> VirtualInode::getBlobAuxData(
   return match(
       variant_,
       [&](const InodePtr& inode) {
-        return inode.asFilePtr()->getBlobAuxData(fetchContext, blake3Required);
+        return inode.asFilePtr()->getBlobMetadata(fetchContext, blake3Required);
       },
       [&](const TreePtr&) {
-        return makeImmediateFuture<BlobAuxData>(PathError(EISDIR, path));
+        return makeImmediateFuture<BlobMetadata>(PathError(EISDIR, path));
       },
       [&](auto& entry) {
-        return objectStore->getBlobAuxData(
+        return objectStore->getBlobMetadata(
             entry.getObjectId(), fetchContext, blake3Required);
       });
 }
 
-std::optional<BlobAuxData> VirtualInode::tryGetCachedBlobAuxData(
+std::optional<BlobMetadata> VirtualInode::tryGetCachedBlobMetadata(
     const std::shared_ptr<ObjectStore>& objectStore,
     const ObjectFetchContextPtr& fetchContext,
     bool blake3Required) const {
   static_assert(
       std::variant_size_v<detail::VariantVirtualInode> == 4,
-      "New variant type added to VariantVirtualInode - update tryGetCachedBlobAuxData");
+      "New variant type added to VariantVirtualInode - update tryGetCachedBlobMetadata");
   if (auto* inode = std::get_if<InodePtr>(&variant_)) {
     // TreeInode-backed InodePtrs have no blob aux.
     if ((*inode)->getType() == dtype_t::Dir) {
       return std::nullopt;
     }
-    return inode->asFilePtr()->tryGetCachedBlobAuxData(
+    return inode->asFilePtr()->tryGetCachedBlobMetadata(
         fetchContext, blake3Required);
   } else if (
       auto* entry =
           std::get_if<UnmaterializedUnloadedBlobDirEntry>(&variant_)) {
-    return objectStore->getBlobAuxDataFromInMemoryCache(
+    return objectStore->getBlobMetadataFromInMemoryCache(
         entry->getObjectId(), fetchContext, blake3Required);
   } else if (auto* treeEntry = std::get_if<TreeEntry>(&variant_)) {
-    if (auto inlineAux = treeEntry->tryGetInlineBlobAuxData(blake3Required)) {
+    if (auto inlineAux = treeEntry->tryGetInlineBlobMetadata(blake3Required)) {
       return inlineAux;
     }
-    return objectStore->getBlobAuxDataFromInMemoryCache(
+    return objectStore->getBlobMetadataFromInMemoryCache(
         treeEntry->getObjectId(), fetchContext, blake3Required);
   }
   // TreePtr or unexpected: no blob aux available.
   return std::nullopt;
 }
 
-ImmediateFuture<std::optional<TreeAuxData>> VirtualInode::getTreeAuxData(
+ImmediateFuture<std::optional<TreeMetadata>> VirtualInode::getTreeMetadata(
     const std::shared_ptr<ObjectStore>& objectStore,
     const ObjectFetchContextPtr& fetchContext) const {
   if (isRestricted()) {
-    return std::optional<TreeAuxData>{std::nullopt};
+    return std::optional<TreeMetadata>{std::nullopt};
   }
   return match(
       variant_,
       [&](const InodePtr& inode) {
-        return inode.asTreePtr()->getTreeAuxData(fetchContext);
+        return inode.asTreePtr()->getTreeMetadata(fetchContext);
       },
       [&](const TreePtr& tree) {
-        return objectStore->getTreeAuxData(tree->getObjectId(), fetchContext);
+        return objectStore->getTreeMetadata(tree->getObjectId(), fetchContext);
       },
       [&](auto& entry) {
-        return objectStore->getTreeAuxData(entry.getObjectId(), fetchContext);
+        return objectStore->getTreeMetadata(entry.getObjectId(), fetchContext);
       });
 }
 
-folly::coro::now_task<std::optional<TreeAuxData>>
-VirtualInode::co_getTreeAuxData(
+folly::coro::now_task<std::optional<TreeMetadata>>
+VirtualInode::co_getTreeMetadata(
     const std::shared_ptr<ObjectStore>& objectStore,
     const ObjectFetchContextPtr& fetchContext) const {
   static_assert(
       std::variant_size_v<detail::VariantVirtualInode> == 4,
-      "New variant type added to VariantVirtualInode - update co_getTreeAuxData");
+      "New variant type added to VariantVirtualInode - update co_getTreeMetadata");
   if (isRestricted()) {
     co_return std::nullopt;
   }
   if (auto* inode = std::get_if<InodePtr>(&variant_)) {
-    co_return co_await inode->asTreePtr()->co_getTreeAuxData(fetchContext);
+    co_return co_await inode->asTreePtr()->co_getTreeMetadata(fetchContext);
   } else if (auto* tree = std::get_if<TreePtr>(&variant_)) {
-    co_return co_await objectStore->co_getTreeAuxData(
+    co_return co_await objectStore->co_getTreeMetadata(
         (*tree)->getObjectId(), fetchContext);
   } else if (
       auto* entry =
           std::get_if<UnmaterializedUnloadedBlobDirEntry>(&variant_)) {
-    co_return co_await objectStore->co_getTreeAuxData(
+    co_return co_await objectStore->co_getTreeMetadata(
         entry->getObjectId(), fetchContext);
   } else if (auto* treeEntry = std::get_if<TreeEntry>(&variant_)) {
-    co_return co_await objectStore->co_getTreeAuxData(
+    co_return co_await objectStore->co_getTreeMetadata(
         treeEntry->getObjectId(), fetchContext);
   }
   co_yield folly::coro::co_error(
@@ -533,7 +533,7 @@ std::optional<BlobAuxBackedAttrs> getBlobAuxBackedAttrs(
   return std::nullopt;
 }
 
-bool shouldRequestTreeAuxDataForEntry(
+bool shouldRequestTreeMetadataForEntry(
     const std::optional<TreeEntryType>& entryType,
     EntryAttributeFlags entryAttributes,
     const bool isMaterialized) {
@@ -589,7 +589,7 @@ void populateInvalidNonFileAttributes(
 void populateTreeAuxAttributes(
     EntryAttributes& attributes,
     EntryAttributeFlags requestedAttributes,
-    const folly::Try<std::optional<TreeAuxData>>& treeAuxTry) {
+    const folly::Try<std::optional<TreeMetadata>>& treeAuxTry) {
   if (treeAuxTry.hasException()) {
     // We failed to get tree aux data. This shouldn't cause the
     // entire result to be an error. We can return whichever
@@ -699,7 +699,7 @@ folly::coro::now_task<EntryAttributes> co_getEntryAttributesForNonFile(
       additionalErrorContext);
 
   std::optional<folly::Try<struct stat>> statTry;
-  std::optional<folly::Try<std::optional<TreeAuxData>>> treeAuxTry;
+  std::optional<folly::Try<std::optional<TreeMetadata>>> treeAuxTry;
   std::vector<folly::coro::Task<void>> tasks;
 
   if (shouldRequestStatForEntry(requestedAttributes)) {
@@ -716,7 +716,8 @@ folly::coro::now_task<EntryAttributes> co_getEntryAttributesForNonFile(
             }));
   }
 
-  if (shouldRequestTreeAuxDataForEntry(entryType, requestedAttributes, isMat)) {
+  if (shouldRequestTreeMetadataForEntry(
+          entryType, requestedAttributes, isMat)) {
     tasks.emplace_back(
         // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
         folly::coro::co_invoke(
@@ -725,7 +726,7 @@ folly::coro::now_task<EntryAttributes> co_getEntryAttributesForNonFile(
              objectStore = objectStore,
              fetchContext = fetchContext.copy()]() -> folly::coro::Task<void> {
               treeAuxTry = co_await co_awaitTry(
-                  vi.co_getTreeAuxData(objectStore, fetchContext));
+                  vi.co_getTreeMetadata(objectStore, fetchContext));
             }));
   }
 
@@ -779,7 +780,8 @@ std::optional<EntryAttributes> tryGetEntryAttributesForNonFileSync(
     populateStatAttributes(attributes, requestedAttributes, statTry);
   }
 
-  if (shouldRequestTreeAuxDataForEntry(entryType, requestedAttributes, isMat) &&
+  if (shouldRequestTreeMetadataForEntry(
+          entryType, requestedAttributes, isMat) &&
       !vi.isRestricted()) {
     // Sync peek the ObjectStore in-memory cache for tree aux data. If the
     // entry has no ObjectId or the cache is cold, bail.
@@ -788,11 +790,11 @@ std::optional<EntryAttributes> tryGetEntryAttributesForNonFileSync(
       return std::nullopt;
     }
     auto treeAux =
-        objectStore->getTreeAuxDataFromInMemoryCache(*oid, fetchContext);
+        objectStore->getTreeMetadataFromInMemoryCache(*oid, fetchContext);
     if (!treeAux) {
       return std::nullopt;
     }
-    folly::Try<std::optional<TreeAuxData>> treeAuxTry{std::move(treeAux)};
+    folly::Try<std::optional<TreeMetadata>> treeAuxTry{std::move(treeAux)};
     populateTreeAuxAttributes(attributes, requestedAttributes, treeAuxTry);
   }
 
@@ -804,7 +806,7 @@ namespace {
 void populateBlobAuxAttributes(
     EntryAttributes& attributes,
     EntryAttributeFlags requestedAttributes,
-    const folly::Try<BlobAuxData>& blobAuxTry) {
+    const folly::Try<BlobMetadata>& blobAuxTry) {
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_SHA1)) {
     attributes.sha1 = blobAuxTry.hasException()
         ? folly::Try<Hash20>(blobAuxTry.exception())
@@ -844,7 +846,7 @@ void populateBlobAuxAttributes(
   }
 }
 
-bool shouldRequestBlobAuxDataForEntry(EntryAttributeFlags entryAttributes) {
+bool shouldRequestBlobMetadataForEntry(EntryAttributeFlags entryAttributes) {
   return entryAttributes.containsAnyOf(ENTRY_ATTRIBUTES_FROM_BLOB_AUX);
 }
 
@@ -896,7 +898,7 @@ EntryAttributes assembleRegularFileAttributes(
     EntryAttributeFlags requestedAttributes,
     folly::Try<std::optional<TreeEntryType>> entryTypeTry,
     folly::Try<std::optional<ObjectId>> objectIdTry,
-    std::optional<folly::Try<BlobAuxData>> blobAuxTry,
+    std::optional<folly::Try<BlobMetadata>> blobAuxTry,
     std::optional<folly::Try<struct stat>> statTry,
     std::optional<bool> underAcl,
     bool populateAcl) {
@@ -939,7 +941,7 @@ folly::coro::now_task<EntryAttributes> VirtualInode::co_getEntryAttributes(
   }
 
   std::optional<folly::Try<std::optional<TreeEntryType>>> entryTypeTry;
-  std::optional<folly::Try<BlobAuxData>> blobAuxTry;
+  std::optional<folly::Try<BlobMetadata>> blobAuxTry;
   std::optional<folly::Try<struct stat>> statTry;
 
   std::vector<folly::coro::Task<void>> tasks;
@@ -949,7 +951,7 @@ folly::coro::now_task<EntryAttributes> VirtualInode::co_getEntryAttributes(
         folly::Try<std::optional<TreeEntryType>>{tryGetTreeEntryType()};
   }
 
-  if (shouldRequestBlobAuxDataForEntry(requestedAttributes)) {
+  if (shouldRequestBlobMetadataForEntry(requestedAttributes)) {
     tasks.emplace_back(
         // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
         folly::coro::co_invoke(
@@ -962,7 +964,7 @@ folly::coro::now_task<EntryAttributes> VirtualInode::co_getEntryAttributes(
                  ENTRY_ATTRIBUTE_BLAKE3 |
                  ENTRY_ATTRIBUTE_DIGEST_HASH)]() -> folly::coro::Task<void> {
               blobAuxTry = co_await folly::coro::co_awaitTry(
-                  getBlobAuxData(
+                  getBlobMetadata(
                       path, objectStore, fetchContext, blake3Required)
                       .semi());
             }));
@@ -1023,11 +1025,11 @@ std::optional<EntryAttributes> VirtualInode::tryGetEntryAttributesSync(
   }
 
   // Regular file path.
-  std::optional<folly::Try<BlobAuxData>> blobAuxTry;
+  std::optional<folly::Try<BlobMetadata>> blobAuxTry;
   // Cache the blob aux peek so stat synthesis below can reuse it instead
   // of peeking the same variant twice.
-  std::optional<BlobAuxData> blobAuxHint;
-  if (shouldRequestBlobAuxDataForEntry(requestedAttributes)) {
+  std::optional<BlobMetadata> blobAuxHint;
+  if (shouldRequestBlobMetadataForEntry(requestedAttributes)) {
     bool blake3Required = requestedAttributes.containsAnyOf(
         ENTRY_ATTRIBUTE_BLAKE3 | ENTRY_ATTRIBUTE_DIGEST_HASH);
     // All-or-nothing per attribute class: if blake3 is required but the
@@ -1035,11 +1037,11 @@ std::optional<EntryAttributes> VirtualInode::tryGetEntryAttributesSync(
     // (e.g. stat, which only needs size) could be filled. Partial sync
     // resolution would complicate the orchestrator without a measured win.
     blobAuxHint =
-        tryGetCachedBlobAuxData(objectStore, fetchContext, blake3Required);
+        tryGetCachedBlobMetadata(objectStore, fetchContext, blake3Required);
     if (!blobAuxHint) {
       return std::nullopt;
     }
-    blobAuxTry = folly::Try<BlobAuxData>{*blobAuxHint};
+    blobAuxTry = folly::Try<BlobMetadata>{*blobAuxHint};
   }
 
   std::optional<folly::Try<struct stat>> statTry;
@@ -1084,7 +1086,7 @@ folly::coro::now_task<struct stat> VirtualInode::co_stat(
         std::runtime_error("VirtualInode: unexpected variant type"));
   }
   auto auxData =
-      co_await objectStore->co_getBlobAuxData(info->id, fetchContext);
+      co_await objectStore->co_getBlobMetadata(info->id, fetchContext);
   co_return makeStatFromModeAndSize(
       info->mode,
       auxData.size,
@@ -1095,7 +1097,7 @@ std::optional<struct stat> VirtualInode::tryGetCachedStat(
     const struct timespec& lastCheckoutTime,
     const std::shared_ptr<ObjectStore>& objectStore,
     const ObjectFetchContextPtr& fetchContext,
-    const std::optional<BlobAuxData>& blobAuxHint) const {
+    const std::optional<BlobMetadata>& blobAuxHint) const {
   static_assert(
       std::variant_size_v<detail::VariantVirtualInode> == 4,
       "New variant type added to VariantVirtualInode - update tryGetCachedStat");
@@ -1116,9 +1118,9 @@ std::optional<struct stat> VirtualInode::tryGetCachedStat(
             *objectStore, (*tree)->getObjectId(), lastCheckoutTime));
   }
 
-  std::optional<BlobAuxData> blobAux = blobAuxHint;
+  std::optional<BlobMetadata> blobAux = blobAuxHint;
   if (!blobAux) {
-    blobAux = tryGetCachedBlobAuxData(
+    blobAux = tryGetCachedBlobMetadata(
         objectStore, fetchContext, /*blake3Required=*/false);
   }
   if (!blobAux) {
@@ -1126,7 +1128,7 @@ std::optional<struct stat> VirtualInode::tryGetCachedStat(
   }
   // At this point variant_ must be UnmaterializedUnloadedBlobDirEntry
   // or TreeEntry (InodePtr + TreePtr handled above; static_assert at the
-  // tryGetCachedBlobAuxData call site pins the variant set to 4).
+  // tryGetCachedBlobMetadata call site pins the variant set to 4).
   auto info = getBlobAuxBackedAttrs(variant_);
   XDCHECK(info.has_value())
       << "VirtualInode::tryGetCachedStat: variant fell through to blob-aux-backed "

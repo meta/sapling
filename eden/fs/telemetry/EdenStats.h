@@ -589,16 +589,16 @@ struct ObjectStoreStats : StatsGroup<ObjectStoreStats> {
   Duration getTree{"store.get_tree_us"};
   Duration getTreeMemoryDuration{"store.get_tree.memory_us"};
   Duration getTreeBackingstoreDuration{"store.get_tree.backingstore_us"};
-  Duration getTreeAuxData{"store.get_tree_metadata_us"};
-  Duration getTreeAuxDataMemoryDuration{"store.get_tree_metadata.memory_us"};
-  Duration getTreeAuxDataBackingstoreDuration{
+  Duration getTreeMetadata{"store.get_tree_metadata_us"};
+  Duration getTreeMetadataMemoryDuration{"store.get_tree_metadata.memory_us"};
+  Duration getTreeMetadataBackingstoreDuration{
       "store.get_tree_metadata.backingstore_us"};
   Duration getBlob{"store.get_blob_us"};
-  Duration getBlobAuxData{"store.get_blob_metadata_us"};
-  Duration getBlobAuxDataMemoryDuration{"store.get_blob_metadata.memory_us"};
-  Duration getBlobAuxDataBackingstoreDuration{
+  Duration getBlobMetadata{"store.get_blob_metadata_us"};
+  Duration getBlobMetadataMemoryDuration{"store.get_blob_metadata.memory_us"};
+  Duration getBlobMetadataBackingstoreDuration{
       "store.get_blob_metadata.backingstore_us"};
-  Duration getBlobAuxDataFromBlobDuration{
+  Duration getBlobMetadataFromBlobDuration{
       "store.get_blob_metadata.from_blob_us"};
   Duration getRootTree{"store.get_root_tree_us"};
 
@@ -615,20 +615,20 @@ struct ObjectStoreStats : StatsGroup<ObjectStoreStats> {
   Counter getTreeFromBackingStore{"object_store.get_tree.backing_store"};
   Counter getTreeFailed{"object_store.get_tree_failed"};
 
-  Counter getTreeAuxDataFromMemory{"object_store.get_tree_metadata.memory"};
-  Counter getTreeAuxDataFromBackingStore{
+  Counter getTreeMetadataFromMemory{"object_store.get_tree_metadata.memory"};
+  Counter getTreeMetadataFromBackingStore{
       "object_store.get_tree_metadata.backing_store"};
-  Counter getTreeAuxDataFailed{"object_store.get_tree_metadata_failed"};
+  Counter getTreeMetadataFailed{"object_store.get_tree_metadata_failed"};
 
   Counter getRootTreeFromBackingStore{
       "object_store.get_root_tree.backing_store"};
   Counter getRootTreeFailed{"object_store.get_root_tree_failed"};
 
-  Counter getBlobAuxDataFromMemory{"object_store.get_blob_metadata.memory"};
-  Counter getBlobAuxDataFromBackingStore{
+  Counter getBlobMetadataFromMemory{"object_store.get_blob_metadata.memory"};
+  Counter getBlobMetadataFromBackingStore{
       "object_store.get_blob_metadata.backing_store"};
-  Counter getBlobAuxDataFromBlob{"object_store.get_blob_metadata.blob"};
-  Counter getBlobAuxDataFailed{"object_store.get_blob_metadata_failed"};
+  Counter getBlobMetadataFromBlob{"object_store.get_blob_metadata.blob"};
+  Counter getBlobMetadataFailed{"object_store.get_blob_metadata_failed"};
 
   Counter checkPermission{"object_store.check_permission"};
   Counter checkPermissionFromBackingStore{
@@ -654,11 +654,11 @@ struct SaplingBackingStoreStats : StatsGroup<SaplingBackingStoreStats> {
       "store.sapling.fetch_tree_success_dogfooding"};
   Counter fetchTreeFailureDogfooding{
       "store.sapling.fetch_tree_failure_dogfooding"};
-  Duration getTreeAuxData{"store.sapling.get_tree_metadata_us"};
-  Duration fetchTreeAuxData{"store.sapling.fetch_tree_metadata_us"};
-  Counter fetchTreeAuxDataLocal{"store.sapling.fetch_tree_metadata_local"};
-  Counter fetchTreeAuxDataSuccess{"store.sapling.fetch_tree_metadata_success"};
-  Counter fetchTreeAuxDataFailure{"store.sapling.fetch_tree_metadata_failure"};
+  Duration getTreeMetadata{"store.sapling.get_tree_metadata_us"};
+  Duration fetchTreeMetadata{"store.sapling.fetch_tree_metadata_us"};
+  Counter fetchTreeMetadataLocal{"store.sapling.fetch_tree_metadata_local"};
+  Counter fetchTreeMetadataSuccess{"store.sapling.fetch_tree_metadata_success"};
+  Counter fetchTreeMetadataFailure{"store.sapling.fetch_tree_metadata_failure"};
   Counter getRootTreeLocal{"store.sapling.get_root_tree_local"};
   Counter getRootTreeSuccess{"store.sapling.get_root_tree_success"};
   Counter getRootTreeFailure{"store.sapling.get_root_tree_failure"};
@@ -681,11 +681,11 @@ struct SaplingBackingStoreStats : StatsGroup<SaplingBackingStoreStats> {
   Counter prefetchBlobLocal{"store.sapling.prefetch_blob_local"};
   Counter prefetchBlobSuccess{"store.sapling.prefetch_blob_success"};
   Counter prefetchBlobFailure{"store.sapling.prefetch_blob_failure"};
-  Duration getBlobAuxData{"store.sapling.get_blob_metadata_us"};
-  Duration fetchBlobAuxData{"store.sapling.fetch_blob_metadata_us"};
-  Counter fetchBlobAuxDataLocal{"store.sapling.fetch_blob_metadata_local"};
-  Counter fetchBlobAuxDataSuccess{"store.sapling.fetch_blob_metadata_success"};
-  Counter fetchBlobAuxDataFailure{"store.sapling.fetch_blob_metadata_failure"};
+  Duration getBlobMetadata{"store.sapling.get_blob_metadata_us"};
+  Duration fetchBlobMetadata{"store.sapling.fetch_blob_metadata_us"};
+  Counter fetchBlobMetadataLocal{"store.sapling.fetch_blob_metadata_local"};
+  Counter fetchBlobMetadataSuccess{"store.sapling.fetch_blob_metadata_success"};
+  Counter fetchBlobMetadataFailure{"store.sapling.fetch_blob_metadata_failure"};
   Counter loadProxyHash{"store.sapling.load_proxy_hash"};
 };
 

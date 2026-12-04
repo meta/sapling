@@ -17,7 +17,7 @@
 #include "eden/common/utils/FileOffset.h"
 #include "eden/fs/inodes/CacheHint.h"
 #include "eden/fs/inodes/InodeBase.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/Tree.h"
 #include "eden/fs/store/BlobCache.h"
 #include "eden/fs/store/IObjectStore.h"
@@ -250,7 +250,7 @@ class FileInode final : public InodeBaseMetadata<FileInodeState> {
   folly::coro::now_task<Hash32> co_getBlake3(
       const ObjectFetchContextPtr& fetchContext);
 
-  ImmediateFuture<BlobAuxData> getBlobAuxData(
+  ImmediateFuture<BlobMetadata> getBlobMetadata(
       const ObjectFetchContextPtr& fetchContext,
       bool blake3Required = false);
 
@@ -258,7 +258,7 @@ class FileInode final : public InodeBaseMetadata<FileInodeState> {
   /// satisfying blake3Required. Returns nullopt for: cache miss,
   /// materialized inodes (defer to async to avoid overlay I/O), or
   /// blake3-missing hits when blake3Required is true.
-  std::optional<BlobAuxData> tryGetCachedBlobAuxData(
+  std::optional<BlobMetadata> tryGetCachedBlobMetadata(
       const ObjectFetchContextPtr& context,
       bool blake3Required);
 

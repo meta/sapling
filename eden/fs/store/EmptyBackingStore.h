@@ -55,7 +55,7 @@ class EmptyBackingStore final : public BijectiveBackingStore {
   folly::coro::now_task<GetTreeResult> co_getTree(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetTreeAuxResult> co_getTreeAuxData(
+  folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
   folly::SemiFuture<GetBlobResult> getBlob(
@@ -64,7 +64,7 @@ class EmptyBackingStore final : public BijectiveBackingStore {
   folly::coro::Task<GetBlobResult> co_getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobAuxData(
+  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 };

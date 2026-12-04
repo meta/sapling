@@ -483,10 +483,10 @@ class SaplingBackingStore final
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 
-  folly::SemiFuture<GetTreeAuxResult> getTreeAuxData(
+  folly::SemiFuture<GetTreeAuxResult> getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetTreeAuxResult> co_getTreeAuxData(
+  folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 
@@ -498,7 +498,7 @@ class SaplingBackingStore final
    * the tree aux data is present locally, as this function will always push
    * the request at the end of the queue.
    */
-  ImmediateFuture<GetTreeAuxResult> getTreeAuxDataEnqueue(
+  ImmediateFuture<GetTreeAuxResult> getTreeMetadataEnqueue(
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 
@@ -507,14 +507,14 @@ class SaplingBackingStore final
    *
    * This function returns when all the aux data have been fetched.
    */
-  void getTreeAuxDataBatch(
+  void getTreeMetadataBatch(
       const ImportRequestsList& requests,
       sapling::FetchMode fetch_mode);
 
   /**
    * Reads tree aux data from hg cache.
    */
-  folly::Try<TreeAuxDataPtr> getLocalTreeAuxData(SlOidView id);
+  folly::Try<TreeMetadataPtr> getLocalTreeMetadata(SlOidView id);
 
   folly::SemiFuture<GetBlobResult> getBlob(
       const ObjectId& id,
@@ -598,7 +598,7 @@ class SaplingBackingStore final
         std::move(slOid), context, sapling::FetchMode::RemoteOnly);
   }
 
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobAuxData(
+  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 
@@ -610,7 +610,7 @@ class SaplingBackingStore final
    * the blob aux data is present locally, as this function will always push
    * the request at the end of the queue.
    */
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobAuxDataEnqueue(
+  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadataEnqueue(
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 
@@ -619,14 +619,14 @@ class SaplingBackingStore final
    *
    * This function returns when all the aux data have been fetched.
    */
-  void getBlobAuxDataBatch(
+  void getBlobMetadataBatch(
       const ImportRequestsList& requests,
       sapling::FetchMode fetch_mode);
 
   /**
    * Reads blob aux data from hg cache.
    */
-  folly::Try<BlobAuxDataPtr> getLocalBlobAuxData(SlOidView id);
+  folly::Try<BlobMetadataPtr> getLocalBlobMetadata(SlOidView id);
 
   /**
    * DEPRECATED: use co_prefetchBlobs directly. Futures wrapper kept for

@@ -353,7 +353,7 @@ TEST(StatsFetchContextTest, ComputeStatisticsForAllTypes) {
   ctx.didFetch(
       ObjectFetchContext::Tree, id, ObjectFetchContext::FromMemoryCache, 100);
   ctx.didFetch(
-      ObjectFetchContext::BlobAuxData,
+      ObjectFetchContext::BlobMetadata,
       id,
       ObjectFetchContext::FromDiskCache,
       50);
@@ -364,8 +364,8 @@ TEST(StatsFetchContextTest, ComputeStatisticsForAllTypes) {
   EXPECT_EQ(2, stats.tree.accessCount);
   EXPECT_EQ(1, stats.tree.fetchCount);
 
-  EXPECT_EQ(50, stats.blobAuxData.totalBytes);
-  EXPECT_EQ(1, stats.blobAuxData.accessCount);
+  EXPECT_EQ(50, stats.blobMetadata.totalBytes);
+  EXPECT_EQ(1, stats.blobMetadata.accessCount);
 
   EXPECT_EQ(0, stats.blob.totalBytes);
   EXPECT_EQ(0, stats.blob.accessCount);
@@ -376,11 +376,11 @@ TEST(StatsFetchContextTest, SetFetchedSourceCountsLocalFetchesPerType) {
   const std::vector<std::pair<ObjectFetchContext::ObjectType, LocalCounter>>
       localCounters{
           {ObjectFetchContext::Blob, &SaplingBackingStoreStats::fetchBlobLocal},
-          {ObjectFetchContext::BlobAuxData,
-           &SaplingBackingStoreStats::fetchBlobAuxDataLocal},
+          {ObjectFetchContext::BlobMetadata,
+           &SaplingBackingStoreStats::fetchBlobMetadataLocal},
           {ObjectFetchContext::Tree, &SaplingBackingStoreStats::fetchTreeLocal},
-          {ObjectFetchContext::TreeAuxData,
-           &SaplingBackingStoreStats::fetchTreeAuxDataLocal},
+          {ObjectFetchContext::TreeMetadata,
+           &SaplingBackingStoreStats::fetchTreeMetadataLocal},
           {ObjectFetchContext::RootTree,
            &SaplingBackingStoreStats::getRootTreeLocal},
           {ObjectFetchContext::ManifestForRoot,

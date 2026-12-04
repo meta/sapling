@@ -893,7 +893,7 @@ TEST_F(
   auto treeFuture = queuedBackingStore->queue_.enqueueTree(
       SaplingImportRequest::makeTreeImportRequest(treeOid, context));
   auto treeAuxFuture =
-      queuedBackingStore->getTreeAuxDataEnqueue(treeAuxOid, context);
+      queuedBackingStore->getTreeMetadataEnqueue(treeAuxOid, context);
   auto blobAuxFuture = queuedBackingStore->queue_.enqueueBlobAux(
       SaplingImportRequest::makeBlobAuxImportRequest(blobAuxOid, context));
 
@@ -946,13 +946,13 @@ TEST_F(
       completionError(std::move(secondBlobFuture), kTestTimeout));
 
   auto firstTreeAuxFuture =
-      queuedBackingStore->getTreeAuxDataEnqueue(treeAuxOid, context);
+      queuedBackingStore->getTreeMetadataEnqueue(treeAuxOid, context);
   EXPECT_EQ(1, queuedBackingStore->dropAllPendingRequestsFromQueue());
   EXPECT_EQ(
       "Request forcibly dropped",
       completionError(std::move(firstTreeAuxFuture), kTestTimeout));
   auto secondTreeAuxFuture =
-      queuedBackingStore->getTreeAuxDataEnqueue(treeAuxOid, context);
+      queuedBackingStore->getTreeMetadataEnqueue(treeAuxOid, context);
   EXPECT_EQ(1, queuedBackingStore->dropAllPendingRequestsFromQueue());
   EXPECT_EQ(
       "Request forcibly dropped",

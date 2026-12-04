@@ -25,10 +25,10 @@
 #include "eden/fs/model/Hash.h"
 #include "eden/fs/model/ObjectId.h"
 #include "eden/fs/model/Tree.h"
-#include "eden/fs/model/TreeAuxData.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
 #include "eden/fs/model/TreeEntry.h"
 #include "eden/fs/model/TreeFwd.h"
+#include "eden/fs/model/TreeMetadata.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 #include "eden/fs/store/sl/SaplingObjectId.h"
 
 namespace facebook::eden {
@@ -55,7 +55,7 @@ struct GetTreeBatchResolver {
 };
 
 /**
- * Resolver used in the processing of getTreeAuxDataBatch requests.
+ * Resolver used in the processing of getTreeMetadataBatch requests.
  */
 struct GetTreeAuxBatchResolver {
   explicit GetTreeAuxBatchResolver(
@@ -81,7 +81,7 @@ struct GetBlobBatchResolver {
 };
 
 /**
- * Resolver used in the processing of getBlobAuxDataBatch requests.
+ * Resolver used in the processing of getBlobMetadataBatch requests.
  */
 struct GetFileAuxBatchResolver {
   explicit GetFileAuxBatchResolver(
@@ -182,7 +182,7 @@ class TreeBuilder {
       std::pair<facebook::eden::PathComponent, facebook::eden::TreeEntry>>
       entries_;
   facebook::eden::SaplingObjectId oid_;
-  facebook::eden::TreeAuxDataPtr auxData_;
+  facebook::eden::TreeMetadataPtr auxData_;
   facebook::eden::CaseSensitivity caseSensitive_;
   facebook::eden::HgObjectIdFormat objectIdFormat_;
   bool missing_ = false;

@@ -303,10 +303,10 @@ class FakeBackingStore final : public BackingStore {
   }
 
   /**
-   * Configure the TreeAuxData returned for an object ID. Passing nullptr
+   * Configure the TreeMetadata returned for an object ID. Passing nullptr
    * simulates aux data that is absent from the backing store.
    */
-  void putTreeAuxData(ObjectId id, TreeAuxDataPtr treeAuxData);
+  void putTreeMetadata(ObjectId id, TreeMetadataPtr treeMetadata);
 
   /**
    * Configure the result of checkPermission for a specific manifest ID.
@@ -329,7 +329,7 @@ class FakeBackingStore final : public BackingStore {
 
     std::unordered_map<RootId, size_t> commitAccessCounts;
     std::unordered_map<ObjectId, size_t> accessCounts;
-    folly::F14FastMap<ObjectId, TreeAuxDataPtr> treeAuxData;
+    folly::F14FastMap<ObjectId, TreeMetadataPtr> treeMetadata;
     folly::F14FastMap<ObjectId, uint64_t> blobSizes;
     std::vector<ObjectId> auxDataLookups;
     folly::F14FastMap<ObjectId, bool> permissionResults;
@@ -374,7 +374,7 @@ class FakeBackingStore final : public BackingStore {
   folly::coro::now_task<GetTreeResult> co_getTree(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetTreeAuxResult> co_getTreeAuxData(
+  folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
   folly::SemiFuture<GetBlobResult> getBlob(
@@ -383,7 +383,7 @@ class FakeBackingStore final : public BackingStore {
   folly::coro::Task<GetBlobResult> co_getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobAuxData(
+  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 

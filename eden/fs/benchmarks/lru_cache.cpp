@@ -6,12 +6,12 @@
  */
 
 #include "eden/common/utils/benchharness/Bench.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/utils/ShardedLruCache.h"
 
 using namespace facebook::eden;
 
-ShardedLruCache<BlobAuxData> cache{1, 1};
+ShardedLruCache<BlobMetadata> cache{1, 1};
 
 std::vector<ObjectId> make_keys(size_t numKeys) {
   std::vector<ObjectId> keys;
@@ -27,10 +27,10 @@ void lru_cache_get(benchmark::State& state) {
 
   if (state.thread_index() == 0) {
     auto numShards = state.range(0);
-    cache = ShardedLruCache<BlobAuxData>{static_cast<size_t>(numShards), 128};
+    cache = ShardedLruCache<BlobMetadata>{static_cast<size_t>(numShards), 128};
 
     for (auto& key : keys) {
-      cache.store(key, BlobAuxData{kEmptySha1, kEmptyBlake3, 0});
+      cache.store(key, BlobMetadata{kEmptySha1, kEmptyBlake3, 0});
     }
   }
 
@@ -46,12 +46,12 @@ void lru_cache_store(benchmark::State& state) {
 
   if (state.thread_index() == 0) {
     auto numShards = state.range(0);
-    cache = ShardedLruCache<BlobAuxData>{static_cast<size_t>(numShards), 128};
+    cache = ShardedLruCache<BlobMetadata>{static_cast<size_t>(numShards), 128};
   }
 
   for (auto _ : state) {
     for (auto& key : keys) {
-      cache.store(key, BlobAuxData{kEmptySha1, kEmptyBlake3, 0});
+      cache.store(key, BlobMetadata{kEmptySha1, kEmptyBlake3, 0});
     }
   }
 }

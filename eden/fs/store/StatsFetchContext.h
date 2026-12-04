@@ -39,7 +39,7 @@ struct FetchStatistics {
 
   Access tree;
   Access blob;
-  Access blobAuxData;
+  Access blobMetadata;
 };
 
 class StatsFetchContext : public ObjectFetchContext {

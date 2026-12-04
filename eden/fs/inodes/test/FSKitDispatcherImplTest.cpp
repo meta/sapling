@@ -618,7 +618,7 @@ TEST_F(FSKitDispatcherTest, renameFailsBeforeRenamingWhenMovedItemStatFails) {
   // The file was never stat'd, so its inode does not hold its size and the
   // stat before the rename has to fetch it.
   mount_.getServerState()->getFaultInjector().injectError(
-      "getBlobAuxData", ".*", std::system_error(EIO, std::generic_category()));
+      "getBlobMetadata", ".*", std::system_error(EIO, std::generic_category()));
 
   try {
     get(dispatcher_->rename(

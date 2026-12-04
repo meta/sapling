@@ -17,12 +17,12 @@
 #include "eden/common/utils/RefPtr.h"
 #include "eden/fs/inodes/InodePtr.h"
 #include "eden/fs/inodes/UnmaterializedUnloadedBlobDirEntry.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/EntryAttributeFlags.h"
 #include "eden/fs/model/Hash.h"
-#include "eden/fs/model/TreeAuxDataFwd.h"
 #include "eden/fs/model/TreeEntry.h"
 #include "eden/fs/model/TreeFwd.h"
+#include "eden/fs/model/TreeMetadataFwd.h"
 
 namespace facebook::eden {
 
@@ -194,7 +194,7 @@ class VirtualInode {
       const struct timespec& lastCheckoutTime,
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext,
-      const std::optional<BlobAuxData>& blobAuxHint = std::nullopt) const;
+      const std::optional<BlobMetadata>& blobAuxHint = std::nullopt) const;
 
   /**
    * Retrieves VirtualInode for each of the children of this
@@ -235,7 +235,7 @@ class VirtualInode {
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext) const;
 
-  folly::coro::now_task<std::optional<TreeAuxData>> co_getTreeAuxData(
+  folly::coro::now_task<std::optional<TreeMetadata>> co_getTreeMetadata(
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext) const;
 
@@ -249,7 +249,7 @@ class VirtualInode {
 
   void inheritAclFromAncestor(std::optional<bool> ancestorUnderAcl);
 
-  std::optional<BlobAuxData> tryGetCachedBlobAuxData(
+  std::optional<BlobMetadata> tryGetCachedBlobMetadata(
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext,
       bool blake3Required) const;
@@ -258,7 +258,7 @@ class VirtualInode {
   /**
    * Helper function for getChildrenAttributes
    */
-  ImmediateFuture<BlobAuxData> getBlobAuxData(
+  ImmediateFuture<BlobMetadata> getBlobMetadata(
       RelativePathPiece path,
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext,
@@ -267,7 +267,7 @@ class VirtualInode {
   /**
    * Helper function for getChildrenAttributes
    */
-  ImmediateFuture<std::optional<TreeAuxData>> getTreeAuxData(
+  ImmediateFuture<std::optional<TreeMetadata>> getTreeMetadata(
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext) const;
 

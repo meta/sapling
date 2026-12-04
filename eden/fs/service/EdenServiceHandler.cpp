@@ -71,7 +71,7 @@
 #include "eden/fs/journal/Journal.h"
 #include "eden/fs/journal/JournalDelta.h"
 #include "eden/fs/model/Blob.h"
-#include "eden/fs/model/BlobAuxData.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/Hash.h"
 #include "eden/fs/model/Tree.h"
 #include "eden/fs/model/TreeEntry.h"
@@ -5260,7 +5260,7 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
   std::vector<ImmediateFuture<BlobMetadataWithOrigin>> blobFutures;
 
   if (originFlags.contains(FROMWHERE_MEMORY_CACHE)) {
-    auto auxData = store->getBlobAuxDataFromInMemoryCache(id, fetchContext);
+    auto auxData = store->getBlobMetadataFromInMemoryCache(id, fetchContext);
     blobFutures.emplace_back(transformToBlobMetadataFromOrigin(
         edenMount, id, auxData, DataFetchOrigin::MEMORY_CACHE));
   }
@@ -5271,7 +5271,7 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
         castToSaplingBackingStore(backingStore, edenMount->getPath());
 
     auto auxData =
-        saplingBackingStore->getLocalBlobAuxData(slOid).value_or(nullptr);
+        saplingBackingStore->getLocalBlobMetadata(slOid).value_or(nullptr);
 
     blobFutures.emplace_back(transformToBlobMetadataFromOrigin(
         edenMount,
@@ -5292,7 +5292,7 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
                    SlOid oid,
                    ObjectFetchContextPtr context)
                     -> folly::coro::Task<BackingStore::GetBlobAuxResult> {
-                  co_return co_await backingStore->co_getBlobAuxDataEnqueue(
+                  co_return co_await backingStore->co_getBlobMetadataEnqueue(
                       oid, context);
                 },
                 std::move(saplingBackingStore),
@@ -5308,7 +5308,7 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
             }));
   }
   if (originFlags.contains(FROMWHERE_ANYWHERE)) {
-    blobFutures.emplace_back(store->getBlobAuxData(id, fetchContext)
+    blobFutures.emplace_back(store->getBlobMetadata(id, fetchContext)
                                  .thenTry([edenMount, id](auto&& auxData) {
                                    return transformToBlobMetadataFromOrigin(
                                        std::move(auxData),
