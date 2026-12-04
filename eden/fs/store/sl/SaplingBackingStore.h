@@ -355,6 +355,9 @@ class SaplingBackingStore final
       delayedDuplicateCompletion);
   FOLLY_GTEST_FRIEND_TEST(
       SaplingBackingStoreNoFaultInjectorTest,
+      dropWithoutConsumingOwner);
+  FOLLY_GTEST_FRIEND_TEST(
+      SaplingBackingStoreNoFaultInjectorTest,
       dropAllPendingRequestsWithAuxRequestsQueued);
   FOLLY_GTEST_FRIEND_TEST(
       SaplingBackingStoreNoFaultInjectorTest,

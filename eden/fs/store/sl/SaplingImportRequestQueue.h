@@ -12,6 +12,7 @@
 #include <folly/container/F14Map.h>
 #include <folly/coro/Task.h>
 #include <folly/coro/safe/NowTask.h>
+#include <folly/portability/GTestProd.h>
 #include <condition_variable>
 #include <mutex>
 #include <vector>
@@ -160,6 +161,10 @@ class SaplingImportRequestQueue {
   std::shared_ptr<ReloadableConfig> config_;
   folly::Synchronized<State, std::mutex> state_;
   std::condition_variable queueCV_;
+
+  FOLLY_GTEST_FRIEND_TEST(
+      SaplingBackingStoreNoFaultInjectorTest,
+      dropWithoutConsumingOwner);
 };
 
 template <typename T>

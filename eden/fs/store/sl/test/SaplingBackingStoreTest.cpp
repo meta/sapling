@@ -915,6 +915,57 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, delayedDuplicateCompletion) {
   EXPECT_EQ(secondBlob, std::move(thirdDuplicate).get(kTestTimeout).blob);
 }
 
+TEST_F(SaplingBackingStoreNoFaultInjectorTest, dropWithoutConsumingOwner) {
+  queuedBackingStore->queue_.stop();
+  for (auto& thread : queuedBackingStore->threads_) {
+    thread.join();
+  }
+  queuedBackingStore->threads_.clear();
+  auto context = ObjectFetchContext::getNullContext();
+  for (bool abandonOwner : {false, true}) {
+    SCOPED_TRACE(abandonOwner);
+    const SlOid id{
+        manifest1,
+        RelativePathPiece{abandonOwner ? "abandoned" : "unconsumed"}};
+    std::optional<ImmediateFuture<BackingStore::GetBlobResult>> owner;
+    owner.emplace(queuedBackingStore->getBlobEnqueue(
+        id, context, SaplingImportRequest::FetchType::Fetch));
+    auto duplicate = queuedBackingStore->getBlobEnqueue(
+        id, context, SaplingImportRequest::FetchType::Fetch);
+    if (abandonOwner) {
+      owner.reset();
+    }
+    EXPECT_EQ(1, queuedBackingStore->dropAllPendingRequestsFromQueue());
+    EXPECT_EQ("never completed", completionError(std::move(duplicate), 1s));
+    if (owner) {
+      EXPECT_EQ(
+          "Request forcibly dropped",
+          completionError(std::move(*owner), kTestTimeout));
+    } else {
+      auto refetch = queuedBackingStore->getBlobEnqueue(
+          id, context, SaplingImportRequest::FetchType::Fetch);
+      EXPECT_EQ(0, queuedBackingStore->dropAllPendingRequestsFromQueue());
+      EXPECT_EQ("never completed", completionError(std::move(refetch), 1s));
+      uint64_t ownerUnique = 0;
+      {
+        auto state = queuedBackingStore->queue_.state_.lock();
+        auto& tracker = state->blobQueue.requestTracker;
+        auto it = tracker.find(id);
+        if (it != tracker.end()) {
+          ownerUnique = it->second->getUnique();
+        }
+      }
+      if (ownerUnique != 0) {
+        folly::Try<BlobPtr> droppedTry;
+        droppedTry.emplaceException(
+            std::runtime_error("Request forcibly dropped"));
+        queuedBackingStore->queue_.markImportAsFinished<BlobPtr::element_type>(
+            id, ownerUnique, droppedTry);
+      }
+    }
+  }
+}
+
 TEST_F(
     SaplingBackingStoreNoFaultInjectorTest,
     dropAllPendingRequestsWithAuxRequestsQueued) {

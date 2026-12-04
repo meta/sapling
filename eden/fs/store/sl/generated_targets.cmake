@@ -31,6 +31,7 @@ eden_add_library(eden_fs_store_sl_sapling_import_request_queue
     Folly::folly_container_f14_hash
     Folly::folly_coro_safe_now_task
     Folly::folly_coro_task
+    Folly::folly_portability_gtest_prod
     Folly::folly_synchronized
     Folly::folly_try
     eden_fs_config

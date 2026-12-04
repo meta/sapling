@@ -35,6 +35,7 @@ cpp_library(
         "fbsource//xplat/folly/container:f14_hash",
         "fbsource//xplat/folly/coro:task",
         "fbsource//xplat/folly/coro/safe:now_task",
+        "fbsource//xplat/folly/portability:gtest_prod",
         ":sapling_import_request",
         "//eden/fs/config:config",
         "//eden/fs/model:model",
