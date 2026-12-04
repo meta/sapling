@@ -173,5 +173,31 @@ devserver (the dev/ASAN `git_server` build crashes at startup there)
 and `@fbcode//mode/dev-rust-oss` to check the open-source build
 (same services, OSS certificates and caching).
 
+### Monolode in integration tests
+
+A Mononoke integration test can drive a local deployment instead of
+sourcing `library.sh`. Mark it `#debugruntest-compatible`; the test
+runner then provides `monolode` (with `MONOLODE_DIR` set to
+`$TESTTMP/deployment` and the staged binaries, certificates and
+JustKnobs passed through) and `scsc`, `testtool`, `admin` and
+`testtool_drawdag` commands that run through Monolode. External tools
+need `#require` (for example `#require git`), and HTTP requests use
+the runner's `sslcurlas`. The test group's BUCK `deps` decide which
+binaries are staged, and so which services its tests can start;
+starting one that was not staged fails naming the variable to add. A
+test starts with:
+
+```
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+  $ monolode start scs
+  scs server is up at * (pid *) (glob)
+```
+
+Setup shared by several tests goes in a `lib-*.t` file included with
+`#include "lib-name.t"`; see `tests/integration/scs/lib-scs-setup.t`.
+
 Design notes: https://artifacts.internalmeta.com/a/1742450446811999
 Task: T294800426
