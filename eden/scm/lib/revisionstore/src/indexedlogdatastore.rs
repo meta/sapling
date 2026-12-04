@@ -530,6 +530,7 @@ mod tests {
     use blob::Blob;
     use fs_err::remove_file;
     use minibytes::Bytes;
+    use storemodel::AuxData;
     use storemodel::FileAuxData;
     use storemodel::TreeAuxData;
     use storemodel::TreeItemFlag;
@@ -1317,6 +1318,13 @@ mod tests {
             .collect()
     }
 
+    /// The aux data that `iter_with_aux` pairs with each entry of the tree.
+    fn aux_of_entries(tree: &dyn storemodel::TreeEntry) -> Result<Vec<Option<AuxData>>> {
+        tree.iter_with_aux()?
+            .map(|item| item.map(|item| item.aux))
+            .collect()
+    }
+
     fn serialized_entries(cache: &IndexedLogHgIdDataStore) -> Result<Vec<Vec<u8>>> {
         let log = cache.store.read()?;
         log.iter().map(|entry| Ok(entry?.to_vec())).collect()
@@ -1334,7 +1342,7 @@ mod tests {
         assert_eq!(entries_of(tree.as_ref())?, cached_tree_entries());
         assert_eq!(tree.aux_data()?, None);
         assert_eq!(tree.file_aux_iter()?.count(), 0);
-        assert_eq!(tree.tree_aux_data_iter()?.count(), 0);
+        assert_eq!(aux_of_entries(tree.as_ref())?, vec![None, None, None]);
 
         store.flush()?;
         assert_eq!(
@@ -1368,16 +1376,6 @@ mod tests {
                 481
             )),
         );
-        assert_eq!(
-            tree.tree_aux_data_iter()?.collect::<Result<Vec<_>>>()?,
-            vec![(
-                hgid("ac934ed5f01e06c92b6c95661b2ccaf2a734509f"),
-                digest(
-                    "16f534257ecef0fc9254628292cd025db76e73e1c013419fca0b7f02f9fb91c6",
-                    208
-                ),
-            )],
-        );
 
         // Each file's content is its name.
         let file_aux = |content: &'static [u8]| {
@@ -1396,6 +1394,17 @@ mod tests {
                     hgid("ecbe8b3047eb5d9bb298f516d451f64491812e07"),
                     file_aux(b"file2"),
                 ),
+            ],
+        );
+        assert_eq!(
+            aux_of_entries(tree.as_ref())?,
+            vec![
+                Some(AuxData::Tree(digest(
+                    "16f534257ecef0fc9254628292cd025db76e73e1c013419fca0b7f02f9fb91c6",
+                    208
+                ))),
+                Some(AuxData::File(file_aux(b"file1"))),
+                Some(AuxData::File(file_aux(b"file2"))),
             ],
         );
         Ok(())

@@ -13,6 +13,7 @@ sl_rust_library(
         "fbsource//third-party/rust:futures",
         "fbsource//third-party/rust:parking_lot",
         "fbsource//third-party/rust:serde",
+        "fbsource//third-party/rust:tracing",
         "//eden/scm/lib/blob:blob",
         "//eden/scm/lib/config/model:configmodel",
         "//eden/scm/lib/edenapi/trait:edenapi_trait",

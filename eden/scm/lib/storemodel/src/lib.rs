@@ -23,6 +23,7 @@
 use std::any::Any;
 use std::any::type_name;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -56,6 +57,95 @@ pub use types::tree::TreeItemFlag;
 
 /// Boxed dynamic iterator. Similar to `BoxStream`.
 pub type BoxIterator<T> = Box<dyn Iterator<Item = T> + Send + 'static>;
+
+/// The aux data a tree carries for one of its children.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuxData {
+    File(FileAuxData),
+    Tree(TreeAuxData),
+}
+
+/// A tree entry together with what the tree knows about the child beyond
+/// its id. See `TreeEntry::iter_with_aux`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEntryItem<'a> {
+    pub name: &'a PathComponent,
+    pub hgid: HgId,
+    pub flag: TreeItemFlag,
+    /// The child's aux data, when the tree carries it.
+    pub aux: Option<AuxData>,
+    /// The child is a directory the server marked as having its own ACL.
+    pub has_acl: bool,
+    /// The child is a directory with an ACL that denies this user.
+    pub is_restricted: bool,
+}
+
+/// The ACL state of a tree's directory children, for `TreeEntry::iter_with_aux`
+/// implementations. Errors reading or checking the ACLs are logged and leave
+/// every child unrestricted, as the consumers of this information did before.
+pub struct AclChildren {
+    has_acl: HashSet<HgId>,
+    restricted: HashSet<HgId>,
+}
+
+impl AclChildren {
+    pub fn of(tree: &(impl TreeEntry + ?Sized)) -> Self {
+        let children_with_acl = match tree.children_with_acls() {
+            Ok(children) => children,
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "error reading child ACL metadata; treating all children as unrestricted"
+                );
+                Vec::new()
+            }
+        };
+        let has_acl = children_with_acl.iter().map(|(_, hgid)| *hgid).collect();
+        let restricted = match tree.filter_permission_denied(children_with_acl) {
+            Ok(denied) => denied
+                .filter_map(|entry| match entry {
+                    Ok((_, hgid, _)) => Some(hgid),
+                    Err(err) => {
+                        tracing::warn!(
+                            ?err,
+                            "error checking restricted child; treating child as unrestricted"
+                        );
+                        None
+                    }
+                })
+                .collect(),
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "error checking restricted children; treating all children as unrestricted"
+                );
+                HashSet::new()
+            }
+        };
+        Self {
+            has_acl,
+            restricted,
+        }
+    }
+
+    pub fn item<'a>(
+        &self,
+        name: &'a PathComponent,
+        hgid: HgId,
+        flag: TreeItemFlag,
+        aux: Option<AuxData>,
+    ) -> TreeEntryItem<'a> {
+        let is_dir = matches!(flag, TreeItemFlag::Directory);
+        TreeEntryItem {
+            name,
+            hgid,
+            flag,
+            aux,
+            has_acl: is_dir && self.has_acl.contains(&hgid),
+            is_restricted: is_dir && self.restricted.contains(&hgid),
+        }
+    }
+}
 
 /// Disk-usage state for an on-disk cache, returned by `cache_disk_usage()`.
 ///
@@ -391,12 +481,16 @@ pub trait TreeEntry: Send + Sync + 'static {
         Ok(Box::new(std::iter::empty()))
     }
 
-    /// Iterate through the child tree aux data if they are available.
-    /// For performance reasons, the iteration is on `HgId`.
-    fn tree_aux_data_iter(
-        &self,
-    ) -> anyhow::Result<BoxIterator<anyhow::Result<(HgId, TreeAuxData)>>> {
-        Ok(Box::new(std::iter::empty()))
+    /// Like `iter()`, but pairs each item with everything else the tree knows
+    /// about the child (aux data, ACL state), so a caller that wants all of it
+    /// does one pass over the entries.
+    fn iter_with_aux<'a>(
+        &'a self,
+    ) -> anyhow::Result<BoxRefIterator<'a, anyhow::Result<TreeEntryItem<'a>>>> {
+        let acl = AclChildren::of(self);
+        Ok(Box::new(self.iter()?.map(move |item| {
+            item.map(|(name, hgid, flag)| acl.item(name, hgid, flag, None))
+        })))
     }
 
     /// Get the tree aux data data of the tree.

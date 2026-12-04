@@ -42,6 +42,7 @@ use moka::sync::Cache;
 use progress_model::AggregatingProgressBar;
 use progress_model::ProgressBar;
 use progress_model::Registry;
+use storemodel::AclChildren;
 use storemodel::BoxIterator;
 use storemodel::BoxRefIterator;
 use storemodel::ContentFetchItems;
@@ -52,6 +53,7 @@ use storemodel::PathAclInfo;
 use storemodel::PermissionDenial;
 use storemodel::SerializationFormat;
 use storemodel::TreeEntry;
+use storemodel::TreeEntryItem;
 use storemodel::TreeFetch;
 use storemodel::TreeFetchItems;
 use storemodel::basic_parse_tree;
@@ -1218,18 +1220,36 @@ impl TreeEntry for ScmStoreTreeEntry {
         ))
     }
 
-    fn tree_aux_data_iter(
-        &self,
-    ) -> anyhow::Result<BoxIterator<anyhow::Result<(HgId, TreeAuxData)>>> {
-        Ok(Box::new(
-            self.tree
-                .children_aux_data()
-                .into_iter()
-                .filter_map(|(hgid, aux)| match aux {
-                    AuxData::File(_) => None,
-                    AuxData::Tree(tree_aux_data) => Some(Ok((hgid, tree_aux_data))),
-                }),
-        ))
+    fn iter_with_aux<'a>(&'a self) -> Result<BoxRefIterator<'a, Result<TreeEntryItem<'a>>>> {
+        let acl = AclChildren::of(self);
+        match &self.tree {
+            LazyTree::Cas(cas, ..) => Ok(Box::new(cas.entries().map(move |(name, entry)| {
+                Ok(acl.item(
+                    name.as_path_component(),
+                    CasTree::entry_hgid(entry),
+                    CasTree::entry_flag(entry),
+                    Some(CasTree::entry_aux(entry)),
+                ))
+            }))),
+            _ => {
+                let mut child_aux = Some(self.tree.child_aux_lookup());
+                Ok(Box::new(self.basic_tree_entry()?.iter()?.map(
+                    move |item| {
+                        if item.is_err() {
+                            // Inline aux data is paired with the entries by
+                            // position, and an entry that fails to parse
+                            // takes no record: the records no longer line up
+                            // with the entries after it.
+                            child_aux = None;
+                        }
+                        item.map(|(name, hgid, flag)| {
+                            let aux = child_aux.as_mut().and_then(|lookup| lookup(hgid, flag));
+                            acl.item(name, hgid, flag, aux)
+                        })
+                    },
+                )))
+            }
+        }
     }
 
     /// Get the directory aux data of the tree.
@@ -1436,11 +1456,13 @@ mod tests {
     use storemodel::TreeItemFlag;
     use storemodel::TreeStore as _;
     use tempfile::TempDir;
+    use types::Blake3;
     use types::FetchContext;
     use types::HgId;
     use types::Key;
     use types::PathComponentBuf;
     use types::RepoPathBuf;
+    use types::Sha1;
     use types::fetch_mode::FetchMode;
 
     use super::AuxData;
@@ -1995,16 +2017,24 @@ mod tests {
         assert_eq!(file_aux[0].0, file_id);
         assert_eq!(file_aux[0].1.total_size, 7);
         assert_eq!(file_aux[0].1.sha1, sha1.parse()?);
-        let tree_aux: Vec<_> = entry.tree_aux_data_iter()?.collect::<Result<_>>()?;
+        let with_aux: Vec<_> = entry
+            .iter_with_aux()?
+            .map(|item| item.map(|item| (item.hgid, item.aux, item.has_acl)))
+            .collect::<Result<_>>()?;
+        assert_eq!(with_aux.len(), 2);
+        assert!(
+            matches!(&with_aux[0], (id, Some(AuxData::File(aux)), false) if *id == file_id && aux.total_size == 7)
+        );
         assert_eq!(
-            tree_aux,
-            vec![(
+            with_aux[1],
+            (
                 dir_id,
-                TreeAuxData {
+                Some(AuxData::Tree(TreeAuxData {
                     augmented_manifest_id: dir_digest.parse()?,
                     augmented_manifest_size: 10,
-                }
-            )]
+                })),
+                true
+            )
         );
         Ok(())
     }
@@ -2204,6 +2234,193 @@ mod tests {
         let mut expected = storemodel::FileAuxData::from_content(&Blob::Bytes(file_content));
         expected.file_header_metadata = Some(Bytes::new());
         assert_eq!(file_aux[0].1, expected);
+
+        let with_aux: Vec<_> = entry
+            .iter_with_aux()?
+            .map(|item| item.map(|item| (item.name.to_owned(), item.hgid, item.aux)))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            with_aux,
+            vec![(
+                PathComponentBuf::from_string("a.txt".to_string())?,
+                file_id,
+                Some(AuxData::File(expected))
+            )],
+            "entries paired with their inline aux data"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_iter_with_aux_pairs_remote_children_by_hgid() -> Result<()> {
+        let ids: Vec<HgId> = (1u8..=3).map(|b| HgId::from_byte_array([b; 20])).collect();
+        let manifest = format!(
+            "a\0{}\nb\0{}t\nc\0{}\n",
+            ids[0].to_hex(),
+            ids[1].to_hex(),
+            ids[2].to_hex()
+        );
+        let file_aux = |byte: u8| storemodel::FileAuxData {
+            total_size: byte as u64,
+            sha1: Sha1::from_byte_array([byte; 20]),
+            blake3: Blake3::from_byte_array([byte; 32]),
+            file_header_metadata: None,
+        };
+        let child = |name: &str, hgid: HgId, byte: u8| {
+            edenapi_types::TreeChildEntry::new_file_entry(
+                Key::new(RepoPathBuf::from_string(name.to_string()).unwrap(), hgid),
+                file_aux(byte).into(),
+            )
+        };
+        let mut remote = edenapi_types::TreeEntry::new(Key::new(RepoPathBuf::new(), ids[0]));
+        remote.with_data(Some(manifest.into_bytes().into()));
+        remote.with_parents(Some(types::Parents::None));
+        // Out of manifest order and missing "b", so the lookup cannot rely on
+        // position alone.
+        remote.with_children(Some(vec![
+            Ok(child("c", ids[2], 3)),
+            Ok(child("a", ids[0], 1)),
+        ]));
+        let entry: ScmStoreTreeEntry =
+            LazyTree::SaplingRemoteApi(remote, false, SerializationFormat::Hg).into();
+
+        let with_aux: Vec<_> = entry
+            .iter_with_aux()?
+            .map(|item| item.map(|item| (item.name.to_string(), item.hgid, item.aux)))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            with_aux,
+            vec![
+                ("a".to_string(), ids[0], Some(AuxData::File(file_aux(1)))),
+                ("b".to_string(), ids[1], None),
+                ("c".to_string(), ids[2], Some(AuxData::File(file_aux(3)))),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_iter_with_aux_ignores_inline_aux_with_another_child_count() -> Result<()> {
+        let id = HgId::from_byte_array([1; 20]);
+        let file_aux = storemodel::FileAuxData {
+            total_size: 1,
+            sha1: Sha1::from_byte_array([1; 20]),
+            blake3: Blake3::from_byte_array([1; 32]),
+            file_header_metadata: None,
+        };
+        // Two aux records for a manifest of one entry.
+        let aux =
+            super::inline_aux::encode(None, [Some(AuxData::File(file_aux)), None].into_iter())?
+                .expect("aux data to encode");
+        let manifest = format!("a\0{}\n", id.to_hex());
+        let mut cached = crate::indexedlogdatastore::Entry::new(
+            id,
+            manifest.into_bytes().into(),
+            Metadata::default(),
+        );
+        cached.set_aux(aux);
+        let entry: ScmStoreTreeEntry = LazyTree::IndexedLog(
+            TreeEntryWithAux::new(cached, None, None),
+            SerializationFormat::Hg,
+        )
+        .into();
+
+        let with_aux: Vec<_> = entry
+            .iter_with_aux()?
+            .map(|item| item.map(|item| (item.name.to_string(), item.hgid, item.aux)))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            with_aux,
+            vec![("a".to_string(), id, None)],
+            "the entry is listed without aux data"
+        );
+        assert_eq!(
+            entry.file_aux_iter()?.count(),
+            0,
+            "file_aux_iter rejects the aux data too"
+        );
+        Ok(())
+    }
+
+    /// A cached Hg tree with the given manifest and inline aux data.
+    fn cached_tree_with_inline_aux(manifest: String, aux: Bytes) -> ScmStoreTreeEntry {
+        let mut cached = crate::indexedlogdatastore::Entry::new(
+            HgId::from_byte_array([9; 20]),
+            manifest.into_bytes().into(),
+            Metadata::default(),
+        );
+        cached.set_aux(aux);
+        LazyTree::IndexedLog(
+            TreeEntryWithAux::new(cached, None, None),
+            SerializationFormat::Hg,
+        )
+        .into()
+    }
+
+    fn file_aux_of_size(size: u8) -> AuxData {
+        AuxData::File(storemodel::FileAuxData {
+            total_size: size as u64,
+            sha1: Sha1::from_byte_array([size; 20]),
+            blake3: Blake3::from_byte_array([size; 32]),
+            file_header_metadata: None,
+        })
+    }
+
+    #[test]
+    fn test_iter_with_aux_serves_no_aux_data_after_an_entry_that_fails_to_parse() -> Result<()> {
+        let id = HgId::from_byte_array([1; 20]);
+        // The second of three entries has no hgid.
+        let manifest = format!("a\0{}\nb\0\nc\0{}\n", id.to_hex(), id.to_hex());
+        let aux =
+            super::inline_aux::encode(None, (1u8..=3).map(|size| Some(file_aux_of_size(size))))?
+                .expect("aux data to encode");
+        let entry = cached_tree_with_inline_aux(manifest, aux);
+
+        let with_aux: Vec<_> = entry
+            .iter_with_aux()?
+            .map(|item| item.ok().map(|item| (item.name.to_string(), item.aux)))
+            .collect();
+        assert_eq!(
+            with_aux,
+            vec![
+                Some(("a".to_string(), Some(file_aux_of_size(1)))),
+                None,
+                // Not the second record, and not the third: the records
+                // cannot be paired with the entries past the failure.
+                Some(("c".to_string(), None)),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_iter_with_aux_withholds_the_last_record_when_bytes_follow_it() -> Result<()> {
+        let id = HgId::from_byte_array([1; 20]);
+        let manifest = format!("a\0{}\nb\0{}\n", id.to_hex(), id.to_hex());
+        let mut aux =
+            super::inline_aux::encode(None, (1u8..=2).map(|size| Some(file_aux_of_size(size))))?
+                .expect("aux data to encode")
+                .to_vec();
+        aux.push(0);
+        let entry = cached_tree_with_inline_aux(manifest, aux.into());
+
+        let with_aux: Vec<_> = entry
+            .iter_with_aux()?
+            .map(|item| item.map(|item| (item.name.to_string(), item.aux)))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            with_aux,
+            vec![
+                ("a".to_string(), Some(file_aux_of_size(1))),
+                ("b".to_string(), None),
+            ],
+            "the records are known to be damaged once the last one is read"
+        );
+        assert_eq!(
+            entry.file_aux_iter()?.count(),
+            0,
+            "file_aux_iter rejects the aux data too"
+        );
         Ok(())
     }
 
@@ -2265,7 +2482,7 @@ mod tests {
             .with_children(Some(vec![
                 Ok(TreeChildEntry::new_file_entry(
                     child_key("file")?,
-                    file_metadata,
+                    file_metadata.clone(),
                 )),
                 Ok(TreeChildEntry::new_directory_entry(
                     child_key("dir")?,
@@ -2274,6 +2491,20 @@ mod tests {
                 )),
             ]));
         let tree = LazyTree::SaplingRemoteApi(entry, true, SerializationFormat::Hg);
+
+        let fetched: ScmStoreTreeEntry = tree.clone().into();
+        let fetched_aux: Vec<_> = fetched
+            .iter_with_aux()?
+            .map(|item| item.map(|item| item.aux))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            fetched_aux,
+            vec![
+                Some(AuxData::Tree(dir_aux)),
+                Some(AuxData::File(file_metadata.into())),
+            ],
+            "each entry of the fetched tree has the aux data of its own kind"
+        );
 
         let cache_entry = tree
             .indexedlog_cache_entry(root_id, true)?

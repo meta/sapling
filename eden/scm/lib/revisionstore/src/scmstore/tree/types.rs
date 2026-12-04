@@ -10,8 +10,9 @@ pub(crate) mod inline_aux;
 mod lazy_tree;
 mod store_tree;
 
+pub(crate) use storemodel::AuxData;
+
 pub use self::attrs::TreeAttributes;
-pub(crate) use self::lazy_tree::AuxData;
 pub(crate) use self::lazy_tree::CasTree;
 pub(crate) use self::lazy_tree::LazyTree;
 pub use self::store_tree::StoreTree;

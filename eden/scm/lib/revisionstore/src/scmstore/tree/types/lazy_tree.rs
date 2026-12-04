@@ -10,12 +10,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::Result;
+use anyhow::ensure;
 use edenapi_types::TreeChildEntry;
 use edenapi_types::TreeEntry;
 use manifest_augmented_tree::AugmentedTree;
 use manifest_augmented_tree::AugmentedTreeEntry;
 use manifest_tree::TreeEntry as ManifestTreeEntry;
 use minibytes::Bytes;
+use storemodel::AuxData;
 use storemodel::SerializationFormat;
 use storemodel::TreeEntry as StoreModelTreeEntry;
 use storemodel::TreeItemFlag;
@@ -50,11 +52,6 @@ pub(crate) enum LazyTree {
 
     // Null tree is a special case with null content.
     Null,
-}
-
-pub enum AuxData {
-    File(FileAuxData),
-    Tree(TreeAuxData),
 }
 
 /// A tree as CAS stores it: an augmented manifest whose entries carry the
@@ -321,12 +318,29 @@ impl LazyTree {
     ) -> Box<dyn FnMut(HgId, TreeItemFlag) -> Option<AuxData> + Send + 'a> {
         use LazyTree::*;
         match self {
-            IndexedLog(entry_with_aux, ..) => {
+            IndexedLog(entry_with_aux, format) => {
                 let node = entry_with_aux.node();
                 let reader = entry_with_aux
                     .entry
                     .aux()
-                    .map(inline_aux::ChildAuxReader::new)
+                    .map(|aux| {
+                        let reader = inline_aux::ChildAuxReader::new(aux)?;
+                        // The records are paired with the manifest entries by
+                        // position, so none is served unless there is one per
+                        // entry. The entries of a Git tree are not counted.
+                        let entries =
+                            ManifestTreeEntry(entry_with_aux.content()?, *format).size_hint();
+                        ensure!(
+                            entries.is_none_or(|entries| entries == reader.remaining()),
+                            "inline tree aux data has {} children, the manifest has {:?}",
+                            reader.remaining(),
+                            entries,
+                        );
+                        if reader.remaining() == 0 {
+                            reader.finish()?;
+                        }
+                        Ok(reader)
+                    })
                     .transpose();
                 let mut reader = match reader {
                     Ok(reader) => reader,
@@ -336,7 +350,15 @@ impl LazyTree {
                     }
                 };
                 Box::new(move |_, _| {
-                    let aux = reader.as_mut()?.next_child();
+                    let records = reader.as_mut()?;
+                    // Nothing may follow the last record, so it is not served
+                    // before that is known.
+                    let aux = records.next_child().and_then(|aux| {
+                        if records.remaining() == 0 {
+                            records.finish()?;
+                        }
+                        Ok(aux)
+                    });
                     match aux {
                         Ok(aux) => aux,
                         Err(err) => {
