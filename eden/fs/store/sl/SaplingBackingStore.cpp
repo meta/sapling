@@ -2387,12 +2387,19 @@ void SaplingBackingStore::periodicManagementTask() {
 }
 
 namespace {
-template <typename ResponseType>
-void dropImportRequest(std::shared_ptr<SaplingImportRequest>& request) {
+template <typename ResponseType, typename ImportType>
+void dropImportRequest(
+    SaplingImportRequestQueue& queue,
+    std::shared_ptr<SaplingImportRequest>& request) {
   auto* promise = request->getPromise<ResponseType>();
-  if (promise != nullptr) {
+  if (promise != nullptr && !promise->isFulfilled()) {
+    folly::Try<ResponseType> errorTry;
+    errorTry.emplaceException(std::runtime_error("Request forcibly dropped"));
+    auto* import = request->getRequest<ImportType>();
+    queue.markImportAsFinished<typename ResponseType::element_type>(
+        import->id, request->getUnique(), errorTry);
     if (!promise->isFulfilled()) {
-      promise->setException(std::runtime_error("Request forcibly dropped"));
+      promise->setException(errorTry.exception());
     }
   }
 }
@@ -2403,16 +2410,20 @@ int64_t SaplingBackingStore::dropAllPendingRequestsFromQueue() {
   for (auto& request : requestVec) {
     if (request->isType<SaplingImportRequest::BlobImport>()) {
       XLOG(DBG7, "Dropping blob request");
-      dropImportRequest<BlobPtr>(request);
+      dropImportRequest<BlobPtr, SaplingImportRequest::BlobImport>(
+          queue_, request);
     } else if (request->isType<SaplingImportRequest::TreeImport>()) {
       XLOG(DBG7, "Dropping tree request");
-      dropImportRequest<TreePtr>(request);
+      dropImportRequest<TreePtr, SaplingImportRequest::TreeImport>(
+          queue_, request);
     } else if (request->isType<SaplingImportRequest::BlobAuxImport>()) {
       XLOG(DBG7, "Dropping blob aux data request");
-      dropImportRequest<BlobMetadataPtr>(request);
+      dropImportRequest<BlobMetadataPtr, SaplingImportRequest::BlobAuxImport>(
+          queue_, request);
     } else if (request->isType<SaplingImportRequest::TreeAuxImport>()) {
       XLOG(DBG7, "Dropping tree aux data request");
-      dropImportRequest<TreeMetadataPtr>(request);
+      dropImportRequest<TreeMetadataPtr, SaplingImportRequest::TreeAuxImport>(
+          queue_, request);
     }
   }
   return requestVec.size();

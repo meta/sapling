@@ -936,7 +936,8 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, dropWithoutConsumingOwner) {
       owner.reset();
     }
     EXPECT_EQ(1, queuedBackingStore->dropAllPendingRequestsFromQueue());
-    EXPECT_EQ("never completed", completionError(std::move(duplicate), 1s));
+    EXPECT_EQ(
+        "Request forcibly dropped", completionError(std::move(duplicate), 1s));
     if (owner) {
       EXPECT_EQ(
           "Request forcibly dropped",
@@ -944,8 +945,9 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, dropWithoutConsumingOwner) {
     } else {
       auto refetch = queuedBackingStore->getBlobEnqueue(
           id, context, SaplingImportRequest::FetchType::Fetch);
-      EXPECT_EQ(0, queuedBackingStore->dropAllPendingRequestsFromQueue());
-      EXPECT_EQ("never completed", completionError(std::move(refetch), 1s));
+      EXPECT_EQ(1, queuedBackingStore->dropAllPendingRequestsFromQueue());
+      EXPECT_EQ(
+          "Request forcibly dropped", completionError(std::move(refetch), 1s));
       uint64_t ownerUnique = 0;
       {
         auto state = queuedBackingStore->queue_.state_.lock();
