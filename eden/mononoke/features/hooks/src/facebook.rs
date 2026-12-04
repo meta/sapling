@@ -6,5 +6,6 @@
  */
 
 mod authenticated_usernames;
+mod author_identities;
 pub mod implementations;
 mod phabricator_message_parser;
