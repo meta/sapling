@@ -47,15 +47,23 @@ std::optional<std::pair<int64_t, int64_t>> parts(
   return std::pair<int64_t, int64_t>{ts->tv_sec, ts->tv_nsec};
 }
 
-void expectReadsBack(const EmbeddedMetadata& metadata) {
+void expectReadsBack(
+    const EmbeddedMetadata& metadata,
+    bool borrowBytes = false) {
   const auto id = makeObjectId(kType, metadata, bytesOf("store bytes"));
-  const EmbeddedMetadataView view{id};
+  const auto bytes = borrowBytes ? id.asString() : std::string{};
+  const EmbeddedMetadataView view = borrowBytes
+      ? EmbeddedMetadataView{bytesOf(bytes)}
+      : EmbeddedMetadataView{id};
   EXPECT_EQ(kType, view.type());
   EXPECT_EQ(metadata.size, view.size());
   EXPECT_EQ(metadata.sha1, view.sha1());
   EXPECT_EQ(metadata.blake3, view.blake3());
   EXPECT_EQ(parts(metadata.mtime), parts(view.mtime()));
   EXPECT_EQ(bytesOf("store bytes"), view.storeBytes());
+  if (borrowBytes) {
+    EXPECT_EQ(view.storeBytes().end(), bytesOf(bytes).end());
+  }
 }
 
 void expectNoMetadata(const ObjectId& id) {
@@ -67,6 +75,10 @@ void expectNoMetadata(const ObjectId& id) {
 }
 
 } // namespace
+
+TEST(EmbeddedMetadata, readsBorrowedBytesWithoutCopies) {
+  expectReadsBack(allFields(), true);
+}
 
 TEST(EmbeddedMetadata, layout) {
   // Ids are stored, so their bytes must not change.

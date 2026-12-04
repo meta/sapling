@@ -145,8 +145,10 @@ ObjectId makeObjectId(
       });
 }
 
-EmbeddedMetadataView::EmbeddedMetadataView(const ObjectId& id) noexcept {
-  auto bytes = id.getBytes();
+EmbeddedMetadataView::EmbeddedMetadataView(const ObjectId& id) noexcept
+    : EmbeddedMetadataView{id.getBytes()} {}
+
+EmbeddedMetadataView::EmbeddedMetadataView(folly::ByteRange bytes) noexcept {
   if (bytes.empty()) {
     return;
   }

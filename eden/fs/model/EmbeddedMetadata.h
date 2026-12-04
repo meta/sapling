@@ -110,6 +110,8 @@ class EmbeddedMetadataView {
  public:
   explicit EmbeddedMetadataView(const ObjectId& id) noexcept;
 
+  explicit EmbeddedMetadataView(folly::ByteRange bytes) noexcept;
+
   /**
    * The type in the prefix byte. An empty id has none, and neither has an id
    * with the reserved bit set, whose other bits mean nothing yet.
