@@ -51,36 +51,38 @@ bool FilteredObjectId::isFilteredObjectIdString(folly::StringPiece objectId) {
 }
 
 namespace {
-std::string serializeBlobOrUnfilteredTree(
+ObjectId serializeBlobOrUnfilteredTree(
     const ObjectId& object,
     FilteredObjectIdType objectType) {
   // If we're dealing with a blob or unfiltered-tree FilteredObjectId, we only
   // need to serialize two components: <type_byte><ObjectId>
-  std::string buf;
-  buf.reserve(1 + sizeof(object));
+  const auto objectBytes = folly::StringPiece{object.getBytes()};
+  folly::fbstring buf;
+  buf.reserve(sizeof(objectType) + objectBytes.size());
   auto oType = folly::to_underlying(objectType);
 
   buf.append(reinterpret_cast<const char*>(&oType), sizeof(objectType));
-  buf.append(object.getBytes().begin(), object.getBytes().end());
-  return buf;
+  buf.append(objectBytes.data(), objectBytes.size());
+  return ObjectId{std::move(buf)};
 }
 } // namespace
 
-std::string FilteredObjectId::serializeBlob(const ObjectId& object) {
+ObjectId FilteredObjectId::serializeBlob(const ObjectId& object) {
   return serializeBlobOrUnfilteredTree(
       object, FilteredObjectIdType::OBJECT_TYPE_BLOB);
 }
 
-std::string FilteredObjectId::serializeUnfilteredTree(const ObjectId& object) {
+ObjectId FilteredObjectId::serializeUnfilteredTree(const ObjectId& object) {
   return serializeBlobOrUnfilteredTree(
       object, FilteredObjectIdType::OBJECT_TYPE_UNFILTERED_TREE);
 }
 
-std::string FilteredObjectId::serializeTree(
+ObjectId FilteredObjectId::serializeTree(
     RelativePathPiece path,
     std::string_view filterId,
     const ObjectId& object) {
-  std::string buf;
+  const auto objectBytes = folly::StringPiece{object.getBytes()};
+  folly::fbstring buf;
   // We serialize trees as
   // <type_byte><varint><filter_set_id><varint><path><ObjectId>
   size_t pathLen = path.value().length();
@@ -94,24 +96,24 @@ std::string FilteredObjectId::serializeTree(
 
   buf.reserve(
       sizeof(objectType) + pathVarintLen + pathLen + filterVarintLen +
-      filterLen + sizeof(object));
+      filterLen + objectBytes.size());
   buf.append(reinterpret_cast<const char*>(&objectType), sizeof(objectType));
   buf.append(reinterpret_cast<const char*>(filterVarint), filterVarintLen);
-  buf.append(filterId);
+  buf.append(filterId.data(), filterId.size());
   buf.append(reinterpret_cast<const char*>(pathVarint), pathVarintLen);
-  buf.append(path.value().begin(), path.value().end());
-  buf.append(object.asString());
-  return buf;
+  buf.append(path.value().data(), path.value().size());
+  buf.append(objectBytes.data(), objectBytes.size());
+  return ObjectId{std::move(buf)};
 }
 
 RelativePathPiece FilteredObjectId::path() const {
-  if (value_.front() != FilteredObjectIdType::OBJECT_TYPE_TREE) {
+  if (bytes().front() != FilteredObjectIdType::OBJECT_TYPE_TREE) {
     throwf<std::invalid_argument>(
-        "Cannot determine path of non-tree FilteredObjectId: {}", value_);
+        "Cannot determine path of non-tree FilteredObjectId: {}", bytes());
   }
 
   // Skip the first byte of data that contains the type
-  folly::Range r(value_.data(), value_.size());
+  folly::StringPiece r = bytes();
   r.advance(sizeof(FilteredObjectIdType::OBJECT_TYPE_TREE));
 
   // Skip the variable length filter id. decodeVarint() advances the
@@ -127,14 +129,14 @@ RelativePathPiece FilteredObjectId::path() const {
 }
 
 StringPiece FilteredObjectId::filter() const {
-  if (value_.front() != FilteredObjectIdType::OBJECT_TYPE_TREE) {
+  if (bytes().front() != FilteredObjectIdType::OBJECT_TYPE_TREE) {
     // We don't know the filter of non-tree objects. Throw.
     throwf<std::invalid_argument>(
-        "Cannot determine filter for non-tree FilteredObjectId: {}", value_);
+        "Cannot determine filter for non-tree FilteredObjectId: {}", bytes());
   }
 
   // Skip the first byte of data that contains the type
-  folly::Range r(value_.data(), value_.size());
+  folly::StringPiece r = bytes();
   r.advance(sizeof(FilteredObjectIdType::OBJECT_TYPE_TREE));
 
   // Determine the location/size of the filter
@@ -147,10 +149,10 @@ StringPiece FilteredObjectId::filter() const {
 }
 
 ObjectId FilteredObjectId::object() const {
-  switch (value_.front()) {
+  switch (bytes().front()) {
     case FilteredObjectIdType::OBJECT_TYPE_TREE: {
       // Skip the first byte of data that contains the type
-      folly::Range r(value_.data(), value_.size());
+      folly::StringPiece r = bytes();
       r.advance(sizeof(FilteredObjectIdType::OBJECT_TYPE_TREE));
 
       // Determine the location/size of the filter and skip it
@@ -172,7 +174,7 @@ ObjectId FilteredObjectId::object() const {
           sizeof(FilteredObjectIdType::OBJECT_TYPE_BLOB));
       [[fallthrough]];
     case FilteredObjectIdType::OBJECT_TYPE_BLOB: {
-      folly::Range r(value_.data(), value_.size());
+      folly::StringPiece r = bytes();
       r.advance(sizeof(FilteredObjectIdType::OBJECT_TYPE_BLOB));
       ObjectId object = ObjectId{r};
       return object;
@@ -180,13 +182,13 @@ ObjectId FilteredObjectId::object() const {
   }
   // Unknown FilteredObjectId type. Throw.
   throwf<std::runtime_error>(
-      "Unknown FilteredObjectId type: {}", value_.data()[0]);
+      "Unknown FilteredObjectId type: {}", bytes().front());
 }
 
 // Since some FilteredObjectIds are created without validation, we should
 // validate that we return a valid type.
 FilteredObjectIdType FilteredObjectId::objectType() const {
-  switch (value_.front()) {
+  switch (bytes().front()) {
     case FilteredObjectIdType::OBJECT_TYPE_TREE:
       return FilteredObjectIdType::OBJECT_TYPE_TREE;
     case FilteredObjectIdType::OBJECT_TYPE_BLOB:
@@ -196,7 +198,7 @@ FilteredObjectIdType FilteredObjectId::objectType() const {
   }
   // Unknown FilteredObjectId type. Throw.
   throwf<std::runtime_error>(
-      "Unknown FilteredObjectId type: {}", value_.front());
+      "Unknown FilteredObjectId type: {}", bytes().front());
 }
 
 // It's possible that FilteredObjectIds with different filterIds evaluate to
@@ -204,17 +206,17 @@ FilteredObjectIdType FilteredObjectId::objectType() const {
 // implementation to decide. This implementation strictly checks if the FOID
 // contents are byte-wise equal.
 bool FilteredObjectId::operator==(const FilteredObjectId& otherId) const {
-  return value_ == otherId.value_;
+  return value_.bytesEqual(otherId.value_);
 }
 
 // The comment above for == also applies here.
 bool FilteredObjectId::operator<(const FilteredObjectId& otherId) const {
-  return value_ < otherId.value_;
+  return value_.bytesLess(otherId.value_);
 }
 
 void FilteredObjectId::validate() {
-  ByteRange infoBytes = folly::Range{value_.data(), value_.size()};
-  XLOG(DBG9, value_);
+  ByteRange infoBytes = value_.getBytes();
+  XLOG(DBG9, bytes());
 
   if (UNLIKELY(infoBytes.empty())) {
     XLOG(ERR, "Invalid empty FilteredObjectId");
@@ -227,7 +229,9 @@ void FilteredObjectId::validate() {
       typeByte != FilteredObjectIdType::OBJECT_TYPE_TREE &&
       typeByte != FilteredObjectIdType::OBJECT_TYPE_UNFILTERED_TREE) {
     auto msg = fmt::format(
-        "Invalid FilteredObjectId type byte {}. Value_ = {}", typeByte, value_);
+        "Invalid FilteredObjectId type byte {}. Value_ = {}",
+        typeByte,
+        bytes());
     XLOG(ERR, msg);
     throw std::invalid_argument(msg);
   }
@@ -252,7 +256,7 @@ void FilteredObjectId::validate() {
   if (UNLIKELY(!expectedSize)) {
     auto msg = fmt::format(
         "failed to decode filter id VarInt when validating FilteredObjectId {}: {}",
-        value_,
+        bytes(),
         fmt::underlying(expectedSize.error()));
     throw std::invalid_argument(msg);
   }
@@ -262,7 +266,7 @@ void FilteredObjectId::validate() {
   if (UNLIKELY(!expectedSize)) {
     auto msg = fmt::format(
         "failed to decode path length VarInt when validating FilteredObjectId {}: {}",
-        value_,
+        bytes(),
         fmt::underlying(expectedSize.error()));
     throw std::invalid_argument(msg);
   }

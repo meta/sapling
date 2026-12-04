@@ -28,7 +28,6 @@ std::shared_ptr<SaplingImportRequest> makeBlobImportRequest(
     ImportPriority priority) {
   auto hgRevHash = uniqueHash();
   auto proxyHash = SlOid{hgRevHash, RelativePath{"some_blob"}};
-  folly::fbstring proxyHashString = proxyHash.getValue();
   auto requestContext = ObjectFetchContext::getNullContext();
   auto request = SaplingImportRequest::makeBlobImportRequest(
       std::move(proxyHash), requestContext);

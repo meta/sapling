@@ -131,7 +131,7 @@ TEST(FilteredObjectIdTest, test_copy_and_move) {
 
 TEST(FilteredObjectIdTest, test_tree_path_length_boundary) {
   auto bytes =
-      FilteredObjectId{RelativePath{"abcd"}, "f", ObjectId{}}.getValue();
+      FilteredObjectId{RelativePath{"abcd"}, "f", ObjectId{}}.oid().asString();
   auto foid = FilteredObjectId::fromObjectId(
       ObjectId{folly::ByteRange{folly::StringPiece{bytes}}});
   EXPECT_EQ(foid.path(), RelativePath{"abcd"});

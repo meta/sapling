@@ -206,16 +206,14 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, getNonExistent) {
       FilteredObjectId(id, FilteredObjectIdType::OBJECT_TYPE_BLOB);
   EXPECT_THROW_RE(
       filteredStore_->getBlob(
-          ObjectId{blobFilterId.getValue()},
-          ObjectFetchContext::getNullContext()),
+          blobFilterId.oid(), ObjectFetchContext::getNullContext()),
       std::domain_error,
       "blob 0.*1 not found");
   auto relPath = RelativePathPiece{"foo/bar"};
   auto treeFilterId = FilteredObjectId(relPath, kTestFilter1, id);
   EXPECT_THROW_RE(
       filteredStore_->getTree(
-          ObjectId{treeFilterId.getValue()},
-          ObjectFetchContext::getNullContext()),
+          treeFilterId.oid(), ObjectFetchContext::getNullContext()),
       std::domain_error,
       "tree 0.*1 not found");
 }
@@ -239,7 +237,7 @@ TEST_F(
   auto rawManifestId = makeTestId("1");
   auto filteredTreeId = ObjectId{FilteredObjectId{
       RelativePathPiece{"src/restricted"}, kTestFilter1, rawManifestId}
-                                     .getValue()};
+                                     .oid()};
   wrappedStore_->setCheckPermissionResult(rawManifestId, false);
 
   auto hasAccess = objectStore
@@ -256,7 +254,7 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getBlob) {
   // Add a blob to the tree
   auto id = makeTestId("1");
   auto filteredId = ObjectId{
-      FilteredObjectId{id, FilteredObjectIdType::OBJECT_TYPE_BLOB}.getValue()};
+      FilteredObjectId{id, FilteredObjectIdType::OBJECT_TYPE_BLOB}.oid()};
   auto* storedBlob = wrappedStore_->putBlob(id, "foobar");
   EXPECT_EQ("foobar", blobContents(storedBlob->get()));
 
@@ -338,7 +336,7 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getBlob) {
 CO_TEST_F(FakeSubstringFilteredBackingStoreTest, co_getBlobAuxData) {
   auto id = makeTestId("1");
   auto filteredId = ObjectId{
-      FilteredObjectId{id, FilteredObjectIdType::OBJECT_TYPE_BLOB}.getValue()};
+      FilteredObjectId{id, FilteredObjectIdType::OBJECT_TYPE_BLOB}.oid()};
   auto* storedBlob = wrappedStore_->putBlob(id, "foobar");
   storedBlob->setReady();
 
@@ -375,7 +373,7 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getTree) {
   // Create a root directory and populate the root tree
   auto rootId = makeTestId("10101010");
   auto treeId = FilteredObjectId(RelativePath{""}, kTestFilter1, rootId);
-  auto treeOID = ObjectId{treeId.getValue()};
+  const auto& treeOID = treeId.oid();
   auto* rootDir = wrappedStore_->putTree(
       rootId,
       {
@@ -423,7 +421,7 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getTree) {
   auto dir1FOID = FilteredObjectId(
       RelativePath{"dir1"}, kTestFilter1, dir1->get().getObjectId());
   auto subTreefuture = filteredStore_->getTree(
-      ObjectId{dir1FOID.getValue()}, ObjectFetchContext::getNullContext());
+      dir1FOID.oid(), ObjectFetchContext::getNullContext());
   dir1->trigger();
   auto subTree = std::move(subTreefuture).get(0ms).tree;
 
@@ -438,7 +436,7 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getTree) {
   } else {
     EXPECT_EQ(TreeEntryType::EXECUTABLE_FILE, runmeTreeEntry.getType());
   }
-  EXPECT_EQ(runmeFOID.getValue(), runmeTreeEntry.getObjectId().asString());
+  EXPECT_EQ(runmeFOID.oid(), runmeTreeEntry.getObjectId());
 
   // We don't expect foo to be in the subtree. It should be filtered out.
   EXPECT_EQ(subTree->find("foo"_pc), subTree->cend());
@@ -447,17 +445,17 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getTree) {
   EXPECT_EQ("bar"_pc, barName);
   auto barFOID =
       FilteredObjectId(bar_id, FilteredObjectIdType::OBJECT_TYPE_BLOB);
-  EXPECT_EQ(barFOID.getValue(), barTreeEntry.getObjectId().asString());
+  EXPECT_EQ(barFOID.oid(), barTreeEntry.getObjectId());
   EXPECT_EQ(TreeEntryType::REGULAR_FILE, barTreeEntry.getType());
 
   EXPECT_EQ("dir1"_pc, dir1Name);
-  EXPECT_EQ(dir1FOID.getValue(), dir1TreeEntry.getObjectId().asString());
+  EXPECT_EQ(dir1FOID.oid(), dir1TreeEntry.getObjectId());
   EXPECT_EQ(TreeEntryType::TREE, dir1TreeEntry.getType());
 
   EXPECT_EQ("readonly"_pc, readonlyName);
   auto dir2FOID = FilteredObjectId{
       RelativePath{"readonly"}, kTestFilter1, dir2->get().getObjectId()};
-  EXPECT_EQ(dir2FOID.getValue(), readonlyTreeEntry.getObjectId().asString());
+  EXPECT_EQ(dir2FOID.oid(), readonlyTreeEntry.getObjectId());
   // TreeEntry objects only tracking the owner executable bit, so even though
   // we input the permissions as 0500 above this really ends up returning 0755
   EXPECT_EQ(TreeEntryType::TREE, readonlyTreeEntry.getType());
@@ -465,7 +463,7 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, getTree) {
   EXPECT_EQ("zzz"_pc, zzzName);
   auto zzzFOID =
       FilteredObjectId{foo_id, FilteredObjectIdType::OBJECT_TYPE_BLOB};
-  EXPECT_EQ(zzzFOID.getValue(), zzzTreeEntry.getObjectId().asString());
+  EXPECT_EQ(zzzFOID.oid(), zzzTreeEntry.getObjectId());
   EXPECT_EQ(TreeEntryType::REGULAR_FILE, zzzTreeEntry.getType());
 
   // We expect future3 to also contain the root tree object
@@ -497,8 +495,7 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, treeEntryHasAclPreserved) {
   }
 
   auto future = filteredStore_->getTree(
-      ObjectId{filteredRootId.getValue()},
-      ObjectFetchContext::getNullContext());
+      filteredRootId.oid(), ObjectFetchContext::getNullContext());
   rootDir->trigger();
   auto filteredTree = std::move(future).get(0ms).tree;
   auto aclDir = filteredTree->find("acl_dir"_pc);
@@ -540,7 +537,7 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, getRootTree) {
     });
     auto [result, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
-    EXPECT_EQ(ObjectId{dir1FOID.getValue()}, result.treeId);
+    EXPECT_EQ(dir1FOID.oid(), result.treeId);
   }
 
   // Test 2: a commit-level error propagates.
@@ -974,8 +971,7 @@ TEST_F(FakePrefixFilteredBackingStoreTest, testCompareSimilarTreeObjectsById) {
   // We expect a tree with the same filter coverage but different underlying
   // objects to not be identical.
   EXPECT_NE(
-      filteredStore_->compareObjectsById(
-          ObjectId{treeFOID.getValue()}, ObjectId{similarFOID.getValue()}),
+      filteredStore_->compareObjectsById(treeFOID.oid(), similarFOID.oid()),
       ObjectComparison::Identical);
 }
 
@@ -1186,8 +1182,8 @@ TEST_F(FakeSubstringFilteredBackingStoreTest, testCompareRootsById) {
 TEST_F(FakeSubstringFilteredBackingStoreTest, parseObjectIdRenderedTree) {
   auto foid =
       FilteredObjectId{RelativePath{"a/b"}, "V1:foo", makeTestId("0000")};
-  auto rendered = filteredStore_->renderObjectId(ObjectId{foid.getValue()});
-  EXPECT_EQ(ObjectId{foid.getValue()}, filteredStore_->parseObjectId(rendered));
+  auto rendered = filteredStore_->renderObjectId(foid.oid());
+  EXPECT_EQ(foid.oid(), filteredStore_->parseObjectId(rendered));
 }
 
 TEST_F(FakeSubstringFilteredBackingStoreTest, parseObjectIdMalformedTree) {
@@ -1254,7 +1250,7 @@ TEST_F(
 
   auto normalTreeId =
       FilteredObjectId(RelativePath{""}, kTestFilter1, normalRootId);
-  auto normalTreeOID = ObjectId{normalTreeId.getValue()};
+  const auto& normalTreeOID = normalTreeId.oid();
   auto normalFuture = filteredStore_->getTree(
       normalTreeOID, ObjectFetchContext::getNullContext());
   normalRootDir->trigger();
@@ -1273,7 +1269,7 @@ TEST_F(
 
   auto restrictedTreeId =
       FilteredObjectId(RelativePath{""}, kTestFilter1, restrictedRootId);
-  auto restrictedTreeOID = ObjectId{restrictedTreeId.getValue()};
+  const auto& restrictedTreeOID = restrictedTreeId.oid();
   auto restrictedFuture = filteredStore_->getTree(
       restrictedTreeOID, ObjectFetchContext::getNullContext());
   restrictedRootDir->trigger();

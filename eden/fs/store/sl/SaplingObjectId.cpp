@@ -23,52 +23,52 @@ namespace facebook::eden {
 constexpr size_t slOidLenSansPath = Hash20::RAW_SIZE + 1;
 
 SaplingObjectId::SaplingObjectId(const Hash20& slHash, RelativePathPiece path) {
-  value_.reserve(slOidLenSansPath + path.view().size());
-  value_.push_back(TYPE_HG_ID_WITH_PATH);
-  value_.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
-  value_.append(path.view());
+  folly::fbstring value;
+  value.reserve(slOidLenSansPath + path.view().size());
+  value.push_back(TYPE_HG_ID_WITH_PATH);
+  value.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
+  value.append(path.view());
+  value_ = ObjectId{std::move(value)};
 }
 
 SaplingObjectId::SaplingObjectId(
     const Hash20& slHash,
     RelativePathPiece dir,
     PathComponentPiece name) {
-  value_.reserve(slOidLenSansPath + dir.view().size() + 1 + name.view().size());
-  value_.push_back(TYPE_HG_ID_WITH_PATH);
-  value_.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
+  folly::fbstring value;
+  value.reserve(slOidLenSansPath + dir.view().size() + 1 + name.view().size());
+  value.push_back(TYPE_HG_ID_WITH_PATH);
+  value.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
   if (!dir.empty()) {
-    value_.append(dir.view());
-    value_.push_back(kDirSeparator);
+    value.append(dir.view());
+    value.push_back(kDirSeparator);
   }
-  value_.append(name.view());
+  value.append(name.view());
+  value_ = ObjectId{std::move(value)};
 }
 
 SaplingObjectId::SaplingObjectId(const Hash20& slHash) {
-  value_.reserve(slOidLenSansPath);
-  value_.push_back(TYPE_HG_ID_NO_PATH);
-  value_.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
+  folly::fbstring value;
+  value.reserve(slOidLenSansPath);
+  value.push_back(TYPE_HG_ID_NO_PATH);
+  value.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
+  value_ = ObjectId{std::move(value)};
 }
 
 SaplingObjectId::SaplingObjectId(const SaplingObjectIdView& view)
-    : value_(
-          reinterpret_cast<const char*>(view.data().data()),
-          view.data().size()) {}
+    : value_{view.data()} {}
 
 SaplingObjectId::SaplingObjectId(folly::StringPiece value, bool validate)
-    : value_{value} {
+    : value_{folly::ByteRange{value}} {
   if (validate) {
-    validateSlOid(value_);
+    validateSlOid(value);
   } else {
-    XDCHECK((validateSlOid(value_), true));
+    XDCHECK((validateSlOid(value), true));
   }
 }
 
-SaplingObjectId::SaplingObjectId(const ObjectId& oid) : value_{oid.getBytes()} {
-  validateSlOid(value_);
-}
-
-ObjectId SaplingObjectId::oid() && {
-  return ObjectId{std::move(value_)};
+SaplingObjectId::SaplingObjectId(const ObjectId& oid) : value_{oid} {
+  validateSlOid(folly::StringPiece{value_.getBytes()});
 }
 
 bool SaplingObjectId::hasValidType(const ObjectId& oid) {
@@ -79,24 +79,25 @@ bool SaplingObjectId::hasValidType(const ObjectId& oid) {
 }
 
 RelativePathPiece SaplingObjectId::path() const noexcept {
-  XDCHECK((validateSlOid(value_), true));
-  if (value_.empty() || value_[0] == TYPE_HG_ID_NO_PATH) {
+  const auto value = folly::StringPiece{value_.getBytes()};
+  XDCHECK((validateSlOid(value), true));
+  if (value.empty() || value[0] == TYPE_HG_ID_NO_PATH) {
     return RelativePathPiece{};
   } else {
     // value_ was built with a known good RelativePath, or validated on
     // construction. We can skip the sanity check here.
     return RelativePathPiece{
-        std::string_view{value_}.substr(slOidLenSansPath),
-        detail::SkipPathSanityCheck{}};
+        value.subpiece(slOidLenSansPath), detail::SkipPathSanityCheck{}};
   }
 }
 
 const Hash20& SaplingObjectId::node() const noexcept {
-  XDCHECK((validateSlOid(value_), true));
-  if (value_.empty()) {
+  const auto value = value_.getBytes();
+  XDCHECK((validateSlOid(folly::StringPiece{value}), true));
+  if (value.empty()) {
     return kZeroHash;
   } else {
-    return *reinterpret_cast<const Hash20*>(value_.data() + 1);
+    return *reinterpret_cast<const Hash20*>(value.data() + 1);
   }
 }
 
@@ -105,11 +106,11 @@ SaplingObjectIdView SaplingObjectId::view() const {
 }
 
 bool SaplingObjectId::operator==(const SaplingObjectId& otherHash) const {
-  return value_ == otherHash.value_;
+  return value_.bytesEqual(otherHash.value_);
 }
 
 bool SaplingObjectId::operator<(const SaplingObjectId& otherHash) const {
-  return value_ < otherHash.value_;
+  return value_.bytesLess(otherHash.value_);
 }
 
 void validateSlOid(folly::StringPiece value) {

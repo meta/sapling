@@ -331,17 +331,17 @@ FilteredBackingStore::co_filterImpl(
       if (filterCoverage == FilterCoverage::UNFILTERED) {
         auto foid = FilteredObjectId(
             relPath.piece(), filterId, entry->second.getObjectId());
-        oid = ObjectId{foid.getValue()};
+        oid = std::move(foid).oid();
       } else {
         auto foid = FilteredObjectId{
             entry->second.getObjectId(),
             FilteredObjectIdType::OBJECT_TYPE_UNFILTERED_TREE};
-        oid = ObjectId{foid.getValue()};
+        oid = std::move(foid).oid();
       }
     } else {
       auto foid = FilteredObjectId{
           entry->second.getObjectId(), FilteredObjectIdType::OBJECT_TYPE_BLOB};
-      oid = ObjectId{foid.getValue()};
+      oid = std::move(foid).oid();
     }
 
     auto treeEntry = TreeEntry{
@@ -381,9 +381,8 @@ FilteredBackingStore::co_getRootTree(
   auto rootFOID =
       FilteredObjectId{RelativePath{""}, filterId, rootTreeResult.treeId};
   co_return GetRootTreeResult{
-      rootTreeResult.tree->withNewId(
-          std::move(*pathMap), ObjectId{rootFOID.getValue()}),
-      ObjectId{rootFOID.getValue()},
+      rootTreeResult.tree->withNewId(std::move(*pathMap), rootFOID.oid()),
+      rootFOID.oid(),
   };
 }
 
@@ -439,7 +438,7 @@ folly::SemiFuture<BackingStore::GetTreeResult> FilteredBackingStore::getTree(
           // Tree is recursively unfiltered - activate fast path by not
           // rewriting ids within the tree entries. We still copy the tree so we
           // can modify its oid to match the requested oid.
-          result.tree = result.tree->withNewId(ObjectId{filteredId.getValue()});
+          result.tree = result.tree->withNewId(filteredId.oid());
           return ImmediateFuture<GetTreeResult>{std::move(result)}.semi();
         }
 
@@ -452,8 +451,8 @@ folly::SemiFuture<BackingStore::GetTreeResult> FilteredBackingStore::getTree(
                         origin = result.origin,
                         sourceTree = std::move(result.tree)](
                            std::unique_ptr<PathMap<TreeEntry>> pathMap) {
-              auto tree = sourceTree->withNewId(
-                  std::move(*pathMap), ObjectId{filteredId.getValue()});
+              auto tree =
+                  sourceTree->withNewId(std::move(*pathMap), filteredId.oid());
               pathMap.reset();
               return GetTreeResult{std::move(tree), origin};
             })
@@ -480,7 +479,7 @@ FilteredBackingStore::co_getTree(
     // Tree is recursively unfiltered - activate fast path by not
     // rewriting ids within the tree entries. We still copy the tree so we
     // can modify its oid to match the requested oid.
-    result.tree = result.tree->withNewId(ObjectId{filteredId.getValue()});
+    result.tree = result.tree->withNewId(filteredId.oid());
     co_return result;
   }
 
@@ -488,8 +487,7 @@ FilteredBackingStore::co_getTree(
       ? co_await co_filterImpl(
             result.tree, filteredId.path(), filteredId.filter(), treeType)
       : co_await co_filterImpl(result.tree, RelativePath{}, "", treeType);
-  auto tree = result.tree->withNewId(
-      std::move(*pathMap), ObjectId{filteredId.getValue()});
+  auto tree = result.tree->withNewId(std::move(*pathMap), filteredId.oid());
   pathMap.reset();
   co_return GetTreeResult{std::move(tree), result.origin};
 }
@@ -716,8 +714,7 @@ ObjectId FilteredBackingStore::parseObjectId(folly::StringPiece objectId) {
   if (!FilteredObjectId::isFilteredObjectIdString(objectId)) {
     return backingStore_->parseObjectId(objectId);
   }
-  auto foid = FilteredObjectId::parseFilteredObjectId(objectId, backingStore_);
-  return ObjectId{foid.getValue()};
+  return FilteredObjectId::parseFilteredObjectId(objectId, backingStore_).oid();
 }
 
 std::string FilteredBackingStore::renderObjectId(const ObjectId& id) {

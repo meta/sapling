@@ -68,23 +68,12 @@ class SaplingObjectId {
    */
   /* implicit */ SaplingObjectId(const SaplingObjectIdView& view);
 
-  ~SaplingObjectId() = default;
-
-  SaplingObjectId(const SaplingObjectId& other) = default;
-  SaplingObjectId& operator=(const SaplingObjectId& other) = default;
-
-  SaplingObjectId(SaplingObjectId&& other) noexcept
-      : value_{std::exchange(other.value_, std::string{})} {}
-
-  SaplingObjectId& operator=(SaplingObjectId&& other) noexcept {
-    value_ = std::exchange(other.value_, std::string{});
-    return *this;
-  }
-
   /**
    * Turn this SaplingObjectId into an ObjectId.
    */
-  ObjectId oid() &&;
+  ObjectId oid() && {
+    return std::move(value_);
+  }
 
   /**
    * Return a reference to the path part of the SaplingObjectId, or empty if not
@@ -98,21 +87,21 @@ class SaplingObjectId {
   const Hash20& node() const noexcept;
 
   folly::ByteRange data() const {
-    return folly::ByteRange{value_};
+    return value_.getBytes();
   }
 
   SaplingObjectIdView view() const;
 
   rust::Slice<const uint8_t> rustData() const {
-    return rust::Slice<const uint8_t>{
-        reinterpret_cast<const uint8_t*>(value_.data()), value_.size()};
+    const auto bytes = value_.getBytes();
+    return rust::Slice<const uint8_t>{bytes.data(), bytes.size()};
   }
 
   bool operator==(const SaplingObjectId&) const;
   bool operator<(const SaplingObjectId&) const;
 
-  const folly::fbstring& getValue() const {
-    return value_;
+  size_t getHashCode() const noexcept {
+    return value_.getHashCode();
   }
 
   /**
@@ -136,7 +125,7 @@ class SaplingObjectId {
   /**
    * The serialized data as written in ObjectId.
    */
-  folly::fbstring value_;
+  ObjectId value_;
 };
 
 /**
@@ -199,7 +188,7 @@ template <>
 struct hash<facebook::eden::SaplingObjectId> {
   size_t operator()(
       const facebook::eden::SaplingObjectId& hash) const noexcept {
-    return std::hash<folly::fbstring>{}(hash.getValue());
+    return hash.getHashCode();
   }
 };
 } // namespace std

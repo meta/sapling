@@ -134,30 +134,14 @@ class FilteredObjectId {
   static FilteredObjectId fromObjectId(const ObjectId& id) {
     XLOGF(
         DBG9, "Constructing FilteredObjectId from ObjectId {}", id.asString());
-    return FilteredObjectId{id.getBytes()};
+    return FilteredObjectId{id};
   }
 
-  explicit FilteredObjectId(std::string str) : value_{std::move(str)} {
-    validate();
-  }
+  explicit FilteredObjectId(std::string_view str)
+      : FilteredObjectId{ObjectId{folly::ByteRange{folly::StringPiece{str}}}} {}
 
   explicit FilteredObjectId(folly::ByteRange bytes)
-      : value_{constructFromByteRange(bytes)} {
-    validate();
-  }
-
-  ~FilteredObjectId() = default;
-
-  FilteredObjectId(const FilteredObjectId& other) = default;
-  FilteredObjectId& operator=(const FilteredObjectId& other) = default;
-
-  FilteredObjectId(FilteredObjectId&& other) noexcept
-      : value_{std::exchange(other.value_, std::string{})} {}
-
-  FilteredObjectId& operator=(FilteredObjectId&& other) noexcept {
-    value_ = std::exchange(other.value_, std::string{});
-    return *this;
-  }
+      : FilteredObjectId{ObjectId{bytes}} {}
 
   /*
    * Returns the path portion of the *tree* FilteredObjectId. NOTE: This
@@ -186,8 +170,16 @@ class FilteredObjectId {
   bool operator==(const FilteredObjectId&) const;
   bool operator<(const FilteredObjectId&) const;
 
-  const std::string& getValue() const {
+  /**
+   * The serialized FilteredObjectId, as it appears in the ObjectIds that
+   * FilteredBackingStore hands out.
+   */
+  const ObjectId& oid() const& {
     return value_;
+  }
+
+  ObjectId oid() && {
+    return std::move(value_);
   }
 
   /**
@@ -236,16 +228,20 @@ class FilteredObjectId {
       std::shared_ptr<BackingStore> underlyingBackingStore);
 
  private:
-  static std::string constructFromByteRange(folly::ByteRange bytes) {
-    auto v = std::string{(const char*)bytes.data(), bytes.size()};
-    return v;
+  explicit FilteredObjectId(ObjectId serialized)
+      : value_{std::move(serialized)} {
+    validate();
+  }
+
+  folly::StringPiece bytes() const {
+    return folly::StringPiece{value_.getBytes()};
   }
 
   /**
    * Serialize the tree path, filter, and object data into a buffer that
    * will be stored in the Overlay.
    */
-  static std::string serializeTree(
+  static ObjectId serializeTree(
       RelativePathPiece path,
       std::string_view filterId,
       const ObjectId&);
@@ -254,13 +250,13 @@ class FilteredObjectId {
    * Serialize the blob object data into a buffer that will be stored in the
    * Overlay.
    */
-  static std::string serializeBlob(const ObjectId& object);
+  static ObjectId serializeBlob(const ObjectId& object);
 
   /**
    * Serialize the unfiltered tree object data into a buffer that will be
    * stored in the Overlay.
    */
-  static std::string serializeUnfilteredTree(const ObjectId& object);
+  static ObjectId serializeUnfilteredTree(const ObjectId& object);
 
   /**
    * Validate data found in value_.
@@ -275,7 +271,7 @@ class FilteredObjectId {
   /**
    * The serialized data as written in the Overlay.
    */
-  std::string value_;
+  ObjectId value_;
 };
 
 } // namespace facebook::eden
