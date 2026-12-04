@@ -7,6 +7,7 @@
 
 //! Unit tests for `MononokeRepos`. `mod tests;` submodule so `super` is the crate root.
 
+use std::future::Future;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -529,4 +530,197 @@ fn test_unload_if_idle_never_unloads_without_a_loader() {
         "nothing could build the repo again"
     );
     assert_eq!(repos.get_by_name("foo").as_deref(), Some(&100));
+}
+
+#[mononoke::test]
+async fn test_add_eager_repo_builds_now_and_keeps_the_repo_built() {
+    let loader = Arc::new(CountingLoader::default());
+    let repos: MononokeRepos<i32> = MononokeRepos::new_lazy(Arc::new(NeverLoads));
+
+    let repo = repos
+        .add_eager_repo("foo", 1, loader.clone())
+        .await
+        .unwrap();
+    assert_eq!(*repo, 42);
+    assert_eq!(loader.calls.load(Ordering::SeqCst), 1);
+    drop(repo);
+
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&42));
+    assert_eq!(repos.get_by_id(1).as_deref(), Some(&42));
+    assert!(
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "its readers may use `get_by_name` alone, which never builds it again"
+    );
+}
+
+#[mononoke::test]
+async fn test_add_eager_repo_returns_a_built_repo_without_building() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new_lazy(Arc::new(NeverLoads));
+    repos.add("foo", 1, 100);
+
+    let repo = repos
+        .add_eager_repo("foo", 1, Arc::new(NeverLoads))
+        .await
+        .unwrap();
+    assert_eq!(*repo, 100);
+}
+
+#[mononoke::test]
+async fn test_add_eager_repo_keeps_a_lazy_repo_built() {
+    let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
+
+    let repo = repos
+        .add_eager_repo("foo", 1, Arc::new(NeverLoads))
+        .await
+        .unwrap();
+    assert_eq!(*repo, 100);
+    drop(repo);
+    assert!(
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "an eager assignment keeps the repo built, even when a request built it first"
+    );
+}
+
+#[mononoke::test]
+async fn test_add_eager_repo_during_a_first_request_builds_once() {
+    let gate = Arc::new(Gate::default());
+    let (repos, request) = bounded(start_build(&gate)).await;
+
+    let add = {
+        let repos = Arc::clone(&repos);
+        mononoke::spawn_task(
+            async move { repos.add_eager_repo("foo", 1, Arc::new(NeverLoads)).await },
+        )
+    };
+    gate.release.notify_one();
+
+    let requested = bounded(request)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("foo is assigned");
+    let added = bounded(add).await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&requested, &added), "one build serves both");
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
+}
+
+/// Fails the test rather than hanging it if `future` never finishes.
+async fn bounded<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(60), future)
+        .await
+        .expect("timed out")
+}
+
+/// Starts an eager add of `foo` with a gated build, returning once the build
+/// is in flight.
+async fn start_eager_add(
+    gate: &Arc<Gate>,
+    repos: &Arc<MononokeRepos<i32>>,
+) -> JoinHandle<Result<Arc<i32>>> {
+    let add = {
+        let repos = Arc::clone(repos);
+        let loader = Arc::new(GatedLoader(Arc::clone(gate)));
+        mononoke::spawn_task(async move { repos.add_eager_repo("foo", 1, loader).await })
+    };
+    bounded(gate.started.notified()).await;
+    add
+}
+
+#[mononoke::test]
+async fn test_concurrent_eager_adds_share_one_build() {
+    let gate = Arc::new(Gate::default());
+    let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(NeverLoads)));
+    let add = start_eager_add(&gate, &repos).await;
+    // `NeverLoads` panics if reached: the second add joins the build in flight.
+    let mut joined = Box::pin(repos.add_eager_repo("foo", 1, Arc::new(NeverLoads)));
+    assert!(futures::poll!(joined.as_mut()).is_pending());
+
+    gate.release.notify_one();
+    let added = bounded(add).await.unwrap().unwrap();
+    let joined = bounded(joined).await.unwrap();
+    assert!(Arc::ptr_eq(&added, &joined), "one build serves both");
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
+}
+
+#[mononoke::test]
+async fn test_a_repo_removed_during_its_eager_add_is_not_resurrected() {
+    let gate = Arc::new(Gate::default());
+    let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(NeverLoads)));
+    let add = start_eager_add(&gate, &repos).await;
+
+    // `on_drop_shard` while the build is in flight.
+    repos.remove("foo");
+    gate.release.notify_one();
+
+    // The caller that started the build fails, as the repo is not served.
+    let err = bounded(add).await.unwrap().unwrap_err();
+    assert!(
+        err.to_string().contains("Repo foo was removed"),
+        "unexpected error: {err:#}"
+    );
+    assert!(repos.get_by_name("foo").is_none(), "removed repo came back");
+    assert_eq!(repos.iter_names().count(), 0);
+}
+
+#[mononoke::test]
+async fn test_a_failed_eager_add_leaves_the_repo_registered_and_eager() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new_lazy(Arc::new(CountingLoader::default()));
+
+    let err = repos
+        .add_eager_repo("foo", 1, Arc::new(FailingLoader))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("no config for foo"),
+        "unexpected error: {err:#}"
+    );
+    assert_eq!(repos.iter_names().collect::<Vec<_>>(), vec!["foo"]);
+    assert!(repos.get_by_name("foo").is_none(), "the repo is not built");
+
+    // `NeverLoads` panics if reached: the failure is held, not built again.
+    let err = repos
+        .add_eager_repo("foo", 1, Arc::new(NeverLoads))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("Not retrying build of repo foo"),
+        "unexpected error: {err:#}"
+    );
+
+    // Once the hold expires, a first request builds the repo, which stays
+    // built: the failed adds made it eager.
+    let repo_slot = repos.name_to_repo_map.load().get("foo").cloned().unwrap();
+    repo_slot.expire_cached_failure();
+    assert_eq!(repos.get("foo").await.unwrap().as_deref(), Some(&42));
+    assert!(
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "the failed adds made the repo eager"
+    );
+}
+
+#[mononoke::test]
+async fn test_a_dropped_eager_add_leaves_an_eager_repo_and_its_build() {
+    let gate = Arc::new(Gate::default());
+    let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(NeverLoads)));
+    let add = start_eager_add(&gate, &repos).await;
+
+    // The caller gives up on the add while its build is in flight, such as a
+    // Git server request whose rescue adds the repo.
+    add.abort();
+    assert!(bounded(add).await.unwrap_err().is_cancelled());
+    assert_eq!(repos.iter_names().collect::<Vec<_>>(), vec!["foo"]);
+
+    // The build carries on, and lands in the repo's slot.
+    gate.release.notify_one();
+    let repo = bounded(repos.get("foo"))
+        .await
+        .unwrap()
+        .expect("foo is assigned");
+    assert_eq!(*repo, 42);
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
+    drop(repo);
+    assert!(
+        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
+        "the add made the repo eager before it was dropped"
+    );
 }

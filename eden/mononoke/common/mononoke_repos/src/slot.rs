@@ -280,7 +280,7 @@ impl<R> RepoSlot<R> {
     /// Brings a cached failure's retry window forward to now, so a test can
     /// observe the retry without sleeping out the real one.
     #[cfg(test)]
-    fn expire_cached_failure(&self) {
+    pub(crate) fn expire_cached_failure(&self) {
         let _transition = self.transition.write();
         let SlotState::Failed { error, .. } = &**self.state.load() else {
             return;

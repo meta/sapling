@@ -129,8 +129,13 @@ impl<R> MononokeRepos<R> {
 
     /// Private method that performs the add/update operations without lock-related
     /// logic. The public accessors to this method ensure that the lock is
-    /// acquired before this method is invoked.
-    fn add_or_update_inner(&self, repo_name: &str, repo_id: i32, repo_slot: RepoSlot<R>) {
+    /// acquired before this method is invoked. Returns the slot it added.
+    fn add_or_update_inner(
+        &self,
+        repo_name: &str,
+        repo_id: i32,
+        repo_slot: RepoSlot<R>,
+    ) -> Arc<RepoSlot<R>> {
         // First, add the repo-id to repo-name mapping since the actual
         // repo addition should be the last step.
         let id_to_name_map = self.id_to_name_map.load();
@@ -149,8 +154,10 @@ impl<R> MononokeRepos<R> {
                 .iter()
                 .map(|(name, repo_slot)| (name.to_string(), Arc::clone(repo_slot))),
         );
-        new_name_to_repo_map.insert(repo_name.to_string(), Arc::new(repo_slot));
+        let repo_slot = Arc::new(repo_slot);
+        new_name_to_repo_map.insert(repo_name.to_string(), Arc::clone(&repo_slot));
         self.name_to_repo_map.store(Arc::new(new_name_to_repo_map));
+        repo_slot
     }
 
     /// Adds a new repo corresponding to the provided repo-name
@@ -180,16 +187,17 @@ impl<R> MononokeRepos<R> {
     /// No-op if the repo is already present: registering an assignment only
     /// ever adds one, and never un-builds a repo that is already loaded.
     pub fn add_lazy_repo(&self, repo_name: &str, repo_id: i32) {
-        // Acquire the lock to avoid race conditions during update.
-        let lock = self.update_lock.lock();
+        self.get_or_add_lazy_slot(repo_name, repo_id);
+    }
+
+    /// The repo's slot, adding a lazy one if the repo is absent.
+    fn get_or_add_lazy_slot(&self, repo_name: &str, repo_id: i32) -> Arc<RepoSlot<R>> {
+        let _lock = self.update_lock.lock();
         // Presence check under update_lock is atomic vs add/remove/populate.
-        if self.name_to_repo_map.load().contains_key(repo_name) {
-            drop(lock);
-            return;
+        if let Some(repo_slot) = self.name_to_repo_map.load().get(repo_name) {
+            return Arc::clone(repo_slot);
         }
-        self.add_or_update_inner(repo_name, repo_id, RepoSlot::lazy(repo_name.to_string()));
-        // Drop the lock to allow other threads to update the repos.
-        drop(lock);
+        self.add_or_update_inner(repo_name, repo_id, RepoSlot::lazy(repo_name.to_string()))
     }
 
     /// Attempts to add a new repo corresponding to the provided repo-name
@@ -350,6 +358,41 @@ impl<R> MononokeRepos<R> {
         };
 
         repo_slot.get_or_build(loader).await.map(Some)
+    }
+
+    /// Builds the repo now with `loader`, through its slot, adding it as a
+    /// lazy repo first if it is absent: concurrent callers share one build, and
+    /// a built repo is returned as is. The repo is eager from the call on, like
+    /// a repo added with [`Self::add`]: once built, it stays built however long
+    /// it is idle, even if this call failed or was dropped and a request built
+    /// it.
+    ///
+    /// A failed build leaves the repo registered but unbuilt, and its failure
+    /// is held for 10 s, as for a first request: a call after that builds it
+    /// again. Dropping the call revokes nothing, as the build carries on in the
+    /// slot. A repo removed while it builds is not added back, and the call
+    /// fails.
+    pub async fn add_eager_repo(
+        &self,
+        repo_name: &str,
+        repo_id: i32,
+        loader: Arc<dyn RepoLoader<R>>,
+    ) -> Result<Arc<R>>
+    where
+        R: Send + Sync + 'static,
+    {
+        let repo_slot = self.get_or_add_lazy_slot(repo_name, repo_id);
+        repo_slot.make_sticky();
+        let repo = repo_slot.get_or_build(loader).await?;
+        if !self
+            .name_to_repo_map
+            .load()
+            .get(repo_name)
+            .is_some_and(|current| Arc::ptr_eq(current, &repo_slot))
+        {
+            bail!("Repo {repo_name} was removed");
+        }
+        Ok(repo)
     }
 
     /// Like [`Self::get_by_id`], for a repo that another repo depends on, such
