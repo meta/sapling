@@ -5,7 +5,7 @@ oncall("scm_client_infra")
 
 cpp_unittest(
     name = "test",
-    srcs = glob(["*Test.cpp"]),
+    srcs = glob(["*Test.cpp"], exclude = ["StickyModeTest.cpp"]),
     network_access = network_access_utils.none(),
     deps = [
         "fbsource//third-party/googletest:gtest",
@@ -32,5 +32,16 @@ cpp_unittest(
         "//eden/fs/utils:process_access_log",
         "//fb303:service_data",
         "//fb303:thread_cached_service_data",
+    ],
+)
+
+cpp_unittest(
+    name = "sticky_mode_test",
+    srcs = ["StickyModeTest.cpp"],
+    compatible_with = ["ovr_config//os:macos"],
+    network_access = network_access_utils.none(),
+    deps = [
+        "fbsource//third-party/googletest:gtest",
+        "//eden/fs/nfs:nfs_utils",
     ],
 )

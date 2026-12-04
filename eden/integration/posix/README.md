@@ -134,12 +134,13 @@ marked `EdenFS bug:` in the tests, so a fix makes them portable.
    a POSIX deviation (the caller sees EOPNOTSUPP, then a working
    `posix_fallocate`), so `test_fallocate_keep_size` pins what the caller
    sees and notes the side effect.
-6. **Over NFS, `chmod` accepts the bits FUSE refuses, and loses the sticky
-   bit.** The NFS server stores S_ISUID, S_ISGID and S_ISVTX from a SETATTR
-   (FUSE answers EPERM, see below); S_ISUID and S_ISGID are then reported,
-   but `modeToNfsMode` never reports S_ISVTX, so `chmod(dir, 0o1755)`
-   silently yields 0o755. Cases: `test_exist_ok_s_isgid_directory` runs
-   CPython's setgid flow over NFS; the sticky bit has no test.
+6. **Fixed: NFS mode reporting preserves the sticky bit.** The NFS server
+   stores S_ISUID, S_ISGID and S_ISVTX from a SETATTR (FUSE answers EPERM,
+   see below); `modeToNfsMode` now reports all three. `StickyModeTest`
+   covers that conversion and `statToFattr3` on macOS with an in-memory
+   `struct stat`, not a mounted `chmod` or sticky-directory permission-
+   enforcement flow. `test_exist_ok_s_isgid_directory` continues to cover
+   CPython's setgid flow over NFS.
 
 ### 2. EdenFS by design
 

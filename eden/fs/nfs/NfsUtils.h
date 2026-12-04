@@ -95,6 +95,7 @@ inline uint32_t modeToNfsMode(mode_t mode) {
 #ifndef _WIN32
   nfsMode |= mode & S_ISUID ? kSUIDBit : 0;
   nfsMode |= mode & S_ISGID ? kGIDBit : 0;
+  nfsMode |= mode & S_ISVTX ? kSaveSwappedTextBit : 0;
 #endif
 
   return nfsMode;

@@ -36,3 +36,13 @@ eden_add_test(eden_fs_nfs_test
     edencommon::edencommon_utils
     fb303::fb303
 )
+
+if (APPLE)
+  eden_add_test(eden_fs_nfs_test_sticky_mode_test
+    SRCS
+      StickyModeTest.cpp
+    DEPS
+      ${LIBGMOCK_LIBRARIES}
+      eden_fs_nfs_nfs_utils
+  )
+endif ()
