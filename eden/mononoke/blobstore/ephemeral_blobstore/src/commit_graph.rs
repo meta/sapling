@@ -215,6 +215,11 @@ impl EphemeralOnlyChangesetStorage {
         ctx: &CoreContext,
         cs_ids: Vec<ChangesetId>,
     ) -> Result<Vec<ChangesetId>> {
+        // MySQL rejects the `IN ()` an empty list would produce.
+        if cs_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let found_cs_ids = SelectChangesets::query(
             &self.connections.read_connection,
             ctx.sql_query_telemetry(),
@@ -667,6 +672,30 @@ mod test {
             found.into_keys().collect::<Vec<_>>(),
             vec![ONES_CSID],
             "only the persistent changeset counts as stored"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn known_changesets_with_empty_and_partial_lists(fb: FacebookInit) -> Result<()> {
+        let (ctx, repo_blobstore, eph) = bootstrap(fb)?;
+        let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+        let storage = ephemeral_only_storage(&bubble, repo_blobstore);
+        storage
+            .add(&ctx, &edges_with_parents(TWOS_CSID, 2, vec![ONES_CSID]))
+            .await?;
+
+        assert_eq!(
+            storage.known_changesets(&ctx, vec![]).await?,
+            Vec::<ChangesetId>::new(),
+            "an empty lookup finds nothing"
+        );
+        assert_eq!(
+            storage
+                .known_changesets(&ctx, vec![ONES_CSID, TWOS_CSID])
+                .await?,
+            vec![TWOS_CSID],
+            "only the bubble changeset is known; its parent lives outside the bubble"
         );
         Ok(())
     }
