@@ -273,20 +273,6 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
    *
    * Return the tree aux data and where it was found.
    */
-  virtual folly::SemiFuture<GetTreeAuxResult> getTreeMetadata(
-      const ObjectId& id,
-      const ObjectFetchContextPtr& context) {
-    // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
-    return folly::coro::co_invoke(
-               [this](ObjectId ownedId, ObjectFetchContextPtr ownedContext)
-                   -> folly::coro::Task<GetTreeAuxResult> {
-                 co_return co_await co_getTreeMetadata(ownedId, ownedContext);
-               },
-               ObjectId{id},
-               context.copy())
-        .semi();
-  }
-
   virtual folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) = 0;

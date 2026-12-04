@@ -1116,35 +1116,6 @@ std::string SaplingBackingStore::staticRenderObjectId(
   return fmt::format("{}:{}", slOid.node(), slOid.path());
 }
 
-folly::SemiFuture<BackingStore::GetTreeAuxResult>
-SaplingBackingStore::getTreeMetadata(
-    const ObjectId& id,
-    const ObjectFetchContextPtr& context) {
-  DurationScope<EdenStats> scope{
-      stats_, &SaplingBackingStoreStats::getTreeMetadata};
-
-  SlOidView slOid{id};
-
-  logBackingStoreFetch(
-      *context,
-      folly::Range{&slOid, 1},
-      ObjectFetchContext::ObjectType::TreeMetadata);
-
-  auto auxData = getLocalTreeMetadata(slOid);
-  if (auxData.hasValue() && auxData.value()) {
-    stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataSuccess);
-    stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataLocal);
-    return folly::makeSemiFuture(
-        GetTreeAuxResult{
-            std::move(auxData.value()),
-            ObjectFetchContext::Origin::FromDiskCache});
-  }
-
-  return getTreeMetadataEnqueue(slOid, context)
-      .ensure([scope = std::move(scope)] {})
-      .semi();
-}
-
 folly::coro::now_task<BackingStore::GetTreeAuxResult>
 SaplingBackingStore::co_getTreeMetadata(
     const ObjectId& id,

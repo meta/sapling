@@ -483,9 +483,6 @@ class SaplingBackingStore final
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 
-  folly::SemiFuture<GetTreeAuxResult> getTreeMetadata(
-      const ObjectId& id,
-      const ObjectFetchContextPtr& context) override;
   folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
