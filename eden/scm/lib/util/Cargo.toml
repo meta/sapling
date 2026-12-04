@@ -35,12 +35,12 @@ tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.186"
-nix = { version = "0.31.3", features = ["user"], default-features = false }
+nix = { version = "0.32.0", features = ["user"], default-features = false }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.186"
-nix = { version = "0.31.3", features = ["user"], default-features = false }
+nix = { version = "0.32.0", features = ["user"], default-features = false }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
