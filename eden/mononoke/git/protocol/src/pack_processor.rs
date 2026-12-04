@@ -38,10 +38,9 @@ use gix_object::encode::loose_header;
 use gix_pack::cache::Never;
 use gix_pack::data;
 use gix_pack::data::File;
-use gix_pack::data::decode::Error as PackError;
+use gix_pack::data::decode::DeltaBaseUnresolved;
 use gix_pack::data::decode::entry::ResolvedBase;
 use gix_pack::data::input::Entry as InputEntry;
-use gix_pack::data::input::Error as InputError;
 use mononoke_macros::mononoke;
 use mononoke_types::hash::GitSha1;
 use rayon::iter::IntoParallelIterator;
@@ -315,7 +314,7 @@ fn process_pack_entries(
                 into_data_entry(entry.clone()),
                 &mut output,
                 &mut Default::default(),
-                &|oid, out| resolve_delta(oid, out, &prereq_objects),
+                &|oid, out| Ok(resolve_delta(oid, out, &prereq_objects)),
                 &mut Never,
             );
             match outcome {
@@ -337,10 +336,10 @@ fn process_pack_entries(
                     let processed_entry = PackEntry::Processed((id, object));
                     anyhow::Ok(processed_entry)
                 }
-                Err(e) => match e {
-                    PackError::DeltaBaseUnresolved(_) => anyhow::Ok(PackEntry::Pending(entry)),
-                    _ => Err(e).context(err_context),
-                },
+                Err(e) if e.downcast_any_ref::<DeltaBaseUnresolved>().is_some() => {
+                    anyhow::Ok(PackEntry::Pending(entry))
+                }
+                Err(e) => Err(e).context(err_context),
             }
         })
         .collect::<Result<HashSet<PackEntry>>>()
@@ -397,7 +396,7 @@ async fn parse_stored_pack(
         None => pack_file
             .streaming_iter()
             .context("Failure in iterating packfile")?
-            .collect::<Result<Vec<_>, InputError>>()?,
+            .collect::<Result<Vec<_>, _>>()?,
     };
 
     // Process all the entries. Weight is tracked inline inside

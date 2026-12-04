@@ -45,7 +45,7 @@ futures_watchdog = { version = "0.1.0", path = "../../../common/futures_watchdog
 git_source_of_truth = { version = "0.1.0", path = "../../../repo_attributes/git_source_of_truth" }
 git_symbolic_refs = { version = "0.1.0", path = "../../../repo_attributes/git_symbolic_refs" }
 git_types = { version = "0.1.0", path = "../../../git/git_types" }
-gix-hash = { version = "0.26.2", features = ["sha1"] }
+gix-hash = { version = "0.28.1", features = ["sha1"] }
 hooks = { version = "0.1.0", path = "../../../features/hooks" }
 itertools = "0.15.0"
 justknobs_ext = { version = "0.1.0", path = "../../../common/rust/justknobs_ext" }

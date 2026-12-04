@@ -17,7 +17,7 @@ commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/c
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 filestore = { version = "0.1.0", path = "../../repo_attributes/filestore" }
 git_ref_content_mapping = { version = "0.1.0", path = "../../repo_attributes/git_ref_content_mapping" }
-gix-hash = { version = "0.26.2", features = ["sha1"] }
+gix-hash = { version = "0.28.1", features = ["sha1"] }
 import_tools = { version = "0.1.0", path = "../import_tools" }
 mononoke_api = { version = "0.1.0", path = "../../mononoke_api" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }

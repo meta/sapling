@@ -32,10 +32,10 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_watchdog = { version = "0.1.0", path = "../../common/futures_watchdog" }
 git_delta = { version = "0.1.0", path = "../../third_party/git_delta" }
 git_types_thrift = { version = "0.1.0", path = "if" }
-gix-actor = "0.42.0"
-gix-hash = { version = "0.26.2", features = ["sha1"] }
-gix-object = "0.64.1"
-gix-pack = "0.74.2"
+gix-actor = "0.44.1"
+gix-hash = { version = "0.28.1", features = ["sha1"] }
+gix-object = "0.66.1"
+gix-pack = "0.76.0"
 itertools = "0.15.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }
 manifest = { version = "0.1.0", path = "../../manifest" }

@@ -32,10 +32,10 @@ git_env = { version = "0.1.0", path = "../../../git/git_env" }
 git_source_of_truth = { version = "0.1.0", path = "../../../repo_attributes/git_source_of_truth" }
 git_symbolic_refs = { version = "0.1.0", path = "../../../repo_attributes/git_symbolic_refs" }
 git_types = { version = "0.1.0", path = "../../../git/git_types" }
-gix-hash = { version = "0.26.2", features = ["sha1"] }
-gix-object = "0.64.1"
-gix-packetline = { version = "0.22.2", features = ["blocking-io"] }
-gix-transport = "0.59.2"
+gix-hash = { version = "0.28.1", features = ["sha1"] }
+gix-object = "0.66.1"
+gix-packetline = { version = "0.24.2", features = ["blocking-io"] }
+gix-transport = "0.61.0"
 gotham = "0.8.1"
 gotham_derive = "0.8.1"
 gotham_ext = { version = "0.1.0", path = "../../../common/gotham_ext" }
