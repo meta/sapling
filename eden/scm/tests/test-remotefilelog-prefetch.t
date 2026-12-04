@@ -65,6 +65,7 @@ Now we do have aux data locally:
                       flags: None,
                   },
                   acl_children_indices: None,
+                  aux: None,
                   content: OnceLock(
                       <uninit>,
                   ),
@@ -104,6 +105,7 @@ Make sure we don't have aux data yet:
                       flags: None,
                   },
                   acl_children_indices: None,
+                  aux: None,
                   content: OnceLock(
                       <uninit>,
                   ),

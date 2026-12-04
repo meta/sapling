@@ -377,6 +377,7 @@ Verify we do have tree locally, but don't have aux data locally:
                               flags: None,
                           },
                           acl_children_indices: None,
+                          aux: None,
                           content: OnceLock(
                               <uninit>,
                           ),

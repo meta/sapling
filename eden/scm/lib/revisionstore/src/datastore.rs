@@ -158,6 +158,7 @@ mod tests {
             api: *meta,
             uncompressed: false,
             acl_children_indices: None,
+            aux: None,
         }
         .write(&mut buf)
         .expect("write");

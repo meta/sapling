@@ -7,6 +7,7 @@
 
 use std::io::Cursor;
 use std::io::Write;
+use std::ops::Range;
 
 use anyhow::Result;
 use byteorder::BigEndian;
@@ -34,6 +35,9 @@ pub struct InternalMetadata {
     pub uncompressed: bool,
     /// VLQ-encoded indices of directory children (in manifest blob order) that have `has_acl`.
     pub acl_children_indices: Option<Vec<u32>>,
+    /// Aux data of a tree and its children, serialized by `indexedlogdatastore::TreeAux`.
+    /// Opaque here: this layer only frames it.
+    pub aux: Option<Vec<u8>>,
 }
 
 impl Metadata {
@@ -56,6 +60,7 @@ impl Metadata {
             api: *self,
             uncompressed: false,
             acl_children_indices: None,
+            aux: None,
         }
         .write(writer)
     }
@@ -84,6 +89,11 @@ impl InternalMetadata {
             buf.write_vlq(vlq_buf.len() as u64)?;
             buf.write_all(&vlq_buf)?;
         }
+        if let Some(aux) = &self.aux {
+            buf.write_u8(b'x')?;
+            buf.write_vlq(aux.len() as u64)?;
+            buf.write_all(aux)?;
+        }
 
         writer.write_u32::<BigEndian>(buf.len() as u32)?;
         writer.write_all(buf.as_ref())?;
@@ -98,11 +108,21 @@ impl InternalMetadata {
     }
 
     pub fn read(cur: &mut Cursor<&[u8]>) -> Result<Self> {
+        let (mut metadata, aux) = Self::read_with_aux_range(cur)?;
+        metadata.aux = aux.map(|range| cur.get_ref()[range].to_vec());
+        Ok(metadata)
+    }
+
+    /// Like `read`, but leaves `aux` unset and returns the byte range the aux
+    /// data occupies in the cursor's buffer, so a caller that owns that buffer
+    /// can refer to the aux data without copying it.
+    pub fn read_with_aux_range(cur: &mut Cursor<&[u8]>) -> Result<(Self, Option<Range<usize>>)> {
         let metadata_len = cur.read_u32::<BigEndian>()? as u64;
         let mut size: Option<u64> = None;
         let mut flags: Option<u64> = None;
         let mut uncompressed = false;
         let mut acl_children_indices: Option<Vec<u32>> = None;
+        let mut aux: Option<Range<usize>> = None;
         let start_offset = cur.position();
         while cur.position() < start_offset + metadata_len {
             let key = cur.read_u8()?;
@@ -137,6 +157,24 @@ impl InternalMetadata {
                 continue;
             }
 
+            if key == b'x' {
+                // Aux data uses a VLQ length prefix.
+                let value_len: u64 = cur.read_vlq()?;
+                let value_start = cur.position() as usize;
+                let buf = cur.get_ref();
+                let value_end = value_start
+                    .checked_add(value_len as usize)
+                    .filter(|&end| end <= buf.len())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "aux data length {value_len} exceeds buffer at offset {value_start}"
+                        )
+                    })?;
+                aux = Some(value_start..value_end);
+                cur.set_position(value_end as u64);
+                continue;
+            }
+
             let value_len = cur.read_u16::<BigEndian>()? as usize;
             let value_start = cur.position() as usize;
             let buf = cur.get_ref();
@@ -157,11 +195,15 @@ impl InternalMetadata {
             cur.set_position(value_end as u64);
         }
 
-        Ok(Self {
-            api: Metadata { flags, size },
-            uncompressed,
-            acl_children_indices,
-        })
+        Ok((
+            Self {
+                api: Metadata { flags, size },
+                uncompressed,
+                acl_children_indices,
+                aux: None,
+            },
+            aux,
+        ))
     }
 }
 
@@ -220,7 +262,7 @@ mod tests {
         }
 
         fn test_roundtrip_metadata(size: Option<u64>, flags: Option<u64>) -> bool {
-            let meta = InternalMetadata { api: Metadata {size, flags }, uncompressed: false, acl_children_indices: None };
+            let meta = InternalMetadata { api: Metadata {size, flags }, uncompressed: false, acl_children_indices: None, aux: None };
             let mut buf: Vec<u8> = vec![];
             meta.write(&mut buf).expect("write");
             let read_meta = InternalMetadata::read(&mut Cursor::new(&buf)).expect("read");
@@ -252,6 +294,7 @@ mod tests {
             },
             uncompressed: false,
             acl_children_indices: None,
+            aux: None,
         };
         let mut buf = vec![];
         meta.write(&mut buf).unwrap();
@@ -268,6 +311,7 @@ mod tests {
             },
             uncompressed: false,
             acl_children_indices: Some(vec![]),
+            aux: None,
         };
         let mut buf = vec![];
         meta.write(&mut buf).unwrap();
@@ -285,6 +329,7 @@ mod tests {
             },
             uncompressed: true,
             acl_children_indices: Some(indices.clone()),
+            aux: None,
         };
         let mut buf = vec![];
         meta.write(&mut buf).unwrap();
@@ -305,6 +350,7 @@ mod tests {
             },
             uncompressed: false,
             acl_children_indices: Some(indices.clone()),
+            aux: None,
         };
         let mut buf = vec![];
         meta.write(&mut buf).unwrap();
@@ -322,10 +368,41 @@ mod tests {
             },
             uncompressed: false,
             acl_children_indices: Some(indices.clone()),
+            aux: None,
         };
         let mut buf = vec![];
         meta.write(&mut buf).unwrap();
         let read = InternalMetadata::read(&mut Cursor::new(buf.as_slice())).unwrap();
         assert_eq!(read.acl_children_indices, Some(indices));
+    }
+
+    #[test]
+    fn test_aux_roundtrip() {
+        let aux = (0u8..200).collect::<Vec<u8>>();
+        let meta = InternalMetadata {
+            api: Metadata {
+                size: Some(7),
+                flags: None,
+            },
+            uncompressed: true,
+            acl_children_indices: Some(vec![3]),
+            aux: Some(aux.clone()),
+        };
+        let mut buf = vec![];
+        meta.write(&mut buf).unwrap();
+        let read = InternalMetadata::read(&mut Cursor::new(buf.as_slice())).unwrap();
+        assert_eq!(read.aux, Some(aux));
+        assert_eq!(read.acl_children_indices, Some(vec![3]));
+        assert!(read.uncompressed);
+        assert_eq!(read.api.size, Some(7));
+    }
+
+    #[test]
+    fn test_aux_len_past_end_of_buffer() {
+        // 'x' with a VLQ length of 200 in a 6 byte buffer.
+        let buf = vec![0x00, 0x00, 0x00, 0x03, b'x', 0xc8, 0x01];
+        let err = InternalMetadata::read(&mut Cursor::new(buf.as_slice()))
+            .expect_err("an aux length past the end of the buffer should be an error");
+        assert!(err.to_string().contains("exceeds buffer"), "{err}");
     }
 }

@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ use crate::indexedlogdatastore::Entry;
 use crate::scmstore::file::FileAuxData;
 use crate::scmstore::tree::TreeAuxData;
 use crate::scmstore::tree::TreeEntryWithAux;
+use crate::scmstore::tree::types::inline_aux;
 
 /// A minimal tree enum that simply wraps the possible underlying tree types,
 /// with no processing.
@@ -157,8 +159,14 @@ impl LazyTree {
         })
     }
 
-    /// Convert the LazyTree to an indexedlog Entry, if it should ever be written to IndexedLog cache
-    pub(crate) fn indexedlog_cache_entry(&self, node: Id20) -> Result<Option<Entry>> {
+    /// Convert the LazyTree to an indexedlog Entry, if it should ever be written to IndexedLog cache.
+    /// With `write_inline_aux`, a tree from the server also records its own and its children's
+    /// aux data in the entry (see `inline_aux`).
+    pub(crate) fn indexedlog_cache_entry(
+        &self,
+        node: Id20,
+        write_inline_aux: bool,
+    ) -> Result<Option<Entry>> {
         use LazyTree::*;
         Ok(match self {
             IndexedLog(entry_with_aux, ..) => Some(entry_with_aux.entry.clone()),
@@ -166,20 +174,39 @@ impl LazyTree {
                 let data = entry.data(*verify_hash)?;
                 let mut cache_entry = Entry::new(node, data.clone(), Metadata::default());
 
-                let acl_children = self.children_with_acl()?;
-                if !acl_children.is_empty() {
-                    let acl_hgids: HashSet<HgId> =
-                        acl_children.iter().map(|(_, hgid)| *hgid).collect();
+                let record_aux =
+                    write_inline_aux && (entry.children.is_some() || entry.tree_aux_data.is_some());
+                let acl_hgids: HashSet<HgId> = self
+                    .children_with_acl()?
+                    .into_iter()
+                    .map(|(_, hgid)| hgid)
+                    .collect();
+                if record_aux || !acl_hgids.is_empty() {
+                    // One walk of the manifest pairs each entry with the aux data the
+                    // response carried for it and finds the ACL children's positions.
                     let manifest_entry = ManifestTreeEntry(data, *format);
-                    let mut indices = Vec::new();
-                    for (idx, elem) in manifest_entry.iter_owned()?.enumerate() {
-                        let (_, hgid, _) = elem?;
+                    let mut child_aux = self.child_aux_lookup();
+                    let mut children_aux = Vec::new();
+                    let mut acl_indices = Vec::new();
+                    for (idx, elem) in manifest_entry.iter()?.enumerate() {
+                        let (_, hgid, flag) = elem?;
+                        if record_aux {
+                            children_aux.push(child_aux(hgid, flag));
+                        }
                         if acl_hgids.contains(&hgid) {
-                            indices.push(idx as u32);
+                            acl_indices.push(idx as u32);
                         }
                     }
-                    if !indices.is_empty() {
-                        cache_entry.set_acl_children_indices(indices);
+                    if record_aux
+                        && let Some(aux) = inline_aux::encode(
+                            entry.tree_aux_data.as_ref(),
+                            children_aux.into_iter(),
+                        )?
+                    {
+                        cache_entry.set_aux(aux);
+                    }
+                    if !acl_indices.is_empty() {
+                        cache_entry.set_acl_children_indices(acl_indices);
                     }
                 }
 
@@ -187,6 +214,15 @@ impl LazyTree {
             }
             Cas(cas, ..) => {
                 let mut cache_entry = Entry::new(node, cas.blob.clone(), Metadata::default());
+                if write_inline_aux
+                    && let Some(aux) = inline_aux::encode(
+                        Some(&cas.aux_data()),
+                        cas.entries()
+                            .map(|(_, entry)| Some(CasTree::entry_aux(entry))),
+                    )?
+                {
+                    cache_entry.set_aux(aux);
+                }
                 let indices: Vec<u32> = cas
                     .entries()
                     .enumerate()
@@ -231,6 +267,26 @@ impl LazyTree {
     pub fn children_aux_data(&self) -> Vec<(HgId, AuxData)> {
         use LazyTree::*;
         match self {
+            IndexedLog(entry_with_aux, format) => {
+                let Some(aux) = entry_with_aux.entry.aux() else {
+                    return Vec::new();
+                };
+                let decoded = entry_with_aux
+                    .content()
+                    .map(|content| ManifestTreeEntry(content, *format))
+                    .and_then(|manifest| inline_aux::decode_children(aux, &manifest));
+                match decoded {
+                    Ok(children) => children,
+                    Err(err) => {
+                        tracing::warn!(
+                            node = %entry_with_aux.node(),
+                            ?err,
+                            "ignoring corrupt inline tree aux data"
+                        );
+                        Vec::new()
+                    }
+                }
+            }
             SaplingRemoteApi(entry, ..) => {
                 entry.children.as_ref().map_or_else(Vec::new, |children| {
                     children
@@ -242,18 +298,7 @@ impl LazyTree {
                                     tracing::warn!("Error fetching child entry: {:?}", err);
                                 })
                                 .ok()?;
-                            match child_entry {
-                                TreeChildEntry::File(file_entry) => {
-                                    file_entry.file_metadata.clone().map(|file_metadata| {
-                                        (file_entry.key.hgid, AuxData::File(file_metadata.into()))
-                                    })
-                                }
-                                TreeChildEntry::Directory(dir_entry) => {
-                                    dir_entry.tree_aux_data.map(|dir_metadata| {
-                                        (dir_entry.key.hgid, AuxData::Tree(dir_metadata))
-                                    })
-                                }
-                            }
+                            Some((child_hgid(child_entry), child_aux(child_entry)?))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -262,7 +307,86 @@ impl LazyTree {
                 .entries()
                 .map(|(_, entry)| (CasTree::entry_hgid(entry), CasTree::entry_aux(entry)))
                 .collect(),
-            _ => Vec::new(),
+            Null => Vec::new(),
+        }
+    }
+
+    /// A lookup for the aux data of each child, to be called once per manifest
+    /// entry in iteration order with the entry's hgid and flag. Inline aux data
+    /// and CAS entries are positional, so the arguments are only consulted for
+    /// a SaplingRemoteApi tree, whose children are found by their hgid and
+    /// kind: a file and a directory can have the same hgid.
+    pub(crate) fn child_aux_lookup<'a>(
+        &'a self,
+    ) -> Box<dyn FnMut(HgId, TreeItemFlag) -> Option<AuxData> + Send + 'a> {
+        use LazyTree::*;
+        match self {
+            IndexedLog(entry_with_aux, ..) => {
+                let node = entry_with_aux.node();
+                let reader = entry_with_aux
+                    .entry
+                    .aux()
+                    .map(inline_aux::ChildAuxReader::new)
+                    .transpose();
+                let mut reader = match reader {
+                    Ok(reader) => reader,
+                    Err(err) => {
+                        tracing::warn!(%node, ?err, "ignoring corrupt inline tree aux data");
+                        None
+                    }
+                };
+                Box::new(move |_, _| {
+                    let aux = reader.as_mut()?.next_child();
+                    match aux {
+                        Ok(aux) => aux,
+                        Err(err) => {
+                            tracing::warn!(%node, ?err, "ignoring corrupt inline tree aux data");
+                            reader = None;
+                            None
+                        }
+                    }
+                })
+            }
+            SaplingRemoteApi(entry, ..) => {
+                let Some(children) = entry.children.as_deref() else {
+                    return Box::new(|_, _| None);
+                };
+                // The server lists children in manifest order, so the next
+                // child normally matches; a map covers any that do not.
+                let mut next = 0;
+                let mut by_key: Option<HashMap<ChildKey, &TreeChildEntry>> = None;
+                Box::new(move |hgid, flag| {
+                    let key = (hgid, matches!(flag, TreeItemFlag::Directory));
+                    while let Some(child) = children.get(next) {
+                        match child {
+                            Ok(child) if child_key(child) == key => {
+                                next += 1;
+                                return child_aux(child);
+                            }
+                            Ok(_) => break,
+                            Err(err) => {
+                                tracing::warn!("Error fetching child entry: {:?}", err);
+                                next += 1;
+                            }
+                        }
+                    }
+                    by_key
+                        .get_or_insert_with(|| {
+                            children
+                                .iter()
+                                .filter_map(|child| child.as_ref().ok())
+                                .map(|child| (child_key(child), child))
+                                .collect()
+                        })
+                        .get(&key)
+                        .and_then(|child| child_aux(child))
+                })
+            }
+            Cas(cas, ..) => {
+                let mut entries = cas.entries();
+                Box::new(move |_, _| entries.next().map(|(_, entry)| CasTree::entry_aux(entry)))
+            }
+            Null => Box::new(|_, _| None),
         }
     }
 
@@ -315,5 +439,32 @@ impl LazyTree {
                 .collect()),
             _ => Ok(Vec::new()),
         }
+    }
+}
+
+fn child_hgid(child: &TreeChildEntry) -> HgId {
+    match child {
+        TreeChildEntry::File(file) => file.key.hgid,
+        TreeChildEntry::Directory(dir) => dir.key.hgid,
+    }
+}
+
+/// A child's hgid, and whether the child is a directory.
+type ChildKey = (HgId, bool);
+
+fn child_key(child: &TreeChildEntry) -> ChildKey {
+    (
+        child_hgid(child),
+        matches!(child, TreeChildEntry::Directory(_)),
+    )
+}
+
+fn child_aux(child: &TreeChildEntry) -> Option<AuxData> {
+    match child {
+        TreeChildEntry::File(file) => file
+            .file_metadata
+            .clone()
+            .map(|metadata| AuxData::File(metadata.into())),
+        TreeChildEntry::Directory(dir) => dir.tree_aux_data.map(AuxData::Tree),
     }
 }

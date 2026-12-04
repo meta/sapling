@@ -6,6 +6,7 @@
  */
 
 mod attrs;
+pub(crate) mod inline_aux;
 mod lazy_tree;
 mod store_tree;
 

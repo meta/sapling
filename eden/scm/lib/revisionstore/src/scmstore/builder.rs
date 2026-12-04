@@ -693,6 +693,10 @@ impl<'a> TreeStoreBuilder<'a> {
             );
         }
 
+        let write_inline_aux = self
+            .config
+            .get_or_default::<bool>("scmstore", "tree-inline-aux-write")?;
+
         let verify_hash = !self.config.get_or("unsafe", "skip-verify-hash", || false)?;
         let cas_manager = configured_cas_manager(self.config, self.cas_manager, CasFetchKind::Tree);
 
@@ -710,6 +714,7 @@ impl<'a> TreeStoreBuilder<'a> {
             filestore: self.filestore,
             tree_metadata_mode,
             fetch_tree_aux_data,
+            write_inline_aux,
             flush_on_drop: true,
             format,
             progress_bar: AggregatingProgressBar::new("fetching from ScmStore", "trees"),

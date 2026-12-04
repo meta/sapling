@@ -108,6 +108,9 @@ pub struct FetchState<'a> {
 
     pub(crate) tree_cache: Option<Arc<IndexedLogHgIdDataStore>>,
     pub(crate) trees_to_cache: Vec<(HgId, Entry)>,
+
+    /// Record fetched trees' aux data inline in the cached entry.
+    pub(crate) write_inline_aux: bool,
 }
 
 impl Drop for FetchState<'_> {
@@ -131,6 +134,7 @@ impl<'a> FetchState<'a> {
         file_aux_cache: Option<Arc<AuxStore>>,
         tree_aux_cache: Option<Arc<TreeAuxStore>>,
         max_fetch_count: MaxFetchCount,
+        write_inline_aux: bool,
     ) -> Self {
         let cause = fctx.cause();
         FetchState {
@@ -147,6 +151,7 @@ impl<'a> FetchState<'a> {
             tree_aux_to_cache: Vec::new(),
             tree_cache,
             trees_to_cache: Vec::new(),
+            write_inline_aux,
         }
     }
 
@@ -509,7 +514,7 @@ impl<'a> FetchState<'a> {
             return Ok(());
         }
 
-        let Some(cache_entry) = entry.indexedlog_cache_entry(hgid)? else {
+        let Some(cache_entry) = entry.indexedlog_cache_entry(hgid, self.write_inline_aux)? else {
             return Ok(());
         };
         self.trees_to_cache.push((cache_entry.node(), cache_entry));

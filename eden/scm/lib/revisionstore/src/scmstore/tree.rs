@@ -57,6 +57,7 @@ use storemodel::TreeFetchItems;
 use storemodel::basic_parse_tree;
 use try_once_lock::OnceLock;
 use types::AuxData;
+use types::inline_aux;
 
 use super::util::try_local_content;
 use super::util::try_local_entry;
@@ -131,6 +132,17 @@ impl TreeEntryWithAux {
         tree_aux_store: Option<Arc<TreeAuxStore>>,
     ) -> Self {
         let cell = OnceLock::new();
+        // A tree cached with inline aux data carries its own digest, so the tree aux store is
+        // not consulted for it.
+        let tree_aux = tree_aux.or_else(|| {
+            entry.aux().and_then(|aux| match inline_aux::decode_self_aux(aux) {
+                Ok(tree_aux) => tree_aux,
+                Err(err) => {
+                    tracing::warn!(node = %entry.node(), ?err, "ignoring corrupt inline tree aux data");
+                    None
+                }
+            })
+        });
         if let Some(tree_aux) = tree_aux {
             cell.set(Some(tree_aux))
                 .expect("freshly constructed OnceLock cannot be already set");
@@ -209,6 +221,10 @@ pub struct TreeStore {
 
     /// Whether to fetch trees aux data from remote (provided by the augmented trees)
     pub fetch_tree_aux_data: bool,
+
+    /// Record a fetched tree's own and children's aux data inline in the cached tree entry
+    /// (`scmstore.tree-inline-aux-write`). Readers understand inline aux data regardless.
+    pub write_inline_aux: bool,
 
     pub format: SerializationFormat,
 
@@ -407,6 +423,7 @@ impl TreeStore {
         let fetch_tree_aux_data =
             cas_manager.is_some() || self.fetch_tree_aux_data || attrs.aux_data;
         let fetch_parents = attrs.parents || self.prefetch_tree_parents;
+        let write_inline_aux = self.write_inline_aux;
 
         let fetch_local = fctx.mode().contains(FetchMode::LOCAL);
         let fetch_remote = fctx.mode().contains(FetchMode::REMOTE);
@@ -440,6 +457,7 @@ impl TreeStore {
                 aux_cache,
                 tree_aux_store.clone(),
                 max_fetch_count,
+                write_inline_aux,
             );
 
             if tracing::enabled!(target: "tree_fetches", tracing::Level::TRACE) {
@@ -698,6 +716,7 @@ impl TreeStore {
             flush_on_drop: true,
             tree_metadata_mode: TreeMetadataMode::Never,
             fetch_tree_aux_data: false,
+            write_inline_aux: false,
             prefetch_tree_parents: false,
             format: SerializationFormat::Hg,
             progress_bar: AggregatingProgressBar::new("", ""),
@@ -779,6 +798,7 @@ impl TreeStore {
             flush_on_drop: true,
             tree_metadata_mode: TreeMetadataMode::Never,
             fetch_tree_aux_data: false,
+            write_inline_aux: false,
             prefetch_tree_parents: false,
             format: self.format(),
             progress_bar: self.progress_bar.clone(),
@@ -1423,9 +1443,11 @@ mod tests {
     use types::RepoPathBuf;
     use types::fetch_mode::FetchMode;
 
+    use super::AuxData;
     use super::CasTree;
     use super::LazyTree;
     use super::ScmStoreTreeEntry;
+    use super::TreeEntryWithAux;
     use crate::Metadata;
     use crate::SaplingRemoteApiTreeStore;
     use crate::StoreType;
@@ -1434,6 +1456,7 @@ mod tests {
     use crate::indexedlogdatastore::IndexedLogHgIdDataStoreConfig;
     use crate::indexedlogtreeauxstore::TreeAuxStore;
     use crate::scmstore::fetch::KeyFetchError;
+    use crate::scmstore::tree::TreeMetadataMode;
     use crate::scmstore::tree::TreeStore;
     use crate::scmstore::tree::types::StoreTree;
     use crate::scmstore::tree::types::TreeAttributes;
@@ -1933,10 +1956,23 @@ mod tests {
             vec![(PathComponentBuf::from_string("sub".to_string())?, dir_id)]
         );
         let cache_entry = tree
-            .indexedlog_cache_entry(root_id)?
+            .indexedlog_cache_entry(root_id, true)?
             .expect("CAS trees are cached");
         assert_eq!(cache_entry.content()?, blob);
         assert_eq!(cache_entry.acl_children_indices(), Some(&[1u32][..]));
+        let cached = LazyTree::IndexedLog(
+            TreeEntryWithAux::new(cache_entry, None, None),
+            SerializationFormat::Hg,
+        );
+        assert_eq!(cached.aux_data()?, tree.aux_data()?, "own aux data inline");
+        let cached_children = cached.children_aux_data();
+        assert_eq!(cached_children.len(), 2, "both children's aux data inline");
+        assert_eq!(cached_children[0].0, file_id);
+        assert!(matches!(&cached_children[0].1, AuxData::File(aux) if aux.total_size == 7));
+        assert_eq!(cached_children[1].0, dir_id);
+        assert!(
+            matches!(&cached_children[1].1, AuxData::Tree(aux) if aux.augmented_manifest_size == 10)
+        );
 
         let entry: ScmStoreTreeEntry = tree.into();
         let items: Vec<_> = entry
@@ -2100,6 +2136,163 @@ mod tests {
         let info = historystore.get_node_info(&key).unwrap().unwrap();
         assert_eq!(info.parents[0].hgid, p1);
         assert_eq!(info.parents[1].hgid, p2);
+    }
+
+    /// Build an eager repo with one tree holding one file, returning (repo, tree key, file hgid, file content).
+    fn eager_repo_with_tree(dir: &TempDir) -> Result<(eagerepo::EagerRepo, Key, HgId, Bytes)> {
+        let repo = eagerepo::EagerRepo::open(dir.path())?;
+        let file_content = Bytes::from_static(b"hello aux\n");
+        let mut file_blob = vec![0u8; HgId::len() * 2];
+        file_blob.extend_from_slice(&file_content);
+        let file_id = repo.add_sha1_blob(&file_blob)?;
+        let tree_text = format!("a.txt\0{}\n", file_id.to_hex());
+        let mut tree_blob = vec![0u8; HgId::len() * 2];
+        tree_blob.extend_from_slice(tree_text.as_bytes());
+        let tree_id = repo.add_sha1_blob(&tree_blob)?;
+        block_on(repo.flush())?;
+        let key = Key::new(RepoPathBuf::from_string("dir".to_string())?, tree_id);
+        Ok((repo, key, file_id, file_content))
+    }
+
+    fn fetch_one(store: &TreeStore, key: &Key, mode: FetchMode) -> Result<Option<StoreTree>> {
+        let mut fetched: Vec<_> = store
+            .fetch_batch(
+                FetchContext::new(mode),
+                std::iter::once(key.clone()),
+                TreeAttributes::CONTENT,
+            )
+            .into_iter()
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(fetched.pop().map(|(_, tree)| tree))
+    }
+
+    #[test]
+    fn test_inline_aux_written_to_cache_and_read_back() -> Result<()> {
+        let remote_dir = TempDir::new()?;
+        let (repo, key, file_id, file_content) = eager_repo_with_tree(&remote_dir)?;
+        let cache_dir = TempDir::new()?;
+        let cache = make_data_store(&cache_dir);
+
+        let mut store = TreeStore::empty();
+        store.indexedlog_cache = Some(cache.clone());
+        store.edenapi = Some(SaplingRemoteApiTreeStore::new(Arc::new(repo)));
+        store.tree_metadata_mode = TreeMetadataMode::Always;
+        store.fetch_tree_aux_data = true;
+        store.write_inline_aux = true;
+
+        let remote_tree = fetch_one(&store, &key, FetchMode::AllowRemote)?.expect("fetched");
+        let remote_self_aux = remote_tree
+            .content
+            .as_ref()
+            .expect("content")
+            .aux_data()?
+            .expect("augmented tree carries its own aux data");
+        store.flush()?;
+
+        // Read it back from the cache alone: no server, no aux stores.
+        let mut local = TreeStore::empty();
+        local.indexedlog_cache = Some(cache);
+        let entry = local.get_local_tree_direct(key.hgid)?.expect("cached");
+        assert_eq!(
+            entry.aux_data()?,
+            Some(remote_self_aux),
+            "own aux data from the cached entry"
+        );
+        let file_aux: Vec<_> = entry.file_aux_iter()?.collect::<Result<_>>()?;
+        assert_eq!(file_aux.len(), 1);
+        assert_eq!(file_aux[0].0, file_id);
+        let mut expected = storemodel::FileAuxData::from_content(&Blob::Bytes(file_content));
+        expected.file_header_metadata = Some(Bytes::new());
+        assert_eq!(file_aux[0].1, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_aux_not_written_by_default() -> Result<()> {
+        let remote_dir = TempDir::new()?;
+        let (repo, key, _, _) = eager_repo_with_tree(&remote_dir)?;
+        let cache_dir = TempDir::new()?;
+        let cache = make_data_store(&cache_dir);
+
+        let mut store = TreeStore::empty();
+        store.indexedlog_cache = Some(cache.clone());
+        store.edenapi = Some(SaplingRemoteApiTreeStore::new(Arc::new(repo)));
+        store.tree_metadata_mode = TreeMetadataMode::Always;
+        store.fetch_tree_aux_data = true;
+        fetch_one(&store, &key, FetchMode::AllowRemote)?.expect("fetched");
+        store.flush()?;
+
+        let mut local = TreeStore::empty();
+        local.indexedlog_cache = Some(cache);
+        let entry = local.get_local_tree_direct(key.hgid)?.expect("cached");
+        assert_eq!(entry.aux_data()?, None);
+        assert_eq!(entry.file_aux_iter()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_aux_of_a_file_and_a_directory_with_the_same_hgid() -> Result<()> {
+        use edenapi_types::FileMetadata;
+        use edenapi_types::TreeChildEntry;
+        use edenapi_types::TreeEntry;
+        use types::Parents;
+
+        // A file whose content is the manifest of a directory has the hgid of
+        // that directory.
+        let child_id = HgId::from_hex(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
+        let child_key = |name: &str| -> Result<Key> {
+            Ok(Key::new(
+                RepoPathBuf::from_string(name.to_string())?,
+                child_id,
+            ))
+        };
+        let file_metadata = FileMetadata {
+            size: 7,
+            ..Default::default()
+        };
+        let dir_aux = TreeAuxData {
+            augmented_manifest_size: 10,
+            ..Default::default()
+        };
+
+        let manifest = format!("dir\0{child_id}t\nfile\0{child_id}\n");
+        let root_id = HgId::from_content(manifest.as_bytes(), Parents::None);
+        let mut entry = TreeEntry::new(Key::new(RepoPathBuf::new(), root_id));
+        entry
+            .with_data(Some(manifest.into_bytes().into()))
+            .with_parents(Some(Parents::None))
+            // Not in manifest order, so each child is looked up.
+            .with_children(Some(vec![
+                Ok(TreeChildEntry::new_file_entry(
+                    child_key("file")?,
+                    file_metadata,
+                )),
+                Ok(TreeChildEntry::new_directory_entry(
+                    child_key("dir")?,
+                    dir_aux,
+                    None,
+                )),
+            ]));
+        let tree = LazyTree::SaplingRemoteApi(entry, true, SerializationFormat::Hg);
+
+        let cache_entry = tree
+            .indexedlog_cache_entry(root_id, true)?
+            .expect("fetched trees are cached");
+        let cached = LazyTree::IndexedLog(
+            TreeEntryWithAux::new(cache_entry, None, None),
+            SerializationFormat::Hg,
+        );
+        let children = cached.children_aux_data();
+        assert_eq!(children.len(), 2);
+        assert!(
+            matches!(&children[0].1, AuxData::Tree(aux) if *aux == dir_aux),
+            "the directory entry has the directory's aux data"
+        );
+        assert!(
+            matches!(&children[1].1, AuxData::File(aux) if aux.total_size == 7),
+            "the file entry has the file's aux data"
+        );
+        Ok(())
     }
 
     #[test]
