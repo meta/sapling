@@ -8,6 +8,7 @@
 #pragma once
 
 #include <folly/File.h>
+#include <sys/stat.h>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -18,6 +19,7 @@
 
 #include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
 #include "eden/fs/inodes/FsChannel.h"
+#include "eden/fs/inodes/InodeNumber.h"
 #include "eden/fs/utils/ProcessAccessLog.h"
 
 struct iovec;
@@ -78,7 +80,16 @@ class FSKitRpcChannel final : public FsChannel {
   void handleRead(const Request& request);
   void handleWrite(Request& request);
   void handleFsync(const Request& request);
+  void handleCreate(const Request& request);
+  void handleMkdir(const Request& request);
+  void handleSymlink(const Request& request);
+  void handleMakeSocket(const Request& request);
   void handleReclaim(const Request& request);
+  void sendCreateResponse(
+      const Request& request,
+      InodeNumber child,
+      const struct stat& childAttributes,
+      const struct stat& parentAttributes);
   void sendResponse(
       const fskit::rpc::FrameHeader& request,
       std::string_view payload,

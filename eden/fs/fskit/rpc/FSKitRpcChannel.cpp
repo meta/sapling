@@ -754,6 +754,18 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
       case fskit::rpc::Opcode::Fsync:
         handleFsync(request);
         return;
+      case fskit::rpc::Opcode::Create:
+        handleCreate(request);
+        return;
+      case fskit::rpc::Opcode::Mkdir:
+        handleMkdir(request);
+        return;
+      case fskit::rpc::Opcode::Symlink:
+        handleSymlink(request);
+        return;
+      case fskit::rpc::Opcode::MakeSocket:
+        handleMakeSocket(request);
+        return;
       case fskit::rpc::Opcode::Reclaim:
         handleReclaim(request);
         return;
@@ -1123,6 +1135,93 @@ void FSKitRpcChannel::handleFsync(const Request& request) {
   // The extension discards post-fsync attributes, so none are fetched.
   fskit::rpc::v1::FsyncResponse response;
   sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleCreate(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::CreateRequest>(request.payload);
+  const auto parent = requireInode(message.parent_inode());
+  const auto created = std::move(dispatcher_->create(
+                                     parent,
+                                     PathComponent{message.name()},
+                                     message.mode(),
+                                     ObjectFetchContext::getNullContext()))
+                           .get();
+  sendCreateResponse(request, created.ino, created.attr, created.parent);
+}
+
+void FSKitRpcChannel::handleMkdir(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::CreateRequest>(request.payload);
+  const auto parent = requireInode(message.parent_inode());
+  const auto created = std::move(dispatcher_->mkdir(
+                                     parent,
+                                     PathComponent{message.name()},
+                                     message.mode(),
+                                     ObjectFetchContext::getNullContext()))
+                           .get();
+  sendCreateResponse(request, created.ino, created.attr, created.parent);
+}
+
+void FSKitRpcChannel::handleSymlink(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::SymlinkRequest>(request.payload);
+  const auto parent = requireInode(message.parent_inode());
+  const auto created = std::move(dispatcher_->symlink(
+                                     parent,
+                                     PathComponent{message.name()},
+                                     message.target(),
+                                     ObjectFetchContext::getNullContext()))
+                           .get();
+  sendCreateResponse(request, created.ino, created.attr, created.parent);
+}
+
+void FSKitRpcChannel::handleMakeSocket(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::CreateRequest>(request.payload);
+  const auto parent = requireInode(message.parent_inode());
+  const auto created = std::move(dispatcher_->mknod(
+                                     parent,
+                                     PathComponent{message.name()},
+                                     S_IFSOCK | (message.mode() & 07777),
+                                     0,
+                                     ObjectFetchContext::getNullContext()))
+                           .get();
+  sendCreateResponse(request, created.ino, created.attr, created.parent);
+}
+
+void FSKitRpcChannel::sendCreateResponse(
+    const Request& request,
+    InodeNumber child,
+    const struct stat& childAttributes,
+    const struct stat& parentAttributes) {
+  try {
+    fskit::rpc::v1::CreateResponse response;
+    *response.mutable_child_attributes() = makeAttributes(childAttributes);
+    response.mutable_child_attributes()->set_inode(child.get());
+    *response.mutable_parent_attributes() = makeAttributes(parentAttributes);
+    response.set_child_reference_count(1);
+    sendResponse(request.header, response.SerializeAsString());
+  } catch (...) {
+    dispatcher_->reclaim(child, 1);
+    throw;
+  }
 }
 
 void FSKitRpcChannel::handleReclaim(const Request& request) {

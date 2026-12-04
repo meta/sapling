@@ -76,6 +76,7 @@ cpp_library(
         "fbsource//xplat/folly/futures:core",
         ":protocol",
         "//eden/fs/inodes:fs_channel",
+        "//eden/fs/inodes:inode_number",
         "//eden/fs/utils:process_access_log",
     ],
 )

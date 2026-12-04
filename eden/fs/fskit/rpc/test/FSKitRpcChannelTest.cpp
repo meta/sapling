@@ -175,36 +175,36 @@ class MetadataDispatcher final : public FSKitDispatcher {
   }
 
   ImmediateFuture<CreateRes> create(
-      InodeNumber,
+      InodeNumber parent,
       PathComponent,
-      mode_t,
+      mode_t mode,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    return createChild(parent, S_IFREG | (mode & 07777));
   }
 
   ImmediateFuture<CreateRes> mkdir(
-      InodeNumber,
+      InodeNumber parent,
       PathComponent,
-      mode_t,
+      mode_t mode,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    return createChild(parent, S_IFDIR | (mode & 07777));
   }
 
   ImmediateFuture<CreateRes> symlink(
-      InodeNumber,
+      InodeNumber parent,
       PathComponent,
       folly::StringPiece,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    return createChild(parent, S_IFLNK | 0777);
   }
 
   ImmediateFuture<CreateRes> mknod(
-      InodeNumber,
+      InodeNumber parent,
       PathComponent,
-      mode_t,
+      mode_t mode,
       dev_t,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    return createChild(parent, mode);
   }
 
   ImmediateFuture<struct stat>
@@ -350,6 +350,15 @@ class MetadataDispatcher final : public FSKitDispatcher {
   }
 
  private:
+  ImmediateFuture<CreateRes> createChild(InodeNumber parent, mode_t mode) {
+    if (parent != InodeNumber{1}) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    std::lock_guard guard{mutex_};
+    child_.st_mode = mode;
+    return CreateRes{InodeNumber{42}, child_, root_};
+  }
+
   [[noreturn]] static void unsupported() {
     throw std::system_error(ENOTSUP, std::generic_category());
   }
@@ -1730,6 +1739,74 @@ TEST_F(FSKitRpcChannelTest, rawBytesOnNonWriteRequestDisconnect) {
   auto stopData = std::move(*stopFuture_).get(10s);
   stopFuture_.reset();
   EXPECT_TRUE(stopData->isUnmounted());
+}
+
+TEST_F(FSKitRpcChannelTest, createOperationsReturnChildAndParentAttributes) {
+  completeHello();
+  auto expectCreate = [this](
+                          fskit::rpc::Opcode opcode,
+                          uint64_t requestId,
+                          std::string payload,
+                          fskit::rpc::v1::FileType expectedType) {
+    writeAll(
+        clientSocket_.fd(), makeFrame(opcode, requestId, std::move(payload)));
+    const auto frame = readResponse(clientSocket_.fd());
+    ASSERT_EQ(0, frame.header.error);
+    fskit::rpc::v1::CreateResponse response;
+    ASSERT_TRUE(response.ParseFromString(frame.payload));
+    EXPECT_EQ(expectedType, response.child_attributes().type());
+    EXPECT_EQ(1, response.parent_attributes().inode());
+    EXPECT_EQ(1, response.child_reference_count());
+  };
+
+  fskit::rpc::v1::CreateRequest create;
+  create.set_parent_inode(1);
+  create.set_name("file");
+  create.set_mode(0644);
+  expectCreate(
+      fskit::rpc::Opcode::Create,
+      10,
+      create.SerializeAsString(),
+      fskit::rpc::v1::FILE_TYPE_REGULAR);
+
+  fskit::rpc::v1::CreateRequest mkdir;
+  mkdir.set_parent_inode(1);
+  mkdir.set_name("dir");
+  mkdir.set_mode(0755);
+  expectCreate(
+      fskit::rpc::Opcode::Mkdir,
+      11,
+      mkdir.SerializeAsString(),
+      fskit::rpc::v1::FILE_TYPE_DIRECTORY);
+
+  fskit::rpc::v1::SymlinkRequest symlink;
+  symlink.set_parent_inode(1);
+  symlink.set_name("link");
+  symlink.set_target("target");
+  expectCreate(
+      fskit::rpc::Opcode::Symlink,
+      12,
+      symlink.SerializeAsString(),
+      fskit::rpc::v1::FILE_TYPE_SYMLINK);
+
+  fskit::rpc::v1::CreateRequest socket;
+  socket.set_parent_inode(1);
+  socket.set_name("socket");
+  socket.set_mode(0600);
+  expectCreate(
+      fskit::rpc::Opcode::MakeSocket,
+      13,
+      socket.SerializeAsString(),
+      fskit::rpc::v1::FILE_TYPE_SOCKET);
+
+  fskit::rpc::v1::ReclaimRequest reclaim;
+  auto* reference = reclaim.add_references();
+  reference->set_inode(42);
+  reference->set_count(4);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Reclaim, 0, reclaim.SerializeAsString()));
+  EXPECT_TRUE(dispatcher_->waitForReclaim(42, 4));
 }
 
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {
