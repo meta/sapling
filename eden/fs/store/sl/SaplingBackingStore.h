@@ -352,6 +352,9 @@ class SaplingBackingStore final
   FOLLY_GTEST_FRIEND_TEST(SaplingBackingStoreWithFaultInjectorTest, getBlob);
   FOLLY_GTEST_FRIEND_TEST(
       SaplingBackingStoreNoFaultInjectorTest,
+      delayedDuplicateCompletion);
+  FOLLY_GTEST_FRIEND_TEST(
+      SaplingBackingStoreNoFaultInjectorTest,
       dropAllPendingRequestsWithAuxRequestsQueued);
   FOLLY_GTEST_FRIEND_TEST(
       SaplingBackingStoreNoFaultInjectorTest,

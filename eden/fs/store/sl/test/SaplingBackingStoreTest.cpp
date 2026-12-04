@@ -864,6 +864,57 @@ TEST_F(SaplingBackingStoreErrorLoggingTest, manifestResolutionFailureIsLogged) {
   EXPECT_EQ(strings.at("error_type"), "manifest_resolution_failure");
 }
 
+TEST_F(SaplingBackingStoreNoFaultInjectorTest, delayedDuplicateCompletion) {
+  queuedBackingStore->queue_.stop();
+  for (auto& thread : queuedBackingStore->threads_) {
+    thread.join();
+  }
+  queuedBackingStore->threads_.clear();
+  const SlOid id{manifest1, RelativePathPiece{"blob"}};
+  auto context = ObjectFetchContext::getNullContext();
+  const BlobPtr firstBlob = std::make_shared<const Blob>(folly::IOBuf{});
+  const BlobPtr secondBlob = std::make_shared<const Blob>(folly::IOBuf{});
+
+  auto firstOwner = queuedBackingStore->getBlobEnqueue(
+      id, context, SaplingImportRequest::FetchType::Fetch);
+  auto firstDuplicate = queuedBackingStore->getBlobEnqueue(
+      id, context, SaplingImportRequest::FetchType::Fetch);
+  auto firstRequests =
+      queuedBackingStore->queue_.combineAndClearRequestQueues();
+  ASSERT_EQ(1, firstRequests.size());
+  firstRequests[0]->getPromise<BlobPtr>()->setValue(firstBlob);
+  EXPECT_EQ(firstBlob, std::move(firstOwner).get(kTestTimeout).blob);
+
+  auto secondOwner = queuedBackingStore->getBlobEnqueue(
+      id, context, SaplingImportRequest::FetchType::Fetch);
+  auto secondDuplicate =
+      queuedBackingStore
+          ->getBlobEnqueue(id, context, SaplingImportRequest::FetchType::Fetch)
+          .semi();
+  auto secondRequests =
+      queuedBackingStore->queue_.combineAndClearRequestQueues();
+  ASSERT_EQ(1, secondRequests.size());
+
+  EXPECT_EQ(firstBlob, std::move(firstDuplicate).get(kTestTimeout).blob);
+  EXPECT_TRUE(
+      secondRequests[0]
+          ->getRequest<SaplingImportRequest::BlobImport>()
+          ->promises.at(0)
+          .isFulfilled());
+  auto thirdDuplicate = queuedBackingStore->getBlobEnqueue(
+      id, context, SaplingImportRequest::FetchType::Fetch);
+  auto thirdRequests =
+      queuedBackingStore->queue_.combineAndClearRequestQueues();
+  EXPECT_EQ(1, thirdRequests.size());
+  secondRequests[0]->getPromise<BlobPtr>()->setValue(secondBlob);
+  for (auto& request : thirdRequests) {
+    request->getPromise<BlobPtr>()->setValue(secondBlob);
+  }
+  EXPECT_EQ(secondBlob, std::move(secondOwner).get(kTestTimeout).blob);
+  EXPECT_EQ(firstBlob, std::move(secondDuplicate).get(kTestTimeout).blob);
+  EXPECT_EQ(secondBlob, std::move(thirdDuplicate).get(kTestTimeout).blob);
+}
+
 TEST_F(
     SaplingBackingStoreNoFaultInjectorTest,
     dropAllPendingRequestsWithAuxRequestsQueued) {
