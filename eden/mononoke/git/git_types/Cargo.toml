@@ -35,7 +35,7 @@ git_types_thrift = { version = "0.1.0", path = "if" }
 gix-actor = "0.44.1"
 gix-hash = { version = "0.28.1", features = ["sha1"] }
 gix-object = "0.66.1"
-gix-pack = "0.76.0"
+gix-pack = "0.77.0"
 itertools = "0.15.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }
 manifest = { version = "0.1.0", path = "../../manifest" }

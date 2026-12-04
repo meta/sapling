@@ -16,7 +16,7 @@ anyhow = "1.0.104"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 git_types = { version = "0.1.0", path = "../git_types" }
 gix-hash = { version = "0.28.1", features = ["sha1"] }
-gix-pack = "0.76.0"
+gix-pack = "0.77.0"
 hex = { version = "0.4.3", features = ["alloc"] }
 pin-project = "1.1.13"
 rustc-hash = "2.1.3"

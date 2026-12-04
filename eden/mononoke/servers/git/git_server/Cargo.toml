@@ -35,7 +35,7 @@ git_types = { version = "0.1.0", path = "../../../git/git_types" }
 gix-hash = { version = "0.28.1", features = ["sha1"] }
 gix-object = "0.66.1"
 gix-packetline = { version = "0.24.2", features = ["blocking-io"] }
-gix-transport = "0.61.0"
+gix-transport = "0.62.0"
 gotham = "0.8.1"
 gotham_derive = "0.8.1"
 gotham_ext = { version = "0.1.0", path = "../../../common/gotham_ext" }

@@ -33,7 +33,7 @@ git_types = { version = "0.1.0", path = "../git_types" }
 gix-features = { version = "0.50.0", features = ["parallel", "progress"] }
 gix-hash = { version = "0.28.1", features = ["sha1"] }
 gix-object = "0.66.1"
-gix-pack = "0.76.0"
+gix-pack = "0.77.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }
 manifest = { version = "0.1.0", path = "../../manifest" }
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
