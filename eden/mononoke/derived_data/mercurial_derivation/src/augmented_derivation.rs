@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use acl_manifest::RootAclManifestId;
 use anyhow::Context;
@@ -19,11 +20,13 @@ use blobstore::StoreLoadable;
 use context::CoreContext;
 use derived_data::prefetch_content_metadata;
 use derived_data_manager::DerivationContext;
+use futures::FutureExt;
 use futures::StreamExt;
 use futures::TryFutureExt;
 use futures::TryStreamExt;
 use futures::future;
 use futures::stream;
+use futures_retry::retry;
 use manifest::Diff;
 use manifest::ManifestOps;
 use mercurial_types::HgAugmentedManifestId;
@@ -417,6 +420,19 @@ impl StoredRoot {
         }
     }
 
+    /// Whether the check hit an error that reading again may not hit. A
+    /// record that does not decode would not decode again.
+    fn hit_read_error(&self) -> bool {
+        match self {
+            Self::ReadFailed(_) => true,
+            Self::Found {
+                problem: Some(Problem::Unverified(err)),
+                ..
+            } => !is_undecodable(err),
+            Self::Missing | Self::Found { .. } => false,
+        }
+    }
+
     fn log(&self, csid: ChangesetId, root: HgAugmentedManifestId, next: &Next) {
         match self {
             Self::Found { tree, problem } => {
@@ -526,6 +542,26 @@ async fn check_stored_root(
     StoredRoot::Found { tree, problem }
 }
 
+/// Runs `check_once` once more when it hits a read error, and returns the
+/// last result.
+async fn check_with_retry<Fut>(mut check_once: impl FnMut() -> Fut + Send) -> StoredRoot
+where
+    Fut: Future<Output = StoredRoot>,
+{
+    let attempt = move |_| {
+        check_once().map(|stored| {
+            if stored.hit_read_error() {
+                Err(stored)
+            } else {
+                Ok(stored)
+            }
+        })
+    };
+    match retry(attempt, Duration::ZERO).max_attempts(2).await {
+        Ok((stored, _)) | Err(stored) => stored,
+    }
+}
+
 /// A commit with a Bonsai-to-Hg mapping must get the tree its Hg changeset
 /// names, because an uploaded Hg changeset can differ from the one Mononoke
 /// would derive, and the root a commit maps to is permanent. Whenever a
@@ -630,16 +666,7 @@ async fn derive_from_mapped_hg_root(
     // build from Hg, which put what they build in the caches and so hide what
     // storage holds from any later check, and after the repair, so that one
     // read error does not count a repaired root as unverified.
-    let check = || async {
-        match check_once().await {
-            StoredRoot::ReadFailed(_) => check_once().await,
-            StoredRoot::Found {
-                problem: Some(Problem::Unverified(err)),
-                ..
-            } if !is_undecodable(&err) => check_once().await,
-            stored => stored,
-        }
-    };
+    let check = || check_with_retry(check_once);
     let stored = check().await;
     let (next, counts) = stored.plan();
     // A repair can fail derivation, which is retried, so its counts wait for
@@ -817,6 +844,11 @@ pub(crate) async fn derive_batch_roots(
 
 #[cfg(test)]
 mod test {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
     use anyhow::anyhow;
     use blobstore::BlobstoreBytes;
     use blobstore::Storable;
@@ -1452,6 +1484,110 @@ mod test {
             names(StoredRoot::Missing.build_counts()),
             Vec::<&str>::new()
         );
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_check_with_retry(_fb: FacebookInit) {
+        let found = |tree, problem| StoredRoot::Found { tree, problem };
+        let undecodable = || -> anyhow::Error {
+            LoadableError::Error(
+                mononoke_types::errors::MononokeTypeError::BlobDeserializeError("shard".into())
+                    .into(),
+            )
+            .into()
+        };
+        let cases = [
+            // Nothing to retry: the first check decides.
+            (vec![StoredRoot::Missing], "missing", 1),
+            (vec![found(StoredTree::Content, None)], "content", 1),
+            (
+                vec![found(
+                    StoredTree::Content,
+                    Some(Problem::MissingRecords(anyhow!("missing"))),
+                )],
+                "content, missing records",
+                1,
+            ),
+            (
+                vec![found(
+                    StoredTree::Unchecked,
+                    Some(Problem::Corrupt(anyhow!("corrupt"))),
+                )],
+                "unchecked, corrupt",
+                1,
+            ),
+            // A record that does not decode would not decode again.
+            (
+                vec![found(
+                    StoredTree::Unchecked,
+                    Some(Problem::Unverified(undecodable())),
+                )],
+                "unchecked, unverified",
+                1,
+            ),
+            // A read error runs the check once more, whose result decides.
+            (
+                vec![
+                    StoredRoot::ReadFailed(anyhow!("failed")),
+                    found(StoredTree::Content, None),
+                ],
+                "content",
+                2,
+            ),
+            (
+                vec![
+                    found(
+                        StoredTree::Content,
+                        Some(Problem::Unverified(anyhow!("failed"))),
+                    ),
+                    StoredRoot::Missing,
+                ],
+                "missing",
+                2,
+            ),
+            // Never more than twice.
+            (
+                vec![
+                    StoredRoot::ReadFailed(anyhow!("failed")),
+                    StoredRoot::ReadFailed(anyhow!("failed")),
+                    StoredRoot::Missing,
+                ],
+                "read failed",
+                2,
+            ),
+            (
+                vec![
+                    StoredRoot::ReadFailed(anyhow!("failed")),
+                    found(
+                        StoredTree::Content,
+                        Some(Problem::Unverified(anyhow!("failed"))),
+                    ),
+                    StoredRoot::Missing,
+                ],
+                "content, unverified",
+                2,
+            ),
+        ];
+        for (results, expected, expected_checks) in cases {
+            let results = Mutex::new(VecDeque::from(results));
+            let checks = AtomicUsize::new(0);
+            let stored = check_with_retry(|| {
+                checks.fetch_add(1, Ordering::Relaxed);
+                let next = results
+                    .lock()
+                    .expect("lock")
+                    .pop_front()
+                    .expect("no more checks than results");
+                async move { next }
+            })
+            .await;
+            assert_eq!(summary(&stored), expected);
+            assert_eq!(
+                checks.load(Ordering::Relaxed),
+                expected_checks,
+                "number of checks for {expected}"
+            );
+        }
     }
 
     #[mononoke::test]
