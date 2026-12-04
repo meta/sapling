@@ -8,11 +8,17 @@
 #pragma once
 
 #include <fmt/core.h>
-#include <folly/FBString.h>
+#include <folly/CppAttributes.h>
 #include <folly/Range.h>
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <iosfwd>
+#include <string>
+#include <utility>
 
 namespace folly {
 class IOBuf;
@@ -22,26 +28,79 @@ namespace facebook::eden {
 
 /**
  * Identifies tree and blob objects.
- * This identifier is a variable length string.
  *
- * It starts with a byte that holds a type, and can carry metadata about the
- * object after it. See EmbeddedMetadata.h.
+ * An ObjectId is an immutable, variable length string of bytes whose meaning
+ * is defined by the BackingStore that produced it, except for how it starts:
+ * with a byte that holds a type, and possibly with metadata about the object
+ * after that byte. See EmbeddedMetadata.h.
+ *
+ * Copies of an ObjectId share one reference counted allocation, so copying
+ * costs an atomic increment and never allocates. An ObjectId may be copied
+ * and destroyed concurrently from multiple threads; like any value, one
+ * instance must not be assigned while another thread reads it.
  */
 class ObjectId {
  public:
-  // fbstring has more SSO space (23 bytes!) than std::string and thus can hold
-  // 20-byte hashes inline.
-  using Storage = folly::fbstring;
-
   /**
-   * Create an empty object id
+   * Create an empty object id. Does not allocate.
    */
-  ObjectId() noexcept : bytes_{} {}
-
-  explicit ObjectId(Storage fbs) noexcept : bytes_{std::move(fbs)} {}
+  ObjectId() noexcept = default;
 
   explicit ObjectId(folly::ByteRange bytes)
-      : bytes_{constructFromByteRange(bytes)} {}
+      : ObjectId{create(bytes.size(), [&](folly::MutableByteRange out) {
+          if (!bytes.empty()) {
+            memcpy(out.data(), bytes.data(), bytes.size());
+          }
+        })} {}
+
+  explicit ObjectId(folly::StringPiece bytes)
+      : ObjectId{folly::ByteRange{bytes}} {}
+
+  ObjectId(const ObjectId& other) noexcept
+      : rep_{other.rep_}, size_{other.size_} {
+    if (rep_) {
+      rep_->refs.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  /**
+   * The moved-from ObjectId is empty.
+   */
+  ObjectId(ObjectId&& other) noexcept
+      : rep_{std::exchange(other.rep_, nullptr)},
+        size_{std::exchange(other.size_, 0)} {}
+
+  ObjectId& operator=(const ObjectId& other) noexcept {
+    ObjectId{other}.swap(*this);
+    return *this;
+  }
+
+  ObjectId& operator=(ObjectId&& other) noexcept {
+    ObjectId{std::move(other)}.swap(*this);
+    return *this;
+  }
+
+  ~ObjectId() {
+    if (rep_ && rep_->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      free(rep_);
+    }
+  }
+
+  void swap(ObjectId& other) noexcept {
+    std::swap(rep_, other.rep_);
+    std::swap(size_, other.size_);
+  }
+
+  /**
+   * Create an ObjectId of `size` bytes with a single allocation. `fill` is
+   * called once with the uninitialized bytes and must write all of them.
+   */
+  template <typename Fill>
+  static ObjectId create(size_t size, Fill&& fill) {
+    ObjectId id{allocate(size), size};
+    fill(folly::MutableByteRange{id.mutableData(), size});
+    return id;
+  }
 
   /**
    * Compute the SHA1 hash of an IOBuf chain.
@@ -61,25 +120,33 @@ class ObjectId {
   static ObjectId sha1(folly::ByteRange data);
 
   static ObjectId fromHex(folly::StringPiece hex) {
-    return ObjectId{constructFromHex(hex)};
+    if (hex.size() % 2 != 0) {
+      throwInvalidArgument(
+          "incorrect data size for Hash constructor from string: ", hex.size());
+    }
+    return create(hex.size() / 2, [&](folly::MutableByteRange out) {
+      for (size_t i = 0; i < out.size(); i++) {
+        out[i] = hexByteAt(hex, i);
+      }
+    });
   }
 
   /**
    * Returns bytes content of the ObjectId
    */
   folly::ByteRange getBytes() const {
-    return folly::ByteRange{folly::StringPiece{bytes_}};
+    return folly::ByteRange{data(), size_};
   }
 
   char operator[](size_t pos) const {
-    return bytes_[pos];
+    return static_cast<char>(data()[pos]);
   }
 
   /**
    * Returns size of this ObjectId
    */
   size_t size() const {
-    return bytes_.size();
+    return size_;
   }
 
   /** @return [lowercase] hex representation of this ObjectId. */
@@ -114,7 +181,11 @@ class ObjectId {
    * instead.
    */
   bool bytesEqual(const ObjectId& that) const noexcept {
-    return bytes_ == that.bytes_;
+    if (size_ != that.size_) {
+      return false;
+    }
+    // Copies of one ObjectId share their bytes.
+    return rep_ == that.rep_ || memcmp(data(), that.data(), size_) == 0;
   }
 
   /**
@@ -123,7 +194,9 @@ class ObjectId {
    * Primarily intended for use by the std::less specialization.
    */
   bool bytesLess(const ObjectId& that) const noexcept {
-    return bytes_ < that.bytes_;
+    const auto common = std::min(size_, that.size_);
+    const int cmp = common == 0 ? 0 : memcmp(data(), that.data(), common);
+    return cmp < 0 || (cmp == 0 && size_ < that.size_);
   }
 
   /**
@@ -140,22 +213,30 @@ class ObjectId {
   }
 
  private:
-  static Storage constructFromByteRange(folly::ByteRange bytes) {
-    return Storage{(const char*)bytes.data(), bytes.size()};
+  /**
+   * The header of the allocation that holds an ObjectId's bytes. The bytes
+   * follow it directly.
+   */
+  struct Rep {
+    std::atomic<uint32_t> refs{1};
+  };
+
+  ObjectId(Rep* rep, size_t size) noexcept
+      : rep_{rep}, size_{static_cast<uint32_t>(size)} {}
+
+  /**
+   * Returns null for size 0.
+   */
+  static Rep* FOLLY_NULLABLE allocate(size_t size);
+
+  const uint8_t* data() const {
+    return rep_ ? reinterpret_cast<const uint8_t*>(rep_ + 1) : nullptr;
   }
-  static Storage constructFromHex(folly::StringPiece hex) {
-    if (hex.size() % 2 != 0) {
-      throwInvalidArgument(
-          "incorrect data size for Hash constructor from string: ", hex.size());
-    }
-    folly::fbstring result;
-    auto size = hex.size() / 2;
-    result.reserve(size);
-    for (size_t i = 0; i < size; i++) {
-      result.push_back(hexByteAt(hex, i));
-    }
-    return result;
+
+  uint8_t* mutableData() {
+    return rep_ ? reinterpret_cast<uint8_t*>(rep_ + 1) : nullptr;
   }
+
   static constexpr char hexByteAt(folly::StringPiece hex, size_t index) {
     return (nibbleToHex(hex.data()[index * 2]) * 16) +
         nibbleToHex(hex.data()[(index * 2) + 1]);
@@ -177,8 +258,11 @@ class ObjectId {
       const char* message,
       size_t number);
 
-  Storage bytes_;
+  Rep* rep_{nullptr};
+  uint32_t size_{0};
 };
+
+static_assert(sizeof(ObjectId) == 16);
 
 using ObjectIdRange = folly::Range<const ObjectId*>;
 

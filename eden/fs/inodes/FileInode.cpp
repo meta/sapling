@@ -494,7 +494,7 @@ FileInodeState::~FileInodeState() {
 void FileInodeState::checkInvariants() {
   // FileInode is the most allocated structure in EdenFS, make sure that its
   // size is under control.
-  static_assert(sizeof(NonMaterializedState) == 32);
+  static_assert(sizeof(NonMaterializedState) == 24);
   static_assert(
       sizeof(NonMaterializedState) + sizeof(Hash32) >=
       sizeof(MaterializedState));

@@ -56,14 +56,13 @@ ObjectId serializeBlobOrUnfilteredTree(
     FilteredObjectIdType objectType) {
   // If we're dealing with a blob or unfiltered-tree FilteredObjectId, we only
   // need to serialize two components: <type_byte><ObjectId>
-  const auto objectBytes = folly::StringPiece{object.getBytes()};
-  folly::fbstring buf;
-  buf.reserve(sizeof(objectType) + objectBytes.size());
-  auto oType = folly::to_underlying(objectType);
-
-  buf.append(reinterpret_cast<const char*>(&oType), sizeof(objectType));
-  buf.append(objectBytes.data(), objectBytes.size());
-  return ObjectId{std::move(buf)};
+  const auto objectBytes = object.getBytes();
+  return ObjectId::create(
+      sizeof(objectType) + objectBytes.size(),
+      [&](folly::MutableByteRange out) {
+        out[0] = folly::to_underlying(objectType);
+        std::copy_n(objectBytes.data(), objectBytes.size(), out.data() + 1);
+      });
 }
 } // namespace
 
@@ -81,8 +80,7 @@ ObjectId FilteredObjectId::serializeTree(
     RelativePathPiece path,
     std::string_view filterId,
     const ObjectId& object) {
-  const auto objectBytes = folly::StringPiece{object.getBytes()};
-  folly::fbstring buf;
+  const auto objectBytes = object.getBytes();
   // We serialize trees as
   // <type_byte><varint><filter_set_id><varint><path><ObjectId>
   size_t pathLen = path.value().length();
@@ -94,16 +92,18 @@ ObjectId FilteredObjectId::serializeTree(
   size_t filterVarintLen = folly::encodeVarint(filterLen, filterVarint);
   auto objectType = FilteredObjectIdType::OBJECT_TYPE_TREE;
 
-  buf.reserve(
+  return ObjectId::create(
       sizeof(objectType) + pathVarintLen + pathLen + filterVarintLen +
-      filterLen + objectBytes.size());
-  buf.append(reinterpret_cast<const char*>(&objectType), sizeof(objectType));
-  buf.append(reinterpret_cast<const char*>(filterVarint), filterVarintLen);
-  buf.append(filterId.data(), filterId.size());
-  buf.append(reinterpret_cast<const char*>(pathVarint), pathVarintLen);
-  buf.append(path.value().data(), path.value().size());
-  buf.append(objectBytes.data(), objectBytes.size());
-  return ObjectId{std::move(buf)};
+          filterLen + objectBytes.size(),
+      [&](folly::MutableByteRange out) {
+        auto* p = out.data();
+        *p++ = folly::to_underlying(objectType);
+        p = std::copy_n(filterVarint, filterVarintLen, p);
+        p = std::copy_n(filterId.data(), filterLen, p);
+        p = std::copy_n(pathVarint, pathVarintLen, p);
+        p = std::copy_n(path.value().data(), pathLen, p);
+        std::copy_n(objectBytes.data(), objectBytes.size(), p);
+      });
 }
 
 RelativePathPiece FilteredObjectId::path() const {

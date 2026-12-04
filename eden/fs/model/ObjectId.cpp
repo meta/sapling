@@ -11,7 +11,10 @@
 #include <folly/String.h>
 #include <folly/io/Cursor.h>
 #include <folly/io/IOBuf.h>
+#include <folly/memory/Malloc.h>
 #include <folly/ssl/OpenSSLHash.h>
+#include <limits>
+#include <new>
 #include <string>
 
 #include "eden/common/utils/Throw.h"
@@ -35,13 +38,25 @@ std::string ObjectId::asString() const {
   return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
+ObjectId::Rep* FOLLY_NULLABLE ObjectId::allocate(size_t size) {
+  if (size == 0) {
+    return nullptr;
+  }
+  if (size > std::numeric_limits<uint32_t>::max()) {
+    throw_<std::length_error>("ObjectId of ", size, " bytes is too large");
+  }
+  return new (folly::checkedMalloc(sizeof(Rep) + size)) Rep;
+}
+
 size_t ObjectId::getHashCode() const noexcept {
-  const char* p = bytes_.data();
-  size_t n = bytes_.size();
+  const auto* p = reinterpret_cast<const char*>(data());
+  size_t n = size_;
 
   if (UNLIKELY(n < sizeof(uint64_t))) {
     size_t rv = 0;
-    memcpy(&rv, p, n);
+    if (n != 0) {
+      memcpy(&rv, p, n);
+    }
     return rv;
   }
 

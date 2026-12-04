@@ -75,14 +75,28 @@ uint64_t readInt(const uint8_t* field) noexcept {
   return folly::Endian::little(value);
 }
 
-void append(folly::fbstring& out, const void* data, size_t size) {
-  out.append(static_cast<const char*>(data), size);
-}
+/**
+ * Writes the bytes of an ObjectId that is being created, front to back.
+ */
+class Writer {
+ public:
+  explicit Writer(folly::MutableByteRange out) : out_{out} {}
 
-void appendInt(folly::fbstring& out, uint64_t value) {
-  const auto little = folly::Endian::little(value);
-  append(out, &little, sizeof(little));
-}
+  void append(const void* data, size_t size) {
+    if (size != 0) {
+      memcpy(out_.data(), data, size);
+      out_.advance(size);
+    }
+  }
+
+  void appendInt(uint64_t value) {
+    const auto little = folly::Endian::little(value);
+    append(&little, sizeof(little));
+  }
+
+ private:
+  folly::MutableByteRange out_;
+};
 
 } // namespace
 
@@ -95,36 +109,40 @@ ObjectId makeObjectId(
       (metadata.sha1 ? kHasSha1 : 0) | (metadata.blake3 ? kHasBlake3 : 0) |
       (metadata.mtime ? kHasMtime : 0);
 
-  folly::fbstring bytes;
-  if (flags == 0) {
-    bytes.reserve(1 + storeBytes.size());
-    bytes.push_back(static_cast<char>(type));
-  } else {
-    uint8_t flagsVarint[folly::kMaxVarintLength64];
-    const size_t flagsSize = folly::encodeVarint(flags, flagsVarint);
-    const size_t length = flagsSize + fieldsLength(flags);
-    uint8_t lengthVarint[folly::kMaxVarintLength64];
-    const size_t lengthSize = folly::encodeVarint(length, lengthVarint);
-
-    bytes.reserve(1 + lengthSize + length + storeBytes.size());
-    bytes.push_back(static_cast<char>(type | kMetadataBit));
-    append(bytes, lengthVarint, lengthSize);
-    append(bytes, flagsVarint, flagsSize);
-    if (metadata.size) {
-      appendInt(bytes, *metadata.size);
-    }
-    if (metadata.sha1) {
-      append(bytes, metadata.sha1->getBytes().data(), Hash20::RAW_SIZE);
-    }
-    if (metadata.blake3) {
-      append(bytes, metadata.blake3->getBytes().data(), Hash32::RAW_SIZE);
-    }
-    if (metadata.mtime) {
-      appendInt(bytes, static_cast<uint64_t>(toNanoseconds(*metadata.mtime)));
-    }
+  // The block is absent when there is no field to put in it.
+  uint8_t flagsVarint[folly::kMaxVarintLength64];
+  uint8_t lengthVarint[folly::kMaxVarintLength64];
+  size_t flagsSize = 0;
+  size_t lengthSize = 0;
+  if (flags != 0) {
+    flagsSize = folly::encodeVarint(flags, flagsVarint);
+    lengthSize =
+        folly::encodeVarint(flagsSize + fieldsLength(flags), lengthVarint);
   }
-  append(bytes, storeBytes.data(), storeBytes.size());
-  return ObjectId{std::move(bytes)};
+
+  return ObjectId::create(
+      1 + lengthSize + flagsSize + fieldsLength(flags) + storeBytes.size(),
+      [&](folly::MutableByteRange out) {
+        Writer writer{out};
+        const uint8_t prefix = flags != 0 ? type | kMetadataBit : type;
+        writer.append(&prefix, sizeof(prefix));
+        writer.append(lengthVarint, lengthSize);
+        writer.append(flagsVarint, flagsSize);
+        if (metadata.size) {
+          writer.appendInt(*metadata.size);
+        }
+        if (metadata.sha1) {
+          writer.append(metadata.sha1->getBytes().data(), Hash20::RAW_SIZE);
+        }
+        if (metadata.blake3) {
+          writer.append(metadata.blake3->getBytes().data(), Hash32::RAW_SIZE);
+        }
+        if (metadata.mtime) {
+          writer.appendInt(
+              static_cast<uint64_t>(toNanoseconds(*metadata.mtime)));
+        }
+        writer.append(storeBytes.data(), storeBytes.size());
+      });
 }
 
 EmbeddedMetadataView::EmbeddedMetadataView(const ObjectId& id) noexcept {

@@ -16,6 +16,7 @@ eden_add_test(eden_fs_model_test
     ${LIBGMOCK_LIBRARIES}
     Folly::folly_container_array
     Folly::folly_io_iobuf
+    Folly::folly_lang_bits
     Folly::folly_range
     Folly::folly_string
     eden_fs_model

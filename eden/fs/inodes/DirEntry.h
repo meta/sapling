@@ -333,7 +333,7 @@ class DirEntry {
   };
 };
 
-static_assert(CheckSize<DirEntry, 40>(), "DirEntry is five words");
+static_assert(CheckSize<DirEntry, 32>(), "DirEntry is four words");
 
 /**
  * Represents a directory in the overlay.

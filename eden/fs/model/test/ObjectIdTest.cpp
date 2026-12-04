@@ -9,12 +9,87 @@
 
 #include <folly/Range.h>
 #include <folly/container/Array.h>
+#include <folly/lang/Bits.h>
 #include <gtest/gtest.h>
+#include <thread>
+#include <vector>
 
 namespace {
 
 using namespace facebook::eden;
 using folly::ByteRange;
+
+TEST(ObjectId, copiesShareBytes) {
+  const ObjectId id{"0123456789abcdef0123456789abcdef"};
+  // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
+  const ObjectId copy{id};
+
+  EXPECT_EQ(id.getBytes().data(), copy.getBytes().data());
+  EXPECT_EQ(id, copy);
+}
+
+TEST(ObjectId, moveLeavesSourceEmpty) {
+  ObjectId id{"0123456789abcdef0123456789abcdef"};
+  const auto* bytes = id.getBytes().data();
+
+  const ObjectId moved{std::move(id)};
+
+  EXPECT_EQ(bytes, moved.getBytes().data());
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  EXPECT_EQ(ObjectId{}, id);
+}
+
+TEST(ObjectId, emptyIdHasNoStorage) {
+  EXPECT_EQ(nullptr, ObjectId{}.getBytes().data());
+  EXPECT_EQ(nullptr, ObjectId{""}.getBytes().data());
+  EXPECT_EQ(ObjectId{}, ObjectId{""});
+}
+
+TEST(ObjectId, createWritesBytesInPlace) {
+  const auto id = ObjectId::create(3, [](folly::MutableByteRange out) {
+    out[0] = 'a';
+    out[1] = 'b';
+    out[2] = 'c';
+  });
+
+  EXPECT_EQ("abc", id.asString());
+}
+
+TEST(ObjectId, orderIsBytewise) {
+  EXPECT_TRUE(ObjectId{"ab"}.bytesLess(ObjectId{"abc"}));
+  EXPECT_TRUE(ObjectId{"\x7f"}.bytesLess(ObjectId{"\x80"}));
+  EXPECT_TRUE(ObjectId{}.bytesLess(ObjectId{"a"}));
+  EXPECT_FALSE(ObjectId{"abc"}.bytesLess(ObjectId{"abc"}));
+  EXPECT_FALSE(ObjectId{"b"}.bytesLess(ObjectId{"abc"}));
+}
+
+TEST(ObjectId, concurrentCopiesKeepBytesAlive) {
+  const std::string bytes = "0123456789abcdef0123456789abcdef";
+  auto id = std::make_unique<ObjectId>(bytes);
+
+  std::vector<ObjectId> survivors(4);
+  std::vector<std::thread> threads;
+  threads.reserve(survivors.size());
+  for (auto& survivor : survivors) {
+    threads.emplace_back([&id, &survivor] {
+      for (int i = 0; i < 10000; ++i) {
+        survivor = ObjectId{*id};
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  id.reset();
+
+  for (const auto& survivor : survivors) {
+    EXPECT_EQ(bytes, survivor.asString());
+  }
+}
+
+TEST(ObjectId, testHashCodeEmpty) {
+  EXPECT_EQ(0, ObjectId{}.getHashCode());
+}
 
 TEST(ObjectId, testHashCodeExact) {
   auto bytes = folly::make_array<uint8_t>(

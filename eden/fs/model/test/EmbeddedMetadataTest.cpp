@@ -26,7 +26,7 @@ ByteRange bytesOf(StringPiece string) {
 }
 
 ObjectId idOf(const std::string& bytes) {
-  return ObjectId{folly::fbstring{bytes}};
+  return ObjectId{StringPiece{bytes}};
 }
 
 EmbeddedMetadata allFields() {

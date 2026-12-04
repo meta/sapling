@@ -39,7 +39,6 @@ cpp_library(
         "fbsource//third-party/fmt:fmt",
         "fbsource//xplat/folly:c_portability",
         "fbsource//xplat/folly:cpp_attributes",
-        "fbsource//xplat/folly:fbstring",
         "fbsource//xplat/folly:range",
         "fbsource//xplat/folly:try",
         "fbsource//xplat/folly/container:array",

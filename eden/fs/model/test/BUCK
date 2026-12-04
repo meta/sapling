@@ -13,6 +13,7 @@ cpp_unittest(
         "fbsource//xplat/folly:string",
         "fbsource//xplat/folly/container:array",
         "fbsource//xplat/folly/io:iobuf",
+        "fbsource//xplat/folly/lang:bits",
         "//eden/common/utils:path",
         "//eden/fs/model:model",
         "//eden/fs/testharness:test_util",

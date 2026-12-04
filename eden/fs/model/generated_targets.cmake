@@ -26,7 +26,6 @@ eden_add_library(eden_fs_model
     Folly::folly_c_portability
     Folly::folly_container_array
     Folly::folly_cpp_attributes
-    Folly::folly_fbstring
     Folly::folly_io_iobuf
     Folly::folly_range
     Folly::folly_try

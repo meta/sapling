@@ -22,38 +22,47 @@ namespace facebook::eden {
 // SlOid prefix length (type byte and 20 byte node)
 constexpr size_t slOidLenSansPath = Hash20::RAW_SIZE + 1;
 
-SaplingObjectId::SaplingObjectId(const Hash20& slHash, RelativePathPiece path) {
-  folly::fbstring value;
-  value.reserve(slOidLenSansPath + path.view().size());
-  value.push_back(TYPE_HG_ID_WITH_PATH);
-  value.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
-  value.append(path.view());
-  value_ = ObjectId{std::move(value)};
+namespace {
+
+/**
+ * Builds an ObjectId from a type byte, the node, and the pieces of the path.
+ */
+ObjectId makeOid(
+    SaplingObjectId::Type type,
+    const Hash20& slHash,
+    std::initializer_list<std::string_view> pathPieces) {
+  size_t size = slOidLenSansPath;
+  for (const auto piece : pathPieces) {
+    size += piece.size();
+  }
+  return ObjectId::create(size, [&](folly::MutableByteRange out) {
+    auto* p = out.data();
+    *p++ = type;
+    p = std::copy_n(slHash.getBytes().data(), Hash20::RAW_SIZE, p);
+    for (const auto piece : pathPieces) {
+      p = std::copy_n(piece.data(), piece.size(), p);
+    }
+  });
 }
+
+} // namespace
+
+SaplingObjectId::SaplingObjectId(const Hash20& slHash, RelativePathPiece path)
+    : value_{makeOid(TYPE_HG_ID_WITH_PATH, slHash, {path.view()})} {}
 
 SaplingObjectId::SaplingObjectId(
     const Hash20& slHash,
     RelativePathPiece dir,
-    PathComponentPiece name) {
-  folly::fbstring value;
-  value.reserve(slOidLenSansPath + dir.view().size() + 1 + name.view().size());
-  value.push_back(TYPE_HG_ID_WITH_PATH);
-  value.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
-  if (!dir.empty()) {
-    value.append(dir.view());
-    value.push_back(kDirSeparator);
-  }
-  value.append(name.view());
-  value_ = ObjectId{std::move(value)};
-}
+    PathComponentPiece name)
+    : value_{makeOid(
+          TYPE_HG_ID_WITH_PATH,
+          slHash,
+          {dir.view(),
+           dir.empty() ? std::string_view{} : kDirSeparatorStr,
+           name.view()})} {}
 
-SaplingObjectId::SaplingObjectId(const Hash20& slHash) {
-  folly::fbstring value;
-  value.reserve(slOidLenSansPath);
-  value.push_back(TYPE_HG_ID_NO_PATH);
-  value.append((const char*)slHash.getBytes().data(), slHash.RAW_SIZE);
-  value_ = ObjectId{std::move(value)};
-}
+SaplingObjectId::SaplingObjectId(const Hash20& slHash)
+    : value_{makeOid(TYPE_HG_ID_NO_PATH, slHash, {})} {}
 
 SaplingObjectId::SaplingObjectId(const SaplingObjectIdView& view)
     : value_{view.data()} {}

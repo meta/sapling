@@ -101,8 +101,8 @@ void ScmStatusCache::dropPromise(
 }
 
 ObjectId ScmStatusCache::makeKey(const RootId& commitId, bool listIgnored) {
-  return ObjectId(
-      folly::fbstring(fmt::format("{}:{}", commitId.value(), listIgnored)));
+  return ObjectId{
+      folly::StringPiece{fmt::format("{}:{}", commitId.value(), listIgnored)}};
 }
 
 bool ScmStatusCache::isSequenceValid(
