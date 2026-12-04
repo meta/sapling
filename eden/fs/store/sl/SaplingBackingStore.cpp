@@ -1151,12 +1151,14 @@ SaplingBackingStore::getTreeMetadataEnqueue(
     const SlOid& slOid,
     const ObjectFetchContextPtr& context) {
   auto self = shared_from_this();
+  uint64_t requestUnique = 0;
   auto getTreeAuxFuture = makeImmediateFutureWith([&] {
     XLOGF(DBG4, "making tree aux data import request for {}", slOid);
     auto requestContext = context.copy();
     auto request =
         SaplingImportRequest::makeTreeAuxImportRequest(slOid, requestContext);
     auto unique = request->getUnique();
+    requestUnique = unique;
 
     auto importTracker = std::make_unique<RequestMetricsScope>(
         &self->pendingImportTreeAuxWatches_);
@@ -1188,9 +1190,10 @@ SaplingBackingStore::getTreeMetadataEnqueue(
   });
 
   return std::move(getTreeAuxFuture)
-      .thenTry([self, slOid](folly::Try<TreeMetadataPtr>&& result) {
+      .thenTry([self, slOid, requestUnique](
+                   folly::Try<TreeMetadataPtr>&& result) {
         self->queue_.markImportAsFinished<TreeMetadataPtr::element_type>(
-            slOid, result);
+            slOid, requestUnique, result);
         auto treeAux = std::move(result).value();
         return GetTreeAuxResult{
             std::move(treeAux), ObjectFetchContext::Origin::FromNetworkFetch};
@@ -1285,11 +1288,13 @@ SaplingBackingStore::getTreeEnqueue(
           "SaplingBackingStore::getTreeEnqueue", slOid.node().toString())
       .thenValue(
           [self, slOid = slOid, context = context.copy()](auto&&) mutable {
+            uint64_t requestUnique = 0;
             auto getTreeFuture = makeImmediateFutureWith([&] {
               auto requestContext = context.copy();
               auto request = SaplingImportRequest::makeTreeImportRequest(
                   slOid, requestContext);
               uint64_t unique = request->getUnique();
+              requestUnique = unique;
 
               auto importTracker = std::make_unique<RequestMetricsScope>(
                   &self->pendingImportTreeWatches_);
@@ -1321,14 +1326,15 @@ SaplingBackingStore::getTreeEnqueue(
             });
 
             return std::move(getTreeFuture)
-                .thenTry([self, slOid](folly::Try<TreePtr>&& result) {
-                  self->queue_.markImportAsFinished<TreePtr::element_type>(
-                      slOid, result);
-                  auto tree = std::move(result).value();
-                  return GetTreeResult{
-                      std::move(tree),
-                      ObjectFetchContext::Origin::FromNetworkFetch};
-                });
+                .thenTry(
+                    [self, slOid, requestUnique](folly::Try<TreePtr>&& result) {
+                      self->queue_.markImportAsFinished<TreePtr::element_type>(
+                          slOid, requestUnique, result);
+                      auto tree = std::move(result).value();
+                      return GetTreeResult{
+                          std::move(tree),
+                          ObjectFetchContext::Origin::FromNetworkFetch};
+                    });
           });
 }
 
@@ -1373,13 +1379,15 @@ SaplingBackingStore::co_getTreeEnqueue(
     auto tree = co_await self->queue_.co_enqueueTree(std::move(request));
     result = folly::Try<TreePtr>{tree};
 
-    self->queue_.markImportAsFinished<TreePtr::element_type>(slOid, result);
+    self->queue_.markImportAsFinished<TreePtr::element_type>(
+        slOid, unique, result);
 
     co_return BackingStore::GetTreeResult{
         std::move(tree), ObjectFetchContext::Origin::FromNetworkFetch};
   } catch (const std::exception&) {
     result.emplaceException(std::current_exception());
-    self->queue_.markImportAsFinished<TreePtr::element_type>(slOid, result);
+    self->queue_.markImportAsFinished<TreePtr::element_type>(
+        slOid, unique, result);
     throw;
   }
 }
@@ -1517,6 +1525,7 @@ SaplingBackingStore::getBlobEnqueue(
                     const SlOid& slOid,
                     const ObjectFetchContextPtr& context,
                     SaplingImportRequest::FetchType fetch_type) {
+    uint64_t requestUnique = 0;
     auto getBlobFuture = makeImmediateFutureWith([&] {
       XLOGF(DBG4, "making blob import request for {}", slOid);
       auto requestContext = context.copy();
@@ -1524,6 +1533,7 @@ SaplingBackingStore::getBlobEnqueue(
           SaplingImportRequest::makeBlobImportRequest(slOid, requestContext);
       request->setFetchType(fetch_type);
       auto unique = request->getUnique();
+      requestUnique = unique;
       std::unique_ptr<RequestMetricsScope> importTracker;
       switch (fetch_type) {
         case SaplingImportRequest::FetchType::Fetch:
@@ -1563,9 +1573,9 @@ SaplingBackingStore::getBlobEnqueue(
     });
 
     return std::move(getBlobFuture)
-        .thenTry([self, slOid](folly::Try<BlobPtr>&& result) {
+        .thenTry([self, slOid, requestUnique](folly::Try<BlobPtr>&& result) {
           self->queue_.markImportAsFinished<BlobPtr::element_type>(
-              slOid, result);
+              slOid, requestUnique, result);
           auto blob = std::move(result).value();
           return GetBlobResult{
               std::move(blob), ObjectFetchContext::Origin::FromNetworkFetch};
@@ -1640,13 +1650,15 @@ SaplingBackingStore::co_getBlobEnqueue(
     auto blob = co_await self->queue_.co_enqueueBlob(std::move(request));
     result = folly::Try<BlobPtr>{blob};
 
-    self->queue_.markImportAsFinished<BlobPtr::element_type>(slOid, result);
+    self->queue_.markImportAsFinished<BlobPtr::element_type>(
+        slOid, unique, result);
 
     co_return BackingStore::GetBlobResult{
         std::move(blob), ObjectFetchContext::Origin::FromNetworkFetch};
   } catch (const std::exception&) {
     result.emplaceException(std::current_exception());
-    self->queue_.markImportAsFinished<BlobPtr::element_type>(slOid, result);
+    self->queue_.markImportAsFinished<BlobPtr::element_type>(
+        slOid, unique, result);
     throw;
   }
 }
@@ -1720,7 +1732,7 @@ SaplingBackingStore::co_getBlobMetadataEnqueue(
       self->queue_.co_enqueueBlobAux(std::move(request)));
 
   self->queue_.markImportAsFinished<BlobMetadataPtr::element_type>(
-      slOid, result);
+      slOid, unique, result);
 
   if (result.hasException()) {
     co_yield folly::coro::co_error(std::move(result).exception());

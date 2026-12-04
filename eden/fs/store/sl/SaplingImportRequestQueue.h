@@ -95,9 +95,12 @@ class SaplingImportRequestQueue {
 
   /* ====== De-duplication methods ====== */
 
+  // Settle coalesced waiters only if `requestUnique` still owns the tracker
+  // entry for `id`, so a delayed duplicate cannot settle a newer request.
   template <typename T>
   void markImportAsFinished(
       const SlOid& id,
+      uint64_t requestUnique,
       folly::Try<std::shared_ptr<const T>>& importTry);
 
   /**
@@ -162,6 +165,7 @@ class SaplingImportRequestQueue {
 template <typename T>
 void SaplingImportRequestQueue::markImportAsFinished(
     const SlOid& id,
+    uint64_t requestUnique,
     folly::Try<std::shared_ptr<const T>>& importTry) {
   std::shared_ptr<SaplingImportRequest> import;
   {
@@ -169,7 +173,8 @@ void SaplingImportRequestQueue::markImportAsFinished(
 
     auto& requestTracker = getImportQueue<T>(state)->requestTracker;
     auto importReq = requestTracker.find(id);
-    if (importReq != requestTracker.end()) {
+    if (importReq != requestTracker.end() &&
+        importReq->second->getUnique() == requestUnique) {
       import = std::move(importReq->second);
       requestTracker.erase(importReq);
     }

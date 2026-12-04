@@ -156,7 +156,9 @@ TEST_F(SaplingImportRequestQueueTest, getRequestByPriority) {
     });
 
     queue.markImportAsFinished<BlobPtr::element_type>(
-        request->getRequest<SaplingImportRequest::BlobImport>()->id, blob);
+        request->getRequest<SaplingImportRequest::BlobImport>()->id,
+        request->getUnique(),
+        blob);
   }
 
   auto smallRequestDequeue = queue.dequeue().at(0);
@@ -169,6 +171,7 @@ TEST_F(SaplingImportRequestQueueTest, getRequestByPriority) {
 
   queue.markImportAsFinished<BlobPtr::element_type>(
       smallRequestDequeue->getRequest<SaplingImportRequest::BlobImport>()->id,
+      smallRequestDequeue->getUnique(),
       smallBlob);
 }
 
@@ -198,6 +201,7 @@ TEST_F(SaplingImportRequestQueueTest, getRequestByPriorityReverse) {
       [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
   queue.markImportAsFinished<BlobPtr::element_type>(
       largeIdDequeue->getRequest<SaplingImportRequest::BlobImport>()->id,
+      largeIdDequeue->getUnique(),
       largeBlob);
 
   while (!enqueued.empty()) {
@@ -212,7 +216,9 @@ TEST_F(SaplingImportRequestQueueTest, getRequestByPriorityReverse) {
     auto blob = folly::makeTryWith(
         [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
     queue.markImportAsFinished<BlobPtr::element_type>(
-        request->getRequest<SaplingImportRequest::BlobImport>()->id, blob);
+        request->getRequest<SaplingImportRequest::BlobImport>()->id,
+        request->getUnique(),
+        blob);
   }
 }
 
@@ -261,6 +267,7 @@ TEST_F(SaplingImportRequestQueueTest, mixedPriority) {
         });
     queue.markImportAsFinished<TreePtr::element_type>(
         dequeuedRequest->getRequest<SaplingImportRequest::TreeImport>()->id,
+        dequeuedRequest->getUnique(),
         tree);
   }
 
@@ -283,6 +290,7 @@ TEST_F(SaplingImportRequestQueueTest, mixedPriority) {
         [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
     queue.markImportAsFinished<BlobPtr::element_type>(
         dequeuedRequest->getRequest<SaplingImportRequest::BlobImport>()->id,
+        dequeuedRequest->getUnique(),
         blob);
   }
 }
@@ -324,6 +332,7 @@ TEST_F(SaplingImportRequestQueueTest, getMultipleRequests) {
         });
     queue.markImportAsFinished<TreePtr::element_type>(
         dequeuedRequest->getRequest<SaplingImportRequest::TreeImport>()->id,
+        dequeuedRequest->getUnique(),
         tree);
   }
 
@@ -343,6 +352,7 @@ TEST_F(SaplingImportRequestQueueTest, getMultipleRequests) {
         [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
     queue.markImportAsFinished<BlobPtr::element_type>(
         dequeuedRequest->getRequest<SaplingImportRequest::BlobImport>()->id,
+        dequeuedRequest->getUnique(),
         blob);
   }
 }
@@ -379,6 +389,7 @@ TEST_F(SaplingImportRequestQueueTest, duplicateRequestAfterEnqueue) {
       [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
   queue.markImportAsFinished<BlobPtr::element_type>(
       dequeuedRequest->getRequest<SaplingImportRequest::BlobImport>()->id,
+      dequeuedRequest->getUnique(),
       blob);
 }
 
@@ -416,6 +427,7 @@ TEST_F(SaplingImportRequestQueueTest, duplicateRequestAfterDequeue) {
       [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
   queue.markImportAsFinished<BlobPtr::element_type>(
       dequeuedRequest->getRequest<SaplingImportRequest::BlobImport>()->id,
+      dequeuedRequest->getUnique(),
       blob);
 }
 
@@ -450,6 +462,7 @@ TEST_F(SaplingImportRequestQueueTest, duplicateRequestAfterMarkedDone) {
       [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
   queue.markImportAsFinished<BlobPtr::element_type>(
       dequeuedRequest->getRequest<SaplingImportRequest::BlobImport>()->id,
+      dequeuedRequest->getUnique(),
       blob);
 }
 
@@ -495,6 +508,7 @@ TEST_F(SaplingImportRequestQueueTest, multipleDuplicateRequests) {
       [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
   queue.markImportAsFinished<BlobPtr::element_type>(
       dequeuedRequest->getRequest<SaplingImportRequest::BlobImport>()->id,
+      dequeuedRequest->getUnique(),
       blob);
 }
 
@@ -549,7 +563,9 @@ TEST_F(SaplingImportRequestQueueTest, twoDuplicateRequestsDifferentPriority) {
     auto blob = folly::makeTryWith(
         [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
     queue.markImportAsFinished<BlobPtr::element_type>(
-        request->getRequest<SaplingImportRequest::BlobImport>()->id, blob);
+        request->getRequest<SaplingImportRequest::BlobImport>()->id,
+        request->getUnique(),
+        blob);
   }
 
   auto expLowPri = queue.dequeue().at(0);
@@ -560,7 +576,9 @@ TEST_F(SaplingImportRequestQueueTest, twoDuplicateRequestsDifferentPriority) {
   auto blob = folly::makeTryWith(
       [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
   queue.markImportAsFinished<BlobPtr::element_type>(
-      expLowPri->getRequest<SaplingImportRequest::BlobImport>()->id, blob);
+      expLowPri->getRequest<SaplingImportRequest::BlobImport>()->id,
+      expLowPri->getUnique(),
+      blob);
 
   for (int i = 5; i > 0; i--) {
     auto expected = enqueued.back();
@@ -574,7 +592,9 @@ TEST_F(SaplingImportRequestQueueTest, twoDuplicateRequestsDifferentPriority) {
     auto expBlob = folly::makeTryWith(
         [] { return std::make_shared<BlobPtr::element_type>(folly::IOBuf{}); });
     queue.markImportAsFinished<BlobPtr::element_type>(
-        request->getRequest<SaplingImportRequest::BlobImport>()->id, expBlob);
+        request->getRequest<SaplingImportRequest::BlobImport>()->id,
+        request->getUnique(),
+        expBlob);
   }
 }
 

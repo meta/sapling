@@ -896,7 +896,7 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, delayedDuplicateCompletion) {
   ASSERT_EQ(1, secondRequests.size());
 
   EXPECT_EQ(firstBlob, std::move(firstDuplicate).get(kTestTimeout).blob);
-  EXPECT_TRUE(
+  EXPECT_FALSE(
       secondRequests[0]
           ->getRequest<SaplingImportRequest::BlobImport>()
           ->promises.at(0)
@@ -905,13 +905,13 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, delayedDuplicateCompletion) {
       id, context, SaplingImportRequest::FetchType::Fetch);
   auto thirdRequests =
       queuedBackingStore->queue_.combineAndClearRequestQueues();
-  EXPECT_EQ(1, thirdRequests.size());
+  EXPECT_EQ(0, thirdRequests.size());
   secondRequests[0]->getPromise<BlobPtr>()->setValue(secondBlob);
   for (auto& request : thirdRequests) {
     request->getPromise<BlobPtr>()->setValue(secondBlob);
   }
   EXPECT_EQ(secondBlob, std::move(secondOwner).get(kTestTimeout).blob);
-  EXPECT_EQ(firstBlob, std::move(secondDuplicate).get(kTestTimeout).blob);
+  EXPECT_EQ(secondBlob, std::move(secondDuplicate).get(kTestTimeout).blob);
   EXPECT_EQ(secondBlob, std::move(thirdDuplicate).get(kTestTimeout).blob);
 }
 
