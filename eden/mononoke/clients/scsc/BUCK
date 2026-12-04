@@ -22,6 +22,9 @@ rust_binary(
         },
     },
     link_style = "static_pic",
+    # T301876282: the statically linked binary exceeds the 2 GiB
+    # PC-relative relocation range in dev-asan builds.
+    modifiers = ["ovr_config//toolchain/cxx/constraints:mcmodel-large"],
     test_deps = [
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//thrift/lib/rust:fbthrift",
