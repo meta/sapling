@@ -79,8 +79,8 @@ git_ref_content_mapping = { version = "0.1.0", path = "../../repo_attributes/git
 git_source_of_truth = { version = "0.1.0", path = "../../repo_attributes/git_source_of_truth" }
 git_symbolic_refs = { version = "0.1.0", path = "../../repo_attributes/git_symbolic_refs" }
 git_types = { version = "0.1.0", path = "../../git/git_types" }
-gix-hash = { version = "0.28.1", features = ["sha1"] }
-gix-object = "0.66.1"
+gix-hash = { version = "0.29.0", features = ["sha1"] }
+gix-object = "0.67.0"
 governor = "0.10.4"
 hex = { version = "0.4.3", features = ["alloc"] }
 history_manifest = { version = "0.1.0", path = "../../derived_data/history_manifest" }

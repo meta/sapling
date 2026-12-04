@@ -15,8 +15,8 @@ path = "test/packfile_test.rs"
 anyhow = "1.0.104"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 git_types = { version = "0.1.0", path = "../git_types" }
-gix-hash = { version = "0.28.1", features = ["sha1"] }
-gix-pack = "0.77.0"
+gix-hash = { version = "0.29.0", features = ["sha1"] }
+gix-pack = "0.78.0"
 hex = { version = "0.4.3", features = ["alloc"] }
 pin-project = "1.1.13"
 rustc-hash = "2.1.3"
@@ -33,7 +33,7 @@ fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperiment
 flate2 = { version = "1.1.11", features = ["rust_backend"], default-features = false }
 git_delta = { version = "0.1.0", path = "../../third_party/git_delta" }
 gix-features = { version = "0.50.0", features = ["parallel", "progress"] }
-gix-object = "0.66.1"
+gix-object = "0.67.0"
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 quickcheck = "1.1"
 tempfile = "3.27.0"
