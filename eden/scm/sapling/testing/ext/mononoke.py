@@ -22,6 +22,7 @@ from .sl import hg as hgcmd
 def testsetup(t: TestTmp):
     pipedown_envvars(t)
     setupfuncs(t)
+    setup_monolode(t)
     setupmatching(t)
     t.sheval("setup_environment_variables")
     # Note: we need to make sure that the Mononoke extension starts after the EdenFS one
@@ -29,6 +30,98 @@ def testsetup(t: TestTmp):
         # See comment in tests/eden.py for why we do this
         interpcode("eden start", t.shenv)
         time.sleep(3)
+
+
+# Runner-provided inputs `monolode init` reads: the staged server and
+# tool binaries, certificates and JustKnobs. The binary variables mirror
+# `Binary::staged_var` in Monolode's `src/deployment.rs`: keep the two in
+# step.
+MONOLODE_ENVVARS = [
+    "TEST_CERTS",
+    "JUST_KNOBS_DEFAULTS",
+    "MONONOKE_SERVER",
+    "SCS_SERVER",
+    "MONONOKE_GIT_SERVER",
+    "LFS_SERVER",
+    "LAND_SERVICE",
+    "MONONOKE_ADMIN",
+    "MONONOKE_TESTTOOL",
+    "SCS_CLIENT",
+]
+
+# Set by the network-isolated test wrapper so that Configerator reads fail
+# fast instead of waiting for a proxy the namespace lacks. A test's
+# environment does not inherit it, so pass it on.
+PASSTHROUGH_ENVVARS = ["CONFIGERATOR_PRETEND_NOT_PROD"]
+
+
+def setup_monolode(t: TestTmp):
+    """Provide `monolode` and plain client commands to Monolode tests."""
+    monolode = os.environ.get("MONOLODE")
+    if not monolode:
+        return
+    # Captured now: the test's os.environ is replaced once it starts.
+    runner_path = os.environ.get("PATH", "")
+    t.requireexe("monolode", monolode)
+    for name in MONOLODE_ENVVARS + PASSTHROUGH_ENVVARS:
+        if value := os.environ.get(name):
+            t.setenv(name, value)
+    # Tests create their deployment as $TESTTMP/deployment.
+    t.setenv("MONOLODE_DIR", str(t.path / "deployment"))
+
+    def run(
+        subcommand: List[str],
+        args: List[str],
+        stdin: BinaryIO,
+        stdout: BinaryIO,
+        stderr: BinaryIO,
+        env: Env,
+    ) -> tuple[int, bytes]:
+        procenv = env.getexportedenv()
+        # As requireexe's shims do: the test's PATH first, then the
+        # runner's, so monolode can still find sl and git.
+        procenv["PATH"] = os.pathsep.join([procenv.get("PATH", ""), runner_path])
+        merged = stderr is stdout
+        proc = subprocess.run(
+            [monolode, *subcommand, *args],
+            input=stdin.read(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merged else subprocess.PIPE,
+            env=procenv,
+            cwd=env.fs.cwd(),
+        )
+        if not merged and proc.stderr:
+            stderr.write(proc.stderr)
+        stdout.write(proc.stdout)
+        return proc.returncode, proc.stdout
+
+    def scsc(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        return run(["scsc"], args, stdin, stdout, stderr, env)[0]
+
+    def testtool(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        return run(["testtool"], args, stdin, stdout, stderr, env)[0]
+
+    def admin(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        return run(["admin"], args, stdin, stdout, stderr, env)[0]
+
+    def testtool_drawdag(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        """`testtool drawdag`, also setting each printed NAME=hash as $NAME."""
+        code, out = run(["testtool", "drawdag"], args, stdin, stdout, stderr, env)
+        for line in out.decode(errors="replace").splitlines():
+            if m := re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(\S+)$", line):
+                env.setenv(m.group(1), m.group(2))
+        return code
+
+    for command in [scsc, testtool, admin, testtool_drawdag]:
+        t.command(command)
 
 
 def setupmatching(t: TestTmp):

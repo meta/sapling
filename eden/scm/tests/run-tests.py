@@ -2389,7 +2389,10 @@ class DebugRunTestTest(Test):
         # Note: we need to make sure that the Mononoke extension starts after the EdenFS one
         if use_edenfs:
             cmdargs += ["--ext", "sapling.testing.ext.edenfs"]
-        if env.get("USE_MONONOKE"):
+        # The Mononoke integration runner provides MONOLODE. It cannot set
+        # USE_MONONOKE instead: tinit.sh then sources library.sh in tests
+        # that still use the old runner.
+        if env.get("USE_MONONOKE") or env.get("MONOLODE"):
             cmdargs += ["--ext", "sapling.testing.ext.mononoke"]
         vlog("# Running", shlex.join(cmdargs))
         exitcode, out = self._runcommand(cmdargs, env)
