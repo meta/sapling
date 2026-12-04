@@ -42,6 +42,7 @@ use configmodel::ConfigExt;
 use configmodel::Text;
 use parking_lot::Mutex;
 use progress_model::Registry;
+use repo::CoreRepo;
 use repo::repo::Repo;
 use testutil::failpoint;
 use tracing::Level;
@@ -236,7 +237,7 @@ fn dispatch_command(
     exiting_via_signal: Arc<AtomicBool>,
 ) -> i32 {
     let repo = dispatcher.repo();
-    let repo_name = command_repo_name(repo);
+    let repo_name = command_repo_name(dispatcher.core_repo_opt());
     log_repo_path_and_exe_version(repo, repo_name.as_deref());
     annotate_trace(repo_name.as_deref());
     let scoped_profiler = global_profiler::setup_profiling(dispatcher.config()).unwrap_or(None);
@@ -939,7 +940,7 @@ fn log_env_vars(config: &dyn Config) {
     }
 }
 
-fn command_repo_name(repo: Option<&Repo>) -> Option<String> {
+fn command_repo_name(repo: Option<&CoreRepo>) -> Option<String> {
     let config = repo?.config();
     let path_default: Option<String> = config.get_or_default("paths", "default").ok()?;
     repourl::repo_name_from_url(config, &path_default?)

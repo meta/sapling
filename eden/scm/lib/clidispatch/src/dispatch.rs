@@ -208,6 +208,14 @@ impl Dispatcher {
         }
     }
 
+    /// Return the loaded repository, including a remote-only SLAPI repository.
+    pub fn core_repo_opt(&self) -> Option<&CoreRepo> {
+        match &self.optional_repo {
+            OptionalRepo::CoreRepo(repo) => Some(repo),
+            OptionalRepo::None(_) => None,
+        }
+    }
+
     /// Replace OptionalRepo::CoreRepo with OptionalRepo::None(config)
     /// where config is not influenced by the current repo.
     pub fn convert_to_repoless_config(&mut self) -> Result<()> {
