@@ -724,3 +724,48 @@ async fn test_a_dropped_eager_add_leaves_an_eager_repo_and_its_build() {
         "the add made the repo eager before it was dropped"
     );
 }
+
+#[mononoke::test]
+fn test_a_rebuild_finishing_after_its_repo_was_added_again() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add("foo", 1, 100);
+    // Reconcile starts rebuilding `foo` here. ShardManager drops it and
+    // assigns it again while the new build is in flight.
+    repos.remove("foo");
+    repos.add_lazy_repo("foo", 1);
+
+    // FIXME: the rebuild is installed over the new assignment, as
+    // `reload_if_present` finds the repo by name.
+    assert!(repos.reload_if_present(1, "foo".to_string(), 200));
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
+}
+
+#[mononoke::test]
+fn test_a_rebuild_of_a_repo_added_again_before_it_started() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add("foo", 1, 100);
+    // Reconcile compares `foo`'s live config with the repo serving it.
+    // ShardManager drops `foo` and assigns it again before the rebuild
+    // starts, and the new assignment builds it from a newer config.
+    repos.remove("foo");
+    repos.add("foo", 1, 300);
+
+    // FIXME: the older rebuild replaces the newer repo, as
+    // `reload_if_present` finds the repo by name.
+    assert!(repos.reload_if_present(1, "foo".to_string(), 200));
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
+}
+
+#[mononoke::test]
+fn test_a_shallow_build_finishing_after_a_request_registered_the_repo() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    // Reconcile starts building `foo`, which is enabled but not loaded here. A
+    // request registers it meanwhile, as Multi-Repo Land's `get_or_load_repo`
+    // does for a repo that joined the tier.
+    repos.add_lazy_repo("foo", 1);
+
+    // FIXME: the build is installed over the slot the request registered, as
+    // `add` replaces the repo by name.
+    repos.add("foo", 1, 200);
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
+}
