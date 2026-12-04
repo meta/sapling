@@ -1097,6 +1097,12 @@ impl storemodel::KeyStore for TreeStore {
                 entry.set_acl_children_indices(indices);
             }
         }
+        if self.write_inline_aux
+            && let Some(children_aux) = opts.children_aux
+            && let Some(aux) = inline_aux::encode(None, children_aux.into_iter())?
+        {
+            entry.set_aux(aux);
+        }
 
         match target_store {
             Some(store) => store.put_entry(entry)?,
@@ -1218,6 +1224,10 @@ impl TreeEntry for ScmStoreTreeEntry {
                     AuxData::Tree(_) => None,
                 }),
         ))
+    }
+
+    fn children_aux_data(&self) -> Result<Vec<(HgId, AuxData)>> {
+        Ok(self.tree.children_aux_data())
     }
 
     fn iter_with_aux<'a>(&'a self) -> Result<BoxRefIterator<'a, Result<TreeEntryItem<'a>>>> {
@@ -2614,5 +2624,68 @@ mod tests {
         assert_eq!(acl.len(), 1);
         assert_eq!(acl[0].0.as_str(), "dir");
         assert_eq!(acl[0].1, child_dir_id);
+    }
+
+    #[test]
+    fn test_insert_data_writes_children_aux_inline() -> Result<()> {
+        let child_dir_id = HgId::from_hex(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
+        let child_file_id = HgId::from_hex(b"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?;
+        let tree_bytes = Bytes::from(format!(
+            "dir\0{}t\nfile\0{}\n",
+            child_dir_id.to_hex(),
+            child_file_id.to_hex(),
+        ));
+        let dir_aux = TreeAuxData {
+            augmented_manifest_id: Blake3::from_byte_array([3; 32]),
+            augmented_manifest_size: 30,
+        };
+        let path = RepoPathBuf::from_string("root".to_string())?;
+        let insert = |store: &TreeStore| {
+            store.insert_data(
+                InsertOpts {
+                    kind: Kind::Tree,
+                    children_aux: Some(vec![Some(AuxData::Tree(dir_aux.clone())), None]),
+                    ..Default::default()
+                },
+                &path,
+                tree_bytes.clone().into(),
+            )
+        };
+
+        let tempdir = TempDir::new()?;
+        let mut store = TreeStore::empty();
+        store.indexedlog_local = Some(make_data_store(&tempdir));
+        store.write_inline_aux = true;
+        let id = insert(&store)?;
+        let tree = store.get_local_tree_direct(id)?.expect("inserted");
+        assert_eq!(
+            tree.aux_data()?,
+            None,
+            "a local tree has no digest of its own"
+        );
+        let items: Vec<_> = tree
+            .iter_with_aux()?
+            .map(|item| item.map(|item| (item.hgid, item.aux)))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            items,
+            vec![
+                (child_dir_id, Some(AuxData::Tree(dir_aux.clone()))),
+                (child_file_id, None),
+            ],
+            "the unchanged child keeps its aux data"
+        );
+
+        let tempdir = TempDir::new()?;
+        let mut store = TreeStore::empty();
+        store.indexedlog_local = Some(make_data_store(&tempdir));
+        let id = insert(&store)?;
+        let tree = store.get_local_tree_direct(id)?.expect("inserted");
+        assert!(
+            tree.iter_with_aux()?
+                .all(|item| item.unwrap().aux.is_none()),
+            "nothing is written without the knob"
+        );
+        Ok(())
     }
 }

@@ -481,6 +481,13 @@ pub trait TreeEntry: Send + Sync + 'static {
         Ok(Box::new(std::iter::empty()))
     }
 
+    /// The aux data the tree holds for its children, with the hgid of the
+    /// child each belongs to. Children without aux data are left out. Unlike
+    /// `iter_with_aux`, this does not check the children's ACLs.
+    fn children_aux_data(&self) -> anyhow::Result<Vec<(HgId, AuxData)>> {
+        Ok(Vec::new())
+    }
+
     /// Like `iter()`, but pairs each item with everything else the tree knows
     /// about the child (aux data, ACL state), so a caller that wants all of it
     /// does one pass over the entries.
@@ -752,6 +759,12 @@ pub struct InsertOpts {
     #[serde(default)]
     pub acl_children_indices: Option<Vec<u32>>,
 
+    /// Aux data of the children, one item per entry in manifest blob order,
+    /// `None` where it is unknown. Only tree stores keep it, inline with the
+    /// tree.
+    #[serde(skip)]
+    pub children_aux: Option<Vec<Option<AuxData>>>,
+
     /// Require durable storage that won't rotate out. When false, the store
     /// may use non-permanent storage (e.g. a shared cache) that can be
     /// reclaimed. Defaults to true.
@@ -773,6 +786,7 @@ impl Default for InsertOpts {
             read_before_write: false,
             permanent: true,
             acl_children_indices: None,
+            children_aux: None,
         }
     }
 }

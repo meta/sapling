@@ -78,12 +78,14 @@ impl InnerStore {
         entry: Entry,
         parents: Vec<HgId>,
         acl_children_indices: Option<Vec<u32>>,
+        children_aux: Option<Vec<Option<storemodel::AuxData>>>,
     ) -> Result<HgId> {
         tracing::debug_span!("tree::store::insert", path = path.as_str(),).in_scope(|| {
             let opts = crate::InsertOpts {
                 kind: crate::Kind::Tree,
                 parents,
                 acl_children_indices,
+                children_aux,
                 ..Default::default()
             };
             let id = self.tree_store.insert_data(opts, path, entry.0.into())?;

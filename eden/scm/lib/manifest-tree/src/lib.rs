@@ -20,6 +20,7 @@ mod trait_impls;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::btree_map::Entry;
 use std::fmt;
@@ -941,19 +942,75 @@ fn finalize_trees<P: ParentTreeTracker>(
         Some(p1) => p1.get_tree_entry(),
         None => None,
     };
+    let children_aux = inherit_children_aux(p1_tree_entry, &entry);
     let acl_children_indices = migrate_acl_children(p1_tree_entry, &entry);
 
     let cell = OnceLock::new();
     // TODO: remove clone
     cell.set(MaybeLinks::Links(links.clone())).unwrap();
 
-    let hgid = store.insert_entry(path, entry, parent_tree_nodes, acl_children_indices)?;
+    let hgid = store.insert_entry(
+        path,
+        entry,
+        parent_tree_nodes,
+        acl_children_indices,
+        children_aux,
+    )?;
 
     let durable_entry = DurableEntry::with_links(hgid, cell);
     let inner = Arc::new(durable_entry);
     *link = Link::new(Durable(inner));
 
     Ok((hgid, store::Flag::Directory))
+}
+
+/// The aux data of the new tree's children, taken from the old (p1) tree for
+/// every child whose hgid the old tree has aux data for; the other children
+/// get `None`. There is one entry per child, in the order the tree serializes
+/// them: inline aux data is positional, and the format decides the order (git
+/// sorts directories as if their names ended in `/`), so it is read back from
+/// the built entry. Returns `None` when the old tree has no aux data.
+fn inherit_children_aux(
+    p1_tree_entry: Option<&Arc<dyn storemodel::TreeEntry>>,
+    new_entry: &store::Entry,
+) -> Option<Vec<Option<storemodel::AuxData>>> {
+    // A file and a directory can have the same hgid, so the kind is part of
+    // the key.
+    let old_aux: HashMap<(HgId, bool), storemodel::AuxData> =
+        match p1_tree_entry?.children_aux_data() {
+            Ok(old_aux) => old_aux
+                .into_iter()
+                .map(|(hgid, aux)| {
+                    let is_dir = matches!(aux, storemodel::AuxData::Tree(_));
+                    ((hgid, is_dir), aux)
+                })
+                .collect(),
+            Err(err) => {
+                tracing::warn!(?err, "failed to read aux data from parent tree");
+                return None;
+            }
+        };
+    if old_aux.is_empty() {
+        return None;
+    }
+    // Children of one kind that share an hgid name the same object, so the
+    // aux data applies to each of them.
+    let children_aux: Result<Vec<_>> = new_entry
+        .elements_ref()
+        .map(|elem| {
+            elem.map(|elem| {
+                let is_dir = matches!(elem.flag, store::Flag::Directory);
+                old_aux.get(&(elem.hgid, is_dir)).cloned()
+            })
+        })
+        .collect();
+    match children_aux {
+        Ok(children_aux) => Some(children_aux),
+        Err(err) => {
+            tracing::warn!(?err, "failed to parse new tree element for aux data");
+            None
+        }
+    }
 }
 
 /// Migrate `acl_children_indices` from the old (p1) parent tree to the new tree.
@@ -1441,6 +1498,7 @@ mod tests {
     use store::Element;
     use storemodel::InsertOpts;
     use storemodel::Kind;
+    use storemodel::TreeItemFlag;
     use types::testutil::*;
 
     use self::testutil::*;
@@ -2888,6 +2946,215 @@ mod tests {
 
         let a = get_hgid(&tree, repo_path("a"));
         assert_eq!(store.get_acl_children_indices(a), None);
+    }
+
+    /// A tree that holds the given aux data for its entries. Reading that aux
+    /// data must not check the entries' ACLs, so it panics when asked to.
+    struct TreeWithAux {
+        entry: store::Entry,
+        aux: Vec<Option<storemodel::AuxData>>,
+    }
+
+    impl storemodel::TreeEntry for TreeWithAux {
+        fn iter<'a>(
+            &'a self,
+        ) -> Result<storemodel::BoxRefIterator<'a, Result<(&'a PathComponent, HgId, TreeItemFlag)>>>
+        {
+            self.entry.iter()
+        }
+
+        fn iter_owned(
+            &self,
+        ) -> Result<storemodel::BoxIterator<Result<(PathComponentBuf, HgId, TreeItemFlag)>>>
+        {
+            self.entry.iter_owned()
+        }
+
+        fn lookup(&self, name: &PathComponent) -> Result<Option<(HgId, TreeItemFlag)>> {
+            self.entry.lookup(name)
+        }
+
+        fn children_aux_data(&self) -> Result<Vec<(HgId, storemodel::AuxData)>> {
+            self.entry
+                .iter()?
+                .zip(&self.aux)
+                .filter_map(|(item, aux)| match (item, aux) {
+                    (Ok((_, hgid, _)), Some(aux)) => Some(Ok((hgid, aux.clone()))),
+                    (Ok(_), None) => None,
+                    (Err(err), _) => Some(Err(err)),
+                })
+                .collect()
+        }
+
+        fn filter_permission_denied(
+            &self,
+            _children_with_acl: Vec<(PathComponentBuf, HgId)>,
+        ) -> Result<
+            storemodel::BoxIterator<Result<(PathComponentBuf, HgId, storemodel::PermissionDenial)>>,
+        > {
+            panic!("inheriting aux data must not check permissions");
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+            self.entry.size_hint()
+        }
+    }
+
+    fn file_aux(size: u64) -> storemodel::AuxData {
+        storemodel::AuxData::File(storemodel::FileAuxData {
+            total_size: size,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn test_inherit_children_aux_keeps_unchanged_entries() {
+        // Old tree: [dir @aaa (with aux), file @bbb (with aux), other @ccc (no aux)].
+        let old_tree: Arc<dyn storemodel::TreeEntry> = Arc::new(TreeWithAux {
+            entry: store::Entry::from_elements_hg(vec![
+                store_element("dir", "aaa", store::Flag::Directory),
+                store_element("file", "bbb", store::Flag::File(FileType::Regular)),
+                store_element("other", "ccc", store::Flag::File(FileType::Regular)),
+            ]),
+            aux: vec![
+                Some(storemodel::AuxData::Tree(Default::default())),
+                Some(file_aux(2)),
+                None,
+            ],
+        });
+        // New tree: "added" is new, "dir" and "other" are unchanged, "file" was rewritten.
+        let new_entry = store::Entry::from_elements_hg(vec![
+            store_element("added", "ddd", store::Flag::File(FileType::Regular)),
+            store_element("dir", "aaa", store::Flag::Directory),
+            store_element("file", "eee", store::Flag::File(FileType::Regular)),
+            store_element("other", "ccc", store::Flag::File(FileType::Regular)),
+        ]);
+
+        let result = inherit_children_aux(Some(&old_tree), &new_entry);
+        assert_eq!(
+            result,
+            Some(vec![
+                None,
+                Some(storemodel::AuxData::Tree(Default::default())),
+                None,
+                None,
+            ])
+        );
+    }
+
+    #[test]
+    fn test_inherit_children_aux_children_sharing_an_hgid() {
+        // "copy" and "file" are the same object, and so is the added "new".
+        let old_tree: Arc<dyn storemodel::TreeEntry> = Arc::new(TreeWithAux {
+            entry: store::Entry::from_elements_hg(vec![
+                store_element("copy", "bbb", store::Flag::File(FileType::Regular)),
+                store_element("file", "bbb", store::Flag::File(FileType::Regular)),
+            ]),
+            aux: vec![Some(file_aux(2)), Some(file_aux(2))],
+        });
+        let new_entry = store::Entry::from_elements_hg(vec![
+            store_element("copy", "bbb", store::Flag::File(FileType::Regular)),
+            store_element("file", "bbb", store::Flag::File(FileType::Regular)),
+            store_element("new", "bbb", store::Flag::File(FileType::Regular)),
+        ]);
+
+        assert_eq!(
+            inherit_children_aux(Some(&old_tree), &new_entry),
+            Some(vec![Some(file_aux(2)); 3])
+        );
+    }
+
+    #[test]
+    fn test_inherit_children_aux_file_and_directory_sharing_an_hgid() {
+        // "dir" and "file" have the same hgid. Each keeps the aux data of its
+        // own kind, and a directory that takes the hgid of a file whose aux
+        // data is known gets none.
+        let old_tree: Arc<dyn storemodel::TreeEntry> = Arc::new(TreeWithAux {
+            entry: store::Entry::from_elements_hg(vec![
+                store_element("dir", "bbb", store::Flag::Directory),
+                store_element("file", "bbb", store::Flag::File(FileType::Regular)),
+                store_element("other", "ccc", store::Flag::File(FileType::Regular)),
+            ]),
+            aux: vec![
+                Some(storemodel::AuxData::Tree(Default::default())),
+                Some(file_aux(2)),
+                Some(file_aux(3)),
+            ],
+        });
+        let new_entry = store::Entry::from_elements_hg(vec![
+            store_element("dir", "bbb", store::Flag::Directory),
+            store_element("file", "bbb", store::Flag::File(FileType::Regular)),
+            store_element("newdir", "ccc", store::Flag::Directory),
+        ]);
+
+        assert_eq!(
+            inherit_children_aux(Some(&old_tree), &new_entry),
+            Some(vec![
+                Some(storemodel::AuxData::Tree(Default::default())),
+                Some(file_aux(2)),
+                None,
+            ])
+        );
+    }
+
+    #[test]
+    fn test_inherit_children_aux_follows_serialized_order() {
+        // Git sorts the directory "a" after the file "a-" ('-' < '/'), the
+        // reverse of their byte order; the aux records must follow the
+        // serialized order.
+        let old_tree: Arc<dyn storemodel::TreeEntry> = Arc::new(TreeWithAux {
+            entry: store::Entry::from_elements(
+                vec![
+                    store_element("a", "aaa", store::Flag::Directory),
+                    store_element("a-", "bbb", store::Flag::File(FileType::Regular)),
+                ],
+                SerializationFormat::Git,
+            ),
+            aux: vec![
+                Some(file_aux(2)),
+                Some(storemodel::AuxData::Tree(Default::default())),
+            ],
+        });
+        let new_entry = store::Entry::from_elements(
+            vec![
+                store_element("a", "aaa", store::Flag::Directory),
+                store_element("a-", "bbb", store::Flag::File(FileType::Regular)),
+            ],
+            SerializationFormat::Git,
+        );
+        let serialized: Vec<_> = new_entry
+            .elements()
+            .map(|e| e.unwrap().component.to_string())
+            .collect();
+        assert_eq!(serialized, vec!["a-", "a"]);
+
+        assert_eq!(
+            inherit_children_aux(Some(&old_tree), &new_entry),
+            Some(vec![
+                Some(file_aux(2)),
+                Some(storemodel::AuxData::Tree(Default::default())),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_inherit_children_aux_nothing_to_inherit() {
+        let new_entry = store::Entry::from_elements_hg(vec![store_element(
+            "dir",
+            "aaa",
+            store::Flag::Directory,
+        )]);
+        assert_eq!(inherit_children_aux(None, &new_entry), None);
+
+        let old_tree: Arc<dyn storemodel::TreeEntry> = Arc::new(TreeWithAux {
+            entry: store::Entry::from_elements_hg(vec![store_element(
+                "dir",
+                "aaa",
+                store::Flag::Directory,
+            )]),
+            aux: vec![None],
+        });
+        assert_eq!(inherit_children_aux(Some(&old_tree), &new_entry), None);
     }
 
     #[derive(Debug)]

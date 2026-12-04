@@ -253,6 +253,12 @@ fn fetch_trees(
             for entry in file_aux {
                 writeln!(stdout, "  {entry:?}")?;
             }
+
+            writeln!(stdout, "Tree '{}' entries with aux", key.path)?;
+            for item in tree.iter_with_aux()? {
+                let item = item?;
+                writeln!(stdout, "  {} {:?}", item.name, item.aux)?;
+            }
         }
     } else {
         let fetch_result = store.fetch_batch(fctx, keys.into_iter(), attrs);
