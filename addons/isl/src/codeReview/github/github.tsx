@@ -140,6 +140,7 @@ export class GithubUICodeReviewProvider implements UICodeReviewProvider {
 
   supportSubmittingAsDraft = 'newDiffsOnly' as const;
   supportsUpdateMessage = false;
+  supportsLandWhenReady = false;
   submitDisabledReason = () =>
     Internal.submitForGitHubDisabledReason?.(this.preferredSubmitCommand);
   supportBranchingPrs = true;

@@ -10,6 +10,10 @@ import {Icon} from 'isl-components/Icon';
 import {DOCUMENTATION_DELAY} from 'isl-components/Tooltip';
 import {useAtomValue} from 'jotai';
 import {tracker} from './analytics';
+import {
+  autolandTargetForCommit,
+  takeAutolandWhenReady,
+} from './codeReview/AutolandWhenReadyCheckbox';
 import {codeReviewProvider, diffSummary} from './codeReview/CodeReviewInfo';
 import {submitAsDraft} from './codeReview/DraftCheckbox';
 import {publishWhenReady} from './codeReview/PublishWhenReadyCheckbox';
@@ -57,6 +61,7 @@ export function SubmitSingleCommitButton() {
             provider.submitOperation([], {
               draft: draft ?? false,
               publishWhenReady: readAtom(publishWhenReady),
+              landWhenReady: takeAutolandWhenReady(autolandTargetForCommit(headCommit, 'amend')),
             }),
           );
         }}

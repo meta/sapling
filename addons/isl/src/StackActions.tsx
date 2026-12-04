@@ -146,6 +146,7 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
                   draft: confirmation.submitAsDraft,
                   updateMessage: confirmation.updateMessage,
                   publishWhenReady: confirmation.publishWhenReady,
+                  landWhenReady: confirmation.landWhenReady,
                 });
               }}>
               <T>Resubmit stack</T>
@@ -178,6 +179,7 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
                 draft: confirmation.submitAsDraft,
                 updateMessage: confirmation.updateMessage,
                 publishWhenReady: confirmation.publishWhenReady,
+                landWhenReady: confirmation.landWhenReady,
               }),
             );
           },
@@ -219,6 +221,7 @@ export function StackActions({hash}: {hash: Hash}): React.ReactElement | null {
                   draft: confirmation.submitAsDraft,
                   updateMessage: confirmation.updateMessage,
                   publishWhenReady: confirmation.publishWhenReady,
+                  landWhenReady: confirmation.landWhenReady,
                 });
               }}>
               <T>Submit stack</T>

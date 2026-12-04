@@ -44,6 +44,8 @@ export interface UICodeReviewProvider {
       updateFields?: boolean;
       /** Whether to automatically publish when all CI signals pass */
       publishWhenReady?: boolean;
+      /** Whether to arm a triggered land once the diff is eligible to land. Only honored when `supportsLandWhenReady`. */
+      landWhenReady?: boolean;
     },
   ): Operation;
 
@@ -77,6 +79,8 @@ export interface UICodeReviewProvider {
   supportSubmittingAsDraft: 'always' | 'newDiffsOnly';
   /** Whether this review provider allows attaching a short update message when resubmitting a diff. */
   supportsUpdateMessage: boolean;
+  /** Whether this review provider can arm a diff to land automatically once it is ready, as part of submitting. */
+  supportsLandWhenReady: boolean;
 
   /** This provider supports "branch" Diff creation, where an entire stack is one unit of code review. */
   supportBranchingPrs: boolean;

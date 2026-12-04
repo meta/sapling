@@ -18,6 +18,7 @@ import {useAutofocusRef} from 'shared/hooks';
 import {nullthrows} from 'shared/utils';
 import {Commit} from './Commit';
 import {FlexSpacer} from './ComponentUtils';
+import {AutolandWhenReadyCheckbox} from './codeReview/AutolandWhenReadyCheckbox';
 import {codeReviewProvider} from './codeReview/CodeReviewInfo';
 import {submitAsDraft, SubmitAsDraftCheckbox} from './codeReview/DraftCheckbox';
 import {publishWhenReady, PublishWhenReadyCheckbox} from './codeReview/PublishWhenReadyCheckbox';
@@ -34,7 +35,13 @@ export const confirmShouldSubmitEnabledAtom = configBackedAtom<boolean>(
 );
 
 export type SubmitConfirmationReponse =
-  {submitAsDraft: boolean; updateMessage?: string; publishWhenReady?: boolean} | undefined;
+  | {
+      submitAsDraft: boolean;
+      updateMessage?: string;
+      publishWhenReady?: boolean;
+      landWhenReady?: boolean;
+    }
+  | undefined;
 
 type SubmitType = 'submit' | 'submit-all' | 'resubmit';
 
@@ -101,6 +108,7 @@ function ConfirmModalContent({
   const shouldSubmitAsDraft = useAtomValue(submitAsDraft);
   const shouldPublishWhenReady = useAtomValue(publishWhenReady);
   const [updateMessage, setUpdateMessage] = useState('');
+  const [landWhenReady, setLandWhenReady] = useState(false);
   const commitsWithDiffs = stack.filter(commit => commit.diffId != null);
 
   const submitRef = useAutofocusRef<HTMLButtonElement>();
@@ -129,6 +137,11 @@ function ConfirmModalContent({
         )}
         <SubmitAsDraftCheckbox commitsToBeSubmit={stack} />
         <PublishWhenReadyCheckbox />
+        <AutolandWhenReadyCheckbox
+          checked={landWhenReady}
+          onChange={setLandWhenReady}
+          resubmitting={commitsWithDiffs.length > 0}
+        />
       </div>
       <Divider />
       <div className="use-modal-buttons">
@@ -157,6 +170,7 @@ function ConfirmModalContent({
               submitAsDraft: shouldSubmitAsDraft,
               updateMessage: updateMessage || undefined,
               publishWhenReady: shouldPublishWhenReady,
+              landWhenReady,
             })
           }>
           <T>Submit</T>

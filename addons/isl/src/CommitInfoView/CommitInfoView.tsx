@@ -32,6 +32,13 @@ import {tracker} from '../analytics';
 import {ChangedFilesWithFetching} from '../ChangedFilesWithFetching';
 import serverAPI from '../ClientToServerAPI';
 import {
+  autolandTargetForCommit,
+  autolandTargetForSelection,
+  AutolandWhenReadyCheckbox,
+  takeAutolandWhenReady,
+  useAutolandWhenReady,
+} from '../codeReview/AutolandWhenReadyCheckbox';
+import {
   allDiffSummaries,
   codeReviewProvider,
   effectiveSchemaForCommit,
@@ -80,7 +87,7 @@ import {repoRelativeCwd, useIsIrrelevantToCwd} from '../repositoryData';
 import {selectedCommits, selectedCommitsRangeComparison} from '../selection';
 import {authorString, commitByHash, latestHeadCommit, repositoryInfo} from '../serverAPIState';
 import {SplitButton} from '../stackEdit/ui/SplitButton';
-import {SubmitSelectionButton} from '../SubmitSelectionButton';
+import {SubmitSelectionButton, submittableSelection} from '../SubmitSelectionButton';
 import {SubmitUpdateMessageInput} from '../SubmitUpdateMessageInput';
 import {latestSuccessorUnlessExplicitlyObsolete} from '../successionUtils';
 import {SuggestedRebaseButton} from '../SuggestedRebase';
@@ -142,6 +149,12 @@ export function CommitInfoSidebar() {
 export function MultiCommitInfo({selectedCommits}: {selectedCommits: Array<CommitInfo>}) {
   const commitsWithDiffs = selectedCommits.filter(commit => commit.diffId != null);
   const commitRangeComparison = useAtomValue(selectedCommitsRangeComparison);
+  const submittable = useAtomValue(submittableSelection);
+  const autolandTarget =
+    submittable != null && submittable.length >= 2
+      ? autolandTargetForSelection(submittable.map(commit => commit.hash))
+      : null;
+  const [autolandWhenReady, setAutolandWhenReady] = useAutolandWhenReady(autolandTarget);
 
   return (
     <div className="commit-info-view-multi-commit" data-testid="commit-info-view">
@@ -176,6 +189,13 @@ export function MultiCommitInfo({selectedCommits}: {selectedCommits: Array<Commi
         <div className="commit-info-actions-bar-left">
           <SubmitAsDraftCheckbox commitsToBeSubmit={selectedCommits} />
           <PublishWhenReadyCheckbox />
+          {autolandTarget != null && (
+            <AutolandWhenReadyCheckbox
+              checked={autolandWhenReady}
+              onChange={setAutolandWhenReady}
+              resubmitting={commitsWithDiffs.length > 0}
+            />
+          )}
         </div>
         <div className="commit-info-actions-bar-right">
           <SubmitSelectionButton />
@@ -752,6 +772,8 @@ function ActionsBar({
 
   const provider = useAtomValue(codeReviewProvider);
   const schema = useAtomValue(effectiveSchemaForCommit(isCommitMode ? 'head' : commit.hash));
+  const autolandTarget = autolandTargetForCommit(commit, isCommitMode ? 'commit' : 'amend');
+  const [autolandWhenReady, setAutolandWhenReady] = useAutolandWhenReady(autolandTarget);
   const headCommit = useAtomValue(latestHeadCommit);
 
   const messageSyncEnabled = useAtomValue(messageSyncingEnabledState);
@@ -828,6 +850,11 @@ function ActionsBar({
       <div className="commit-info-actions-bar-left">
         <SubmitAsDraftCheckbox commitsToBeSubmit={isCommitMode ? [] : [commit]} />
         <PublishWhenReadyCheckbox />
+        <AutolandWhenReadyCheckbox
+          checked={autolandWhenReady}
+          onChange={setAutolandWhenReady}
+          resubmitting={!isCommitMode && commit.diffId != null}
+        />
       </div>
       <div className="commit-info-actions-bar-right">
         {isAnythingBeingEdited && !isCommitMode ? (
@@ -962,6 +989,7 @@ function ActionsBar({
           anythingToCommit={anythingToCommit}
           isAnythingBeingEdited={isAnythingBeingEdited}
           isCommitMode={isCommitMode}
+          autolandTarget={autolandTarget}
         />
       </div>
     </div>
@@ -992,12 +1020,14 @@ function SubmitButton({
   anythingToCommit,
   isAnythingBeingEdited,
   isCommitMode,
+  autolandTarget,
 }: {
   commit: CommitInfo;
   getAmendOrCommitOperation: () => Operation;
   anythingToCommit: boolean;
   isAnythingBeingEdited: boolean;
   isCommitMode: boolean;
+  autolandTarget: string;
 }) {
   const [repoInfo, setRepoInfo] = useAtom(repositoryInfo);
   const diffSummaries = useAtomValue(allDiffSummaries);
@@ -1035,6 +1065,7 @@ function SubmitButton({
         : null;
 
   const getApplicableOperations = async (): Promise<Array<Operation> | undefined> => {
+    const landWhenReady = takeAutolandWhenReady(autolandTarget);
     const shouldContinue = await confirmUnsavedFiles();
     if (!shouldContinue) {
       return;
@@ -1141,6 +1172,7 @@ function SubmitButton({
             updateFields: shouldUpdateMessage,
             updateMessage: updateMessage || undefined,
             publishWhenReady: shouldPublishWhenReady,
+            landWhenReady,
           },
         );
 

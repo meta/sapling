@@ -8,6 +8,10 @@
 import type {CommitInfo} from './types';
 
 import {atom, useAtomValue} from 'jotai';
+import {
+  autolandTargetForSelection,
+  takeAutolandWhenReady,
+} from './codeReview/AutolandWhenReadyCheckbox';
 import {allDiffSummaries, codeReviewProvider} from './codeReview/CodeReviewInfo';
 import {submitAsDraft} from './codeReview/DraftCheckbox';
 import {publishWhenReady} from './codeReview/PublishWhenReadyCheckbox';
@@ -77,6 +81,9 @@ export function SubmitSelectionButton({commit}: {commit?: CommitInfo}) {
         })}>
         <OperationDisabledButton
           runOperation={() => {
+            const landWhenReady = takeAutolandWhenReady(
+              autolandTargetForSelection(submittable.map(c => c.hash)),
+            );
             const updateMessage = readAtom(multiSubmitUpdateMessage(submittable));
             // clear update message on submit
             writeAtom(multiSubmitUpdateMessage(submittable), '');
@@ -84,6 +91,7 @@ export function SubmitSelectionButton({commit}: {commit?: CommitInfo}) {
               draft: readAtom(submitAsDraft),
               updateMessage: updateMessage || undefined,
               publishWhenReady: readAtom(publishWhenReady),
+              landWhenReady,
             });
           }}
           contextKey={`submit-selection-${submittable[0].hash}`}>

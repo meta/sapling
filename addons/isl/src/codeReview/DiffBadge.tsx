@@ -35,6 +35,7 @@ import {inMergeConflicts, repositoryInfo} from '../serverAPIState';
 import {copyAndShowToast} from '../toast';
 import {exactRevset} from '../types';
 import {showConfirmation} from '../useModal';
+import {autolandTargetForCommit, takeAutolandWhenReady} from './AutolandWhenReadyCheckbox';
 import {allDiffSummaries, codeReviewProvider, diffFetchError, diffSummary} from './CodeReviewInfo';
 import './DiffBadge.css';
 import css from './DiffBadge.module.css';
@@ -276,6 +277,7 @@ function ResubmitSyncButton({
         icon
         data-testid="commit-submit-button"
         onClick={async () => {
+          const armedInSidebar = takeAutolandWhenReady(autolandTargetForCommit(commit, 'amend'));
           const confirmation = await confirmShouldSubmit('submit', [commit]);
           if (!confirmation) {
             return [];
@@ -285,6 +287,7 @@ function ResubmitSyncButton({
               draft: confirmation.submitAsDraft,
               updateMessage: confirmation.updateMessage,
               publishWhenReady: confirmation.publishWhenReady,
+              landWhenReady: confirmation.landWhenReady ?? armedInSidebar,
             }),
           );
         }}>
