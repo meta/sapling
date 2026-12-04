@@ -79,6 +79,12 @@ def main():
         action="store_true",
         help="disable default extensions",
     )
+    parser.add_argument(
+        "--include-root",
+        help="directory #include files must stay inside "
+        "(default: each test file's directory)",
+        type=str,
+    )
     parser.add_argument("path", metavar="PATH", type=str, help="test file path")
     args = parser.parse_args()
 
@@ -97,12 +103,14 @@ def main():
     if structured_output:
         if outpath:
             raise ValueError("--structured-output conflicts with --output")
-        return runtest_reporting_progress(testid, exts, structured_output)
+        return runtest_reporting_progress(
+            testid, exts, structured_output, testroot=args.include_root
+        )
     else:
-        return runtest_with_output(testid, exts, outpath)
+        return runtest_with_output(testid, exts, outpath, testroot=args.include_root)
 
 
-def runtest_with_output(testid, exts, outpath):
+def runtest_with_output(testid, exts, outpath, testroot=None):
     mismatches = []
 
     def mismatchcb(mismatch, outpath=outpath):
@@ -117,7 +125,7 @@ def runtest_with_output(testid, exts, outpath):
             pass
 
     try:
-        runtest(testid, exts, mismatchcb)
+        runtest(testid, exts, mismatchcb, testroot=testroot)
     except SkipTest as e:
         logger.debug(e)
         return 80

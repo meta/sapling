@@ -36,13 +36,23 @@ Syntax rules:
             $ echo 1
             1
 
+  - `#include "path"` at column 0 inlines another `.t` file at transform
+    time. The path is resolved relative to the including file and must
+    stay inside the top-level test file's directory. The included lines
+    run in the same environment (working directory, variables, running
+    processes all carry over), and their output is matched as if written
+    inline; mismatches are reported against the included file. Files
+    that exist only to be included are named `lib-*.t` by convention.
+
 The main function in this module is transform().
 """
 
 from __future__ import annotations
 
+import os
+import re
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
 from typing import Callable, List, Optional, Tuple, Union
 
@@ -54,6 +64,7 @@ def transform(
     filename: str = "",
     hasfeature: Optional[Callable[[str], bool]] = None,
     registertestcase: Optional[Callable[[str], None]] = None,
+    testroot: Optional[str] = None,
 ) -> str:
     r"""transform .t test code to Python code
 
@@ -138,12 +149,18 @@ def transform(
             #endif
         <BLANKLINE>
     """
+    lineinfos = None
+    if filename:
+        lineinfos = expand_includes(
+            code, filename, rootdir=os.path.abspath(testroot) if testroot else None
+        )
     code = rewriteblocks(
         code,
         prefix=prefix,
         filename=filename,
         hasfeature=hasfeature,
         registertestcase=registertestcase,
+        lineinfos=lineinfos,
     )
     if indent:
         code = textwrap.indent(code, " " * indent)
@@ -155,14 +172,20 @@ class LineInfo:
     line: str
     indent: int
     prompt: str
+    # File the line came from, and its 0-based line number in that file.
+    # Lines from the top-level test file match the `filename` passed to
+    # rewriteblocks; lines pulled in by #include name the included file,
+    # so mismatches and autofix point at (and edit) the right file.
+    filename: str = field(default="")
+    loc: int = field(default=0)
 
     @classmethod
-    def fromline(cls, line: str) -> LineInfo:
+    def fromline(cls, line: str, filename: str = "", loc: int = 0) -> LineInfo:
         """construct LineInfo from a plain line content"""
         stripped = line.lstrip(" ")
         indent = len(line) - len(stripped)
         prompt = stripped.split(" ", 1)[0]
-        return cls(line, indent, prompt)
+        return cls(line, indent, prompt, filename, loc)
 
     def stripindent(self, info: LineInfo) -> str:
         """use self.indent to strip spaces of another LineInfo"""
@@ -186,12 +209,72 @@ class LineInfo:
         )
 
 
+_INCLUDE_RE = re.compile(r'^#include "([^"]+)"\s*$')
+
+
+def expand_includes(
+    code: str,
+    filename: str,
+    rootdir: Optional[str] = None,
+    stack: Optional[List[str]] = None,
+    displayname: Optional[str] = None,
+) -> List[LineInfo]:
+    """Expand `#include "path"` directives into a flat list of LineInfos.
+
+    The path is resolved relative to the directory of the file containing
+    the directive (like C's quoted include form: local lookup first). The
+    resolved file must stay inside the test root directory: by default the
+    top-level test file's directory, widened with the test runner's
+    --test-root for trees where nested tests share a setup with parents. Included files may include further files;
+    cycles are rejected. Files that exist only to be included are named
+    `lib-*.t` by convention; `test-*.t` files are runnable tests, and a
+    `lib-*.t` fragment may still be run standalone if it is self-contained.
+    """
+    abspath = os.path.abspath(filename)
+    if displayname is None:
+        displayname = filename
+    if rootdir is None:
+        rootdir = os.path.dirname(abspath)
+    if stack is None:
+        stack = []
+    if abspath in stack:
+        chain = " -> ".join(os.path.basename(p) for p in stack + [abspath])
+        raise ValueError(f"#include cycle: {chain}")
+    stack = stack + [abspath]
+    result: List[LineInfo] = []
+    for loc, line in enumerate(code.splitlines(True)):
+        match = _INCLUDE_RE.match(line.rstrip("\n"))
+        if match is None:
+            result.append(LineInfo.fromline(line, displayname, loc))
+            continue
+        relpath = match.group(1)
+        target = os.path.normpath(os.path.join(os.path.dirname(abspath), relpath))
+        if os.path.commonpath([rootdir, target]) != rootdir:
+            raise ValueError(
+                f'#include "{relpath}" in {filename} escapes the test '
+                f"root directory {rootdir}"
+            )
+        try:
+            with open(target, encoding="utf-8") as f:
+                included = f.read()
+        except FileNotFoundError:
+            raise ValueError(
+                f'#include "{relpath}" in {filename}: no such file {target}'
+            ) from None
+        if included and not included.endswith("\n"):
+            # The includer's next line must start a line of its own.
+            included += "\n"
+        result.extend(expand_includes(included, target, rootdir, stack))
+    return result
+
+
 def rewriteblocks(
     code: str,
     prefix: str = "",
     filename: str = "",
     hasfeature: Optional[Callable[[str], bool]] = None,
     registertestcase: Optional[Callable[[str], None]] = None,
+    lineinfos: Optional[List[LineInfo]] = None,
 ) -> str:
     r"""rewrite "obvious" blocks (ex. '$', '>>>') to python code
 
@@ -321,7 +404,11 @@ def rewriteblocks(
 
     """
     # preprocess - get indent and prompt ('$' or '>>>') info
-    lineinfos: List[LineInfo] = list(map(LineInfo.fromline, code.splitlines(True)))
+    if lineinfos is None:
+        lineinfos = [
+            LineInfo.fromline(line, filename, i)
+            for i, line in enumerate(code.splitlines(True))
+        ]
     n = len(lineinfos)
 
     # translate '$', '>>>' blocks to python code
@@ -369,6 +456,11 @@ def rewriteblocks(
         features = set(rawfeatures.replace("no-", "").split())
         return features.issubset(testcase_feature_names)
 
+    def continues(k: int) -> bool:
+        """whether line k directly follows line k - 1 in the same file"""
+        prev, cur = lineinfos[k - 1], lineinfos[k]
+        return cur.filename == prev.filename and cur.loc == prev.loc + 1
+
     while i < n:
         info = lineinfos[i]
         nexti = i + 1
@@ -376,10 +468,13 @@ def rewriteblocks(
         if info.indent >= 2 and info.prompt in {"$", ">>>"}:
             srcloc = i
             j = i + 1
-            while j < n and lineinfos[j].isfollowprompt(info):
+            # A block never crosses a file boundary: lines from another
+            # #include'd file, or from another copy of the same file, are
+            # not this block's continuation or output.
+            while j < n and continues(j) and lineinfos[j].isfollowprompt(info):
                 j += 1
             outloc = j
-            while j < n and lineinfos[j].isfollowoutput(info):
+            while j < n and continues(j) and lineinfos[j].isfollowoutput(info):
                 j += 1
             endloc = j
             # source code with prompt, unindented
@@ -392,8 +487,17 @@ def rewriteblocks(
                 code = f"{prefix}sheval({repr(code)})"
             else:
                 code = f"{prefix}pydoceval({repr(code)}) or ''"
+            # Line numbers and filename refer to the file the block came
+            # from (the top-level test, or a file it #includes), so
+            # mismatches and autofix edit that file.
+            blockfile = info.filename or filename
+            # The block is consecutive lines of its own file, so its
+            # output's line numbers follow on from its source's.
+            srcloc_v = info.loc
+            outloc_v = srcloc_v + (outloc - srcloc)
+            endloc_v = srcloc_v + (endloc - srcloc)
             # checkoutput with output
-            code = f"{prefix}checkoutput({code}, {repr(out)}, src={repr(src)}, {srcloc=}, {outloc=}, {endloc=}, indent={info.indent}, filename={repr(filename)})"
+            code = f"{prefix}checkoutput({code}, {repr(out)}, src={repr(src)}, srcloc={srcloc_v}, outloc={outloc_v}, endloc={endloc_v}, indent={info.indent}, filename={repr(blockfile)})"
             assert "\n" not in code  # \n should be escaped
 
             maybeseparate("checkoutput")
@@ -470,8 +574,9 @@ def rewriteblocks(
 
             appendline(info.line)
         elif info.line.strip():
+            where = f"{info.filename}:{info.loc + 1}" if info.filename else f"line {i}"
             assert info.indent < 2, (
-                f"invalid indentation at line {i} (2-space for $ or >>> blocks, 4-space for Python blocks): {info.line.strip()}"
+                f"invalid indentation at {where} (2-space for $ or >>> blocks, 4-space for Python blocks): {info.line.strip()}"
             )
             # Otherwise, it's a comment.
             maybeseparate("comment")

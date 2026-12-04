@@ -3433,6 +3433,14 @@ def debugresetheads(ui, repo) -> None:
         ("x", "ext", [], _("extension modules to import")),
         ("d", "direct", False, _("run without isolation")),
         ("", "record", False, _("record test state")),
+        (
+            "",
+            "test-root",
+            "",
+            _(
+                "directory #include files must stay inside (default: each test file's directory)"
+            ),
+        ),
     ],
     norepo=True,
 )
@@ -3552,7 +3560,13 @@ def debugruntest(ui, *paths, **opts) -> int:
     if jobs == 0 and util.istest():
         jobs = 1
 
-    with TestRunner(paths, jobs=jobs, exts=exts, isolate=isolate) as r:
+    with TestRunner(
+        paths,
+        jobs=jobs,
+        exts=exts,
+        isolate=isolate,
+        testroot=opts.get("test_root") or None,
+    ) as r:
         for item in r:
             if isinstance(item, Mismatch):
                 mismatches.append(item)

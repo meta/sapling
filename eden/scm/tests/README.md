@@ -19,6 +19,7 @@ Shell-script tests with inline expected output. Most use `debugruntest`, a Pytho
 | `#require` | Skip test if feature missing |
 | `#if`/`#else`/`#endif` | Conditional blocks |
 | `#testcases` | Define test variants |
+| `#include "file.t"` | Inline another `.t` file (see below) |
 | `  >>> ` | Python inline code (debugruntest only) |
 
 Python `>>>` blocks execute inline Python. Non-None expressions print automatically. Side effects persist across blocks within a test.
@@ -139,6 +140,28 @@ Test with commit graph:
 | `linux` / `osx` / `linuxormacos` | Platform restriction |
 | `git` | Only run when Git is available |
 | `slow` | Marks test as slow |
+
+## `#include` Shared Fragments
+
+`#include "path"` at column 0 inlines another `.t` file where the
+directive appears. The path is quoted and resolved relative to the
+including file (like C's local include form), and the resolved file must
+stay inside the test root directory — by default the top-level test
+file's directory, so includes share code between tests in one directory
+and do not reach outside it. Pass `--test-root <dir>` to
+`sl debugruntest` to widen the root, for trees where nested tests share
+a setup from a parent directory. Includes may nest; cycles are rejected.
+
+The included commands run in the including test's environment: working
+directory, shell variables and running processes carry over, and output
+is matched as if the lines were written inline. A mismatch is reported
+against the included file (and `--fix` edits that file), not the
+includer.
+
+Naming convention: runnable tests are `test-*.t`. A file that exists
+only to be included is named `lib-*.t`, so test discovery does not pick
+it up as a test of its own. A `lib-*.t` fragment that is self-contained
+(a shared setup, say) may still be run explicitly to test it standalone.
 
 ## .t Test Variants (Buck Targets)
 

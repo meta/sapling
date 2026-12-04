@@ -137,12 +137,18 @@ class TestRunner:
     """
 
     def __init__(
-        self, paths: List[str], jobs: int = 1, exts=List[str], isolate: bool = True
+        self,
+        paths: List[str],
+        jobs: int = 1,
+        exts=List[str],
+        isolate: bool = True,
+        testroot: Optional[str] = None,
     ):
         self.testids = [TestId.frompath(p) for p in paths]
         self.jobs = jobs or os.cpu_count()
         self.exts = exts
         self.isolate = isolate
+        self.testroot = testroot
 
     def __iter__(self):
         return self
@@ -196,6 +202,7 @@ class TestRunner:
                     "testid": t,
                     "output_path": output_path,
                     "exts": self.exts,
+                    "testroot": self.testroot,
                 }
                 if self.isolate:
                     # limit concurrency, release by the Process
@@ -254,13 +261,18 @@ class TestRunner:
 
 
 def _spawn_runtest(
-    testid: TestId, exts: List[str], output_path: str
+    testid: TestId,
+    exts: List[str],
+    output_path: str,
+    testroot: Optional[str] = None,
 ) -> subprocess.Popen:
     args = [sys.executable]
     if "sapling.commands" in sys.modules:
         args.append("debugpython")
     args += ["-m", "sapling.testing.single"]
     args += [f"--ext={ext}" for ext in exts]
+    if testroot:
+        args.append(f"--include-root={testroot}")
     args += [f"--structured-output={output_path}", "--no-default-exts", testid.path]
     return subprocess.Popen(args, shell=False)
 
@@ -269,6 +281,7 @@ def runtest_reporting_progress(
     testid: TestId,
     exts: List[str],
     output_path: str,
+    testroot: Optional[str] = None,
 ):
     """runtest, report progress as JSON objects to output_path"""
 
@@ -286,7 +299,7 @@ def runtest_reporting_progress(
 
     result = TestResult(testid=testid)
     try:
-        runtest(testid, exts, mismatchcb)
+        runtest(testid, exts, mismatchcb, testroot=testroot)
     except Exception as e:
         result.exc_type = type(e).__name__
         result.exc_msg = str(e)
@@ -304,7 +317,12 @@ class TestNotFoundError(FileNotFoundError):
         return "not found"
 
 
-def runtest(testid: TestId, exts: List[str], mismatchcb: Callable[[Mismatch], None]):
+def runtest(
+    testid: TestId,
+    exts: List[str],
+    mismatchcb: Callable[[Mismatch], None],
+    testroot: Optional[str] = None,
+):
     """run a .t test at the given path
 
     The generated Python code is written at __pycache__/ttest/<test>.py.
@@ -313,7 +331,7 @@ def runtest(testid: TestId, exts: List[str], mismatchcb: Callable[[Mismatch], No
     if testid.modname:
         return rundoctest(testid, mismatchcb)
     else:
-        return runttest(testid, exts, mismatchcb)
+        return runttest(testid, exts, mismatchcb, testroot=testroot)
 
 
 class doctestrunner(doctest.DocTestRunner):
@@ -407,7 +425,12 @@ def rundoctest(testid: TestId, mismatchcb: Callable[[Mismatch], None]):
         runner.run(test)
 
 
-def runttest(testid: TestId, exts: List[str], mismatchcb: Callable[[Mismatch], None]):
+def runttest(
+    testid: TestId,
+    exts: List[str],
+    mismatchcb: Callable[[Mismatch], None],
+    testroot: Optional[str] = None,
+):
     path = Path(testid.path)
     testdir = path.parent
     runtestdir = _get_runtestdir()
@@ -436,6 +459,7 @@ def runttest(testid: TestId, exts: List[str], mismatchcb: Callable[[Mismatch], N
         filename=str(path),
         hasfeature=hasfeaturetracked,
         registertestcase=testcases.append,
+        testroot=testroot,
     )
 
     testcases = [f"_run_once(testcase={repr(tc)})\n" for tc in testcases]
@@ -535,8 +559,9 @@ def fixmismatches(mismatches: List[Mismatch]):
     filelines = filelinesdict()
     lastline = collections.defaultdict(lambda: sys.maxsize)
     for m in mismatches:
-        if lastline[m.filename] < m.outloc:
-            # already changed or fixed (ex. conflicted fix in a loop)
+        if m.outloc >= lastline[m.filename]:
+            # already changed or fixed: the same block reported again, by a
+            # loop or by several tests that include one file
             continue
         lastline[m.filename] = m.outloc
         lines = filelines[m.filename]
