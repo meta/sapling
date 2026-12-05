@@ -1487,6 +1487,81 @@ class ChangesTestNix(JournalTestBase):
             # FIXME: Should return DirectoryRenamed(b"x/a2" -> b"x/a").
             self.assertEqual(changes.changes, [])
 
+    async def test_include_vcs_roots_with_root_rename_and_replace(self):
+        async with self.get_async_thrift_client() as client:
+            self.mkdir("root")
+            # .git and .hg are symlinked so test with .sl
+            self.mkdir(".sl")
+            await self.repo_write_file(".sl/from_file", "a", add=False)
+            await self.repo_write_file(".sl/src_file", "b", add=False)
+            await self.repo_write_file(".sl/dst_file", "c", add=False)
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.rename_async(".sl/from_file", ".sl/to_file")
+            await self.rename_async(".sl/src_file", ".sl/dst_file")
+
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"root", includeVCSRoots=True
+            )
+            # FIXME: Both paths of each rename are outside root, so these
+            # should be Renamed(b".sl/from_file" -> b".sl/to_file") and
+            # Replaced(b".sl/src_file" -> b".sl/dst_file") instead of Added and
+            # Modified.
+            expected_changes = [
+                buildSmallChange(
+                    Added,
+                    Dtype.REGULAR,
+                    path=b".sl/to_file",
+                ),
+                buildSmallChange(
+                    Modified,
+                    Dtype.REGULAR,
+                    path=b".sl/dst_file",
+                ),
+            ]
+            self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
+
+            await self.repo_write_file("docs/new_file", "d", add=False)
+            await self.repo_write_file("docs/replace_file", "e", add=False)
+            await self.repo_write_file(".sl/backup_existing", "f", add=False)
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.rename_async("docs/new_file", ".sl/backup_new")
+            await self.rename_async("docs/replace_file", ".sl/backup_existing")
+
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"root", includeVCSRoots=True
+            )
+            # Only the destinations pass the filters, so these are not renames.
+            expected_changes = [
+                buildSmallChange(Added, Dtype.REGULAR, path=b".sl/backup_new"),
+                buildSmallChange(Modified, Dtype.REGULAR, path=b".sl/backup_existing"),
+            ]
+            self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
+
+            await self.repo_write_file("root/dir/revert_file", "g", add=False)
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            # sl revert backs up a file by renaming it into the VCS directory.
+            await self.rename_async("root/dir/revert_file", ".sl/revert_backup")
+
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"root", includeVCSRoots=True
+            )
+            # FIXME: Both paths pass the filters, so this should also return
+            # Added(b".sl/revert_backup").
+            expected_changes = [
+                buildSmallChange(Removed, Dtype.REGULAR, path=b"dir/revert_file"),
+            ]
+            self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
+
+            changes = await self.getChangesSinceV2(
+                position=position,
+                root=b"root",
+                excluded_roots=["dir"],
+                includeVCSRoots=True,
+            )
+            # FIXME: Only the destination passes the filters, so this should
+            # return Added(b".sl/revert_backup") instead of Removed.
+            self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
+
     async def test_include_state_changes_false(self):
         async with self.get_async_thrift_client() as client:
             self.mkdir("root")
