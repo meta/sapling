@@ -1857,9 +1857,8 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
-   * ODS combines every daemon that shares this entity into one series per
-   * counter, so use a fixed shared name, never a per-container one. No hostname
-   * or per-container identity is inferred automatically.
+   * Shared entity prefix for published counters. The publisher may append
+   * environment labels. Do not use a hostname or other per-instance ID.
    */
   ConfigSetting<std::string> odsEntity{"telemetry:ods-entity", "", this};
 
