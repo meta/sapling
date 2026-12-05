@@ -328,7 +328,8 @@ folly::SemiFuture<Unit> Overlay::initialize(
     const std::shared_ptr<ReloadableConfig>& config,
     std::optional<AbsolutePath> mountPath,
     OverlayChecker::ProgressCallback&& progressCallback,
-    InodeCatalog::LookupCallback&& lookupCallback) {
+    InodeCatalog::LookupCallback&& lookupCallback,
+    folly::Function<void()> beforeCheck) {
   // The initOverlay() call is potentially slow, so we want to avoid
   // performing it in the current thread and blocking returning to our caller.
   //
@@ -343,13 +344,15 @@ folly::SemiFuture<Unit> Overlay::initialize(
                            mountPath = std::move(mountPath),
                            progressCallback = std::move(progressCallback),
                            lookupCallback = lookupCallback,
+                           beforeCheck = std::move(beforeCheck),
                            promise = std::move(initPromise)]() mutable {
     try {
       initOverlay(
           std::move(config),
           std::move(mountPath),
           progressCallback,
-          lookupCallback);
+          lookupCallback,
+          beforeCheck);
     } catch (...) {
       auto ew = folly::exception_wrapper{std::current_exception()};
       XLOGF(
@@ -377,7 +380,8 @@ void Overlay::initOverlay(
     std::shared_ptr<ReloadableConfig> config,
     std::optional<AbsolutePath> mountPath,
     [[maybe_unused]] const OverlayChecker::ProgressCallback& progressCallback,
-    [[maybe_unused]] InodeCatalog::LookupCallback& lookupCallback) {
+    [[maybe_unused]] InodeCatalog::LookupCallback& lookupCallback,
+    [[maybe_unused]] folly::Function<void()>& beforeCheck) {
   IORequest req{this};
   auto optNextInodeNumber =
       inodeCatalog_->initOverlay(/*createIfNonExisting=*/true);
@@ -418,6 +422,9 @@ void Overlay::initOverlay(
         WARN,
         "Overlay {} was not shut down cleanly.  Performing fsck scan.",
         localDir_);
+    if (beforeCheck) {
+      beforeCheck();
+    }
 
     // Limit concurrent fsck operations to prevent OOM when many mounts
     // need fsck after ungraceful shutdown.

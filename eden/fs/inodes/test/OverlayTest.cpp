@@ -858,6 +858,83 @@ TEST(PlainOverlayTest, unclean_overlay_is_dirty) {
   EXPECT_FALSE(overlay->hadCleanStartup());
 }
 
+#ifndef _WIN32
+namespace {
+std::shared_ptr<Overlay> createPlainOverlay(
+    AbsolutePathPiece localDir,
+    ErrorLogger& errorLogger) {
+  return Overlay::create(
+      localDir,
+      kPathMapDefaultCaseSensitive,
+      kInodeCatalogType,
+      makeTestEdenFsEventsLogger(),
+      /*errorLogger=*/errorLogger,
+      makeRefPtr<EdenStats>(),
+      *EdenConfig::createTestEdenConfig());
+}
+
+folly::SemiFuture<folly::Unit> initializeWithBeforeCheck(
+    Overlay& overlay,
+    folly::Function<void()> beforeCheck) {
+  return overlay.initialize(
+      std::make_shared<ReloadableConfig>(EdenConfig::createTestEdenConfig()),
+      std::nullopt,
+      [](auto) {},
+      [](auto, auto) {
+        return makeImmediateFuture<InodeCatalog::LookupCallbackValue>(
+            std::runtime_error("no lookup callback"));
+      },
+      std::move(beforeCheck));
+}
+
+[[noreturn]] void throwRootTreeUnavailable() {
+  throw std::runtime_error("no root tree");
+}
+} // namespace
+
+TEST(PlainOverlayTest, before_check_runs_only_when_the_overlay_is_checked) {
+  folly::test::TemporaryDirectory testDir;
+  auto localDir = canonicalPath(testDir.path().string());
+  auto noopErrorLogger = makeTestErrorLogger();
+  int calls = 0;
+  auto open = [&] {
+    auto overlay = createPlainOverlay(localDir, noopErrorLogger);
+    initializeWithBeforeCheck(*overlay, [&] { ++calls; }).get();
+    return overlay;
+  };
+
+  open()->close();
+  EXPECT_EQ(0, calls) << "a new overlay";
+  open()->close();
+  EXPECT_EQ(0, calls) << "a cleanly closed overlay";
+
+  if (unlink((localDir + "next-inode-number"_pc).c_str())) {
+    folly::throwSystemError("removing saved inode number");
+  }
+  auto overlay = open();
+  EXPECT_EQ(1, calls) << "an overlay left as a crash leaves it";
+  EXPECT_FALSE(overlay->hadCleanStartup());
+}
+
+TEST(PlainOverlayTest, before_check_failure_fails_initialize) {
+  folly::test::TemporaryDirectory testDir;
+  auto localDir = canonicalPath(testDir.path().string());
+  auto noopErrorLogger = makeTestErrorLogger();
+  initializeWithBeforeCheck(
+      *createPlainOverlay(localDir, noopErrorLogger), nullptr)
+      .get();
+  if (unlink((localDir + "next-inode-number"_pc).c_str())) {
+    folly::throwSystemError("removing saved inode number");
+  }
+
+  auto overlay = createPlainOverlay(localDir, noopErrorLogger);
+  EXPECT_THROW_RE(
+      initializeWithBeforeCheck(*overlay, throwRootTreeUnavailable).get(),
+      std::runtime_error,
+      "no root tree");
+}
+#endif
+
 enum class OverlayRestartMode {
   CLEAN,
   UNCLEAN,

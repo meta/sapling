@@ -124,6 +124,11 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
    *   cleanly the last time it was opened.
    * - Upgrading the on-disk data from older formats if the Overlay was created
    *   by an older version of the software.
+   *
+   * `beforeCheck`, if set, runs when the overlay is about to be checked
+   * because it was not shut down cleanly, on the initializing thread and with
+   * the overlay lock held. Its caller can prepare what `lookupCallback` needs.
+   * An exception from it fails initialize().
    */
   [[nodiscard]] folly::SemiFuture<folly::Unit> initialize(
       const std::shared_ptr<ReloadableConfig>& config,
@@ -133,7 +138,8 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
           [](auto, auto) {
             return makeImmediateFuture<InodeCatalog::LookupCallbackValue>(
                 std::runtime_error("no lookup callback"));
-          });
+          },
+      folly::Function<void()> beforeCheck = nullptr);
 
   /**
    * Closes the overlay. It is undefined behavior to access the
@@ -570,7 +576,8 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
       std::shared_ptr<ReloadableConfig> config,
       std::optional<AbsolutePath> mountPath,
       const OverlayChecker::ProgressCallback& progressCallback,
-      InodeCatalog::LookupCallback& lookupCallback);
+      InodeCatalog::LookupCallback& lookupCallback,
+      folly::Function<void()>& beforeCheck);
   void gcThread() noexcept;
   void handleGCRequest(GCRequest& request);
 
