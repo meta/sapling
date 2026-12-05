@@ -649,6 +649,13 @@ class ChangesTestCommon(testBase):
                 await client.synchronizeWorkingCopy(
                     self.mount_path_bytes, SynchronizeWorkingCopyParams()
                 )
+            expected_lost = [
+                buildLargeChange(
+                    LostChanges,
+                    lost_change_reason=LostChangesReason.UNKNOWN,
+                ),
+            ]
+
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a/b", "a/b2")
             # FIXME: Renaming root away throws ARGUMENT_ERROR instead of
@@ -661,9 +668,9 @@ class ChangesTestCommon(testBase):
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a/b2", "a/b")
             changes = await self.getChangesSinceV2(position=position, root=b"a/b")
-            # FIXME: Renaming a directory into root does not return
-            # LostChanges(UNKNOWN).
             if sys.platform == "win32":
+                # FIXME: ProjFS does not return LostChanges(UNKNOWN) when a
+                # directory is renamed into root.
                 self.assertTrue(
                     self.check_changes(
                         changes.changes,
@@ -671,7 +678,7 @@ class ChangesTestCommon(testBase):
                     )
                 )
             else:
-                self.assertEqual(changes.changes, [])
+                self.assertEqual(changes.changes, expected_lost)
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a", "a2")
@@ -685,9 +692,9 @@ class ChangesTestCommon(testBase):
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a2", "a")
             changes = await self.getChangesSinceV2(position=position, root=b"a/b")
-            # FIXME: Renaming an ancestor into root does not return
-            # LostChanges(UNKNOWN).
             if sys.platform == "win32":
+                # FIXME: ProjFS does not return LostChanges(UNKNOWN) when a
+                # directory is renamed into root.
                 self.assertTrue(
                     self.check_changes(
                         changes.changes,
@@ -695,7 +702,7 @@ class ChangesTestCommon(testBase):
                     )
                 )
             else:
-                self.assertEqual(changes.changes, [])
+                self.assertEqual(changes.changes, expected_lost)
 
     async def test_sequence_race(self):
         async with self.get_async_thrift_client() as client:
@@ -1126,9 +1133,16 @@ class ChangesTestNix(JournalTestBase):
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["test_folder/included"]
             )
-            # FIXME: Should return DirectoryRenamed(b"test_folder" ->
-            # b"gone_folder").
-            self.assertEqual(changes.changes, [])
+            self.assertEqual(
+                changes.changes,
+                [
+                    buildLargeChange(
+                        DirectoryRenamed,
+                        from_bytes=b"test_folder",
+                        to_bytes=b"gone_folder",
+                    ),
+                ],
+            )
 
     async def test_rename_excluded_ancestor_of_included_root(self):
         self.eden_repo.mkdir("root/src")
@@ -1519,42 +1533,74 @@ class ChangesTestNix(JournalTestBase):
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["x/a/b"]
             )
-            # FIXME: Renaming an ancestor of includedRoots is silently dropped
-            # instead of returning DirectoryRenamed(b"x/a" -> b"x/a2").
-            self.assertEqual(changes.changes, [])
+            self.assertTrue(
+                self.check_changes(
+                    changes.changes,
+                    [
+                        buildLargeChange(
+                            DirectoryRenamed,
+                            from_bytes=b"x/a",
+                            to_bytes=b"x/a2",
+                        ),
+                    ],
+                )
+            )
 
             rooted_changes = await self.getChangesSinceV2(
                 position=position, root=b"x", included_roots=["a/b"]
             )
-            # FIXME: Should return DirectoryRenamed(b"a" -> b"a2").
-            self.assertEqual(rooted_changes.changes, [])
+            self.assertTrue(
+                self.check_changes(
+                    rooted_changes.changes,
+                    [
+                        buildLargeChange(
+                            DirectoryRenamed,
+                            from_bytes=b"a",
+                            to_bytes=b"a2",
+                        ),
+                    ],
+                )
+            )
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("x/a2", "x/a")
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["x/a/b"]
             )
-            # FIXME: Should return DirectoryRenamed(b"x/a2" -> b"x/a").
-            self.assertEqual(changes.changes, [])
+            self.assertTrue(
+                self.check_changes(
+                    changes.changes,
+                    [
+                        buildLargeChange(
+                            DirectoryRenamed,
+                            from_bytes=b"x/a2",
+                            to_bytes=b"x/a",
+                        ),
+                    ],
+                )
+            )
 
             await self.mkdir_async("y")
+            expected_lost = [
+                buildLargeChange(
+                    LostChanges,
+                    lost_change_reason=LostChangesReason.UNKNOWN,
+                ),
+            ]
+
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("x/a", "y/a")
             changes = await self.getChangesSinceV2(
                 position=position, root=b"x", included_roots=["a/b"]
             )
-            # FIXME: Moving an ancestor of includedRoots out of root is silently
-            # dropped instead of returning LostChanges(UNKNOWN).
-            self.assertEqual(changes.changes, [])
+            self.assertEqual(changes.changes, expected_lost)
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("y/a", "x/a")
             changes = await self.getChangesSinceV2(
                 position=position, root=b"x", included_roots=["a/b"]
             )
-            # FIXME: Moving an ancestor of includedRoots into root is silently
-            # dropped instead of returning LostChanges(UNKNOWN).
-            self.assertEqual(changes.changes, [])
+            self.assertEqual(changes.changes, expected_lost)
 
     async def test_include_vcs_roots_with_root_rename_and_replace(self):
         async with self.get_async_thrift_client() as client:

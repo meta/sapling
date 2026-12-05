@@ -9,9 +9,12 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include "eden/fs/service/EdenServiceHandler.h"
 #include "eden/fs/service/gen-cpp2/eden_types.h"
 #include "eden/fs/store/BackingStore.h"
 #include "eden/fs/store/sl/SaplingBackingStore.h"
@@ -115,6 +118,65 @@ TEST(
   bothFields.unblockKeyClass() = "blocked";
   bothFields.unblockKeyValueRegex() = ".*";
   EXPECT_NO_THROW(validateInjectFaultDefinition(bothFields));
+}
+
+TEST(EdenServiceHandlerTest, classifyScopeMove) {
+  struct Rename {
+    std::string_view from;
+    std::string_view to;
+    ScopeMove expected;
+  };
+  const auto expectScopeMoves = [](std::string_view root,
+                                   const std::vector<RelativePath>& included,
+                                   const std::vector<Rename>& renames) {
+    for (const auto& rename : renames) {
+      EXPECT_EQ(
+          rename.expected,
+          classifyScopeMove(
+              RelativePathPiece{rename.from},
+              RelativePathPiece{rename.to},
+              RelativePathPiece{root},
+              included))
+          << rename.from << " -> " << rename.to << " with root " << root;
+    }
+  };
+
+  expectScopeMoves(
+      "",
+      {},
+      {
+          {"a", "b", ScopeMove::None},
+          {"a", "", ScopeMove::None},
+      });
+  // changesSinceV2 uses root as the included root when the caller gives none.
+  expectScopeMoves(
+      "a/b",
+      {RelativePath{"a/b"}},
+      {
+          {"a/b", "a/b2", ScopeMove::Lost},
+          {"a/b2", "a/b", ScopeMove::Lost},
+          {"a", "a2", ScopeMove::Lost},
+          {"a/b", "", ScopeMove::Lost},
+          {"a/b/c", "a/b/d", ScopeMove::None},
+          {"a/b/c", "z", ScopeMove::None},
+      });
+  expectScopeMoves(
+      "",
+      {RelativePath{"x/a/b"}},
+      {
+          {"x/a", "x/a2", ScopeMove::WithinRoot},
+          {"x/a", "", ScopeMove::Lost},
+          {"", "x/a", ScopeMove::Lost},
+          {"x/a/b", "x/c", ScopeMove::None},
+      });
+  expectScopeMoves(
+      "x",
+      {RelativePath{"x/a/b"}},
+      {
+          {"x/a", "x/a2", ScopeMove::WithinRoot},
+          {"x/a", "y/a", ScopeMove::Lost},
+          {"y/a", "x/a", ScopeMove::Lost},
+      });
 }
 
 TEST(

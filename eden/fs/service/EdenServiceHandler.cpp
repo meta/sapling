@@ -2855,6 +2855,31 @@ bool isPathIncluded(
   return true;
 }
 
+ScopeMove classifyScopeMove(
+    RelativePathPiece from,
+    RelativePathPiece to,
+    RelativePathPiece root,
+    const std::vector<RelativePath>& includedRoots) {
+  const auto movesWatchedDir = [&](RelativePathPiece dir) {
+    return !dir.empty() &&
+        ((!root.empty() && dir == root) ||
+         std::any_of(
+             includedRoots.begin(),
+             includedRoots.end(),
+             [&](const RelativePath& includedRoot) {
+               return dir.isParentDirOf(includedRoot);
+             }));
+  };
+  if (!movesWatchedDir(from) && !movesWatchedDir(to)) {
+    return ScopeMove::None;
+  }
+  const auto isUnderRoot = [&](RelativePathPiece dir) {
+    return !dir.empty() && root.isParentDirOf(dir);
+  };
+  return isUnderRoot(from) && isUnderRoot(to) ? ScopeMove::WithinRoot
+                                              : ScopeMove::Lost;
+}
+
 void EdenServiceHandler::sync_changesSinceV2(
     ChangesSinceV2Result& result,
     std::unique_ptr<ChangesSinceV2Params> params) {
@@ -2985,6 +3010,27 @@ void EdenServiceHandler::sync_changesSinceV2(
     auto includedAndExcludedSuffixes =
         std::make_pair(includedSuffixes, excludedSuffixes);
 
+    // excludedRoots takes precedence, so a directory rename only matters to
+    // the included roots that are not excluded.
+    std::vector<RelativePath> watchedRoots;
+    std::copy_if(
+        includedAndExcludedRoots.first.begin(),
+        includedAndExcludedRoots.first.end(),
+        std::back_inserter(watchedRoots),
+        [&](const RelativePath& includedRoot) {
+          return isPathIncluded(
+              {},
+              includedAndExcludedRoots.second,
+              {},
+              {},
+              includedRoot,
+              dtype_t::Dir);
+        });
+
+    bool lostDirectoryRename = false;
+    const auto relativeToRoot = [root](RelativePathPiece path) {
+      return root.empty() ? path : path.substr(root.view().size() + 1);
+    };
     const auto isTruncated = mountHandle.getJournal().forEachDelta(
         *fromPosition.sequenceNumber() + 1,
         std::nullopt,
@@ -3005,6 +3051,46 @@ void EdenServiceHandler::sync_changesSinceV2(
           if (toSequence.has_value() &&
               current.sequenceID > toSequence.value()) {
             toSequence = current.sequenceID;
+          }
+
+          if (current.type == dtype_t::Dir && current.isPath2Valid) {
+            switch (classifyScopeMove(
+                current.path1, current.path2, root, watchedRoots)) {
+              case ScopeMove::Lost:
+                lostDirectoryRename = true;
+                return false;
+              case ScopeMove::WithinRoot: {
+                const auto passesFilters = [&](const RelativePath& path) {
+                  return isPathIncluded(
+                      includedAndExcludedRoots.first,
+                      includedAndExcludedRoots.second,
+                      includedAndExcludedSuffixes.first,
+                      includedAndExcludedSuffixes.second,
+                      path,
+                      current.type);
+                };
+                if (current.info2.existedBefore &&
+                    (passesFilters(current.path1) ||
+                     passesFilters(current.path2))) {
+                  // The path filters below report this as Replaced.
+                  break;
+                }
+                DirectoryRenamed directoryRenamed;
+                directoryRenamed.from() =
+                    relativeToRoot(current.path1).asString();
+                directoryRenamed.to() =
+                    relativeToRoot(current.path2).asString();
+                LargeChangeNotification largeChange;
+                largeChange.directoryRenamed() = std::move(directoryRenamed);
+                ChangeNotification change;
+                change.largeChange() = std::move(largeChange);
+                result.changes()->push_back(std::move(change));
+                numRenamedDirectory += 1;
+                return true;
+              }
+              case ScopeMove::None:
+                break;
+            }
           }
 
           // Check if it's a notifications state event.
@@ -3290,10 +3376,16 @@ void EdenServiceHandler::sync_changesSinceV2(
           return true;
         });
 
-    if (isTruncated || result.changes()->size() > maxNumberOfChanges) {
+    if (isTruncated || lostDirectoryRename ||
+        result.changes()->size() > maxNumberOfChanges) {
       LostChanges lostChanges;
-      lostChanges.reason() = isTruncated ? LostChangesReason::JOURNAL_TRUNCATED
-                                         : LostChangesReason::TOO_MANY_CHANGES;
+      if (isTruncated) {
+        lostChanges.reason() = LostChangesReason::JOURNAL_TRUNCATED;
+      } else if (lostDirectoryRename) {
+        lostChanges.reason() = LostChangesReason::UNKNOWN;
+      } else {
+        lostChanges.reason() = LostChangesReason::TOO_MANY_CHANGES;
+      }
       lostChangesReason = static_cast<uint64_t>(lostChanges.reason().value());
 
       LargeChangeNotification largeChange;

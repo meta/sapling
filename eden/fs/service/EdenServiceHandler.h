@@ -15,6 +15,7 @@
 #include <folly/futures/Future.h>
 #include <atomic>
 #include <optional>
+#include <vector>
 #include "eden/common/os/ProcessId.h"
 #include "eden/common/telemetry/TraceBus.h"
 #include "eden/common/utils/PathFuncs.h"
@@ -764,4 +765,27 @@ class EdenServiceHandler
 
   std::shared_ptr<TraceBus<ThriftRequestTraceEvent>> thriftRequestTraceBus_;
 };
+
+enum class ScopeMove {
+  // Moves neither root nor an ancestor of an included root.
+  None,
+  // Moves an ancestor of an included root to another path under root.
+  WithinRoot,
+  // Moves root, or moves an ancestor of an included root into or out of root.
+  Lost,
+};
+
+/**
+ * Determines what a directory rename does to the root and includedRoots
+ * provided by the caller of changesSinceV2. A rename of an included root
+ * itself is None, since the path filters already report it. An empty from or
+ * to is outside the mount. includedRoots holds root when the caller provided
+ * none.
+ */
+ScopeMove classifyScopeMove(
+    RelativePathPiece from,
+    RelativePathPiece to,
+    RelativePathPiece root,
+    const std::vector<RelativePath>& includedRoots);
+
 } // namespace facebook::eden
