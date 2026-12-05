@@ -643,6 +643,37 @@ TEST_F(EdenConfigTest, minVersionGatedEntries) {
       32);
 }
 
+TEST_F(EdenConfigTest, duplicateOdsOwnerOncallFallsBackOnReload) {
+  const auto path = rootTestDir_ + "edenfs_dynamic.rc"_pc;
+  writeFileAtomic(
+      path,
+      folly::StringPiece{
+          "[telemetry]\nods-owner-groups = ['old:team', 'new:team']\n"})
+      .value();
+  EdenConfig config{
+      getDefaultVariables(),
+      testHomeDir_,
+      systemConfigDir_,
+      EdenConfig::SourceVector{std::make_shared<TomlFileConfigSource>(
+          path, ConfigSourceType::Dynamic)}};
+  EXPECT_EQ(ConfigSourceType::Dynamic, config.odsOwnerGroups.getSourceType());
+  EXPECT_FALSE(config.enableOdsLogging.getValue());
+  const auto& groups = config.odsOwnerGroups.getValue();
+  EXPECT_EQ("team", groups.at("old"));
+  EXPECT_EQ("team", groups.at("new"));
+
+  writeFileAtomic(
+      path,
+      folly::StringPiece{
+          "[telemetry]\nods-owner-groups = ['new:team', 'new:wrong']\n"})
+      .value();
+  const auto reloaded = config.maybeReload();
+  ASSERT_NE(nullptr, reloaded);
+  EXPECT_EQ(
+      ConfigSourceType::Default, reloaded->odsOwnerGroups.getSourceType());
+  EXPECT_TRUE(reloaded->odsOwnerGroups.getValue().empty());
+}
+
 TEST_F(EdenConfigTest, listSettingGivenScalarIsIgnored) {
   auto systemConfigDir = rootTestDir_ + "etc-eden-list-scalar"_pc;
   ensureDirectoryExists(systemConfigDir);

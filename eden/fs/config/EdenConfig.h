@@ -1866,6 +1866,16 @@ class EdenConfig : private ConfigSettingManager {
   ConfigSetting<uint32_t> odsCategoryId{"telemetry:ods-category-id", 0, this};
 
   /**
+   * Map owner names to shared labels for published counters using
+   * "owner:group" entries. Unmapped owners use "other". A duplicate owner
+   * key invalidates the map from that config source.
+   */
+  ConfigSetting<std::unordered_map<std::string, std::string>> odsOwnerGroups{
+      "telemetry:ods-owner-groups",
+      {},
+      this};
+
+  /**
    * Location of scribe_cat binary on the system. If not specified, scribe
    * logging will be disabled.
    */
