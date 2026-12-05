@@ -967,12 +967,14 @@ class ChangesTestNix(JournalTestBase):
             self.assertTrue(self.check_changes(changes.changes, expected_changes))
 
     async def test_rename_folder_root_in_to_out(self):
-        self.mkdir("root/test_folder")
+        self.eden_repo.write_file("root/test_folder/test_file", "contents", add=False)
         self.mkdir("out/")
         async with self.get_async_thrift_client() as client:
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("root/test_folder", "out/test_folder")
             changes = await self.getChangesSinceV2(position=position, root=b"root")
+            # FIXME: The removal of test_file is not reported, so this should
+            # return LostChanges(UNKNOWN).
             expected_changes = [
                 buildSmallChange(
                     Removed,
@@ -980,15 +982,24 @@ class ChangesTestNix(JournalTestBase):
                     path=b"test_folder",
                 )
             ]
-            self.assertTrue(self.check_changes(changes.changes, expected_changes))
+            self.assertEqual(changes.changes, expected_changes)
+
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"root", included_roots=["other"]
+            )
+            # test_folder is not under an included root, so the caller does not
+            # watch it.
+            self.assertEqual(changes.changes, [])
 
     async def test_rename_folder_root_out_to_in(self):
-        self.mkdir("out/test_folder")
+        self.eden_repo.write_file("out/test_folder/test_file", "contents", add=False)
         self.mkdir("root/")
         async with self.get_async_thrift_client() as client:
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("out/test_folder", "root/test_folder")
             changes = await self.getChangesSinceV2(position=position, root=b"root")
+            # FIXME: The addition of test_file is not reported, so this should
+            # return LostChanges(UNKNOWN).
             expected_changes = [
                 buildSmallChange(
                     Added,
@@ -996,7 +1007,7 @@ class ChangesTestNix(JournalTestBase):
                     path=b"test_folder",
                 )
             ]
-            self.assertTrue(self.check_changes(changes.changes, expected_changes))
+            self.assertEqual(changes.changes, expected_changes)
 
     async def test_rename_folder_with_suffixes(self):
         # Suffixes should not apply to directory renames
