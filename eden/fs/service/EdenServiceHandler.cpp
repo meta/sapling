@@ -2893,7 +2893,7 @@ void EdenServiceHandler::sync_changesSinceV2(
   auto mountHandle = lookupMount(params->mountPoint());
   const auto& fromPosition = *params->fromPosition();
   RelativePathPiece root = params->root().has_value()
-      ? RelativePathPiece{params->root().value()}
+      ? relpathPieceFromUserPath(params->root().value())
       : RelativePathPiece{};
 
   auto includedRoots = params->includedRoots().has_value()
@@ -2932,6 +2932,10 @@ void EdenServiceHandler::sync_changesSinceV2(
           includeVCSRoots,
           includeStateChanges));
 
+  auto& mount = mountHandle.getEdenMount();
+  if (!root.empty()) {
+    waitForPendingWrites(mount, *params->sync()).get();
+  }
   auto latestJournalEntry = mountHandle.getJournal().observeLatest();
   std::optional<JournalDelta::SequenceNumber> toSequence;
   RootId toSnapshotId = RootId{};
@@ -2947,31 +2951,7 @@ void EdenServiceHandler::sync_changesSinceV2(
 
   auto& fetchContext = helper->getFetchContext();
 
-  auto& mount = mountHandle.getEdenMount();
   auto& mountPath = mount.getPath();
-  if (!root.empty()) {
-    bool rootExists =
-        waitForPendingWrites(mount, *params->sync())
-            .thenValue(
-                [&mount, root, fetchContext = fetchContext.copy()](auto&&) {
-                  return mount.getVirtualInode(root, fetchContext)
-                      .thenTry([](folly::Try<VirtualInode> tree) mutable {
-                        if (tree.hasException()) {
-                          // Root does not exist, or something else went wrong
-                          return false;
-                        }
-                        // Files are not valid roots
-                        return tree.value().isDirectory();
-                      });
-                })
-            .get();
-    if (!rootExists) {
-      throw newEdenError(
-          EINVAL,
-          EdenErrorType::ARGUMENT_ERROR,
-          fmt::format("Invalid root path \"{}\" in mount {}", root, mountPath));
-    }
-  }
 
   // Has EdenFS restarted or remounted
   if (folly::to_unsigned(*fromPosition.mountGeneration()) !=

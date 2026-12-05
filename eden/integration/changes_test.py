@@ -6,10 +6,9 @@
 
 # pyre-unsafe
 
-import errno
+import asyncio
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -17,11 +16,10 @@ import time
 from eden.fs.cli import util
 from eden.fs.service.eden.thrift_types import (
     Added,
+    ChangesSinceV2Params,
     CommitTransition,
     DirectoryRenamed,
     Dtype,
-    EdenError,
-    EdenErrorType,
     FaultDefinition,
     LostChanges,
     LostChangesReason,
@@ -473,24 +471,10 @@ class ChangesTestCommon(testBase):
     async def test_root_does_not_exist(self):
         async with self.get_async_thrift_client() as client:
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
-            # FIXME: changesSinceV2 rejects a nonexistent root with
-            # ARGUMENT_ERROR instead of returning empty changes.
-            with self.assertRaises(EdenError) as ctx:
-                await self.getChangesSinceV2(
-                    position=position, root=b"this_path_does_not_exist"
-                )
-
-            mount_string = self.mount_path
-            self.assertRegex(
-                ctx.exception.message,
-                'Invalid root path "this_path_does_not_exist" in mount .*'
-                + re.escape(str(mount_string)),
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"this_path_does_not_exist"
             )
-            self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
-            self.assertEqual(
-                ctx.exception.errorType,
-                EdenErrorType.ARGUMENT_ERROR,
-            )
+            self.assertEqual(changes.changes, [])
 
             await self.mkdir_async("ephemeral_root")
             await self.repo_write_file("ephemeral_root/test_file", "contents")
@@ -498,15 +482,17 @@ class ChangesTestCommon(testBase):
             await self.rm_async("ephemeral_root/test_file")
             await self.repo_rmdir("ephemeral_root")
 
-            # FIXME: Once the live root existence check is removed, this should
-            # return Removed(REGULAR, b"test_file") instead of ARGUMENT_ERROR.
-            with self.assertRaises(EdenError) as ctx:
-                await self.getChangesSinceV2(position=position, root=b"ephemeral_root")
-            self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
-            self.assertEqual(
-                ctx.exception.errorType,
-                EdenErrorType.ARGUMENT_ERROR,
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"ephemeral_root"
             )
+            expected_changes = [
+                buildSmallChange(
+                    Removed,
+                    Dtype.REGULAR,
+                    path=b"test_file",
+                ),
+            ]
+            self.assertTrue(self.check_changes(changes.changes, expected_changes))
 
     async def test_root_exists(self):
         async with self.get_async_thrift_client() as client:
@@ -580,27 +566,6 @@ class ChangesTestCommon(testBase):
             ]
             self.assertTrue(self.check_changes(changes2.changes, expected_changes2))
 
-    async def test_root_is_file(self):
-        await self.repo_write_file("this_path_is_a_file", "contents", add=True)
-        async with self.get_async_thrift_client() as client:
-            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
-            with self.assertRaises(EdenError) as ctx:
-                await self.getChangesSinceV2(
-                    position=position, root=b"this_path_is_a_file"
-                )
-
-            mount_string = self.mount_path
-            self.assertRegex(
-                ctx.exception.message,
-                'Invalid root path "this_path_is_a_file" in mount .*'
-                + re.escape(str(mount_string)),
-            )
-            self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
-            self.assertEqual(
-                ctx.exception.errorType,
-                EdenErrorType.ARGUMENT_ERROR,
-            )
-
     async def test_rename_file_root_in_to_out(self):
         await self.repo_write_file("root/test_file", "A")
         self.mkdir("out/")
@@ -658,12 +623,13 @@ class ChangesTestCommon(testBase):
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a/b", "a/b2")
-            # FIXME: Renaming root away throws ARGUMENT_ERROR instead of
-            # returning LostChanges(UNKNOWN).
-            with self.assertRaises(EdenError) as ctx:
-                await self.getChangesSinceV2(position=position, root=b"a/b")
-            self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
-            self.assertEqual(ctx.exception.errorType, EdenErrorType.ARGUMENT_ERROR)
+            changes = await self.getChangesSinceV2(position=position, root=b"a/b")
+            if sys.platform == "win32":
+                # FIXME: ProjFS does not return LostChanges(UNKNOWN) when root
+                # is renamed away.
+                self.assertEqual(changes.changes, [])
+            else:
+                self.assertEqual(changes.changes, expected_lost)
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a/b2", "a/b")
@@ -682,12 +648,13 @@ class ChangesTestCommon(testBase):
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a", "a2")
-            # FIXME: Renaming an ancestor of root away throws ARGUMENT_ERROR
-            # instead of returning LostChanges(UNKNOWN).
-            with self.assertRaises(EdenError) as ctx:
-                await self.getChangesSinceV2(position=position, root=b"a/b")
-            self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
-            self.assertEqual(ctx.exception.errorType, EdenErrorType.ARGUMENT_ERROR)
+            changes = await self.getChangesSinceV2(position=position, root=b"a/b")
+            if sys.platform == "win32":
+                # FIXME: ProjFS does not return LostChanges(UNKNOWN) when an
+                # ancestor of root is renamed away.
+                self.assertEqual(changes.changes, [])
+            else:
+                self.assertEqual(changes.changes, expected_lost)
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("a2", "a")
@@ -1772,6 +1739,30 @@ class ChangesTestNix(JournalTestBase):
 
 @testcase.eden_repo_test
 class ChangesTestWin(WindowsJournalTestBase):
+    async def test_rooted_query_waits_for_pending_write(self) -> None:
+        async with self.get_async_thrift_client() as client:
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            fault = "PrjfsDispatcherImpl::fileNotification"
+            with self.run_with_blocking_fault(fault, ".*pending_file"):
+                self.touch("the_land/pending_file")
+                self.wait_on_fault_hit(fault)
+                query = asyncio.ensure_future(
+                    client.changesSinceV2(
+                        ChangesSinceV2Params(
+                            mountPoint=self.mount_path_bytes,
+                            fromPosition=position,
+                            root=b"the_land",
+                        )
+                    )
+                )
+                finished, _ = await asyncio.wait([query], timeout=0.25)
+            changes = await query
+            self.assertFalse(finished)
+            self.assertIn(
+                buildSmallChange(Added, Dtype.REGULAR, path=b"pending_file"),
+                changes.changes,
+            )
+
     async def test_add_file(self):
         # In windows, the file is created and then modified in projfs, then eden gets
         # a single ADDED notification
@@ -1897,11 +1888,13 @@ class ChangesTestWin(WindowsJournalTestBase):
         )
 
         await self.rename_async("root", "moved")
-        # FIXME: Moving the populated root away should report LostChanges(UNKNOWN).
-        with self.assertRaises(EdenError) as ctx:
-            await self.getChangesSinceV2(position=before.toPosition, root=b"root")
-        self.assertEqual(ctx.exception.errorType, EdenErrorType.ARGUMENT_ERROR)
-        self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
+        after = await self.getChangesSinceV2(position=before.toPosition, root=b"root")
+        self.assertGreater(
+            after.toPosition.sequenceNumber, before.toPosition.sequenceNumber
+        )
+        # FIXME: ProjFS does not return LostChanges(UNKNOWN) when the populated
+        # root is moved away.
+        self.assertEqual(after.changes, [])
 
     async def test_move_directory_across_mount(self) -> None:
         await self.mkdir_async("x/a/b")
@@ -1922,12 +1915,12 @@ class ChangesTestWin(WindowsJournalTestBase):
             )
             self.assertEqual(changes.changes, [])
 
-            # FIXME: Moving an ancestor of root out of the mount throws
-            # ARGUMENT_ERROR instead of returning LostChanges(UNKNOWN).
-            with self.assertRaises(EdenError) as ctx:
-                await self.getChangesSinceV2(position=position, root=b"x/a/b")
-            self.assertEqual(ctx.exception.errorCode, errno.EINVAL)
-            self.assertEqual(ctx.exception.errorType, EdenErrorType.ARGUMENT_ERROR)
+            # FIXME: ProjFS does not return LostChanges(UNKNOWN) when an
+            # ancestor of root is moved out of the mount.
+            rooted_changes = await self.getChangesSinceV2(
+                position=position, root=b"x/a/b"
+            )
+            self.assertEqual(rooted_changes.changes, [])
 
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             os.rename(outside, self.get_path("x/a"))
