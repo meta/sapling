@@ -528,20 +528,21 @@ struct AllowCustomDefaultInAllocCtor {
 }
 
 /**
- * Gives a string, binary or container field a PMR allocator-aware C++ type,
- * such as `std::pmr::string` or `std::pmr::vector`, that can allocate from a
- * `std::pmr::memory_resource` such as an arena. The field doesn't use its
- * struct's memory resource yet: it allocates from the default resource. On a
- * struct or union it does nothing yet, and on a typedef it is an error. On a
- * request-response function it does nothing yet; other functions reject it.
+ * Gives a string, binary or container field a PMR type, such as
+ * `std::pmr::string`, and makes its struct allocator-aware, so the field
+ * allocates from the struct's `std::pmr::memory_resource`, such as an arena.
+ * On a struct or union it applies to every field that supports it. On a
+ * request-response function it does nothing yet. Other fields, functions and
+ * typedefs reject it.
  *
  * The py3 generator rejects fields with it unless `auto_migrate` is set, and
- * always rejects functions with it. Other languages ignore it.
+ * always rejects functions with it.
+ *
+ * See https://github.com/facebook/fbthrift/blob/main/thrift/doc/languages/cpp/arena.md
  */
 @scope.Field
 @scope.Struct
 @scope.Union
 @scope.Typedef
 @scope.Function
-@thrift.Experimental
 struct Arena {}
