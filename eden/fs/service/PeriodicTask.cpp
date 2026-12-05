@@ -64,7 +64,7 @@ void PeriodicTask::timeoutExpired() noexcept {
 void PeriodicTask::updateInterval(
     Duration interval,
     std::chrono::milliseconds runDurationThreshold,
-    bool splay) {
+    InitialDelay first) {
   evb_->dcheckIsInEventBaseThread();
   runDurationThreshold_ = runDurationThreshold;
 
@@ -85,8 +85,11 @@ void PeriodicTask::updateInterval(
   }
 
   auto initialScheduleTime = interval_;
-  if (splay && !isScheduled()) {
-    initialScheduleTime += Duration(folly::Random::rand64(interval_.count()));
+  if (first != InitialDelay::Fixed && !isScheduled()) {
+    const auto jitter = Duration(folly::Random::rand64(interval_.count()));
+    initialScheduleTime = first == InitialDelay::SplayWithinInterval
+        ? interval_ - jitter
+        : interval_ + jitter;
   }
   cancelTimeout();
   evb_->timer().scheduleTimeout(this, initialScheduleTime);

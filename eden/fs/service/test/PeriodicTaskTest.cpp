@@ -103,6 +103,33 @@ class PeriodicTaskTest : public ::testing::Test {
 
 } // namespace
 
+TEST(PeriodicTaskSchedulingTest, initialDelayOnlyAppliesWhenStarting) {
+  struct TimerOnlyTask : PeriodicTask {
+    using PeriodicTask::PeriodicTask;
+    void runTask() override {}
+  };
+  EventBase eventBase{1ms};
+  TimerOnlyTask task(&eventBase, "first_tick");
+  constexpr auto period = 1h;
+  const auto started = std::chrono::steady_clock::now();
+  task.updateInterval(period);
+  const auto remaining = task.getTimeRemaining();
+  EXPECT_LE(remaining, 2 * period);
+  EXPECT_GE(
+      remaining + (std::chrono::steady_clock::now() - started) + 1ms, period);
+
+  task.updateInterval(0ms);
+  EXPECT_EQ(0ms, task.getTimeRemaining());
+  task.updateInterval(
+      period, 50ms, PeriodicTask::InitialDelay::SplayWithinInterval);
+  const auto early = task.getTimeRemaining();
+  EXPECT_LE(early, period);
+  // An unchanged interval must not re-arm the timer using the default policy.
+  task.updateInterval(period);
+  EXPECT_LE(task.getTimeRemaining(), early);
+  task.updateInterval(0ms);
+}
+
 TEST_F(PeriodicTaskTest, taskException) {
   // Make sure that the periodic task keeps getting run even after it throws an
   // exception and that the exception isn't propagated up farther to the main
@@ -193,7 +220,7 @@ class CountingTask : public PeriodicTask {
 TEST(PeriodicTaskTeardownTest, eventBaseDestroyedWhileTaskScheduled) {
   auto evb = std::make_unique<EventBase>();
   CountingTask task{evb.get()};
-  task.updateInterval(1h, kSlowTaskLimit, /*splay=*/false);
+  task.updateInterval(1h, kSlowTaskLimit, PeriodicTask::InitialDelay::Fixed);
   evb.reset();
   EXPECT_EQ(0, task.runs);
 }

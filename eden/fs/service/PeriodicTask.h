@@ -37,6 +37,8 @@ class PeriodicTask : private folly::HHWheelTimer::Callback {
   // Unfortunately HHWheelTimer does not expose this as a class member.
   using Duration = std::chrono::milliseconds;
 
+  enum class InitialDelay { Fixed, SplayAfterInterval, SplayWithinInterval };
+
   PeriodicTask(folly::EventBase* evb, std::string name);
 
   const std::string& getName() const {
@@ -62,19 +64,18 @@ class PeriodicTask : private folly::HHWheelTimer::Callback {
    * The task is considered to be slow if they exceed the runDurationThreshold.
    * Task slowness is tracked purely for reporting purposes.
    *
-   * If the task was not previously running and splay is true, a random amount
-   * of time between 0 and interval will be added before the task runs for the
-   * first time.  Therefore the first run won't happen until somewhere between
-   * [interval and 2*interval].  If you have multiple tasks running with the
-   * same interval this helps distribute tasks out along the interval, rather
-   * than having them all try to run at the same time at the start of each
-   * interval period.  If the task was already running the splay parameter is
-   * ignored.
+   * When starting a stopped task, the default adds up to one interval of
+   * jitter after the first interval. SplayWithinInterval instead places the
+   * first tick inside the first interval. Neither policy changes later ticks.
    */
   void updateInterval(
       Duration interval,
       std::chrono::milliseconds runDurationThreshold = kSlowTaskLimit,
-      bool splay = true);
+      InitialDelay first = InitialDelay::SplayAfterInterval);
+
+  Duration getTimeRemaining() const {
+    return folly::HHWheelTimer::Callback::getTimeRemaining();
+  }
 
  protected:
   /**
