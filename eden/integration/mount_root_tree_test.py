@@ -5,14 +5,14 @@
 # GNU General Public License version 2.
 
 from pathlib import Path
+from typing import Dict, List, Optional
 
 from eden.fs.service.eden.thrift_types import FaultDefinition
 
 from .lib import edenclient, testcase
 
 
-@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
-class MountRootTreeTest(testcase.EdenRepoTest):
+class MountRootTreeTestBase(testcase.EdenRepoTest):
     """Mounting a checkout and the root tree of its commit, which can need a
     remote fetch and therefore credentials."""
 
@@ -38,6 +38,9 @@ class MountRootTreeTest(testcase.EdenRepoTest):
         self.assertEqual("RUNNING", self.eden.list_cmd_simple().get(self.mount))
         self.assertEqual("hola\n", (Path(self.mount) / "hello").read_text())
 
+
+@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
+class MountRootTreeTest(MountRootTreeTestBase):
     def test_mount_fails_without_the_root_tree(self) -> None:
         self.eden.unmount(Path(self.mount))
         self.make_root_tree_unavailable()
@@ -49,3 +52,38 @@ class MountRootTreeTest(testcase.EdenRepoTest):
         self.remove_fault("SaplingBackingStore::getRootTree")
         self.eden.mount(Path(self.mount))
         self.assert_mounted()
+
+
+@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
+class MountWithoutRootTreeTest(MountRootTreeTestBase):
+    def edenfs_extra_config(self) -> Optional[Dict[str, List[str]]]:
+        configs = dict(super().edenfs_extra_config() or {})
+        configs["mount"] = list(configs.get("mount", [])) + [
+            "mount-without-root-tree = true"
+        ]
+        return configs
+
+    def test_mount_after_a_clean_unmount_does_not_need_the_root_tree(
+        self,
+    ) -> None:
+        self.eden.unmount(Path(self.mount))
+        self.make_root_tree_unavailable()
+
+        self.eden.mount(Path(self.mount))
+
+        self.assert_mounted()
+        self.assertEqual(
+            1, self.get_counters().get("overlay.mount_without_root_tree.sum", 0)
+        )
+
+    def test_mount_after_an_unclean_shutdown_needs_the_root_tree(self) -> None:
+        self.eden.unmount(Path(self.mount))
+        # What a crash leaves: the overlay check runs at the next mount.
+        (
+            self.eden.overlay_dir_for_mount(Path(self.mount)) / "next-inode-number"
+        ).unlink()
+        self.make_root_tree_unavailable()
+
+        with self.assertRaises(edenclient.EdenCommandError) as context:
+            self.eden.mount(Path(self.mount))
+        self.assertIn("injected root tree failure", context.exception.stderr)

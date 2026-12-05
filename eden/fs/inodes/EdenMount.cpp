@@ -370,16 +370,30 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
   static auto context = ObjectFetchContext::getNullContextWithCauseDetail(
       ObjectFetchContext::StaticCauseDetail::fromLiteral(
           "EdenMount::initialize"));
+  // With mount:mount-without-root-tree, the root inode comes from the
+  // overlay's root directory. The root tree is fetched only if it is needed
+  // after all: before an overlay check, or when the overlay has no root
+  // directory.
+  const bool withoutRootTree =
+      !folly::kIsWindows && getEdenConfig()->mountWithoutRootTree.getValue();
   return serverState_->getFaultInjector()
       .checkAsync("mount", getPath().view())
-      .thenValue([this, parent](auto&&) {
-        return objectStore_->getRootTree(parent, context);
-      })
+      .thenValue(
+          [this, parent, withoutRootTree](
+              auto&&) -> ImmediateFuture<std::shared_ptr<const Tree>> {
+            if (withoutRootTree) {
+              return std::shared_ptr<const Tree>{};
+            }
+            return objectStore_->getRootTree(parent, context)
+                .thenValue([](ObjectStore::GetRootTreeResult result) {
+                  return std::move(result.tree);
+                });
+          })
       .thenValue(
           [this,
            progressCallback = std::move(progressCallback),
            parent,
-           parentCommit](ObjectStore::GetRootTreeResult parentTree) mutable {
+           parentCommit](std::shared_ptr<const Tree> parentTree) mutable {
             ParentCommitState::CheckoutState checkoutState =
                 ParentCommitState::NoOngoingCheckout{};
             if (parentCommit.isCheckoutInProgress()) {
@@ -393,7 +407,7 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
             auto wcParent = parentCommit.getWorkingCopyParent();
 
             *parentState_.wlock() = ParentCommitState{
-                parent, parentTree.tree, wcParent, std::move(checkoutState)};
+                parent, parentTree, wcParent, std::move(checkoutState)};
 
             setWalkDetectorParent(wcParent);
 
@@ -419,12 +433,18 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
                                               objectStore_,
                                               context.copy())
                                         : getTreeOrTreeEntry(path, context);
-                    })
-                .deferValue([parentTree = std::move(parentTree.tree)](
+                    },
+                    parentTree ? nullptr : fetchRootTreeBeforeCheck(parent))
+                .deferValue([parentTree = std::move(parentTree)](
                                 auto&&) mutable { return parentTree; });
           })
-      .thenValue([this, takeover](std::shared_ptr<const Tree> parentTree) {
-        auto initTreeNode = createRootInode(std::move(parentTree));
+      .thenValue([this, parent](std::shared_ptr<const Tree> parentTree) {
+        // The overlay check may have fetched the tree.
+        return createRootInode(
+            parent,
+            parentTree ? std::move(parentTree) : getCheckedOutRootTree());
+      })
+      .thenValue([this, takeover](TreeInodePtr initTreeNode) {
         if (takeover) {
           inodeMap_->initializeFromTakeover(initTreeNode, *takeover);
         } else if (isWorkingCopyPersistent()) {
@@ -440,12 +460,40 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
       });
 }
 
-TreeInodePtr EdenMount::createRootInode(std::shared_ptr<const Tree> tree) {
+folly::Function<void()> EdenMount::fetchRootTreeBeforeCheck(RootId rootId) {
+  // Runs on the overlay's own thread, which can wait for the fetch.
+  return [this, rootId = std::move(rootId)] {
+    static auto context = ObjectFetchContext::getNullContextWithCauseDetail(
+        ObjectFetchContext::StaticCauseDetail::fromLiteral(
+            "EdenMount::fetchRootTreeBeforeCheck"));
+    getStats()->increment(&OverlayStats::mountWithoutRootTreeFetched);
+    parentState_.wlock()->checkedOutRootTree =
+        objectStore_->getRootTree(rootId, context).get().tree;
+  };
+}
+
+ImmediateFuture<TreeInodePtr> EdenMount::createRootInode(
+    const RootId& rootId,
+    std::shared_ptr<const Tree> tree) {
   // Load the overlay, if present.
   auto rootOverlayDir = overlay_->loadOverlayDir(kRootNodeId);
   if (!rootOverlayDir.empty()) {
+    if (!tree) {
+      getStats()->increment(&OverlayStats::mountWithoutRootTree);
+    }
     // No id is necessary because the root is always materialized.
     return TreeInodePtr::makeNew(this, std::move(rootOverlayDir), std::nullopt);
+  }
+  if (!tree) {
+    getStats()->increment(&OverlayStats::mountWithoutRootTreeFetched);
+    static auto context = ObjectFetchContext::getNullContextWithCauseDetail(
+        ObjectFetchContext::StaticCauseDetail::fromLiteral(
+            "EdenMount::createRootInode"));
+    return objectStore_->getRootTree(rootId, context)
+        .thenValue([this](ObjectStore::GetRootTreeResult result) {
+          parentState_.wlock()->checkedOutRootTree = result.tree;
+          return TreeInodePtr::makeNew(this, std::move(result.tree));
+        });
   }
 
   return TreeInodePtr::makeNew(this, std::move(tree));

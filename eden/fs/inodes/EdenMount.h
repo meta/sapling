@@ -1347,7 +1347,15 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
       OverlayChecker::ProgressCallback&& progressCallback,
       const std::optional<SerializedInodeMap>& takeover);
 
-  TreeInodePtr createRootInode(std::shared_ptr<const Tree> tree);
+  // The overlay's `beforeCheck` callback for a mount without the root tree: the
+  // overlay check looks paths up in it.
+  folly::Function<void()> fetchRootTreeBeforeCheck(RootId rootId);
+
+  // From the overlay's root directory if it has one, else from `tree`, which
+  // is fetched for `rootId` when it is null.
+  ImmediateFuture<TreeInodePtr> createRootInode(
+      const RootId& rootId,
+      std::shared_ptr<const Tree> tree);
 
   [[nodiscard]] ImmediateFuture<folly::Unit> setupDotEden(TreeInodePtr root);
 

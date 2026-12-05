@@ -975,6 +975,19 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
+   * When set, mounting a checkout whose overlay was shut down cleanly starts
+   * from the overlay's root directory instead of first fetching the root tree
+   * of its commit, a fetch that can need the network and a client
+   * certificate. After an unclean shutdown the root tree is still fetched,
+   * before the overlay check, and the mount fails if it cannot be. Ignored on
+   * Windows.
+   */
+  ConfigSetting<bool> mountWithoutRootTree{
+      "mount:mount-without-root-tree",
+      false,
+      this};
+
+  /**
    * Have the mount health check confirm that a checkout is still mounted with
    * statx(2) on its root, which takes no mount-namespace lock, instead of
    * reading the kernel mount table. It falls back to the mount table when the

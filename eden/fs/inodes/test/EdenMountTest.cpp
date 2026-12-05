@@ -313,6 +313,39 @@ TEST(EdenMount, getTreeOrTreeEntry) {
   }
 }
 
+TEST(EdenMount, mountWithoutRootTreeAfterACleanShutdown) {
+  FakeTreeBuilder builder;
+  builder.setFile("src/test.c", "testy tests");
+  TestMount testMount{builder};
+  testMount.updateEdenConfig({{"mount:mount-without-root-tree", "true"}});
+
+  testMount.remount();
+
+  const auto& edenMount = testMount.getEdenMount();
+  // Windows ignores the setting.
+  EXPECT_EQ(folly::kIsWindows, edenMount->getCheckedOutRootTree() != nullptr);
+  EXPECT_EQ("testy tests", testMount.readFile("src/test.c"));
+  auto variant =
+      edenMount
+          ->getTreeOrTreeEntry(
+              "src/test.c"_relpath, ObjectFetchContext::getNullContext())
+          .get(10s);
+  EXPECT_EQ(
+      TreeEntryType::REGULAR_FILE, std::get<TreeEntry>(variant).getType());
+}
+
+TEST(EdenMount, mountWithoutRootTreeFetchesItForTheOverlayCheck) {
+  FakeTreeBuilder builder;
+  builder.setFile("src/test.c", "testy tests");
+  TestMount testMount{builder};
+  testMount.updateEdenConfig({{"mount:mount-without-root-tree", "true"}});
+
+  testMount.remount(/*simulateUncleanShutdown=*/true);
+
+  EXPECT_NE(nullptr, testMount.getEdenMount()->getCheckedOutRootTree());
+  EXPECT_EQ("testy tests", testMount.readFile("src/test.c"));
+}
+
 TEST(EdenMount, canonicalizePathFromTree) {
   FakeTreeBuilder builder;
   builder.mkdir("src");

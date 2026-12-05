@@ -815,6 +815,13 @@ struct OverlayStats : StatsGroup<OverlayStats> {
   // (overlay:dir-prealloc-pool-size gate).
   Counter preallocDirClaimed{"overlay.prealloc_dir_claimed"};
   Counter preallocDirMissed{"overlay.prealloc_dir_missed"};
+
+  // Mounts that started from the overlay's root directory without the root
+  // tree (mount:mount-without-root-tree), and ones that fetched it anyway, for
+  // the overlay check or because the overlay had no root directory.
+  Counter mountWithoutRootTree{"overlay.mount_without_root_tree"};
+  Counter mountWithoutRootTreeFetched{
+      "overlay.mount_without_root_tree_fetched"};
 };
 
 struct InodeMapStats : StatsGroup<InodeMapStats> {
