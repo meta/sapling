@@ -32,7 +32,7 @@ macro_rules! subcommands {
          /// Add args for all commands.
          pub(crate) fn subcommands() -> Vec<$crate::macro_export::clap::Command> {
              use $crate::macro_export::clap::CommandFactory;
-             use $crate::macro_export::heck::KebabCase;
+             use $crate::macro_export::heck::ToKebabCase;
              let mut apps = vec![];
             $(
                 $(#[$attr])*
@@ -49,7 +49,7 @@ macro_rules! subcommands {
          /// Dispatch a command invocation.
          pub(crate) async fn dispatch(app: $app) -> $crate::macro_export::anyhow::Result<()> {
              use $crate::macro_export::clap::FromArgMatches;
-             use $crate::macro_export::heck::SnakeCase;
+             use $crate::macro_export::heck::ToSnakeCase;
              use $crate::BaseApp;
              if let Some((name, matches)) = app.subcommand() {
                  match name.to_snake_case().as_str() {
@@ -70,7 +70,7 @@ macro_rules! subcommands {
          /// Confirm whether the subcommand this app was passed is covered by the subcommands
          /// registered in this scope.
          pub(crate) fn subcommand_is_in_scope(app: &$app) -> bool {
-             use $crate::macro_export::heck::SnakeCase;
+             use $crate::macro_export::heck::ToSnakeCase;
              use $crate::BaseApp;
              if let Some((name, matches)) = app.subcommand() {
                  match name.to_snake_case().as_str() {
