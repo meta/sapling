@@ -781,11 +781,18 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
   InodeNumber getDotEdenInodeNumber() const;
 
   /**
-   * Loads and returns the Tree corresponding to the root of the mount's working
-   * copy parent (commit id or root ID). Note that the returned Tree may not
-   * corresponding to the mount's current inode structure.
+   * Returns the Tree corresponding to the root of the mount's working copy
+   * parent (commit id or root ID), or nullptr if it was not loaded; use
+   * loadCheckedOutRootTree() to load it then. Note that the returned Tree may
+   * not corresponding to the mount's current inode structure.
    */
   std::shared_ptr<const Tree> getCheckedOutRootTree() const;
+
+  /**
+   * Like getCheckedOutRootTree(), but fetches the Tree if it was not loaded.
+   */
+  ImmediateFuture<std::shared_ptr<const Tree>> loadCheckedOutRootTree(
+      const ObjectFetchContextPtr& context) const;
 
   /**
    * Look up the Tree or TreeEntry for the specified path.

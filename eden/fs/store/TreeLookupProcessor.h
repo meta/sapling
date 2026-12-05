@@ -28,7 +28,7 @@ class TreeEntry;
 ImmediateFuture<std::variant<std::shared_ptr<const Tree>, TreeEntry>>
 getTreeOrTreeEntry(
     std::shared_ptr<const Tree> rootTree,
-    RelativePathPiece path,
+    RelativePath path,
     std::shared_ptr<ObjectStore> objectStore,
     ObjectFetchContextPtr context);
 

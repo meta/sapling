@@ -16,7 +16,7 @@ namespace facebook::eden {
 ImmediateFuture<std::variant<std::shared_ptr<const Tree>, TreeEntry>>
 getTreeOrTreeEntry(
     std::shared_ptr<const Tree> rootTree,
-    RelativePathPiece path,
+    RelativePath path,
     std::shared_ptr<ObjectStore> objectStore,
     ObjectFetchContextPtr context) {
   return ImmediateFuture{
@@ -35,9 +35,9 @@ getTreeOrTreeEntry(
                 std::move(context));
           },
           std::move(rootTree),
-          path.copy(),
+          std::move(path),
           std::move(objectStore),
-          context.copy())
+          std::move(context))
           .semi()};
 }
 

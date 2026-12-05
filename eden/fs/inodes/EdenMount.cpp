@@ -413,11 +413,12 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
                     [this](
                         const std::shared_ptr<const Tree>& parentTree,
                         RelativePathPiece path) {
-                      return ::facebook::eden::getTreeOrTreeEntry(
-                          parentTree ? parentTree : getCheckedOutRootTree(),
-                          path,
-                          objectStore_,
-                          context.copy());
+                      return parentTree ? ::facebook::eden::getTreeOrTreeEntry(
+                                              parentTree,
+                                              path.copy(),
+                                              objectStore_,
+                                              context.copy())
+                                        : getTreeOrTreeEntry(path, context);
                     })
                 .deferValue([parentTree = std::move(parentTree.tree)](
                                 auto&&) mutable { return parentTree; });
@@ -1415,12 +1416,36 @@ std::shared_ptr<const Tree> EdenMount::getCheckedOutRootTree() const {
   return parentState_.rlock()->checkedOutRootTree;
 }
 
+ImmediateFuture<std::shared_ptr<const Tree>> EdenMount::loadCheckedOutRootTree(
+    const ObjectFetchContextPtr& context) const {
+  auto parentState = parentState_.rlock();
+  if (parentState->checkedOutRootTree) {
+    return parentState->checkedOutRootTree;
+  }
+  auto rootId = parentState->checkedOutRootId;
+  parentState.unlock();
+  // Not kept: the overlay check, which looks up many paths, loads the tree
+  // before it runs.
+  return objectStore_->getRootTree(rootId, context)
+      .thenValue([](ObjectStore::GetRootTreeResult result) {
+        return std::move(result.tree);
+      });
+}
+
 ImmediateFuture<std::variant<std::shared_ptr<const Tree>, TreeEntry>>
 EdenMount::getTreeOrTreeEntry(
     RelativePathPiece path,
     const ObjectFetchContextPtr& context) const {
-  return ::facebook::eden::getTreeOrTreeEntry(
-      getCheckedOutRootTree(), path, objectStore_, context.copy());
+  return loadCheckedOutRootTree(context).thenValue(
+      [path = path.copy(),
+       objectStore = objectStore_,
+       context = context.copy()](std::shared_ptr<const Tree> rootTree) mutable {
+        return ::facebook::eden::getTreeOrTreeEntry(
+            std::move(rootTree),
+            std::move(path),
+            std::move(objectStore),
+            std::move(context));
+      });
 }
 
 namespace {
@@ -1480,12 +1505,16 @@ ImmediateFuture<RelativePath> EdenMount::canonicalizePathFromTree(
     return path.copy();
   }
 
-  auto tree = getCheckedOutRootTree();
-  auto processor = std::make_unique<CanonicalizeProcessor>(
-      path.copy(), objectStore_, context.copy());
-  auto future = processor->next(std::move(tree));
-  return std::move(future).ensure(
-      [p = std::move(processor)]() mutable { p.reset(); });
+  return loadCheckedOutRootTree(context).thenValue(
+      [path = path.copy(),
+       objectStore = objectStore_,
+       context = context.copy()](std::shared_ptr<const Tree> tree) mutable {
+        auto processor = std::make_unique<CanonicalizeProcessor>(
+            std::move(path), std::move(objectStore), std::move(context));
+        auto future = processor->next(std::move(tree));
+        return std::move(future).ensure(
+            [p = std::move(processor)]() mutable { p.reset(); });
+      });
 }
 
 InodeNumber EdenMount::getDotEdenInodeNumber() const {
