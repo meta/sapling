@@ -1847,9 +1847,9 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
-   * Publish the selected daemon counters to ODS every 60 seconds as aggregated
-   * points. Linux internal builds only; requires an explicit entity
-   * and category.
+   * Publish selected daemon counters to ODS every 60 seconds. Requires an
+   * internal Linux build, readable guest identity metadata, and an explicit
+   * ODS entity prefix and category.
    */
   ConfigSetting<bool> enableOdsLogging{
       "telemetry:enable-ods-logging",
