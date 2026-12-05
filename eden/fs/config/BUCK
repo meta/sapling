@@ -47,7 +47,6 @@ cpp_library(
         "fbsource//xplat/folly:file",
         "fbsource//xplat/folly:file_util",
         "fbsource//xplat/folly:portability",
-        "fbsource//xplat/folly:utility",
         "fbsource//xplat/folly/concurrency/memory:atomic_read_mostly_main_ptr",
         "fbsource//xplat/folly/json:dynamic",
         "fbsource//xplat/folly/logging:logging",

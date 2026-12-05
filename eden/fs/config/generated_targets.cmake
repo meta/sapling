@@ -51,7 +51,6 @@ eden_add_library(eden_fs_config
     Folly::folly_portability
     Folly::folly_portability_sys_types
     Folly::folly_system_hardware_concurrency
-    Folly::folly_utility
     cpptoml
     eden_build_config
     eden_config_thrift_cpp

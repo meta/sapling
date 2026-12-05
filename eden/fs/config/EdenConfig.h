@@ -1847,6 +1847,26 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
+   * Publish the selected daemon counters to ODS every 60 seconds as aggregated
+   * points. Linux internal builds only; requires an explicit entity
+   * and category.
+   */
+  ConfigSetting<bool> enableOdsLogging{
+      "telemetry:enable-ods-logging",
+      false,
+      this};
+
+  /**
+   * ODS combines every daemon that shares this entity into one series per
+   * counter, so use a fixed shared name, never a per-container one. No hostname
+   * or per-container identity is inferred automatically.
+   */
+  ConfigSetting<std::string> odsEntity{"telemetry:ods-entity", "", this};
+
+  /** Zero is unset; enabled publishing requires a category in [1, 65535]. */
+  ConfigSetting<uint32_t> odsCategoryId{"telemetry:ods-category-id", 0, this};
+
+  /**
    * Location of scribe_cat binary on the system. If not specified, scribe
    * logging will be disabled.
    */
