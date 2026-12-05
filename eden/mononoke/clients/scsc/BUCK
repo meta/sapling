@@ -21,10 +21,12 @@ rust_binary(
             },
         },
     },
-    link_style = "static_pic",
-    # T301876282: the statically linked binary exceeds the 2 GiB
-    # PC-relative relocation range in dev-asan builds.
-    modifiers = ["ovr_config//toolchain/cxx/constraints:mcmodel-large"],
+    # Static PIE only where the mode links statically (shipped builds): a
+    # static dev (ASAN) build overflows the 2 GiB relocation range.
+    link_style = select({
+        "DEFAULT": "static_pic",
+        "ovr_config//build_mode/constraints:default_link_style[shared]": "shared",
+    }),
     test_deps = [
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//thrift/lib/rust:fbthrift",
