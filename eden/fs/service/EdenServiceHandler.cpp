@@ -3232,12 +3232,20 @@ void EdenServiceHandler::sync_changesSinceV2(
                 }
               } else {
                 // The rename crosses root, or only one of its paths passes the
-                // filters. Report each path that passes them on its own.
+                // filters.
+                if (current.type == dtype_t::Dir) {
+                  // The journal does not list the files under a renamed
+                  // directory, so the caller can't be told which files
+                  // appeared or went away.
+                  lostDirectoryRename = true;
+                  return false;
+                }
+                // Report each path that passes the filters on its own.
                 // Changes are collected newest first, so path2 goes first.
                 if (path2Included) {
-                  // File/Directory was renamed or replaced to a path the
-                  // caller watches. Report change as added (if renamed) or
-                  // modified (if replaced).
+                  // File was renamed or replaced to a path the caller
+                  // watches. Report change as added (if renamed) or modified
+                  // (if replaced).
                   SmallChangeNotification path2Change;
                   if (info.existedBefore) {
                     // Modified
@@ -3257,8 +3265,8 @@ void EdenServiceHandler::sync_changesSinceV2(
                   numSmallChanges += 1;
                 }
                 if (includePath1) {
-                  // File/Directory was renamed or replaced from a path the
-                  // caller watches. Report change as removed.
+                  // File was renamed or replaced from a path the caller
+                  // watches. Report change as removed.
                   Removed removed;
                   removed.path() = pathString1.asString();
                   removed.fileType() = static_cast<Dtype>(current.type);

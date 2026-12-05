@@ -973,13 +973,11 @@ class ChangesTestNix(JournalTestBase):
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("root/test_folder", "out/test_folder")
             changes = await self.getChangesSinceV2(position=position, root=b"root")
-            # FIXME: The removal of test_file is not reported, so this should
-            # return LostChanges(UNKNOWN).
+            # The journal does not have the removal of test_file.
             expected_changes = [
-                buildSmallChange(
-                    Removed,
-                    Dtype.DIR,
-                    path=b"test_folder",
+                buildLargeChange(
+                    LostChanges,
+                    lost_change_reason=LostChangesReason.UNKNOWN,
                 )
             ]
             self.assertEqual(changes.changes, expected_changes)
@@ -998,13 +996,11 @@ class ChangesTestNix(JournalTestBase):
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("out/test_folder", "root/test_folder")
             changes = await self.getChangesSinceV2(position=position, root=b"root")
-            # FIXME: The addition of test_file is not reported, so this should
-            # return LostChanges(UNKNOWN).
+            # The journal does not have the addition of test_file.
             expected_changes = [
-                buildSmallChange(
-                    Added,
-                    Dtype.DIR,
-                    path=b"test_folder",
+                buildLargeChange(
+                    LostChanges,
+                    lost_change_reason=LostChangesReason.UNKNOWN,
                 )
             ]
             self.assertEqual(changes.changes, expected_changes)
