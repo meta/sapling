@@ -1103,6 +1103,56 @@ class ChangesTestNix(JournalTestBase):
             ]
             self.assertTrue(self.check_changes(changes.changes, expected_changes))
 
+    async def test_replace_folder_ancestor_of_included_root(self):
+        self.eden_repo.mkdir("test_folder/included")
+        self.eden_repo.mkdir("gone_folder")
+        async with self.get_async_thrift_client() as client:
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.rename_async("test_folder", "gone_folder")
+            changes = await self.getChangesSinceV2(
+                position=position,
+                included_roots=["test_folder/included", "gone_folder"],
+            )
+            expected_changes = [
+                buildSmallChange(
+                    Replaced,
+                    Dtype.DIR,
+                    from_path=b"test_folder",
+                    to_path=b"gone_folder",
+                ),
+            ]
+            self.assertEqual(changes.changes, expected_changes)
+
+            changes = await self.getChangesSinceV2(
+                position=position, included_roots=["test_folder/included"]
+            )
+            # FIXME: Should return DirectoryRenamed(b"test_folder" ->
+            # b"gone_folder").
+            self.assertEqual(changes.changes, [])
+
+    async def test_rename_excluded_ancestor_of_included_root(self):
+        self.eden_repo.mkdir("root/src")
+        self.eden_repo.mkdir("root/generated/pkg")
+        async with self.get_async_thrift_client() as client:
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.repo_write_file("root/src/test_file", "contents", add=False)
+            await self.rename_async("root/generated", "generated")
+            changes = await self.getChangesSinceV2(
+                position=position,
+                root=b"root",
+                included_roots=["src", "generated/pkg"],
+                excluded_roots=["generated"],
+            )
+            # excludedRoots takes precedence, so moving generated out of root
+            # does not lose the change under src.
+            self.assertEqual(
+                changes.changes,
+                [
+                    buildSmallChange(Added, Dtype.REGULAR, path=b"src/test_file"),
+                    buildSmallChange(Modified, Dtype.REGULAR, path=b"src/test_file"),
+                ],
+            )
+
     async def test_copy_file_different_folder(self):
         # Copying a file over a different file shows up as a "Modify"
         self.eden_repo.write_file("source_folder/test_file", "test_contents", add=False)
@@ -1485,6 +1535,25 @@ class ChangesTestNix(JournalTestBase):
                 position=position, included_roots=["x/a/b"]
             )
             # FIXME: Should return DirectoryRenamed(b"x/a2" -> b"x/a").
+            self.assertEqual(changes.changes, [])
+
+            await self.mkdir_async("y")
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.rename_async("x/a", "y/a")
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"x", included_roots=["a/b"]
+            )
+            # FIXME: Moving an ancestor of includedRoots out of root is silently
+            # dropped instead of returning LostChanges(UNKNOWN).
+            self.assertEqual(changes.changes, [])
+
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.rename_async("y/a", "x/a")
+            changes = await self.getChangesSinceV2(
+                position=position, root=b"x", included_roots=["a/b"]
+            )
+            # FIXME: Moving an ancestor of includedRoots into root is silently
+            # dropped instead of returning LostChanges(UNKNOWN).
             self.assertEqual(changes.changes, [])
 
     async def test_include_vcs_roots_with_root_rename_and_replace(self):
