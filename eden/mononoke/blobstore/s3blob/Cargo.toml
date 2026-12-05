@@ -18,7 +18,7 @@ hyper = { version = "0.14.32", features = ["client", "http1", "http2", "stream"]
 hyper-openssl = "0.9.2"
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
-nonzero_ext = "0.2"
+nonzero_ext = "0.3.0"
 openssl = "0.10.80"
 rusoto_core = "0.48.0"
 rusoto_credential = "0.48.0"

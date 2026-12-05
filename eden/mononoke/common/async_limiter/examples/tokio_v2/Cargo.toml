@@ -17,7 +17,7 @@ async_limiter = { version = "0.1.0", path = "../.." }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 governor = "0.10.4"
-nonzero_ext = "0.2"
+nonzero_ext = "0.3.0"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 
 [lints]

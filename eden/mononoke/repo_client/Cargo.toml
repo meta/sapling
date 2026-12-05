@@ -43,7 +43,7 @@ mercurial_types = { version = "0.1.0", path = "../mercurial/types" }
 metaconfig_types = { version = "0.1.0", path = "../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../mononoke_types" }
 mutable_counters = { version = "0.1.0", path = "../repo_attributes/mutable_counters" }
-nonzero_ext = "0.2"
+nonzero_ext = "0.3.0"
 phases = { version = "0.1.0", path = "../repo_attributes/phases" }
 pushrebase_mutation_mapping = { version = "0.1.0", path = "../repo_attributes/pushrebase_mutation_mapping" }
 rand = "0.10.3"

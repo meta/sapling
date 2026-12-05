@@ -49,7 +49,7 @@ mononoke_api = { version = "0.1.0", path = "../../../mononoke_api" }
 mononoke_api_hg = { version = "0.1.0", path = "../../../mononoke_api_hg" }
 mononoke_macros = { version = "0.1.0", path = "../../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
-nonzero_ext = "0.2"
+nonzero_ext = "0.3.0"
 permission_checker = { version = "0.1.0", path = "../../../common/permission_checker" }
 pin-project = "1.1.13"
 rand = "0.10.3"

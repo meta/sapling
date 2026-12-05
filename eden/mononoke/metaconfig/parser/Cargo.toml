@@ -18,7 +18,7 @@ im = { version = "15.1", features = ["rayon", "serde"] }
 itertools = "0.15.0"
 metaconfig_types = { version = "0.1.0", path = "../types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
-nonzero_ext = "0.2"
+nonzero_ext = "0.3.0"
 permission_checker = { version = "0.1.0", path = "../../common/permission_checker" }
 repos = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/repos" }
 rusoto_core = "0.48.0"

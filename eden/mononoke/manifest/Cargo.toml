@@ -24,7 +24,7 @@ justknobs_ext = { version = "0.1.0", path = "../common/rust/justknobs_ext" }
 maplit = "1.0"
 mononoke_macros = { version = "0.1.0", path = "../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../mononoke_types" }
-nonzero_ext = "0.2"
+nonzero_ext = "0.3.0"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_derive = "1.0.229"
 smallvec = { version = "1.16.5", features = ["const_generics", "impl_bincode", "serde", "specialization", "union", "write"] }
