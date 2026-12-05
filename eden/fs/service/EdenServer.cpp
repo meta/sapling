@@ -1473,6 +1473,10 @@ void EdenServer::registerXplatTransforms() {
 #endif
 
 EdenServer::~EdenServer() {
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+  // The sampler invokes dynamic counters that reference this server.
+  xplatLogger_->stopOdsCounters();
+#endif
   // Each Thrift connection's processor holds the ServerState through its
   // ThriftPermissionChecker, and the Thrift server drops its connections only
   // when it is destroyed. Doing that first keeps everything the ServerState
@@ -1905,6 +1909,14 @@ Future<TakeoverData> EdenServer::stopMountsForTakeover(
 }
 #endif
 
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+void EdenServer::publishOdsCounters() {
+  if (getStatus() == RunState::RUNNING) {
+    xplatLogger_->logOdsCounters();
+  }
+}
+#endif
+
 void EdenServer::startPeriodicTasks() {
   auto config = serverState_->getReloadableConfig()->getEdenConfig();
   updatePeriodicTaskIntervals(*config);
@@ -1926,6 +1938,17 @@ void EdenServer::startPeriodicTasks() {
 void EdenServer::updatePeriodicTaskIntervals(const EdenConfig& config) {
   // Update all periodic tasks whose interval is
   // controlled by EdenConfig settings.
+
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+  const bool odsEnabled = config.enableOdsLogging.getValue();
+  if (!odsEnabled && odsCountersTask_.getInterval() > 0ms) {
+    xplatLogger_->invalidateOdsCounters();
+  }
+  odsCountersTask_.updateInterval(
+      odsEnabled ? 1min : 0min,
+      kSlowTaskLimit,
+      PeriodicTask::InitialDelay::SplayWithinInterval);
+#endif
 
   reloadConfigTask_.updateInterval(
       std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2118,6 +2141,9 @@ ImmediateFuture<Unit> EdenServer::recover(TakeoverData&& data) {
               state->shutdownFuture =
                   folly::Future<std::optional<TakeoverData>>::makeEmpty();
               state->state = RunState::RUNNING;
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+              xplatLogger_->setOdsCountersPaused(false);
+#endif
             }
             // The failed takeover already disarmed us, and the privhelper is
             // still holding cleanShutdownNotified_. Without re-arming, this
@@ -2768,6 +2794,9 @@ bool EdenServer::performCleanup() {
   }
 #endif
 
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+  xplatLogger_->stopOdsCounters();
+#endif
   auto shutdownServerState =
       folly::makeGuard([this] { serverState_->shutdown(); });
   closeStorage();
@@ -3801,6 +3830,10 @@ void EdenServer::markShuttingDownLocked(
   }
   state.state = RunState::SHUTTING_DOWN;
   ++state.restartArmGeneration;
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+  // Do not join under runningState_: counter callbacks may need this lock.
+  xplatLogger_->setOdsCountersPaused(true);
+#endif
 
   // Deliberately not behind armed(): an in-flight arm can have created its
   // sentinel before the setRestartArgs response sets that flag.
@@ -5815,10 +5848,10 @@ void EdenServer::reloadConfig() {
   // This should be cheap, so for now we just block on this to finish rather
   // than returning a Future.  We could change this to return a Future if we
   // found a reason to do so in the future.
-  mainEventBase_->runImmediatelyOrRunInEventBaseThreadAndWait(
-      [this, config = std::move(config)] {
-        updatePeriodicTaskIntervals(*config);
-      });
+  mainEventBase_->runImmediatelyOrRunInEventBaseThreadAndWait([this] {
+    // Another reload may have installed newer settings while this was queued.
+    updatePeriodicTaskIntervals(*serverState_->getEdenConfig());
+  });
 
   // Rebuild cached InodePressurePolicy for each mount.
   for (auto& handle : getMountPoints()) {

@@ -13,6 +13,7 @@
 #include <folly/testing/TestUtil.h>
 #include <chrono>
 #include <optional>
+#include <vector>
 
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/fs/service/StartupStatusSubscriber.h"
@@ -20,6 +21,7 @@
 namespace facebook::eden {
 
 class BackingStoreFactory;
+class ConfigSource;
 class EdenServer;
 
 /**
@@ -40,6 +42,8 @@ class TestServer {
     // Serves the server's mounts. The default refuses to create any backing
     // store, so a test that mounts a checkout has to provide one.
     BackingStoreFactory* backingStoreFactory{nullptr};
+    // Defaults to isolated NullConfigSources when not supplied.
+    std::optional<std::vector<std::shared_ptr<ConfigSource>>> configSources;
   };
 
   TestServer();

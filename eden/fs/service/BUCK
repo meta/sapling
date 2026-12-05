@@ -107,8 +107,10 @@ cpp_binary(
     ] + select({
         "DEFAULT": [],
         "ovr_config//os:linux": [
+            "//eden/common/telemetry/facebook:ods_router_transport",
             "//eden/fs/store/facebook/http:http",
             "//eden/fs/telemetry/facebook:activity_recorder",
+            "//eden/fs/telemetry/facebook:eden_ods_publisher",
             "//services_efficiency/heap:init",
         ],
         "ovr_config//os:macos": [
@@ -404,6 +406,7 @@ cpp_library(
         ":pin_scan_runner",
         ":startup_logger",
         ":startup_status_subscriber",
+        ":thrift-streaming-cpp2-serialization",
         ":thrift-streaming-cpp2-types",
         ":thrift_get_object_impl",
         ":thrift_glob_impl",
@@ -506,6 +509,7 @@ cpp_library(
         "fbsource//xplat/folly/portability:sys_stat",
         "fbsource//xplat/folly/portability:sys_types",
         "fbsource//xplat/folly/synchronization:lifo_sem",
+        ":thrift-cpp2-serialization",
         ":thrift-cpp2-types",
         ":thrift-streaming-cpp2-services",
         "//eden/common/os:os",

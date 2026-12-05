@@ -646,6 +646,8 @@ class EdenServer : private TakeoverHandler {
   static bool shouldProbeMountHealth(MountState state);
 
  private:
+  friend class EdenOdsServerTest;
+
   // Struct to store EdenMount along with SharedPromise that is set
   // during unmount to allow synchronization between unmountFinished
   // and unmount functions.
@@ -688,6 +690,9 @@ class EdenServer : private TakeoverHandler {
 
   void startPeriodicTasks();
   void updatePeriodicTaskIntervals(const EdenConfig& config);
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+  void publishOdsCounters();
+#endif
 
   /**
    * Schedule a call to unloadInodes() to happen after timeout
@@ -1255,6 +1260,11 @@ class EdenServer : private TakeoverHandler {
   PeriodicFnTask<&EdenServer::refreshBackingStore> backingStoreTask_{
       this,
       "backing_store"};
+#if defined(EDEN_HAVE_LOGGER) && defined(__linux__)
+  PeriodicFnTask<&EdenServer::publishOdsCounters> odsCountersTask_{
+      this,
+      "ods_counters"};
+#endif
   PeriodicFnTask<&EdenServer::garbageCollectAllMounts> gcTask_{
       this,
       "inode_gc"};
