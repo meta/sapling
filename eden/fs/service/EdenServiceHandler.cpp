@@ -3118,7 +3118,23 @@ void EdenServiceHandler::sync_changesSinceV2(
                 }
               }
 
-              if (path1InRoot && path2InRoot) {
+              // includePath2 is only computed when path1 fails the filters. A
+              // rename inside of root does not need more than that.
+              const bool bothInRoot = path1InRoot && path2InRoot;
+              const bool path2Included = includePath2 ||
+                  (includePath1 && !bothInRoot &&
+                   isPathIncluded(
+                       includedAndExcludedRoots.first,
+                       includedAndExcludedRoots.second,
+                       includedAndExcludedSuffixes.first,
+                       includedAndExcludedSuffixes.second,
+                       current.path2,
+                       current.type));
+              // Outside of root, the caller only sees a rename when both paths
+              // pass the filters.
+              const bool bothIncludedOutsideRoot =
+                  !path1InRoot && !path2InRoot && includePath1 && path2Included;
+              if (bothInRoot || bothIncludedOutsideRoot) {
                 if (info.existedBefore) {
                   // Replaced
                   Replaced replaced;
@@ -3149,36 +3165,44 @@ void EdenServiceHandler::sync_changesSinceV2(
                   }
                 }
               } else {
-                if (path1InRoot) {
-                  // File/Directory was renamed or replaced to a path outside of
-                  // root. Report change as removed.
-                  Removed removed;
-                  removed.path() = pathString1.asString();
-                  removed.fileType() = static_cast<Dtype>(current.type);
-                  smallChange.removed() = std::move(removed);
-                  change.smallChange() = std::move(smallChange);
-                  numSmallChanges += 1;
-                } else {
-                  // File/Directory was renamed or replaced to a path inside of
-                  // root. Report change as added (if renamed) or modified (if
-                  // replaced).
+                // The rename crosses root, or only one of its paths passes the
+                // filters. Report each path that passes them on its own.
+                // Changes are collected newest first, so path2 goes first.
+                if (path2Included) {
+                  // File/Directory was renamed or replaced to a path the
+                  // caller watches. Report change as added (if renamed) or
+                  // modified (if replaced).
+                  SmallChangeNotification path2Change;
                   if (info.existedBefore) {
                     // Modified
                     Modified modified;
                     modified.path() = pathString2.asString();
                     modified.fileType() = static_cast<Dtype>(current.type);
-                    smallChange.modified() = std::move(modified);
-                    change.smallChange() = std::move(smallChange);
-                    numSmallChanges += 1;
+                    path2Change.modified() = std::move(modified);
                   } else {
                     Added added;
                     added.path() = pathString2.asString();
                     added.fileType() = static_cast<Dtype>(current.type);
-                    smallChange.added() = std::move(added);
-                    change.smallChange() = std::move(smallChange);
-                    numSmallChanges += 1;
+                    path2Change.added() = std::move(added);
                   }
+                  ChangeNotification path2Notification;
+                  path2Notification.smallChange() = std::move(path2Change);
+                  result.changes()->push_back(std::move(path2Notification));
+                  numSmallChanges += 1;
                 }
+                if (includePath1) {
+                  // File/Directory was renamed or replaced from a path the
+                  // caller watches. Report change as removed.
+                  Removed removed;
+                  removed.path() = pathString1.asString();
+                  removed.fileType() = static_cast<Dtype>(current.type);
+                  smallChange.removed() = std::move(removed);
+                  change.smallChange() = std::move(smallChange);
+                  result.changes()->push_back(std::move(change));
+                  numSmallChanges += 1;
+                }
+                // Return value ignored here
+                return true;
               }
             }
           }

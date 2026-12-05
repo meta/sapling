@@ -1502,20 +1502,18 @@ class ChangesTestNix(JournalTestBase):
             changes = await self.getChangesSinceV2(
                 position=position, root=b"root", includeVCSRoots=True
             )
-            # FIXME: Both paths of each rename are outside root, so these
-            # should be Renamed(b".sl/from_file" -> b".sl/to_file") and
-            # Replaced(b".sl/src_file" -> b".sl/dst_file") instead of Added and
-            # Modified.
             expected_changes = [
                 buildSmallChange(
-                    Added,
+                    Renamed,
                     Dtype.REGULAR,
-                    path=b".sl/to_file",
+                    from_path=b".sl/from_file",
+                    to_path=b".sl/to_file",
                 ),
                 buildSmallChange(
-                    Modified,
+                    Replaced,
                     Dtype.REGULAR,
-                    path=b".sl/dst_file",
+                    from_path=b".sl/src_file",
+                    to_path=b".sl/dst_file",
                 ),
             ]
             self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
@@ -1545,10 +1543,10 @@ class ChangesTestNix(JournalTestBase):
             changes = await self.getChangesSinceV2(
                 position=position, root=b"root", includeVCSRoots=True
             )
-            # FIXME: Both paths pass the filters, so this should also return
-            # Added(b".sl/revert_backup").
+            # Both paths pass the filters.
             expected_changes = [
                 buildSmallChange(Removed, Dtype.REGULAR, path=b"dir/revert_file"),
+                buildSmallChange(Added, Dtype.REGULAR, path=b".sl/revert_backup"),
             ]
             self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
 
@@ -1558,8 +1556,10 @@ class ChangesTestNix(JournalTestBase):
                 excluded_roots=["dir"],
                 includeVCSRoots=True,
             )
-            # FIXME: Only the destination passes the filters, so this should
-            # return Added(b".sl/revert_backup") instead of Removed.
+            # Only the destination passes the filters.
+            expected_changes = [
+                buildSmallChange(Added, Dtype.REGULAR, path=b".sl/revert_backup"),
+            ]
             self.assertTrue(self.check_changes_exact(changes.changes, expected_changes))
 
     async def test_include_state_changes_false(self):
