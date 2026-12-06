@@ -9,11 +9,13 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::collections::hash_map;
+use std::future::Future;
 use std::iter::once;
 use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::ensure;
 use async_trait::async_trait;
 use context::CoreContext;
 use context::PerfCounterType;
@@ -26,6 +28,7 @@ use mercurial_types::HgChangesetId;
 use mononoke_types::RepositoryId;
 use sql_ext::Connection;
 use sql_ext::SqlConnections;
+use sql_ext::Transaction;
 use sql_ext::mononoke_queries;
 use tracing::debug;
 
@@ -38,6 +41,27 @@ mod tests;
 /// To avoid overloading the database with too many changesets in a single
 /// select, we chunk selects of chains to this size.
 const SELECT_CHAIN_CHUNK_SIZE: usize = 10;
+
+/// Most keys looked up in one select when checking which rows are stored.
+const SELECT_STORED_CHUNK_SIZE: usize = 500;
+
+/// Keys of the rows an upload stores, sorted and without duplicates.
+struct StoredRowKeys {
+    changesets: Vec<HgChangesetId>,
+    entries: Vec<HgChangesetId>,
+    preds: Vec<HgChangesetId>,
+    splits: Vec<HgChangesetId>,
+}
+
+/// The rows for some keys that are already stored.
+struct StoredRows {
+    changesets: HashSet<HgChangesetId>,
+    entries: HashSet<HgChangesetId>,
+    /// Successor and sequence number of each stored predecessor row.
+    preds: HashSet<(HgChangesetId, u64)>,
+    /// Successor and sequence number of each stored split row.
+    splits: HashSet<(HgChangesetId, u64)>,
+}
 
 pub struct SqlHgMutationStore {
     repo_id: RepositoryId,
@@ -79,6 +103,13 @@ impl SqlHgMutationStore {
     ///
     /// Initial commits are not expected to have entries, but we still
     /// need to record that they have been stored.
+    ///
+    /// Uploads carry the whole history of their commits, so most rows are
+    /// usually stored already. Only the missing rows are written, and every
+    /// one of them must be inserted. In a multi-row `INSERT IGNORE`, MyRocks
+    /// can silently drop the rows after an ignored duplicate when another
+    /// session inserts into the table at the same time: the statement reuses
+    /// an auto-increment value that session has taken (T298413868).
     async fn store(
         &self,
         ctx: &CoreContext,
@@ -127,6 +158,19 @@ impl SqlHgMutationStore {
         db_preds.sort_unstable();
         db_splits.sort_unstable();
 
+        // Keep the first row for each key, as `INSERT IGNORE` would: a
+        // repeated key would insert once and fail `check_inserted`.
+        db_entries.dedup_by(|a, b| a.1 == b.1);
+        db_preds.dedup_by(|a, b| (a.1, a.2) == (b.1, b.2));
+        db_splits.dedup_by(|a, b| (a.1, a.2) == (b.1, b.2));
+
+        let keys = StoredRowKeys {
+            changesets: db_csets.iter().map(|(_, cs)| **cs).collect(),
+            entries: db_entries.iter().map(|entry| *entry.1).collect(),
+            preds: db_preds.iter().map(|pred| *pred.1).dedup().collect(),
+            splits: db_splits.iter().map(|split| *split.1).dedup().collect(),
+        };
+
         // Convert the numbers to references.
         let ref_db_entries: Vec<_> = db_entries
             .iter()
@@ -172,44 +216,131 @@ impl SqlHgMutationStore {
         ctx.perf_counters()
             .add_to_counter(PerfCounterType::SqlWrites, 4);
 
-        let ((), count) = retry(
+        let write_only_missing_rows = justknobs::eval(
+            "scm/mononoke:enable_hg_mutation_store_write_only_missing_rows",
+            None,
+            None,
+        );
+
+        let (added, count) = retry(
             |_| async {
                 let txn = self
                     .connections
                     .write_connection
                     .start_transaction(ctx.sql_query_telemetry())
                     .await?;
+                if !write_only_missing_rows {
+                    let (txn, _) =
+                        AddChangesets::query_with_transaction(txn, db_csets.as_slice()).await?;
+                    let (txn, _) =
+                        AddEntries::query_with_transaction(txn, ref_db_entries.as_slice()).await?;
+                    let (txn, _) =
+                        AddPreds::query_with_transaction(txn, ref_db_preds.as_slice()).await?;
+                    let (txn, _) =
+                        AddSplits::query_with_transaction(txn, ref_db_splits.as_slice()).await?;
+                    txn.commit().await?;
+                    return anyhow::Ok(ref_db_entries.len());
+                }
+                let (txn, stored) = self.stored_rows(ctx, txn, &keys).await?;
 
-                let (txn, _) =
-                    AddChangesets::query_with_transaction(txn, db_csets.as_slice()).await?;
-                let (txn, _) =
-                    AddEntries::query_with_transaction(txn, ref_db_entries.as_slice()).await?;
-                let (txn, _) =
-                    AddPreds::query_with_transaction(txn, ref_db_preds.as_slice()).await?;
-                let (txn, _) =
-                    AddSplits::query_with_transaction(txn, ref_db_splits.as_slice()).await?;
+                let new_csets: Vec<_> = db_csets
+                    .iter()
+                    .filter(|(_, changeset_id)| !stored.changesets.contains(*changeset_id))
+                    .copied()
+                    .collect();
+                let new_entries: Vec<_> = ref_db_entries
+                    .iter()
+                    .filter(|entry| !stored.entries.contains(entry.1))
+                    .copied()
+                    .collect();
+                let new_preds: Vec<_> = ref_db_preds
+                    .iter()
+                    .filter(|&&(_, successor, seq, _)| !stored.preds.contains(&(*successor, *seq)))
+                    .copied()
+                    .collect();
+                let new_splits: Vec<_> = ref_db_splits
+                    .iter()
+                    .filter(|&&(_, successor, seq, _)| !stored.splits.contains(&(*successor, *seq)))
+                    .copied()
+                    .collect();
+
+                let (txn, res) =
+                    AddChangesets::query_with_transaction(txn, new_csets.as_slice()).await?;
+                check_inserted(
+                    "hg_mutation_changesets",
+                    new_csets.len(),
+                    res.affected_rows(),
+                )?;
+                let (txn, res) =
+                    AddEntries::query_with_transaction(txn, new_entries.as_slice()).await?;
+                check_inserted("hg_mutation_info", new_entries.len(), res.affected_rows())?;
+                let (txn, res) =
+                    AddPreds::query_with_transaction(txn, new_preds.as_slice()).await?;
+                check_inserted("hg_mutation_preds", new_preds.len(), res.affected_rows())?;
+                let (txn, res) =
+                    AddSplits::query_with_transaction(txn, new_splits.as_slice()).await?;
+                check_inserted("hg_mutation_splits", new_splits.len(), res.affected_rows())?;
                 txn.commit().await?;
 
-                anyhow::Ok(())
+                anyhow::Ok(new_entries.len())
             },
             Duration::from_secs(3),
         )
         .exponential_backoff(1.2)
         .jitter(Duration::from_secs(1))
         .max_attempts(3)
-        .await?;
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to store {} mutation entries for repo {}",
+                db_entries.len(),
+                self.repo_id
+            )
+        })?;
 
         debug!(
-            "Mutation store added {} entries for {} changesets after {count} attempts",
+            "Mutation store added {added} of {} entries for {} changesets after {count} attempts",
             db_entries.len(),
             db_csets.len()
         );
-        ctx.perf_counters().add_to_counter(
-            PerfCounterType::HgMutationStoreNumAdded,
-            db_entries.len() as i64,
-        );
+        ctx.perf_counters()
+            .add_to_counter(PerfCounterType::HgMutationStoreNumAdded, added as i64);
 
         Ok(())
+    }
+
+    /// Find which rows for the given keys are already stored.
+    async fn stored_rows(
+        &self,
+        ctx: &CoreContext,
+        txn: Transaction,
+        keys: &StoredRowKeys,
+    ) -> Result<(Transaction, StoredRows)> {
+        let repo_id = &self.repo_id;
+        let (txn, changesets) = query_in_chunks(ctx, txn, &keys.changesets, |txn, chunk| {
+            SelectStoredChangesets::query_with_transaction(txn, repo_id, chunk)
+        })
+        .await?;
+        let (txn, entries) = query_in_chunks(ctx, txn, &keys.entries, |txn, chunk| {
+            SelectStoredEntries::query_with_transaction(txn, repo_id, chunk)
+        })
+        .await?;
+        let (txn, preds) = query_in_chunks(ctx, txn, &keys.preds, |txn, chunk| {
+            SelectStoredPreds::query_with_transaction(txn, repo_id, chunk)
+        })
+        .await?;
+        let (txn, splits) = query_in_chunks(ctx, txn, &keys.splits, |txn, chunk| {
+            SelectStoredSplits::query_with_transaction(txn, repo_id, chunk)
+        })
+        .await?;
+
+        let stored = StoredRows {
+            changesets: changesets.into_iter().map(|(cs,)| cs).collect(),
+            entries: entries.into_iter().map(|(successor,)| successor).collect(),
+            preds: preds.into_iter().collect(),
+            splits: splits.into_iter().collect(),
+        };
+        Ok((txn, stored))
     }
 
     /// Get an appropriate read connection for querying mutation information
@@ -585,6 +716,38 @@ fn group_entries_following_splits(
     entries
 }
 
+/// Run a select over `keys` in chunks within a transaction.
+async fn query_in_chunks<'a, K, R, Fut>(
+    ctx: &CoreContext,
+    mut txn: Transaction,
+    keys: &'a [K],
+    query: impl Fn(Transaction, &'a [K]) -> Fut,
+) -> Result<(Transaction, Vec<R>)>
+where
+    Fut: Future<Output = Result<(Transaction, Vec<R>)>>,
+{
+    let mut rows = Vec::new();
+    for chunk in keys.chunks(SELECT_STORED_CHUNK_SIZE) {
+        ctx.perf_counters()
+            .increment_counter(PerfCounterType::SqlReadsMaster);
+        let (next_txn, chunk_rows) = query(txn, chunk).await?;
+        txn = next_txn;
+        rows.extend(chunk_rows);
+    }
+    Ok((txn, rows))
+}
+
+/// Every row the store writes was found missing, so each must be inserted.
+/// A shortfall means another writer stored some of them first, or the
+/// database dropped some; failing the attempt makes the retry write the rest.
+fn check_inserted(table: &str, expected: usize, inserted: u64) -> Result<()> {
+    ensure!(
+        inserted == expected as u64,
+        "Inserted {inserted} of {expected} new rows into {table}"
+    );
+    Ok(())
+}
+
 mononoke_queries! {
     write AddChangesets(
         values: (
@@ -666,6 +829,30 @@ mononoke_queries! {
         FROM
             hg_mutation_changesets
         WHERE repo_id = {repo_id} AND changeset_id IN {cs_id}"
+    }
+
+    read SelectStoredChangesets(repo_id: RepositoryId, >list cs_id: HgChangesetId) -> (HgChangesetId) {
+        "SELECT changeset_id
+        FROM hg_mutation_changesets
+        WHERE repo_id = {repo_id} AND changeset_id IN {cs_id}"
+    }
+
+    read SelectStoredEntries(repo_id: RepositoryId, >list cs_id: HgChangesetId) -> (HgChangesetId) {
+        "SELECT successor
+        FROM hg_mutation_info
+        WHERE repo_id = {repo_id} AND successor IN {cs_id}"
+    }
+
+    read SelectStoredPreds(repo_id: RepositoryId, >list cs_id: HgChangesetId) -> (HgChangesetId, u64) {
+        "SELECT successor, seq
+        FROM hg_mutation_preds
+        WHERE repo_id = {repo_id} AND successor IN {cs_id}"
+    }
+
+    read SelectStoredSplits(repo_id: RepositoryId, >list cs_id: HgChangesetId) -> (HgChangesetId, u64) {
+        "SELECT successor, seq
+        FROM hg_mutation_splits
+        WHERE repo_id = {repo_id} AND successor IN {cs_id}"
     }
 
     read SelectBySuccessor(repo_id: RepositoryId, >list cs_id: HgChangesetId) -> (
