@@ -118,7 +118,7 @@ impl LimitedSpawner {
         if count == 0 {
             return None;
         }
-        let permit = (claimed > 0).then_some(LimitedSpawnPermit { spawner: self });
+        let permit = (claimed > 0).then(|| LimitedSpawnPermit { spawner: self });
         Some(async_runtime::spawn_blocking(move || {
             let _permit = permit;
             job()
@@ -146,7 +146,7 @@ impl LimitedSpawner {
     {
         (0..count)
             .map(|index| {
-                let permit = (index < claimed).then_some(LimitedSpawnPermit { spawner: self });
+                let permit = (index < claimed).then(|| LimitedSpawnPermit { spawner: self });
                 let job = make_job();
                 async_runtime::spawn_blocking(move || {
                     let _permit = permit;
@@ -431,6 +431,34 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn spawning_past_the_budget_returns_no_permit() {
+        let spawner: &'static LimitedSpawner = Box::leak(Box::new(LimitedSpawner::new(1)));
+        assert_eq!(spawner.claim(1), 1);
+        let available = || spawner.available.load(Ordering::Acquire);
+
+        let job = spawner
+            .maybe_spawn_one(1, || ())
+            .expect("a minimum worker starts past the budget");
+        join_blocking(job);
+        assert_eq!(
+            available(),
+            0,
+            "maybe_spawn_one returned a permit it never claimed"
+        );
+
+        let (claimed, count) = spawner.claim_count(1, 1);
+        spawner
+            .spawn_claimed(claimed, count, || || ())
+            .into_iter()
+            .for_each(join_blocking);
+        assert_eq!(
+            available(),
+            0,
+            "spawn_claimed returned a permit it never claimed"
+        );
+    }
 
     #[test]
     fn background_spawn_can_be_mutated_after_force() {
