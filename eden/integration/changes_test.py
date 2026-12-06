@@ -803,6 +803,21 @@ class ChangesTestCommon(testBase):
             )
 
 
+@testcase.eden_repo_test(case_sensitivity_dependent=True)
+class ChangesRenameCaseTest(testBase):
+    async def test_rename_root_case_sensitivity(self) -> None:
+        await self.mkdir_async("Src/pkg")
+        async with self.get_async_thrift_client() as client:
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+        await self.rename_async("Src", "archive")
+        for root in (b"src", b"src/pkg"):
+            with self.subTest(root=root):
+                changes = await self.getChangesSinceV2(position=position, root=root)
+                # FIXME: On a case-insensitive mount this rename moves root, so
+                # it should return LostChanges(UNKNOWN) there.
+                self.assertEqual(changes.changes, [])
+
+
 @testcase.eden_repo_test
 class ChangesTestNix(JournalTestBase):
     async def test_add_file(self):
