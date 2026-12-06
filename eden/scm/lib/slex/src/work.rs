@@ -1622,26 +1622,29 @@ where
         return None;
     }
 
-    let submitted_chunks = Arc::new(AtomicUsize::new(initial_submitted_chunks));
-    let triggered = Arc::new(AtomicBool::new(false));
+    let submitted_chunks = AtomicUsize::new(initial_submitted_chunks);
+    // Workers come from the process-wide budget, which other `Work`s may be
+    // using up: claim what is free, and the rest on later submissions.
+    let workers = AtomicUsize::new(initial_workers);
     Some(Arc::new(move |new_chunks| {
         let submitted = submitted_chunks.fetch_add(new_chunks, Ordering::AcqRel) + new_chunks;
         if submitted <= initial_workers
-            || triggered
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
+            || workers.load(Ordering::Acquire) >= max_workers
+            || work_spawner().available.load(Ordering::Relaxed) == 0
         {
             return;
         }
 
+        let mut handles = handles.lock();
         let (worker_handles, _) = spawn_workers(
             0,
-            max_workers.saturating_sub(initial_workers),
+            max_workers.saturating_sub(workers.load(Ordering::Acquire)),
             work_rx.clone(),
             state.clone(),
             |_| None,
         );
-        handles.lock().extend(worker_handles);
+        workers.fetch_add(worker_handles.len(), Ordering::AcqRel);
+        handles.extend(worker_handles);
     }))
 }
 
@@ -2224,6 +2227,46 @@ mod tests {
         result.sort();
         assert_eq!(result, vec![0, 2, 4, 6, 8, 10, 12, 14]);
         assert!(seen.lock().iter().any(|id| *id != caller));
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(fbcode_build),
+        ignore = "needs the process-wide worker budget to itself: Buck runs each test in its own process, cargo does not"
+    )]
+    fn claims_more_workers_once_the_budget_frees_up() {
+        // Other `Work`s hold the whole budget when this one promotes on its
+        // second chunk, and free one worker before its third. Holding the rest
+        // keeps tests running in the same process from taking that worker.
+        let held = work_spawner().claim(usize::MAX);
+        let input = (0..6).map(move |chunk| {
+            if chunk == 2 && held > 0 {
+                work_spawner().release(1);
+            }
+            Ok::<_, &'static str>(vec![chunk])
+        });
+        let workers = Work::run(
+            WorkOptions::new().work_chunk_items(1).max_workers(2),
+            Items::stream(input),
+            WorkShape::batch_finalize(
+                || (),
+                |batch: Result<Vec<i32>, &'static str>,
+                 _scope: &mut WorkScope<'_, i32, usize, &'static str, ()>| {
+                    batch.map(|_| ())
+                },
+                |locals| Ok(Some(vec![locals.len()])),
+            ),
+        )
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+        work_spawner().release(held.saturating_sub(1));
+
+        assert_eq!(
+            workers,
+            vec![2],
+            "a worker the budget could not spare at promotion should start once it can"
+        );
     }
 
     #[test]
