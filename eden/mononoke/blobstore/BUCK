@@ -408,6 +408,11 @@ rust_library(
     name = "memblob",
     srcs = glob(["memblob/src/*.rs"]),
     autocargo = {"cargo_toml_dir": "memblob"},
+    test_deps = [
+        "//common/rust/shed/fbinit:fbinit",
+        "//common/rust/shed/fbinit:fbinit-tokio",
+        "//eden/mononoke/common/mononoke_macros:mononoke_macros",
+    ],
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:async-trait",

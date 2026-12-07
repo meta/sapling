@@ -12,7 +12,10 @@
 use std::sync::Arc;
 
 use anyhow::Error;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
+use blobstore::BlobstoreWithExpiry;
+use blobstore::CountedBlobstore;
 use blobstore::OverwriteStatus;
 use blobstore::PutBehaviour;
 use borrowed::borrowed;
@@ -256,6 +259,63 @@ blobstore_test_impl! {
         persistent: true,
         has_ctime: true,
     }
+}
+
+#[mononoke::fbinit_test]
+async fn counted_blobstore_forwards_expiry(fb: FacebookInit) -> Result<(), Error> {
+    let ctx = CoreContext::test_mock(fb);
+    borrowed!(ctx);
+    let memblob = Memblob::default();
+    let counted = CountedBlobstore::new("t".to_string(), memblob.clone());
+    let counted: &dyn BlobstoreWithExpiry = &counted;
+
+    counted
+        .put_with_expiry(
+            ctx,
+            "k".to_string(),
+            BlobstoreBytes::from_bytes(Bytes::copy_from_slice(b"v")),
+            None,
+            BlobExpiry::AtUnixSeconds(100),
+        )
+        .await?;
+    assert_eq!(memblob.expiry("k"), Some(BlobExpiry::AtUnixSeconds(100)));
+
+    counted.set_expiry(ctx, "k", BlobExpiry::Never).await?;
+    assert_eq!(memblob.expiry("k"), Some(BlobExpiry::Never));
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn fileblob_put_with_expiry_ignores_expiry(fb: FacebookInit) -> Result<(), Error> {
+    let ctx = CoreContext::test_mock(fb);
+    borrowed!(ctx);
+    let dir = TempDir::with_prefix("fileblob_expiry_test.")?;
+    let blobstore = Fileblob::open(&dir, PutBehaviour::IfAbsent)?;
+    let value = BlobstoreBytes::from_bytes(Bytes::copy_from_slice(b"appleveldata"));
+
+    let status = blobstore
+        .put_with_expiry(
+            ctx,
+            "k".to_string(),
+            value.clone(),
+            None,
+            BlobExpiry::AtUnixSeconds(100),
+        )
+        .await?;
+    assert_eq!(status, OverwriteStatus::New);
+    assert_eq!(
+        blobstore.get(ctx, "k").await?.map(|b| b.into_bytes()),
+        Some(value)
+    );
+
+    blobstore.set_expiry(ctx, "k", BlobExpiry::Never).await?;
+    assert!(
+        blobstore
+            .set_expiry(ctx, "missing", BlobExpiry::Never)
+            .await
+            .is_err()
+    );
+    Ok(())
 }
 
 #[cfg(fbcode_build)]

@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use context::CoreContext;
 use stats::prelude::*;
 
+use crate::BlobExpiry;
 use crate::Blobstore;
 use crate::BlobstoreBytes;
 use crate::BlobstoreEnumerationData;
@@ -20,6 +21,7 @@ use crate::BlobstoreGetData;
 use crate::BlobstoreIsPresent;
 use crate::BlobstoreKeyParam;
 use crate::BlobstoreKeySource;
+use crate::BlobstoreWithExpiry;
 use crate::OverwriteStatus;
 use crate::PutBehaviour;
 
@@ -47,6 +49,9 @@ define_stats_struct! {
     enumerate: timeseries(Rate, Sum),
     enumerate_ok: timeseries(Rate, Sum),
     enumerate_err: timeseries(Rate, Sum),
+    set_expiry: timeseries(Rate, Sum),
+    set_expiry_ok: timeseries(Rate, Sum),
+    set_expiry_err: timeseries(Rate, Sum),
 }
 
 #[derive(Debug)]
@@ -169,6 +174,11 @@ impl<T: Blobstore> CountedBlobstore<T> {
         } else {
             self.blobstore.put_with_status(ctx, key, value).await
         };
+        self.record_put_result(&res);
+        res
+    }
+
+    fn record_put_result(&self, res: &Result<OverwriteStatus>) {
         match res {
             Ok(status) => {
                 self.stats.put_ok.add_value(1);
@@ -180,6 +190,40 @@ impl<T: Blobstore> CountedBlobstore<T> {
                 };
             }
             Err(_) => self.stats.put_err.add_value(1),
+        }
+    }
+}
+
+#[async_trait]
+impl<T: BlobstoreWithExpiry> BlobstoreWithExpiry for CountedBlobstore<T> {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus> {
+        self.stats.put.add_value(1);
+        let res = self
+            .blobstore
+            .put_with_expiry(ctx, key, value, put_behaviour, expiry)
+            .await;
+        self.record_put_result(&res);
+        res
+    }
+
+    async fn set_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: &'a str,
+        expiry: BlobExpiry,
+    ) -> Result<()> {
+        self.stats.set_expiry.add_value(1);
+        let res = self.blobstore.set_expiry(ctx, key, expiry).await;
+        match res {
+            Ok(()) => self.stats.set_expiry_ok.add_value(1),
+            Err(_) => self.stats.set_expiry_err.add_value(1),
         }
         res
     }

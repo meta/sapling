@@ -12,10 +12,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::format_err;
 use async_trait::async_trait;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
 use blobstore::BlobstoreEnumerationData;
 use blobstore::BlobstoreGetData;
@@ -23,6 +25,7 @@ use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeySource;
 use blobstore::BlobstoreMetadata;
+use blobstore::BlobstoreWithExpiry;
 use blobstore::OverwriteStatus;
 use blobstore::PutBehaviour;
 use context::CoreContext;
@@ -35,6 +38,7 @@ use tempfile::NamedTempFile;
 use tempfile::PersistError;
 use tokio::fs::File;
 use tokio::fs::hard_link;
+use tokio::fs::metadata;
 use tokio::fs::remove_file;
 use tokio::io;
 use tokio::io::AsyncReadExt;
@@ -227,6 +231,34 @@ impl Blobstore for Fileblob {
 }
 
 #[async_trait]
+impl BlobstoreWithExpiry for Fileblob {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        _expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus> {
+        self.put_explicit(ctx, key, value, put_behaviour.unwrap_or(self.put_behaviour))
+            .await
+    }
+
+    async fn set_expiry<'a>(
+        &'a self,
+        _ctx: &'a CoreContext,
+        key: &'a str,
+        _expiry: BlobExpiry,
+    ) -> Result<()> {
+        let path = self.path(key);
+        metadata(&path)
+            .await
+            .with_context(|| format!("Fileblob::set_expiry for key {key} at {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
 impl BlobstoreKeySource for Fileblob {
     async fn enumerate<'a>(
         &'a self,
@@ -282,6 +314,29 @@ mod test {
 
         assert!(ret.is_err());
 
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn set_expiry_of_missing_key_names_key_and_path(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let dir = tempfile::tempdir()?;
+        let blob = Fileblob::open(dir.path(), PutBehaviour::IfAbsent)?;
+
+        let err = blob
+            .set_expiry(&ctx, "missing_key", BlobExpiry::Never)
+            .await
+            .expect_err("A missing key should fail set_expiry");
+
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("Fileblob::set_expiry for key missing_key"),
+            "The error should name the key, got {message}"
+        );
+        assert!(
+            message.contains(&blob.path("missing_key").display().to_string()),
+            "The error should name the path, got {message}"
+        );
         Ok(())
     }
 }

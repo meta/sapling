@@ -8,6 +8,7 @@
 use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
 use blobstore::BlobstoreEnumerationData;
 use blobstore::BlobstoreGetData;
@@ -15,6 +16,7 @@ use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeySource;
 use blobstore::BlobstoreMetadata;
+use blobstore::BlobstoreWithExpiry;
 use blobstore::OverwriteStatus;
 use blobstore::PutBehaviour;
 use context::CoreContext;
@@ -134,13 +136,7 @@ impl<T: Blobstore> PackBlob<T> {
     ) -> Result<OverwriteStatus> {
         key.push_str(ENVELOPE_SUFFIX);
 
-        let bytes = match self.put_format {
-            PackFormat::ZstdIndividual(zstd_level) => {
-                pack::SingleCompressed::new(zstd_level, value)?
-            }
-            PackFormat::Raw => pack::SingleCompressed::new_uncompressed(value),
-        }
-        .into_blobstore_bytes();
+        let bytes = self.encode_envelope(value)?;
 
         // pass through the put after wrapping
         if let Some(put_behaviour) = put_behaviour {
@@ -150,6 +146,46 @@ impl<T: Blobstore> PackBlob<T> {
         } else {
             self.inner.put_with_status(ctx, key, bytes).await
         }
+    }
+}
+
+impl<T> PackBlob<T> {
+    fn encode_envelope(&self, value: BlobstoreBytes) -> Result<BlobstoreBytes> {
+        Ok(match self.put_format {
+            PackFormat::ZstdIndividual(zstd_level) => {
+                pack::SingleCompressed::new(zstd_level, value)?
+            }
+            PackFormat::Raw => pack::SingleCompressed::new_uncompressed(value),
+        }
+        .into_blobstore_bytes())
+    }
+}
+
+#[async_trait]
+impl<T: BlobstoreWithExpiry> BlobstoreWithExpiry for PackBlob<T> {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        mut key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus> {
+        key.push_str(ENVELOPE_SUFFIX);
+        let bytes = self.encode_envelope(value)?;
+        self.inner
+            .put_with_expiry(ctx, key, bytes, put_behaviour, expiry)
+            .await
+    }
+
+    async fn set_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: &'a str,
+        expiry: BlobExpiry,
+    ) -> Result<()> {
+        let inner_key = &[key, ENVELOPE_SUFFIX].concat();
+        self.inner.set_expiry(ctx, inner_key, expiry).await
     }
 }
 
@@ -453,6 +489,42 @@ mod tests {
             res.is_err(),
             "expected an error for a too-short envelope, got {:?}",
             res.map(|v| v.map(|d| d.len()))
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn put_with_expiry_targets_envelope_key(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        borrowed!(ctx);
+        let inner = Memblob::default();
+        let packblob = PackBlob::new(inner.clone(), PackFormat::ZstdIndividual(0));
+        let value = BlobstoreBytes::from_bytes(Bytes::from(vec![7u8; 65535]));
+
+        packblob
+            .put_with_expiry(
+                ctx,
+                "k".to_string(),
+                value.clone(),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        assert_eq!(
+            inner.expiry(&format!("k{ENVELOPE_SUFFIX}")),
+            Some(BlobExpiry::AtUnixSeconds(100))
+        );
+        assert_eq!(inner.expiry("k"), None);
+
+        packblob.set_expiry(ctx, "k", BlobExpiry::Never).await?;
+        assert_eq!(
+            inner.expiry(&format!("k{ENVELOPE_SUFFIX}")),
+            Some(BlobExpiry::Never)
+        );
+
+        assert_eq!(
+            packblob.get(ctx, "k").await?.map(|b| b.into_bytes()),
+            Some(value)
         );
         Ok(())
     }

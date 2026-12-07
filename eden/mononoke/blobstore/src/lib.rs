@@ -528,6 +528,36 @@ trait_set! {
     pub trait BlobstoreEnumerableWithUnlink = BlobstoreKeySource + Blobstore;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobExpiry {
+    AtUnixSeconds(i64),
+    Never,
+}
+
+#[async_trait]
+#[auto_impl(Arc, Box)]
+pub trait BlobstoreWithExpiry: Blobstore {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus>;
+
+    async fn set_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: &'a str,
+        expiry: BlobExpiry,
+    ) -> Result<()>;
+}
+
+trait_set! {
+    pub trait BlobstoreEnumerableWithExpiry = BlobstoreKeySource + BlobstoreWithExpiry;
+}
+
 /// Range of keys.  The range is inclusive (both start and end key are
 /// included in the range), which matches Manifold behaviour.  If the key is
 /// empty then the range is unbounded on that end.

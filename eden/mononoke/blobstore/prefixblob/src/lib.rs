@@ -7,6 +7,7 @@
 
 use anyhow::Result;
 use async_trait::async_trait;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
 use blobstore::BlobstoreEnumerationData;
 use blobstore::BlobstoreGetData;
@@ -14,6 +15,7 @@ use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeyRange;
 use blobstore::BlobstoreKeySource;
+use blobstore::BlobstoreWithExpiry;
 use blobstore::OverwriteStatus;
 use blobstore::PutBehaviour;
 use context::CoreContext;
@@ -120,6 +122,33 @@ impl<T: Blobstore> Blobstore for PrefixBlobstore<T> {
     ) -> Result<OverwriteStatus> {
         self.blobstore
             .put_with_status(ctx, self.prepend(key), value)
+            .await
+    }
+}
+
+#[async_trait]
+impl<T: BlobstoreWithExpiry> BlobstoreWithExpiry for PrefixBlobstore<T> {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus> {
+        self.blobstore
+            .put_with_expiry(ctx, self.prepend(key), value, put_behaviour, expiry)
+            .await
+    }
+
+    async fn set_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: &'a str,
+        expiry: BlobExpiry,
+    ) -> Result<()> {
+        self.blobstore
+            .set_expiry(ctx, &self.prepend(key), expiry)
             .await
     }
 }
@@ -243,5 +272,29 @@ mod test {
                 .keys
                 .is_empty()
         );
+    }
+
+    #[mononoke::fbinit_test]
+    async fn put_with_expiry_and_set_expiry_prepend_prefix(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        borrowed!(ctx);
+        let base = Memblob::default();
+        let prefixed = PrefixBlobstore::new(base.clone(), "p-");
+
+        prefixed
+            .put_with_expiry(
+                ctx,
+                "k".to_string(),
+                BlobstoreBytes::from_bytes("v"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        assert_eq!(base.expiry("p-k"), Some(BlobExpiry::AtUnixSeconds(100)));
+        assert_eq!(base.expiry("k"), None);
+
+        prefixed.set_expiry(ctx, "k", BlobExpiry::Never).await?;
+        assert_eq!(base.expiry("p-k"), Some(BlobExpiry::Never));
+        Ok(())
     }
 }

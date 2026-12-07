@@ -15,6 +15,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::format_err;
 use async_trait::async_trait;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
 use blobstore::BlobstoreBytes;
 use blobstore::BlobstoreEnumerationData;
@@ -22,6 +23,7 @@ use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeySource;
+use blobstore::BlobstoreWithExpiry;
 use blobstore::DEFAULT_PUT_BEHAVIOUR;
 use blobstore::KeyedBlobstore;
 use blobstore::OverwriteStatus;
@@ -36,6 +38,7 @@ struct MemState {
     next_id: usize,
     data: HashMap<usize, BlobstoreBytes>,
     links: BTreeMap<String, usize>,
+    expiries: HashMap<String, BlobExpiry>,
 }
 
 impl MemState {
@@ -69,9 +72,39 @@ impl MemState {
         }
     }
 
+    fn put_with_expiry(
+        &mut self,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: PutBehaviour,
+        expiry: Option<BlobExpiry>,
+    ) -> OverwriteStatus {
+        let status = self.put(key.clone(), value, put_behaviour);
+        if status != OverwriteStatus::Prevented {
+            match expiry {
+                Some(expiry) => {
+                    self.expiries.insert(key, expiry);
+                }
+                None => {
+                    self.expiries.remove(&key);
+                }
+            }
+        }
+        status
+    }
+
+    fn set_expiry(&mut self, key: &str, expiry: BlobExpiry) -> Result<()> {
+        if !self.links.contains_key(key) {
+            return Err(format_err!("Unknown key {key} to Memblob::set_expiry()"));
+        }
+        self.expiries.insert(key.to_string(), expiry);
+        Ok(())
+    }
+
     fn link(&mut self, existing_key: &str, link_key: String) -> Result<()> {
         if let Some(existing_id) = self.links.get(existing_key) {
             let existing_id = *existing_id;
+            self.expiries.remove(&link_key);
             self.links.insert(link_key, existing_id);
             return Ok(());
         }
@@ -87,6 +120,7 @@ impl MemState {
     }
 
     fn unlink(&mut self, key: &str) -> Option<()> {
+        self.expiries.remove(key);
         self.links.remove(key).map(|_| ())
     }
 }
@@ -123,6 +157,15 @@ impl Memblob {
         }
         .boxed()
     }
+
+    pub fn expiry(&self, key: &str) -> Option<BlobExpiry> {
+        self.state
+            .lock()
+            .expect("lock poison")
+            .expiries
+            .get(key)
+            .copied()
+    }
 }
 
 impl Default for Memblob {
@@ -154,7 +197,7 @@ impl Blobstore for Memblob {
         let state = self.state.clone();
 
         let mut inner = state.lock().expect("lock poison");
-        Ok(inner.put(key, value, put_behaviour))
+        Ok(inner.put_with_expiry(key, value, put_behaviour, None))
     }
 
     async fn put_with_status<'a>(
@@ -186,6 +229,36 @@ impl Blobstore for Memblob {
         } else {
             Err(format_err!("Unknown key {key} to Memblob::unlink()"))
         }
+    }
+}
+
+#[async_trait]
+impl BlobstoreWithExpiry for Memblob {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        _ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus> {
+        let mut inner = self.state.lock().expect("lock poison");
+        Ok(inner.put_with_expiry(
+            key,
+            value,
+            put_behaviour.unwrap_or(self.put_behaviour),
+            Some(expiry),
+        ))
+    }
+
+    async fn set_expiry<'a>(
+        &'a self,
+        _ctx: &'a CoreContext,
+        key: &'a str,
+        expiry: BlobExpiry,
+    ) -> Result<()> {
+        let mut inner = self.state.lock().expect("lock poison");
+        inner.set_expiry(key, expiry)
     }
 }
 
@@ -304,5 +377,169 @@ impl fmt::Debug for KeyedMemblob {
         f.debug_struct("Memblob")
             .field("state", &self.inner.state.lock().expect("lock poisoned"))
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fbinit::FacebookInit;
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    fn value(data: &'static str) -> BlobstoreBytes {
+        BlobstoreBytes::from_bytes(data)
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_put_with_expiry_records_expiry(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::default();
+
+        blobstore
+            .put_with_expiry(
+                &ctx,
+                "k".to_string(),
+                value("v"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+
+        assert_eq!(blobstore.expiry("k"), Some(BlobExpiry::AtUnixSeconds(100)));
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_plain_overwrite_clears_expiry(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::default();
+
+        blobstore
+            .put_with_expiry(
+                &ctx,
+                "k".to_string(),
+                value("v1"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        blobstore
+            .put_explicit(&ctx, "k".to_string(), value("v2"), PutBehaviour::Overwrite)
+            .await?;
+
+        assert_eq!(blobstore.expiry("k"), None);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_prevented_put_keeps_expiry(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::new(PutBehaviour::IfAbsent);
+
+        blobstore
+            .put_with_expiry(
+                &ctx,
+                "k".to_string(),
+                value("v1"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        let status = blobstore
+            .put_with_expiry(
+                &ctx,
+                "k".to_string(),
+                value("v2"),
+                None,
+                BlobExpiry::AtUnixSeconds(200),
+            )
+            .await?;
+
+        assert_eq!(status, OverwriteStatus::Prevented);
+        assert_eq!(blobstore.expiry("k"), Some(BlobExpiry::AtUnixSeconds(100)));
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_set_expiry_unknown_key_errors(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::default();
+
+        assert!(
+            blobstore
+                .set_expiry(&ctx, "missing", BlobExpiry::Never)
+                .await
+                .is_err()
+        );
+        assert_eq!(blobstore.expiry("missing"), None);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_set_expiry_updates_existing_key(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::default();
+
+        blobstore.put(&ctx, "k".to_string(), value("v")).await?;
+        blobstore
+            .set_expiry(&ctx, "k", BlobExpiry::AtUnixSeconds(300))
+            .await?;
+
+        assert_eq!(blobstore.expiry("k"), Some(BlobExpiry::AtUnixSeconds(300)));
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_unlink_clears_expiry(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::default();
+
+        blobstore
+            .put_with_expiry(
+                &ctx,
+                "k".to_string(),
+                value("v"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        Blobstore::unlink(&blobstore, &ctx, "k").await?;
+
+        assert_eq!(blobstore.expiry("k"), None);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn memblob_copy_leaves_new_key_without_expiry(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let blobstore = Memblob::new(PutBehaviour::Overwrite);
+
+        blobstore
+            .put_with_expiry(
+                &ctx,
+                "dst".to_string(),
+                value("old"),
+                None,
+                BlobExpiry::AtUnixSeconds(50),
+            )
+            .await?;
+        blobstore
+            .put_with_expiry(
+                &ctx,
+                "src".to_string(),
+                value("new"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        blobstore.copy(&ctx, "src", "dst".to_string()).await?;
+
+        assert_eq!(blobstore.expiry("dst"), None);
+        assert_eq!(
+            blobstore.expiry("src"),
+            Some(BlobExpiry::AtUnixSeconds(100))
+        );
+        Ok(())
     }
 }
