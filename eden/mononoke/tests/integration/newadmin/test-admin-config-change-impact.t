@@ -6,7 +6,9 @@
 
   $ . "${TEST_FIXTURES}/library.sh"
 
-  $ setup_common_config
+A spec that names a preset may not use named derived-data configs, so the repo
+sets derived-data states:
+  $ DERIVED_DATA_STATES=1 setup_common_config
   $ cat >> "$TESTTMP/mononoke-config/repo_definitions/repo/server.toml" <<EOF
   > preset="test"
   > EOF

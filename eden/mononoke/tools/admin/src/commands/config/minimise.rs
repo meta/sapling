@@ -567,12 +567,11 @@ mod tests {
                 "git_configs": {"git_bundle_uri_config": {
                     "uri_generator_type": {"cdn": {"api_key": "k2"}},
                 }},
-                "derived_data_config": {"enabled_config_name": "default", "scuba_table": "u"},
+                "derived_data_config": {"scuba_table": "u"},
                 "bookmarks": [],
             }),
             "equal fields are left out, structs and a union holding the base's variant \
-             recurse, and a union set to another variant, derived data and new fields are \
-             kept whole"
+             recurse, and a union set to another variant and new fields are kept whole"
         );
         assert_eq!(
             sparse_layer(&base, &base, &mut Vec::new(), &unions_of(&base)),

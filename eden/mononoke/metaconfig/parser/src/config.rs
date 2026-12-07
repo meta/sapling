@@ -41,6 +41,7 @@ use metaconfig_types::StorageConfig;
 use mononoke_types::NonRootMPath;
 use mononoke_types::RepositoryId;
 use repos::RawCommonConfig;
+use repos::RawDerivedDataConfig;
 use repos::RawP4ServerConfig;
 use repos::RawRepoConfig;
 use repos::RawRestrictedPathsConfig;
@@ -323,6 +324,49 @@ pub fn named_storage_config(
         .clone())
 }
 
+/// The old forms `config` sets that a form which layers replaces. Neither a preset nor any
+/// layer of a spec that names one may set them: the preset's replacement would silently
+/// override the spec's old form.
+fn old_forms(config: &RawRepoConfig) -> Vec<&'static str> {
+    let derived_data = |set: fn(&RawDerivedDataConfig) -> bool| {
+        config.derived_data_config.as_ref().is_some_and(set)
+    };
+    [
+        ("hooks", config.hooks.is_some()),
+        ("bookmarks", config.bookmarks.is_some()),
+        (
+            "derived_data_config.enabled_config_name",
+            derived_data(|config| config.enabled_config_name.is_some()),
+        ),
+        (
+            "derived_data_config.available_configs",
+            derived_data(|config| config.available_configs.is_some()),
+        ),
+        (
+            "derived_data_config.extra_types_available_for_read",
+            derived_data(|config| config.extra_types_available_for_read.is_some()),
+        ),
+        (
+            "derived_data_config.wbc_excluded_types",
+            derived_data(|config| config.wbc_excluded_types.is_some()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(form, set)| set.then_some(form))
+    .collect()
+}
+
+/// A preset may set only the forms that layer.
+fn check_preset_forms(config: &RawRepoConfig) -> Result<()> {
+    let old = old_forms(config);
+    ensure!(
+        old.is_empty(),
+        "Presets set only the forms that layer, not {}",
+        old.join(", ")
+    );
+    Ok(())
+}
+
 /// `repo_spec`'s config layers on `tier_name`, lowest first.
 fn repo_config_layers<'a>(
     repo_spec: &'a RepoSpec,
@@ -332,9 +376,11 @@ fn repo_config_layers<'a>(
     static NO_REPO_CONFIG: LazyLock<RawRepoConfig> = LazyLock::new(RawRepoConfig::default);
     let mut layers = Vec::new();
     if let Some(name) = &repo_spec.preset {
+        let config = find_preset(name, presets)?;
+        check_preset_forms(config).with_context(|| format!("preset '{name}'"))?;
         layers.push(Layer {
             source: ConfigSource::Preset(name.clone()),
-            config: find_preset(name, presets)?,
+            config,
             mode: LayerMode::Merge,
         });
     }
@@ -353,6 +399,18 @@ fn repo_config_layers<'a>(
             config,
             mode: LayerMode::ReplaceTopLevel,
         });
+    }
+    if let Some(name) = &repo_spec.preset {
+        for layer in &layers[1..] {
+            let old = old_forms(layer.config);
+            ensure!(
+                old.is_empty(),
+                "{} sets {}, which preset '{name}' would silently override: convert the spec to \
+                 the forms that layer before it names a preset",
+                layer.source,
+                old.join(", ")
+            );
+        }
     }
     Ok(layers)
 }
@@ -3438,6 +3496,68 @@ mod test {
             .expect_err("a preset needs a deployment")
             .to_string();
         assert!(error.contains("preset 'git' needs a deployment"), "{error}");
+
+        let mut old_forms = presets.clone();
+        old_forms.insert(
+            "hg".to_string(),
+            RawRepoConfig {
+                hooks: Some(vec![]),
+                ..Default::default()
+            },
+        );
+        let error = format!(
+            "{:#}",
+            parse_repo_spec(spec("hg"), "scs", &named_storage, Some(&old_forms))
+                .expect_err("a preset with old hook forms should fail")
+        );
+        assert!(
+            error.contains("Presets set only the forms that layer, not hooks"),
+            "{error}"
+        );
+
+        // Nor may any layer of a spec that names a preset, the tier's override included.
+        let old_spec = repos::RepoSpec {
+            repo_config: Some(RawRepoConfig {
+                bookmarks: Some(vec![]),
+                ..Default::default()
+            }),
+            ..spec("git")
+        };
+        let error = format!(
+            "{:#}",
+            parse_repo_spec(old_spec, "scs", &named_storage, Some(&presets))
+                .expect_err("a spec naming a preset may not set bookmarks")
+        );
+        assert!(
+            error.contains("spec sets bookmarks, which preset 'git' would silently override"),
+            "{error}"
+        );
+        let old_override = repos::RepoSpec {
+            tier_overrides: Some(hashmap! {
+                "scs".to_string() => RawRepoConfig {
+                    derived_data_config: Some(RawDerivedDataConfig {
+                        enabled_config_name: Some("default".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            }),
+            ..spec("git")
+        };
+        let error = format!(
+            "{:#}",
+            parse_repo_spec(old_override.clone(), "scs", &named_storage, Some(&presets))
+                .expect_err("nor may the tier's override")
+        );
+        assert!(
+            error.contains(
+                "tier override scs sets derived_data_config.enabled_config_name, which preset \
+                 'git' would silently override"
+            ),
+            "{error}"
+        );
+        parse_repo_spec(old_override, "other", &named_storage, Some(&presets))
+            .expect("another tier's override does not apply");
     }
 
     #[mononoke::test]

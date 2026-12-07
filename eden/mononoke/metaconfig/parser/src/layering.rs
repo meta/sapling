@@ -260,9 +260,8 @@ pub enum LayerMode {
     /// A field the layer sets replaces the one below it, except that a struct
     /// is merged field by field, a map key by key, and a thrift union that
     /// holds the same variant as the one below has that variant's value merged
-    /// field by field. Lists, sets, a union that holds another variant, and
-    /// the fields in [`REPLACED_WHOLE`] are replaced whole (see
-    /// [`merges_by_field`]).
+    /// field by field. Lists, sets and a union that holds another variant are
+    /// replaced whole (see [`merges_by_field`]).
     Merge,
     /// Each top-level field the layer sets replaces the one below it whole.
     ReplaceTopLevel,
@@ -278,14 +277,6 @@ pub struct Layer<'a> {
     pub mode: LayerMode,
 }
 
-/// Fields of `RawRepoConfig`, by path, that a merging layer replaces whole.
-///
-/// This is temporary: `derived_data_config` is listed only until the
-/// derived-data config is reworked. Its named configs and its preset form are
-/// alternatives, and a layer must be able to move a repo from one to the
-/// other.
-pub const REPLACED_WHOLE: &[&[&str]] = &[&["derived_data_config"]];
-
 /// The paths of the thrift unions in `config`, found as it serializes: the
 /// JSON a union serializes to, an object with one key, does not tell it apart
 /// from a struct.
@@ -295,18 +286,15 @@ pub fn union_paths<T: Serialize + ?Sized>(config: &T) -> Result<HashSet<ConfigPa
 
 /// Whether a merging layer merges `value`, at `path`, into the value `below`
 /// it field by field rather than replacing it whole. It does when `value` is a
-/// struct or map that is not in [`REPLACED_WHOLE`], and, if `value` is a thrift
-/// union (its path is in `unions`, the layer's [`union_paths`]), `below` holds
-/// the same variant.
+/// struct or map and, if `value` is a thrift union (its path is in `unions`,
+/// the layer's [`union_paths`]), `below` holds the same variant.
 pub fn merges_by_field(
     path: &ConfigPath,
     below: Option<&Value>,
     value: &Value,
     unions: &HashSet<ConfigPath>,
 ) -> bool {
-    value.is_object()
-        && !replaced_whole(path)
-        && (!unions.contains(path) || same_variant(below, value))
+    value.is_object() && (!unions.contains(path) || same_variant(below, value))
 }
 
 /// Whether two serialized thrift unions hold the same variant: each is an
@@ -316,16 +304,6 @@ fn same_variant(below: Option<&Value>, value: &Value) -> bool {
         (Some(below), Some(value)) => below.keys().eq(value.keys()),
         _ => false,
     }
-}
-
-fn replaced_whole(path: &ConfigPath) -> bool {
-    REPLACED_WHOLE.iter().any(|whole| {
-        whole.len() == path.0.len()
-            && whole
-                .iter()
-                .zip(&path.0)
-                .all(|(field, segment)| matches!(segment, PathSegment::Key(key) if key == field))
-    })
 }
 
 /// Builds a raw repo config from its layers, lowest first, recording which
@@ -463,10 +441,7 @@ mod tests {
             "phabricator_callsign": "PRESET",
             "pushrebase": {"rewritedates": true, "casefolding_check": true},
             "derived_data_config": {
-                "available_configs": {
-                    "default": {"types": ["unodes", "fsnodes"], "mapping_key_prefixes": {}},
-                },
-                "enabled_config_name": "default",
+                "types": {"unodes": {"batch_size": 20}, "fsnodes": {"batch_size": 10}},
             },
             "zelos_config": {"local_zelos_port": 1},
             "bookmarks": [{"name": "main", "hooks": [], "only_fast_forward": true}],
@@ -478,7 +453,10 @@ mod tests {
         raw(json!({
             "phabricator_callsign": "SPEC",
             "pushrebase": {"casefolding_check": false},
-            "derived_data_config": {"scuba_table": "spec_table"},
+            "derived_data_config": {
+                "scuba_table": "spec_table",
+                "types": {"unodes": {"batch_size": 50}},
+            },
             "zelos_config": {"zelos_tier": "tier"},
             "bookmarks": [],
             "x_repo_sync_source_mapping": {"mapping": {}},
@@ -562,11 +540,10 @@ mod tests {
             "structs merge by field"
         );
         assert_eq!(merged["pushrebase"]["casefolding_check"], false);
+        let types = &merged["derived_data_config"]["types"];
         assert_eq!(merged["derived_data_config"]["scuba_table"], "spec_table");
-        assert!(
-            merged["derived_data_config"]["available_configs"].is_null(),
-            "derived_data_config is replaced whole"
-        );
+        assert_eq!(types["unodes"]["batch_size"], 50, "maps merge by key");
+        assert_eq!(types["fsnodes"]["batch_size"], 10);
         assert_eq!(merged["zelos_config"]["zelos_tier"], "tier");
         assert!(
             merged["zelos_config"]["local_zelos_port"].is_null(),
@@ -730,11 +707,18 @@ mod tests {
             &ConfigSource::Spec
         );
         assert_eq!(
-            provenance.source(&path("derived_data_config.preset")),
+            provenance.source(&path("derived_data_config.types.unodes.batch_size")),
+            &ConfigSource::Spec
+        );
+        assert_eq!(
+            provenance.source(&path("derived_data_config.types.fsnodes.batch_size")),
+            &preset
+        );
+        assert_eq!(
+            provenance.source(&path("bookmarks")),
             &ConfigSource::Spec,
             "a value replaced whole comes from the layer that replaced it"
         );
-        assert_eq!(provenance.source(&path("bookmarks")), &ConfigSource::Spec);
         assert_eq!(
             provenance.source(&path("infinitepush.allow_writes")),
             &ConfigSource::TierOverride("scs".to_owned())
@@ -745,11 +729,11 @@ mod tests {
             "a tier override replaces what lower layers set inside the field"
         );
         assert_eq!(provenance.source(&path("hooks")), &ConfigSource::Default);
-        let derived_data_config = path("derived_data_config");
+        let bookmarks = path("bookmarks");
         assert!(
             !provenance
                 .iter()
-                .any(|(recorded, _)| recorded.is_below(&derived_data_config)),
+                .any(|(recorded, _)| recorded.is_below(&bookmarks)),
             "nothing below a replaced value keeps a lower layer's source"
         );
     }

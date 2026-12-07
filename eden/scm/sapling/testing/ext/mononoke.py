@@ -864,6 +864,95 @@ def setup_acls(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
     return 0
 
 
+def _append_named_derived_data_configs(
+    append_config, derived_data_types, env: Env
+) -> None:
+    append_config(
+        """
+[derived_data_config]
+enabled_config_name = "default"
+scuba_table = "file://{}/derived_data_scuba.json"
+""".format(env.getenv("TESTTMP"))
+    )
+
+    enabled_derived_data = json.dumps(derived_data_types)
+    append_config(
+        f"""
+[derived_data_config.available_configs.default]
+types = {enabled_derived_data}
+git_delta_manifest_version = 3
+git_delta_manifest_v2_config.max_inlined_object_size = 20
+git_delta_manifest_v2_config.max_inlined_delta_size = 20
+git_delta_manifest_v2_config.delta_chunk_size = 1000
+git_delta_manifest_v3_config.max_inlined_object_size = 20
+git_delta_manifest_v3_config.max_inlined_delta_size = 20
+git_delta_manifest_v3_config.delta_chunk_size = 1000
+git_delta_manifest_v3_config.entry_chunk_size = 1000
+xdb_mapping_shard_ids.history_manifests = 0
+xdb_mapping_shard_ids.blame_v3 = 0
+xdb_mapping_shard_ids.fastlog_v2 = 0
+"""
+    )
+
+    if other_derived_data := env.getenv("OTHER_DERIVED_DATA"):
+        other_derived_data = json.dumps(other_derived_data.split())
+        append_config(
+            f"""
+[derived_data_config.available_configs.other]
+types = {other_derived_data}
+"""
+        )
+
+    if env.getenv("BLAME_VERSION"):
+        blame_version = env.getenv("BLAME_VERSION")
+        append_config(f"blame_version = {blame_version}")
+
+    if env.getenv("HG_SET_COMMITTER_EXTRA"):
+        append_config("hg_set_committer_extra = true")
+
+
+def _append_derived_data_states(append_config, derived_data_types, env: Env) -> None:
+    """The derived data config as regenerations: each enabled type's r1 is
+    ENABLED (with both git delta manifest versions, readers use v3), and each
+    type of OTHER_DERIVED_DATA BACKFILL."""
+    append_config(
+        f"""
+[derived_data_config]
+scuba_table = "file://{env.getenv("TESTTMP")}/derived_data_scuba.json"
+"""
+    )
+    enabled, backfill = 8, 1
+    states = {derived_data_type: enabled for derived_data_type in derived_data_types}
+    for derived_data_type in (env.getenv("OTHER_DERIVED_DATA") or "").split():
+        states.setdefault(derived_data_type, backfill)
+    # The settings the named configs give, on each type's r1.
+    settings = {
+        "git_delta_manifests_v2": [
+            "git_delta_manifest_v2_config.max_inlined_object_size = 20",
+            "git_delta_manifest_v2_config.max_inlined_delta_size = 20",
+            "git_delta_manifest_v2_config.delta_chunk_size = 1000",
+        ],
+        "git_delta_manifests_v3": [
+            "git_delta_manifest_v3_config.max_inlined_object_size = 20",
+            "git_delta_manifest_v3_config.max_inlined_delta_size = 20",
+            "git_delta_manifest_v3_config.delta_chunk_size = 1000",
+            "git_delta_manifest_v3_config.entry_chunk_size = 1000",
+        ],
+    }
+    if env.getenv("HG_SET_COMMITTER_EXTRA"):
+        settings["hgchangesets"] = ["hg_changesets_config.set_committer_extra = true"]
+    for derived_data_type in sorted(states):
+        lines = [
+            f"[derived_data_config.types.{derived_data_type}]",
+            f"regenerations.r1.state = {states[derived_data_type]}",
+        ]
+        lines.extend(
+            f"regenerations.r1.{setting}"
+            for setting in settings.get(derived_data_type, [])
+        )
+        append_config("\n".join(lines))
+
+
 # `RawShardedService` in repos.thrift, by name.
 RAW_SHARDED_SERVICES = {
     "EDEN_API": 1,
@@ -1199,48 +1288,10 @@ rollout_percentage={lfs_rollout_percentage}
     if (rv := write_infinitepush_config([reponame], stderr, fs, env)) != 0:
         return rv
 
-    append_config(
-        """
-[derived_data_config]
-enabled_config_name = "default"
-scuba_table = "file://{}/derived_data_scuba.json"
-""".format(env.getenv("TESTTMP"))
-    )
-
-    enabled_derived_data = json.dumps(derived_data_types)
-    append_config(
-        f"""
-[derived_data_config.available_configs.default]
-types = {enabled_derived_data}
-git_delta_manifest_version = 3
-git_delta_manifest_v2_config.max_inlined_object_size = 20
-git_delta_manifest_v2_config.max_inlined_delta_size = 20
-git_delta_manifest_v2_config.delta_chunk_size = 1000
-git_delta_manifest_v3_config.max_inlined_object_size = 20
-git_delta_manifest_v3_config.max_inlined_delta_size = 20
-git_delta_manifest_v3_config.delta_chunk_size = 1000
-git_delta_manifest_v3_config.entry_chunk_size = 1000
-xdb_mapping_shard_ids.history_manifests = 0
-xdb_mapping_shard_ids.blame_v3 = 0
-xdb_mapping_shard_ids.fastlog_v2 = 0
-"""
-    )
-
-    if other_derived_data := env.getenv("OTHER_DERIVED_DATA"):
-        other_derived_data = json.dumps(other_derived_data.split())
-        append_config(
-            f"""
-[derived_data_config.available_configs.other]
-types = {other_derived_data}
-"""
-        )
-
-    if env.getenv("BLAME_VERSION"):
-        blame_version = env.getenv("BLAME_VERSION")
-        append_config(f"blame_version = {blame_version}")
-
-    if env.getenv("HG_SET_COMMITTER_EXTRA"):
-        append_config("hg_set_committer_extra = true")
+    if env.getenv("DERIVED_DATA_STATES"):
+        _append_derived_data_states(append_config, derived_data_types, env)
+    else:
+        _append_named_derived_data_configs(append_config, derived_data_types, env)
 
     if env.getenv("BACKUP_FROM"):
         backup_from = env.getenv("BACKUP_FROM")

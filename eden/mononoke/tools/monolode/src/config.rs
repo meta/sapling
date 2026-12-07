@@ -40,12 +40,15 @@ use repos::RawCommonConfig;
 use repos::RawDbConfig;
 use repos::RawDbLocal;
 use repos::RawDerivedDataConfig;
-use repos::RawDerivedDataTypesConfig;
+use repos::RawDerivedDataRegeneration;
+use repos::RawDerivedDataState;
+use repos::RawDerivedTypeSettings;
 use repos::RawEphemeralBlobstoreConfig;
 use repos::RawFilestoreParams;
 use repos::RawGitBundleURIConfig;
 use repos::RawGitConfigs;
-use repos::RawGitDeltaManifestV3Config;
+use repos::RawGitDeltaManifestV3RegenerationConfig;
+use repos::RawHgChangesetsRegenerationConfig;
 use repos::RawHookManagerParams;
 use repos::RawInfinitepushParams;
 use repos::RawMetadataConfig;
@@ -187,43 +190,66 @@ fn common_config(deployment_dir: &Path) -> RawCommonConfig {
     }
 }
 
+/// Every type of `types` ENABLED, keyed as the production template keys it
+/// (git delta manifests v3 at r5, the others at r1). On local storage every
+/// XDB-mapped type takes shard 0.
+fn derived_data_types(types: &[&[&str]]) -> BTreeMap<String, RawDerivedTypeSettings> {
+    types
+        .iter()
+        .flat_map(|types| types.iter())
+        .map(|derived_type| {
+            let (regeneration, settings) = match *derived_type {
+                "git_delta_manifests_v3" => (
+                    "r5",
+                    RawDerivedDataRegeneration {
+                        git_delta_manifest_v3_config: Some(
+                            RawGitDeltaManifestV3RegenerationConfig {
+                                max_inlined_object_size: Some(100_000),
+                                max_inlined_delta_size: Some(100_000),
+                                delta_chunk_size: Some(1_000_000),
+                                entry_chunk_size: Some(1_000_000),
+                            },
+                        ),
+                        ..Default::default()
+                    },
+                ),
+                "hgchangesets" => (
+                    "r1",
+                    RawDerivedDataRegeneration {
+                        hg_changesets_config: Some(RawHgChangesetsRegenerationConfig {
+                            set_committer_extra: Some(true),
+                        }),
+                        ..Default::default()
+                    },
+                ),
+                _ => ("r1", RawDerivedDataRegeneration::default()),
+            };
+            let regeneration_settings = RawDerivedDataRegeneration {
+                state: Some(RawDerivedDataState::ENABLED),
+                ..settings
+            };
+            (
+                derived_type.to_string(),
+                RawDerivedTypeSettings {
+                    regenerations: Some(BTreeMap::from([(
+                        regeneration.to_owned(),
+                        regeneration_settings,
+                    )])),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
 /// The shared repo config a preset name selects: storage, derived data,
 /// hooks and service settings. Each RepoSpec then only adds its identity
 /// and the preset name.
 fn preset_config(types: &[&[&str]]) -> RawRepoConfig {
-    let types_config = RawDerivedDataTypesConfig {
-        types: types
-            .iter()
-            .flat_map(|t| t.iter())
-            .map(|t| t.to_string())
-            .collect(),
-        hg_set_committer_extra: Some(true),
-        mapping_key_prefixes: BTreeMap::from([(
-            "git_delta_manifests_v3".to_owned(),
-            "r5.".to_owned(),
-        )]),
-        git_delta_manifest_version: Some(3),
-        git_delta_manifest_v3_config: Some(RawGitDeltaManifestV3Config {
-            max_inlined_object_size: 100_000,
-            max_inlined_delta_size: 100_000,
-            delta_chunk_size: 1_000_000,
-            entry_chunk_size: 1_000_000,
-        }),
-        // Local SQLite has one connection: every sharded mapping must use
-        // shard 0 (the production template's 1 and 2 fail to load).
-        xdb_mapping_shard_ids: Some(
-            ["history_manifests", "blame_v3", "fastlog_v2"]
-                .into_iter()
-                .map(|t| (t.to_owned(), 0))
-                .collect(),
-        ),
-        ..Default::default()
-    };
     RawRepoConfig {
         storage_config: Some("repodata".to_owned()),
         derived_data_config: Some(RawDerivedDataConfig {
-            enabled_config_name: Some("default".to_owned()),
-            available_configs: Some(BTreeMap::from([("default".to_owned(), types_config)])),
+            types: Some(derived_data_types(types)),
             ..Default::default()
         }),
         hook_manager_params: Some(RawHookManagerParams {
@@ -464,9 +490,8 @@ mod tests {
     fn hg_preset_adds_the_mercurial_types() {
         let deployment = empty_deployment(&deployment_dir(), "test");
         let types = |preset: &str| {
-            deployment["presets"][preset]["derived_data_config"]["available_configs"]["default"]
-                ["types"]
-                .as_array()
+            deployment["presets"][preset]["derived_data_config"]["types"]
+                .as_object()
                 .expect("types")
                 .len()
         };

@@ -6,22 +6,24 @@
 
   $ . "${TEST_FIXTURES}/library.sh"
 
-  $ setup_common_config
+A spec that names a preset may not use named derived-data configs, so the repo
+sets derived-data states:
+  $ DERIVED_DATA_STATES=1 setup_common_config
 
 A repo's resolved config, one line per value, as this tier loads it:
-  $ mononoke_admin config show --repo repo 2> stderr | grep -E '^(repo_name|repo_id|readonly|tiers\[0\]|repo_config\.storage_config|repo_config\.derived_data_config\.enabled_config_name) '
+  $ mononoke_admin config show --repo repo 2> stderr | grep -E '^(repo_name|repo_id|readonly|tiers\[0\]|repo_config\.storage_config|repo_config\.derived_data_config\.types\.unodes\.regenerations\.r1\.state) '
   readonly = false
   repo_id = 0
   repo_name = "repo"
   tiers[0] = "test"
-  repo_config.derived_data_config.enabled_config_name = "default"
+  repo_config.derived_data_config.types.unodes.regenerations.r1.state = 8
   repo_config.storage_config = "blobstore"
   $ cat stderr
   Resolved config of repo on tier test
 
 The same config as JSON:
-  $ mononoke_admin config show --repo repo --json 2> /dev/null | jq -c '{repo_name, repo_id, readonly, storage_config: .repo_config.storage_config, enabled_derived_data: .repo_config.derived_data_config.enabled_config_name}'
-  {"repo_name":"repo","repo_id":0,"readonly":false,"storage_config":"blobstore","enabled_derived_data":"default"}
+  $ mononoke_admin config show --repo repo --json 2> /dev/null | jq -c '{repo_name, repo_id, readonly, storage_config: .repo_config.storage_config, unodes: .repo_config.derived_data_config.types.unodes.regenerations.r1.state}'
+  {"repo_name":"repo","repo_id":0,"readonly":false,"storage_config":"blobstore","unodes":8}
 
 A union's line names the variant it holds, before the variant's own values:
   $ cat >> "$TESTTMP/mononoke-config/repos/repo/server.toml" <<EOF
@@ -67,10 +69,10 @@ A repo that is not in the tier:
   [1]
 
 Where each value comes from:
-  $ mononoke_admin config show --repo repo --provenance 2>/dev/null | grep -E "^(repo_name|readonly|repo_config.storage_config|repo_config.derived_data_config.enabled_config_name) "
+  $ mononoke_admin config show --repo repo --provenance 2>/dev/null | grep -E "^(repo_name|readonly|repo_config.storage_config|repo_config.derived_data_config.types.unodes.regenerations.r1.state) "
   readonly = false  # spec
   repo_name = "repo"  # spec
-  repo_config.derived_data_config.enabled_config_name = "default"  # spec
+  repo_config.derived_data_config.types.unodes.regenerations.r1.state = 8  # spec
   repo_config.storage_config = "blobstore"  # spec
   $ mononoke_admin config show --repo repo --provenance 2>/dev/null | grep "^repo_config.metadata_cache_config"
   repo_config.metadata_cache_config.wbc_update_mode = polling  # spec

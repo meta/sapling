@@ -859,10 +859,10 @@ mod tests {
         let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
         for key in [
             "presets.hg.derived_data_config",
-            "presets.hg.derived_data_config.available_configs.default.types",
+            "presets.hg.derived_data_config.types.unodes.regenerations.r1.state",
             // Array elements, in the form `config get` prints them and dotted.
-            "presets.hg.derived_data_config.available_configs.default.types[0]",
-            "presets.hg.derived_data_config.available_configs.default.types.1",
+            "common.trusted_parties_allowlist[0]",
+            "common.trusted_parties_allowlist.0",
         ] {
             check_key(&Target::Deployment, &deployment, key)
                 .unwrap_or_else(|e| panic!("{key} should exist: {e}"));
@@ -871,7 +871,7 @@ mod tests {
             check_key(
                 &Target::Deployment,
                 &deployment,
-                "presets.hg.derived_data_config.available_configs.default.types[999]"
+                "common.trusted_parties_allowlist[999]"
             )
             .is_err(),
             "an index past the end names nothing"
@@ -998,13 +998,13 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{} is printed but rejected: {e}", leaf.shown));
             }
         }
-        // Preset list elements are only in the effective view.
+        // Preset values are only in the effective view.
         check_key(
             &repo,
             &effective,
-            "repo_config.derived_data_config.available_configs.default.types[0]",
+            "repo_config.derived_data_config.types.unodes.regenerations.r1.state",
         )
-        .expect("a preset list element");
+        .expect("a preset value");
     }
 
     #[test]
@@ -1074,11 +1074,11 @@ mod tests {
         let (effective, _) =
             effective_repo("test", &deployment, "repo", config::hg_repo_spec("repo", 1))
                 .expect("effective config");
-        let available = "repo_config.derived_data_config.available_configs";
-        check_map_entries(&repo, &effective, &format!("{available}.default.types"))
+        let types = "repo_config.derived_data_config.types";
+        check_map_entries(&repo, &effective, &format!("{types}.unodes"))
             .expect("an entry the preset sets");
         assert!(
-            check_map_entries(&repo, &effective, &format!("{available}.no_such_config")).is_err(),
+            check_map_entries(&repo, &effective, &format!("{types}.no_such_type")).is_err(),
             "an entry nobody set"
         );
     }
@@ -1151,7 +1151,10 @@ mod tests {
     fn styling_follows_where_repo_config_values_come_from() {
         let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
         let mut spec = config::hg_repo_spec("repo", 1);
-        spec["repo_config"] = serde_json::json!({"lfs": {"threshold": 1000}});
+        spec["repo_config"] = serde_json::json!({
+            "lfs": {"threshold": 1000},
+            "metadata_logger_config": {"bookmarks": ["main"]},
+        });
         let (effective, provenance) =
             effective_repo("test", &deployment, "repo", spec).expect("effective config");
         let slots = EnumSlots::repo_spec();
@@ -1175,9 +1178,10 @@ mod tests {
             "\x1b[2mrepo_config.storage_config = repodata\x1b[0m",
             "a preset value is dimmed"
         );
-        let element = "repo_config.derived_data_config.available_configs.default.types[0]";
-        assert!(
-            line(element).starts_with(&format!("\x1b[2m{element} = ")),
+        let element = "repo_config.metadata_logger_config.bookmarks[0]";
+        assert_eq!(
+            line(element),
+            format!("\x1b[1m{element} = main\x1b[0m"),
             "a list element named by index keeps its styling"
         );
     }

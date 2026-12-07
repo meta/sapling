@@ -6,7 +6,9 @@
 
   $ . "${TEST_FIXTURES}/library.sh"
 
-  $ setup_common_config
+A spec that names a preset may not use named derived-data configs, so the repo
+sets derived-data states:
+  $ DERIVED_DATA_STATES=1 setup_common_config
 
 Proposed presets: one that the repo's config fully contains, and one that sets
 a field the repo does not have:

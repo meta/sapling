@@ -6,7 +6,9 @@
 
   $ . "${TEST_FIXTURES}/library.sh"
 
-  $ setup_common_config
+A spec that names a preset may not use named derived-data configs, so the repo
+sets derived-data states:
+  $ DERIVED_DATA_STATES=1 setup_common_config
 
 The harness renders the test tier as a deployment too, in which every service
 sees the tier:
