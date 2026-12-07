@@ -1102,6 +1102,8 @@ class ChangesTestNix(JournalTestBase):
     async def test_replace_folder_ancestor_of_included_root(self):
         self.eden_repo.mkdir("test_folder/included")
         self.eden_repo.mkdir("gone_folder")
+        self.eden_repo.mkdir("root/test_folder/included")
+        self.eden_repo.mkdir("root/gone_folder")
         async with self.get_async_thrift_client() as client:
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.rename_async("test_folder", "gone_folder")
@@ -1121,6 +1123,17 @@ class ChangesTestNix(JournalTestBase):
 
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["test_folder/included"]
+            )
+            # Without root, a rename of an ancestor of an included root is not
+            # reported.
+            self.assertEqual(changes.changes, [])
+
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+            await self.rename_async("root/test_folder", "root/gone_folder")
+            changes = await self.getChangesSinceV2(
+                position=position,
+                root=b"root",
+                included_roots=["test_folder/included"],
             )
             self.assertEqual(
                 changes.changes,
@@ -1522,18 +1535,9 @@ class ChangesTestNix(JournalTestBase):
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["x/a/b"]
             )
-            self.assertTrue(
-                self.check_changes(
-                    changes.changes,
-                    [
-                        buildLargeChange(
-                            DirectoryRenamed,
-                            from_bytes=b"x/a",
-                            to_bytes=b"x/a2",
-                        ),
-                    ],
-                )
-            )
+            # Without root, a rename of an ancestor of an included root is not
+            # reported.
+            self.assertEqual(changes.changes, [])
 
             rooted_changes = await self.getChangesSinceV2(
                 position=position, root=b"x", included_roots=["a/b"]
@@ -1556,18 +1560,7 @@ class ChangesTestNix(JournalTestBase):
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["x/a/b"]
             )
-            self.assertTrue(
-                self.check_changes(
-                    changes.changes,
-                    [
-                        buildLargeChange(
-                            DirectoryRenamed,
-                            from_bytes=b"x/a2",
-                            to_bytes=b"x/a",
-                        ),
-                    ],
-                )
-            )
+            self.assertEqual(changes.changes, [])
 
             await self.mkdir_async("y")
             expected_lost = [

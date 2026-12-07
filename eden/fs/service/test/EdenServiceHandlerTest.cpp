@@ -141,13 +141,6 @@ TEST(EdenServiceHandlerTest, classifyScopeMove) {
     }
   };
 
-  expectScopeMoves(
-      "",
-      {},
-      {
-          {"a", "b", ScopeMove::None},
-          {"a", "", ScopeMove::None},
-      });
   // changesSinceV2 uses root as the included root when the caller gives none.
   expectScopeMoves(
       "a/b",
@@ -161,21 +154,13 @@ TEST(EdenServiceHandlerTest, classifyScopeMove) {
           {"a/b/c", "z", ScopeMove::None},
       });
   expectScopeMoves(
-      "",
-      {RelativePath{"x/a/b"}},
-      {
-          {"x/a", "x/a2", ScopeMove::WithinRoot},
-          {"x/a", "", ScopeMove::Lost},
-          {"", "x/a", ScopeMove::Lost},
-          {"x/a/b", "x/c", ScopeMove::None},
-      });
-  expectScopeMoves(
       "x",
       {RelativePath{"x/a/b"}},
       {
           {"x/a", "x/a2", ScopeMove::WithinRoot},
           {"x/a", "y/a", ScopeMove::Lost},
           {"y/a", "x/a", ScopeMove::Lost},
+          {"x/a/b", "x/c", ScopeMove::None},
       });
 }
 

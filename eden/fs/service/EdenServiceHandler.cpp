@@ -3009,7 +3009,7 @@ void EdenServiceHandler::sync_changesSinceV2(
 
     bool lostDirectoryRename = false;
     const auto relativeToRoot = [root](RelativePathPiece path) {
-      return root.empty() ? path : path.substr(root.view().size() + 1);
+      return path.substr(root.view().size() + 1);
     };
     const auto isTruncated = mountHandle.getJournal().forEachDelta(
         *fromPosition.sequenceNumber() + 1,
@@ -3033,7 +3033,9 @@ void EdenServiceHandler::sync_changesSinceV2(
             toSequence = current.sequenceID;
           }
 
-          if (current.type == dtype_t::Dir && current.isPath2Valid) {
+          // A caller without root keeps what the path filters below report.
+          if (!root.empty() && current.type == dtype_t::Dir &&
+              current.isPath2Valid) {
             switch (classifyScopeMove(
                 current.path1, current.path2, root, watchedRoots)) {
               case ScopeMove::Lost:
