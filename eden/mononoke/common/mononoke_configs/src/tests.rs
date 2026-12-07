@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use cached_config::ConfigHandle;
 use cached_config::ModificationTime;
 use cached_config::TestSource;
 use metaconfig_parser::ConfigurationError;

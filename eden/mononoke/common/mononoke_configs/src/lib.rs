@@ -36,7 +36,6 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use arc_swap::ArcSwap;
-use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
 use cached_config::ConfigVersionInfo;
 use cloned::cloned;
@@ -47,7 +46,6 @@ use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::StorageConfigs;
 use metaconfig_parser::configerator_manifest_handle;
-use metaconfig_parser::configerator_repo_spec_handle;
 use metaconfig_parser::deployment_config_handle;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
@@ -803,34 +801,38 @@ impl MononokeConfigs {
         repo_name: &str,
     ) -> Result<(RepoConfig, RepoConfigSource)> {
         self.load_repo_config_handle(repo_name)?;
-        let handle = self
+        let subscription = self
             .repo_handles
             .read()
             .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
             .get(repo_name)
             .context("handle not found after load")?
-            .handle
             .clone();
         let manifest = self
             .manifest()
             .context("manifest handle required for split-loading")?;
-        self.parse_repo_spec_handle(&manifest, repo_name, &handle)
+        self.parse_repo_spec_handle(&manifest, repo_name, &subscription)
     }
 
-    /// Parses the spec `handle` holds now for `repo_name` as `manifest` lists
-    /// the repo, with where it came from.
+    /// Parses the spec `subscription` holds now for `repo_name`, resolved with
+    /// `manifest`, with where it came from.
     fn parse_repo_spec_handle(
         &self,
         manifest: &ServiceManifest,
         repo_name: &str,
-        handle: &ConfigHandle<RepoSpec>,
+        subscription: &RepoSpecHandle,
     ) -> Result<(RepoConfig, RepoConfigSource)> {
-        let (repo_spec, version_info) = handle.get_with_version();
+        let (repo_spec, version_info) = subscription.handle.get_with_version();
         let tier = self
             .tier_name
             .as_deref()
             .context("tier_name required for split-loading")?;
-        let repo_config = manifest.repo_config(repo_name, Arc::unwrap_or_clone(repo_spec), tier)?;
+        let repo_config = subscription.source.repo_config(
+            manifest,
+            repo_name,
+            Arc::unwrap_or_clone(repo_spec),
+            tier,
+        )?;
         // Provenance comes only from the ConfigHandle accessor, never from thrift RepoSpec fields.
         Ok((repo_config, source_of(version_info)))
     }
@@ -856,14 +858,14 @@ impl MononokeConfigs {
             .read()
             .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
             .get(repo_name)
-            .map(|subscription| subscription.handle.clone());
-        if let Some(handle) = subscribed {
+            .cloned();
+        if let Some(subscription) = subscribed {
             if let Some(config) = self.repo_configs.load().get(repo_name) {
                 return Ok(Ok(config.clone()));
             }
             let manifest = manifest.context("manifest handle required for split-loading")?;
             return Ok(self
-                .parse_repo_spec_handle(manifest, repo_name, &handle)
+                .parse_repo_spec_handle(manifest, repo_name, &subscription)
                 .map(|(config, _)| config));
         }
         let listed = manifest.and_then(|manifest| Some((manifest, manifest.repo(repo_name)?)));
@@ -880,9 +882,9 @@ impl MononokeConfigs {
             .repo_config_store
             .as_ref()
             .context("No config store available")?;
-        let handle = configerator_repo_spec_handle(&entry.config_path, config_store)?;
+        let subscription = RepoSpecHandle::listed(entry, config_store)?;
         Ok(self
-            .parse_repo_spec_handle(manifest, repo_name, &handle)
+            .parse_repo_spec_handle(manifest, repo_name, &subscription)
             .map(|(config, _)| config))
     }
 

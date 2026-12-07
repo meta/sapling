@@ -669,15 +669,15 @@ async fn handle_per_repo_fire(
 ) {
     // Handle removed concurrently by remove_repo_config_handle (which drops
     // the ConfigHandle, closing the watcher channel). Don't re-push.
-    let handle = match repo_handles.read() {
-        Ok(h) => h.get(&name).map(|subscription| subscription.handle.clone()),
+    let subscription = match repo_handles.read() {
+        Ok(h) => h.get(&name).cloned(),
         Err(e) => {
             error!("repo_handles lock poisoned dispatching per-repo update for {name}: {e:?}");
             STATS::per_repo_refresh_failure_count.add_value(1);
             return;
         }
     };
-    let Some(handle) = handle else {
+    let Some(subscription) = subscription else {
         debug!("Per-repo watcher fired for absent repo {name}, dropping");
         prev_specs.remove(&name);
         return;
@@ -691,7 +691,7 @@ async fn handle_per_repo_fire(
     // One snapshot of the repo's current handle gives the spec and its version,
     // at least as new as the fire. A fire from a handle the repo no longer reads
     // (its spec moved) can't bring back the old spec.
-    let (spec, version_info) = handle.get_with_version();
+    let (spec, version_info) = subscription.handle.get_with_version();
 
     // Skip spurious version bumps: identical RepoSpec content -> no parse/rebuild
     // (repo_factory::build re-preloads the commit graph). Raw compare.
@@ -734,8 +734,12 @@ async fn handle_per_repo_fire(
 
     // Cheap Arc clone; repo_config consumes the original below.
     let applied_spec = spec.clone();
-    let new_config = match manifest_for_storage.repo_config(&name, Arc::unwrap_or_clone(spec), tier)
-    {
+    let new_config = match subscription.source.repo_config(
+        manifest_for_storage,
+        &name,
+        Arc::unwrap_or_clone(spec),
+        tier,
+    ) {
         Ok(c) => c,
         Err(e) => {
             error!("Per-repo config refresh failed: {e:?}");

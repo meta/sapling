@@ -15,6 +15,7 @@ use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::configerator_repo_spec_handle;
+use metaconfig_types::RepoConfig;
 use repos::RepoSpec;
 use repos::TierRepoEntry;
 
@@ -24,6 +25,23 @@ pub(crate) enum SpecSource {
     /// The manifest lists the repo, with the path of its spec in the repo
     /// config store. The repo is served while the manifest lists it.
     Listed,
+}
+
+impl SpecSource {
+    /// The config of the repo called `name` from `spec` on `tier`, resolved
+    /// with `manifest`'s storage configs and presets. A listed repo must match
+    /// its manifest entry.
+    pub(crate) fn repo_config(
+        self,
+        manifest: &ServiceManifest,
+        name: &str,
+        spec: RepoSpec,
+        tier: &str,
+    ) -> Result<RepoConfig> {
+        match self {
+            SpecSource::Listed => manifest.repo_config(name, spec, tier),
+        }
+    }
 }
 
 /// A subscription to one repo's `RepoSpec`, the config path it reads, and
