@@ -145,12 +145,15 @@ Test with commit graph:
 
 `#include "path"` at column 0 inlines another `.t` file where the
 directive appears. The path is quoted and resolved relative to the
-including file (like C's local include form), and the resolved file must
-stay inside the test root directory — by default the top-level test
-file's directory, so includes share code between tests in one directory
-and do not reach outside it. Pass `--test-root <dir>` to
-`sl debugruntest` to widen the root, for trees where nested tests share
-a setup from a parent directory. Includes may nest; cycles are rejected.
+including file's real path (like C's local include form; symlinks are
+resolved), and the resolved file must stay inside the test root
+directory — by default the top-level test file's directory, so includes
+share code between tests in one directory and do not reach outside it.
+Pass `--test-root <dir>` to `sl debugruntest` to widen the root, for
+trees where nested tests share a setup from a parent directory;
+`run-tests.py` passes `HGTEST_INCLUDE_ROOT` through as that root (the
+Mononoke runner sets it to its integration test tree). Includes may
+nest; cycles are rejected.
 
 The included commands run in the including test's environment: working
 directory, shell variables and running processes carry over, and output

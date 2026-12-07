@@ -139,6 +139,21 @@ is given that directory as the test root:
   $ sl debugruntest --test-root . sub/test-nested-root.t
   # Ran 1 tests, 0 skipped, 0 failed.
 
+A test run through a symlink, as a runner's flat directory of links does,
+includes files next to the real test file:
+
+  $ mkdir -p real/sub links
+  $ cat > real/lib-real.t << 'EOF'
+  >   $ echo from-real
+  >   from-real
+  > EOF
+  $ cat > real/sub/test-linked.t << 'EOF'
+  > #include "../lib-real.t"
+  > EOF
+  $ ln -s ../real/sub/test-linked.t links/test-linked.t
+  $ sl debugruntest --test-root real links/test-linked.t
+  # Ran 1 tests, 0 skipped, 0 failed.
+
 A no-output command immediately before an include does not absorb the
 included file's first lines as its expected output:
 

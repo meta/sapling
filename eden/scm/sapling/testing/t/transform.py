@@ -152,7 +152,7 @@ def transform(
     lineinfos = None
     if filename:
         lineinfos = expand_includes(
-            code, filename, rootdir=os.path.abspath(testroot) if testroot else None
+            code, filename, rootdir=os.path.realpath(testroot) if testroot else None
         )
     code = rewriteblocks(
         code,
@@ -230,7 +230,9 @@ def expand_includes(
     `lib-*.t` by convention; `test-*.t` files are runnable tests, and a
     `lib-*.t` fragment may still be run standalone if it is self-contained.
     """
-    abspath = os.path.abspath(filename)
+    # Real paths: a test run through a symlink (a test runner's flat
+    # directory of links) includes files next to the real file.
+    abspath = os.path.realpath(filename)
     if displayname is None:
         displayname = filename
     if rootdir is None:
@@ -248,7 +250,7 @@ def expand_includes(
             result.append(LineInfo.fromline(line, displayname, loc))
             continue
         relpath = match.group(1)
-        target = os.path.normpath(os.path.join(os.path.dirname(abspath), relpath))
+        target = os.path.realpath(os.path.join(os.path.dirname(abspath), relpath))
         if os.path.commonpath([rootdir, target]) != rootdir:
             raise ValueError(
                 f'#include "{relpath}" in {filename} escapes the test '

@@ -2394,6 +2394,10 @@ class DebugRunTestTest(Test):
         # that still use the old runner.
         if env.get("USE_MONONOKE") or env.get("MONOLODE"):
             cmdargs += ["--ext", "sapling.testing.ext.mononoke"]
+        # The directory #include files may come from, when wider than the
+        # test's own (the Mononoke runner sets its integration test tree).
+        if include_root := env.get("HGTEST_INCLUDE_ROOT"):
+            cmdargs += ["--include-root", include_root]
         vlog("# Running", shlex.join(cmdargs))
         exitcode, out = self._runcommand(cmdargs, env)
 

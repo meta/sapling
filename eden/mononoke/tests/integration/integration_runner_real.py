@@ -98,8 +98,11 @@ def maybe_use_local_test_paths(manifest_env: ManifestEnv) -> None:
 
     # the test files in custom_test_root are symlink to real locations
     test_root = custom_test_root(manifest_env)
-    # list files in test root
-    first_test_file = os.listdir(test_root)[0]
+    # list files in test root; included lib-*.t files may come from other
+    # directories, so take a test
+    first_test_file = next(
+        f for f in sorted(os.listdir(test_root)) if not f.startswith("lib-")
+    )
     # resolve symlink
     first_test_file_realpath = os.path.realpath(
         os.path.join(test_root, first_test_file)
@@ -117,6 +120,21 @@ def maybe_use_local_test_paths(manifest_env: ManifestEnv) -> None:
         "RUN_TESTS_LIBRARY": os.path.join(fbcode, "eden/scm/tests"),
     }
     manifest_env.update(updates_to_apply)
+
+
+def include_root(test_root: str) -> Optional[str]:
+    """The integration test tree, from the real path of a file in
+    `test_root`: tests may `#include` shared setup from anywhere in it."""
+    marker = os.sep + os.path.join("eden", "mononoke", "tests", "integration")
+    for name in sorted(os.listdir(test_root)):
+        path = os.path.join(test_root, name)
+        if not name.endswith(".t") or not os.path.isfile(path):
+            continue
+        real = os.path.realpath(path)
+        index = real.find(marker + os.sep)
+        if index != -1:
+            return real[: index + len(marker)]
+    return None
 
 
 def custom_test_root(manifest_env) -> str:
@@ -186,6 +204,8 @@ def _hg_runner(
         )
         env.update(manifest_env)
         env.update(extra_env)
+        if (root_dir := include_root(root)) is not None:
+            env["HGTEST_INCLUDE_ROOT"] = root_dir
 
         stdin = None
         stderr: Any = subprocess.DEVNULL if quiet else sys.stderr.buffer

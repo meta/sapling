@@ -112,9 +112,20 @@ def main():
 
 def runtest_with_output(testid, exts, outpath, testroot=None):
     mismatches = []
+    included = []
 
     def mismatchcb(mismatch, outpath=outpath):
         if outpath:
+            if os.path.realpath(mismatch.filename) != os.path.realpath(testid.path):
+                # In a file the test #includes: the output file is a copy of
+                # the test, so it cannot hold the fix. Report it instead.
+                sys.stderr.write(
+                    f"output mismatch in included file {mismatch.filename} "
+                    f"at line {mismatch.outloc + 1}:\n"
+                    f"expected:\n{mismatch.expected}actual:\n{mismatch.actual}"
+                )
+                included.append(mismatch)
+                return
             mismatch.filename = outpath
         mismatches.append(mismatch)
 
@@ -129,7 +140,7 @@ def runtest_with_output(testid, exts, outpath, testroot=None):
     except SkipTest as e:
         logger.debug(e)
         return 80
-    if not mismatches:
+    if not mismatches and not included:
         return 0
     if outpath:
         # fix mismatches on outpath
