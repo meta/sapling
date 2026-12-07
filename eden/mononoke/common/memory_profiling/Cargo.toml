@@ -11,7 +11,7 @@ license = "GPLv2+"
 anyhow = "1.0.104"
 gotham_ext = { version = "0.1.0", path = "../gotham_ext" }
 http = "1.5.0"
-jemalloc_pprof = { version = "0.9.0", features = ["flamegraph"], optional = true }
+jemalloc_pprof = { git = "https://github.com/polarsignals/rust-jemalloc-pprof", rev = "be1dcedc6ede86f64cee010b87929b46643c9355", features = ["flamegraph"], optional = true }
 permission_checker = { version = "0.1.0", path = "../permission_checker" }
 
 [lints]
