@@ -67,7 +67,27 @@ def setup_monolode(t: TestTmp):
         if value := os.environ.get(name):
             t.setenv(name, value)
     # Tests create their deployment as $TESTTMP/deployment.
-    t.setenv("MONOLODE_DIR", str(t.path / "deployment"))
+    deployment = t.path / "deployment"
+    t.setenv("MONOLODE_DIR", str(deployment))
+    runner_env = dict(os.environ)
+
+    def stop_services() -> None:
+        # Servers outlive the `monolode start` that spawned them.
+        if not (deployment / "monolode.json").exists():
+            return
+        result = subprocess.run(
+            [monolode, "stop"],
+            env={**runner_env, "MONOLODE_DIR": str(deployment)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                "monolode stop failed, so the test's servers may still be running:\n"
+                + result.stdout.decode(errors="replace")
+            )
+
+    t.atexit(stop_services)
     # A hermetic git client: no system or user config from the host, and a
     # fixed identity and date, so git hashes are the same everywhere.
     git_config = {
