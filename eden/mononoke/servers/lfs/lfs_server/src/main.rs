@@ -310,12 +310,12 @@ fn main(fb: FacebookInit) -> Result<(), Error> {
             let self_urls = if let Some(self_urls) = self_urls {
                 self_urls
             } else {
-                let protocol = if tls_acceptor.is_some() {
-                    "https://"
+                let scheme = if tls_acceptor.is_some() {
+                    "https"
                 } else {
-                    "http://"
+                    "http"
                 };
-                vec![protocol.to_owned() + &bound_addr]
+                ServerUris::default_self_uris(scheme, &listen_host, listener.local_addr()?.port())
             };
 
             let server_uris = ServerUris::new(

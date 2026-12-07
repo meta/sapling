@@ -7,6 +7,7 @@
 
 use std::fmt::Arguments;
 use std::fmt::Write;
+use std::net::IpAddr;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -645,6 +646,19 @@ impl ServerUris {
             force_http_headers,
         })
     }
+
+    /// The root URLs of a server started without any: its listen address,
+    /// and `localhost` as well when that address is a loopback one, so a
+    /// local client can reach it by either name.
+    pub fn default_self_uris(scheme: &str, listen_host: &str, port: u16) -> Vec<String> {
+        let loopback = listen_host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        std::iter::once(listen_host)
+            .chain(loopback.then_some("localhost"))
+            .map(|host| format!("{scheme}://{host}:{port}"))
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -1142,6 +1156,32 @@ mod test {
         let server = make_server_uris(vec![], vec![]);
         let headers: Option<&HeaderMap> = None;
         assert!(!should_force_http_scheme("any.host.com", &headers, &server));
+    }
+
+    #[mononoke::test]
+    fn test_default_self_uris_accept_localhost_on_loopback() -> Result<(), Error> {
+        let uris = ServerUris::default_self_uris("http", "127.0.0.1", 8001);
+        assert_eq!(uris, vec!["http://127.0.0.1:8001", "http://localhost:8001"]);
+        let self_uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+        for host in ["127.0.0.1", "localhost"] {
+            let b = uri_builder(self_uris.clone(), None, host.to_string())?;
+            let uri = b.upload_uri(&obj()?)?.to_string();
+            assert!(
+                uri.starts_with(&format!("http://{host}:8001/")),
+                "links use the name the client used: {uri}"
+            );
+        }
+        let b = uri_builder(self_uris, None, "foo.com".to_string())?;
+        assert!(
+            b.upload_uri(&obj()?).is_err(),
+            "other host names are still refused"
+        );
+        assert_eq!(
+            ServerUris::default_self_uris("https", "10.0.0.1", 443),
+            vec!["https://10.0.0.1:443"],
+            "an address that is not loopback gets no localhost"
+        );
+        Ok(())
     }
 
     #[mononoke::test]
