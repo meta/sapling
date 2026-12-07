@@ -153,6 +153,9 @@ pub(crate) struct TypeConfigs {
     pub available_configs: HashMap<String, DerivedDataTypesConfig>,
     pub extra_types_available_for_read: HashSet<DerivableType>,
     pub wbc_excluded_types: HashSet<DerivableType>,
+    /// Types with a regeneration in a state this binary doesn't know and none on
+    /// in a known state, which it reads as OFF.
+    pub unknown_states: HashSet<DerivableType>,
 }
 
 /// Converts derived-data states, one regeneration per type, into two named
@@ -241,6 +244,10 @@ pub(crate) fn convert_derived_data_states(
         })
         .collect(),
         wbc_excluded_types: wbc_excluded,
+        unknown_states: unknown_states
+            .into_iter()
+            .filter(|derivable_type| !states.contains_key(derivable_type))
+            .collect(),
     })
 }
 

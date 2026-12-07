@@ -33,6 +33,7 @@ use metaconfig_types::CommitRateLimitRuleConfig;
 use metaconfig_types::CommitRateLimitWindow;
 use metaconfig_types::ComparableRegex;
 use metaconfig_types::CrossRepoCommitValidation;
+use metaconfig_types::DERIVED_DATA_DEFAULT_CONFIG;
 use metaconfig_types::DerivationPipelineConfig;
 use metaconfig_types::DerivationPipelineStageConfig;
 use metaconfig_types::DerivedDataConfig;
@@ -813,6 +814,7 @@ impl Convert for RawDerivedDataConfig {
             available_configs,
             extra_types_available_for_read,
             wbc_excluded_types,
+            unknown_states,
         } = match generated {
             Some(generated) if !named_configs => {
                 ensure!(
@@ -844,6 +846,7 @@ impl Convert for RawDerivedDataConfig {
                         .into_iter()
                         .map(|s| DerivableType::from_name(&s))
                         .collect::<Result<_>>()?,
+                    unknown_states: HashSet::new(),
                 };
                 if let Some(name) = std::iter::once(&named.enabled_config_name)
                     .chain(named.available_configs.keys())
@@ -858,10 +861,37 @@ impl Convert for RawDerivedDataConfig {
                 // the repo's.
                 if let Some(generated) = generated {
                     named.available_configs.extend(generated.available_configs);
+                    named.unknown_states = generated.unknown_states;
                 }
                 named
             }
         };
+        // Reads thrift field `pipeline_config_v2` (renamed from
+        // `pipeline_config` so old binaries' JSON deserializer skips
+        // the new shape instead of crashing on it). The in-memory
+        // Rust field stays named `pipeline_config`.
+        let pipeline_config = self
+            .pipeline_config_v2
+            .map(|raw| raw.convert())
+            .transpose()?;
+        let shadow_pipeline_config = self
+            .shadow_pipeline_config
+            .map(|raw| raw.convert())
+            .transpose()?;
+        for (layout, pipeline) in [
+            ("pipeline_config_v2", &pipeline_config),
+            ("shadow_pipeline_config", &shadow_pipeline_config),
+        ] {
+            if let Some(pipeline) = pipeline {
+                check_pipeline_types(
+                    layout,
+                    pipeline,
+                    &enabled_config_name,
+                    &available_configs,
+                    &unknown_states,
+                )?;
+            }
+        }
         Ok(DerivedDataConfig {
             scuba_table: self.scuba_table,
             enabled_config_name,
@@ -878,20 +908,71 @@ impl Convert for RawDerivedDataConfig {
                 .unwrap_or_default(),
             extra_types_available_for_read,
             wbc_excluded_types,
-            // Reads thrift field `pipeline_config_v2` (renamed from
-            // `pipeline_config` so old binaries' JSON deserializer skips
-            // the new shape instead of crashing on it). The in-memory
-            // Rust field stays named `pipeline_config`.
-            pipeline_config: self
-                .pipeline_config_v2
-                .map(|raw| raw.convert())
-                .transpose()?,
-            shadow_pipeline_config: self
-                .shadow_pipeline_config
-                .map(|raw| raw.convert())
-                .transpose()?,
+            pipeline_config,
+            shadow_pipeline_config,
         })
     }
+}
+
+/// Checks that the config new commits are derived with derives every type a
+/// pipeline layout does: the pipeline derives with that config, so every batch
+/// of any other type fails. Refuses a spec whose enabled config is `_default`,
+/// generated from its states, and only warns otherwise: production specs still
+/// use named configs, and a spec with both forms derives with its named config
+/// until the repo moves to `_default`. A type whose state this binary doesn't
+/// know only warns too, as such a state doesn't stop the repo loading.
+fn check_pipeline_types(
+    layout: &str,
+    pipeline: &DerivationPipelineConfig,
+    enabled_config_name: &str,
+    available_configs: &HashMap<String, DerivedDataTypesConfig>,
+    unknown_states: &HashSet<DerivableType>,
+) -> Result<()> {
+    let underived = |config_name: &str| {
+        let config = available_configs.get(config_name);
+        pipeline
+            .types
+            .iter()
+            .copied()
+            .filter(|ty| !config.is_some_and(|config| config.types.contains(ty)))
+            .collect::<Vec<_>>()
+    };
+    if enabled_config_name == DERIVED_DATA_DEFAULT_CONFIG {
+        let (unknown, underived): (Vec<_>, Vec<_>) = underived(DERIVED_DATA_DEFAULT_CONFIG)
+            .into_iter()
+            .partition(|ty| unknown_states.contains(ty));
+        if !unknown.is_empty() {
+            tracing::warn!(
+                "{layout} derives {unknown:?}, whose derived-data states this binary doesn't \
+                 know and reads as OFF, so its pipeline batches for them fail"
+            );
+        }
+        ensure!(
+            underived.is_empty(),
+            "{layout} derives {underived:?}, which aren't ENABLED in the derived-data states, so \
+             every pipeline batch for them would fail"
+        );
+        return Ok(());
+    }
+    let named = underived(enabled_config_name);
+    ensure!(
+        named.is_empty(),
+        "{layout} derives {named:?}, which derived-data config {enabled_config_name} doesn't, so \
+         every pipeline batch for them would fail"
+    );
+    // Migration only: the states a spec sets beside its named configs take effect when the
+    // repo moves to `_default`.
+    if available_configs.contains_key(DERIVED_DATA_DEFAULT_CONFIG) {
+        let states = underived(DERIVED_DATA_DEFAULT_CONFIG);
+        if !states.is_empty() {
+            tracing::warn!(
+                "{layout} derives {states:?}, which aren't ENABLED in the derived-data states, so \
+                 every pipeline batch for them will fail once the repo moves to \
+                 {DERIVED_DATA_DEFAULT_CONFIG}"
+            );
+        }
+    }
+    Ok(())
 }
 
 impl Convert for RawDerivedDataBlockedDerivation {
@@ -1990,6 +2071,140 @@ mod tests {
                 "{err:#}"
             );
         }
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_pipeline_types_are_derived() -> Result<()> {
+        use std::collections::BTreeMap;
+        use std::collections::BTreeSet;
+
+        use repos::RawDerivationPipelineStageConfig;
+        use repos::RawDerivedDataRegeneration;
+        use repos::RawDerivedDataState as S;
+        use repos::RawDerivedTypeSettings;
+
+        let layout = |types: &[&str]| RawDerivationPipelineConfig {
+            types: types.iter().map(|ty| ty.to_string()).collect(),
+            stages: BTreeMap::from([(
+                String::new(),
+                RawDerivationPipelineStageConfig {
+                    dependencies: Vec::new(),
+                    partition_cut_points: None,
+                },
+            )]),
+            ..raw_pipeline_config_with_batch_size(1)
+        };
+        let unodes = |state| {
+            Some(BTreeMap::from([(
+                "unodes".to_owned(),
+                RawDerivedTypeSettings {
+                    regenerations: Some(BTreeMap::from([(
+                        "r1".to_owned(),
+                        RawDerivedDataRegeneration {
+                            state: Some(state),
+                            ..Default::default()
+                        },
+                    )])),
+                    ..Default::default()
+                },
+            )]))
+        };
+        let states = |state, layout| RawDerivedDataConfig {
+            types: unodes(state),
+            pipeline_config_v2: Some(layout),
+            ..Default::default()
+        };
+
+        states(S::ENABLED, layout(&["unodes"])).convert()?;
+        for state in [S::DERIVED, S::SHADOW, S::AVAILABLE, S::READABLE, S::OFF] {
+            let err = states(state, layout(&["unodes"]))
+                .convert()
+                .expect_err("the default config doesn't derive unodes");
+            assert!(
+                format!("{err:#}").contains("pipeline_config_v2 derives [Unodes]"),
+                "{state}: {err:#}"
+            );
+        }
+        // A state this binary doesn't know reads as OFF, but only warns...
+        states(S(99), layout(&["unodes"])).convert()?;
+        // ... unless another regeneration of the type is on in a known state.
+        let mut available = unodes(S::AVAILABLE).expect("unodes is set");
+        available
+            .get_mut("unodes")
+            .and_then(|settings| settings.regenerations.as_mut())
+            .expect("unodes has regenerations")
+            .insert(
+                "r2".to_owned(),
+                RawDerivedDataRegeneration {
+                    state: Some(S(99)),
+                    ..Default::default()
+                },
+            );
+        let err = RawDerivedDataConfig {
+            types: Some(available),
+            pipeline_config_v2: Some(layout(&["unodes"])),
+            ..Default::default()
+        }
+        .convert()
+        .expect_err("unodes r1 is AVAILABLE");
+        assert!(
+            format!("{err:#}").contains("pipeline_config_v2 derives [Unodes]"),
+            "{err:#}"
+        );
+        let err = RawDerivedDataConfig {
+            types: unodes(S::ENABLED),
+            shadow_pipeline_config: Some(layout(&["fsnodes"])),
+            ..Default::default()
+        }
+        .convert()
+        .expect_err("the shadow layout is checked too");
+        assert!(
+            format!("{err:#}").contains("shadow_pipeline_config derives [Fsnodes]"),
+            "{err:#}"
+        );
+
+        // A named enabled config must derive the pipeline's types too.
+        let named = |layout| RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(BTreeMap::from([(
+                "default".to_owned(),
+                RawDerivedDataTypesConfig {
+                    types: BTreeSet::from(["unodes".to_owned()]),
+                    ..Default::default()
+                },
+            )])),
+            pipeline_config_v2: Some(layout),
+            ..Default::default()
+        };
+        named(layout(&["unodes"])).convert()?;
+        let err = named(layout(&["fsnodes"]))
+            .convert()
+            .expect_err("the named config doesn't derive fsnodes");
+        assert!(
+            format!("{err:#}").contains(
+                "pipeline_config_v2 derives [Fsnodes], which derived-data config default doesn't"
+            ),
+            "{err:#}"
+        );
+
+        // While a spec has both forms, the repo derives with its named config,
+        // so states that don't derive a pipeline type only warn.
+        let migrating = RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(BTreeMap::from([(
+                "default".to_owned(),
+                RawDerivedDataTypesConfig {
+                    types: BTreeSet::from(["unodes".to_owned()]),
+                    ..Default::default()
+                },
+            )])),
+            types: unodes(S::AVAILABLE),
+            pipeline_config_v2: Some(layout(&["unodes"])),
+            ..Default::default()
+        }
+        .convert()?;
+        assert_eq!(migrating.enabled_config_name, "default");
         Ok(())
     }
 
