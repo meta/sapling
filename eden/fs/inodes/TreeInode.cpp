@@ -1563,70 +1563,76 @@ void TreeInode::loadChildInode(
     const ObjectFetchContextPtr& context) {
   std::optional<PathComponent> inodeName;
   auto future = Future<unique_ptr<InodeBase>>::makeEmpty();
-  // Set when the entry no longer refers to the requested inode. The load is
+  // Set when the name no longer refers to the requested inode. The load is
   // failed after the contents lock is released, since failing it runs the
   // continuations of everyone waiting for the inode.
-  folly::exception_wrapper nameReused;
+  folly::exception_wrapper stale;
+  // An NFS client holding a handle to the old inode expects ESTALE, as
+  // InodeMap::lookupInode reports for an inode it no longer knows. Windows
+  // has neither NFS nor ESTALE.
+  const auto staleLookup = [this](PathComponentPiece child) {
+#ifdef _WIN32
+    const int staleErrno = ENOENT;
+#else
+    const int staleErrno =
+        getMount()->throwEstaleIfInodeIsMissing() ? ESTALE : ENOENT;
+#endif
+    return folly::make_exception_wrapper<InodeError>(
+        staleErrno, inodePtrFromThis(), child);
+  };
   {
     auto contents = lockContentsRead();
     auto iter = contents->entries.find(name);
     if (iter == contents->entries.end()) {
-      auto bug = EDEN_BUG_EXCEPTION()
-          << "InodeMap requested to load inode " << number
-          << ", but there is no entry named \"" << name << "\" in "
-          << getNodeId();
-      getInodeMap()->inodeLoadFailed(number, bug);
-      return;
-    }
-
-    inodeName = copyCanonicalInodeName(iter);
-    name = inodeName->piece();
-    auto& entry = iter->second;
-    if (entry.getInodeNumber() != number) {
       // Removing an unloaded child leaves its InodeMap entry in place for the
-      // FS references still held on it, so by the time the InodeMap asks for
-      // the inode by name, the name can belong to a new inode. Loading that
-      // one here would complete the load of an inode the InodeMap never
-      // started.
+      // FS references still held on it, so the InodeMap can ask for an inode
+      // by a name that is gone.
       XLOGF(
           DBG3,
-          "InodeMap requested to load inode {} ({} in {}), but that name now refers to inode {}",
+          "InodeMap requested to load inode {} ({} in {}), but that name is gone",
           number,
           name,
-          getNodeId(),
-          entry.getInodeNumber());
-      // An NFS client holding a handle to the old inode expects ESTALE, as
-      // InodeMap::lookupInode reports for an inode it no longer knows.
-      // Windows has neither NFS nor ESTALE.
-#ifdef _WIN32
-      const int reusedErrno = ENOENT;
-#else
-      const int reusedErrno =
-          getMount()->throwEstaleIfInodeIsMissing() ? ESTALE : ENOENT;
-#endif
-      nameReused = folly::make_exception_wrapper<InodeError>(
-          reusedErrno, inodePtrFromThis(), name);
-    } else if (entry.getInode() != nullptr) {
-      // InodeMap makes sure to only try loading each inode once, so this
-      // entry should not already be loaded.
-      auto bug = EDEN_BUG_EXCEPTION()
-          << "InodeMap requested to load inode " << number << "(" << name
-          << " in " << getNodeId() << "), which is already loaded";
-      // Call inodeLoadFailed().  (Arguably we could call inodeLoadComplete()
-      // if the existing inode has the same number as the one we were requested
-      // to load.  However, it seems more conservative to just treat this as
-      // failed and fail pending promises waiting on this inode.  This may
-      // cause problems for anyone trying to access this child inode in the
-      // future, but at least it shouldn't damage the InodeMap data structures
-      // any further.)
-      getInodeMap()->inodeLoadFailed(number, bug);
-      return;
+          getNodeId());
+      stale = staleLookup(name);
     } else {
-      future = startLoadingInodeNoThrow(entry, name, context, false);
+      inodeName = copyCanonicalInodeName(iter);
+      name = inodeName->piece();
+      auto& entry = iter->second;
+      if (entry.getInodeNumber() != number) {
+        // The name of a removed unloaded child can also belong to a new inode
+        // by the time the InodeMap asks for the old one. Loading the new one
+        // here would complete the load of an inode the InodeMap never
+        // started.
+        XLOGF(
+            DBG3,
+            "InodeMap requested to load inode {} ({} in {}), but that name now refers to inode {}",
+            number,
+            name,
+            getNodeId(),
+            entry.getInodeNumber());
+        stale = staleLookup(name);
+      } else if (entry.getInode() != nullptr) {
+        // InodeMap makes sure to only try loading each inode once, so this
+        // entry should not already be loaded.
+        auto bug = EDEN_BUG_EXCEPTION()
+            << "InodeMap requested to load inode " << number << "(" << name
+            << " in " << getNodeId() << "), which is already loaded";
+        // Call inodeLoadFailed().  (Arguably we could call inodeLoadComplete()
+        // if the existing inode has the same number as the one we were
+        // requested to load.  However, it seems more conservative to just
+        // treat this as failed and fail pending promises waiting on this
+        // inode.  This may cause problems for anyone trying to access this
+        // child inode in the future, but at least it shouldn't damage the
+        // InodeMap data structures any further.)
+        getInodeMap()->inodeLoadFailed(number, bug);
+        return;
+      } else {
+        future = startLoadingInodeNoThrow(entry, name, context, false);
+      }
     }
   }
-  if (nameReused) {
-    getInodeMap()->inodeLoadFailed(number, nameReused, /*logAsError=*/false);
+  if (stale) {
+    getInodeMap()->inodeLoadFailed(number, stale, /*logAsError=*/false);
     return;
   }
   registerInodeLoadComplete(future, name, number);

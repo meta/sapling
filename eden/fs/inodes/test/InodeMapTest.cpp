@@ -1321,6 +1321,42 @@ TEST(InodeMap, lookupOfRemovedUnloadedInodeWhoseNameWasReused) {
   EXPECT_FALSE(inodeMap->isInodeRemembered(oldIno));
 }
 
+TEST(InodeMap, lookupOfRemovedUnloadedInodeWhoseNameIsGone) {
+  TestMount mount{FakeTreeBuilder{}};
+  auto edenMount = mount.getEdenMount();
+  auto* inodeMap = edenMount->getInodeMap();
+  auto root = edenMount->getRootInode();
+
+  auto file =
+      root->mknod("file"_pc, S_IFREG | 0644, 0, InvalidationRequired::No);
+  const auto ino = file->getNodeId();
+  file->incFsRefcount();
+  file.reset();
+  root->unloadChildrenNow();
+  ASSERT_TRUE(inodeMap->isInodeRemembered(ino));
+
+  // Recursive removal drops an unloaded child without loading it, and the
+  // InodeMap keeps remembering the inode for the FS reference.
+  root->removeRecursively(
+          "file"_pc,
+          InvalidationRequired::No,
+          ObjectFetchContext::getNullContext())
+      .get(0ms);
+
+  // Looking the inode up by number fails as it does for an inode that the
+  // InodeMap no longer knows.
+  auto lookup = inodeMap->lookupInode(ino, ObjectFetchContext::getNullContext())
+                    .semi()
+                    .via(mount.getServerExecutor().get());
+  mount.drainServerExecutor();
+  EXPECT_THROW_ERRNO(std::move(lookup).get(0ms), ENOENT);
+
+  // The inode stays remembered until its FS reference is released.
+  EXPECT_TRUE(inodeMap->isInodeRemembered(ino));
+  inodeMap->decFsRefcount(ino);
+  EXPECT_FALSE(inodeMap->isInodeRemembered(ino));
+}
+
 TEST(InodeMap, unloadedFileMetadataIsForgotten) {
   FakeTreeBuilder builder;
   builder.setFile("dir1/file.txt", "contents");
