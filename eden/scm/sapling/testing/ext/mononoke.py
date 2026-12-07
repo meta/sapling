@@ -120,7 +120,46 @@ def setup_monolode(t: TestTmp):
                 env.setenv(m.group(1), m.group(2))
         return code
 
-    for command in [scsc, testtool, admin, testtool_drawdag]:
+    def monolode_newserver(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        """`newserver` on Monolode: the first call creates the deployment,
+        starts SLAPI and writes the client config; every call creates the
+        named repo."""
+        [reponame] = args
+        deployment = env.getenv("MONOLODE_DIR")
+        quiet = BufIO.devnull()
+        steps = [["create-repo", reponame, "--hg"]]
+        first = not os.path.exists(os.path.join(deployment, "monolode.json"))
+        if first:
+            steps = [["init", deployment], *steps, ["start", "slapi"]]
+        for step in steps:
+            code, _ = run(step, [], BufIO.devnull(), quiet, stderr, env)
+            if code != 0:
+                return code
+        if not first:
+            return 0
+        code, out = run(["port", "slapi"], [], BufIO.devnull(), quiet, stderr, env)
+        if code != 0:
+            return code
+        port = out.decode().strip()
+        # As wait_for_mononoke does for a server the shell library started.
+        env.setenv("MONONOKE_SOCKET", port)
+        if (code := setup_common_hg_configs(env.fs, env)) != 0:
+            return code
+        with env.fs.open(env.getenv("HGRCPATH"), "a") as f:
+            f.write(
+                f"""
+[schemes]
+mono=mononoke://localhost:{port}/{{1}}
+test=mononoke://localhost:{port}/{{1}}
+[edenapi]
+url=https://localhost:{port}/edenapi/
+""".encode()
+            )
+        return 0
+
+    for command in [scsc, testtool, admin, testtool_drawdag, monolode_newserver]:
         t.command(command)
 
 

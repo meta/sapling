@@ -170,7 +170,7 @@ SRCS = dict(
 
 # Generartes a test target
 # Do not use excluded and included at the same time
-def run_tests_target(name = None, watchman = False, eden = False, mononoke = False, env_overrides = dict(), excluded = None, included = None, **kwargs):
+def run_tests_target(name = None, watchman = False, eden = False, mononoke = False, monolode = False, env_overrides = dict(), excluded = None, included = None, **kwargs):
     if not name:
         extras = ""
         if eden:
@@ -202,6 +202,12 @@ def run_tests_target(name = None, watchman = False, eden = False, mononoke = Fal
         resources["//eden/mononoke/tests/integration/certs/facebook:test_certs"] = "certs"
         resources["//eden/mononoke/tests/integration:get_free_socket"] = "get_free_socket.par"
         resources["//eden/mononoke:mononoke"] = "mononoke"
+    if monolode:
+        # Tests run their Mononoke servers on a Monolode local deployment
+        # (see `newserver` in tinit.sh).
+        ENV["MONOLODE"] = "$(location //eden/mononoke/tools/monolode:monolode)"
+        ENV["TEST_CERTS"] = "$(location //eden/mononoke/tests/integration/certs/facebook:test_certs)"
+        resources["//eden/mononoke/tools/monolode:monolode"] = "monolode"
     if excluded:
         ENV["HGTEST_EXCLUDED"] = excluded
     if included:
@@ -284,6 +290,7 @@ def generate_trinity_smoketests(included, **kwargs):
                     name = name,
                     eden = True,
                     mononoke = True,
+                    monolode = True,
                     watchman = True,
                     env_overrides = sl_d[sl] | eden_d[eden] | mononoke_d[mononoke],
                     included = included,

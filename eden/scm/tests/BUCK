@@ -119,6 +119,7 @@ run_tests_target(
     ],
     eden = True,
     included = TRINITY_TEST_LIST,
+    monolode = True,
     mononoke = True,
     network_access = network_access_utils.all(),
     watchman = True,

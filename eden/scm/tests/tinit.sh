@@ -124,7 +124,9 @@ newserver() {
     return 0
   fi
   touch "$TESTTMP/.servers/$reponame"
-  if [ -n "$USE_MONONOKE" ] ; then
+  if [ -n "$USE_MONONOKE" ] && [ -n "$MONOLODE_DIR" ] ; then
+    monolode_newserver "$reponame"
+  elif [ -n "$USE_MONONOKE" ] ; then
     REPONAME=$reponame setup_common_config
     mononoke
     MONONOKE_START_TIMEOUT=60 wait_for_mononoke
