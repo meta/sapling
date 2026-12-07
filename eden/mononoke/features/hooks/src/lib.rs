@@ -40,5 +40,6 @@ pub use hook_messages::ImplementationMessages;
 pub use hook_messages::MessageDescription;
 pub use hook_messages::ParamDescription;
 pub use hook_messages::all_hook_messages;
+pub use hook_options::typed_options_as_json;
 pub use implementations::deny_files::DenyFiles;
 pub use metaconfig_types::HookConfig;

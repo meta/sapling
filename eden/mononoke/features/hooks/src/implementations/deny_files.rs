@@ -14,6 +14,7 @@ use metaconfig_types::HookConfig;
 use mononoke_types::BasicFileChange;
 use mononoke_types::NonRootMPath;
 use serde::Deserialize;
+use serde::Serialize;
 
 use crate::CrossRepoPushSource;
 use crate::FileHook;
@@ -50,7 +51,7 @@ hook_messages! {
 
 /// Configuration for the `deny_files` hook. Each regex is matched against the path of every
 /// changed file.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct DenyFilesConfig {
     /// Paths that no push may add or modify.
@@ -69,7 +70,7 @@ impl DenyFilesConfig {
     /// Builds the config from the `deny_patterns` and `native_push_only_deny_patterns` string
     /// lists of Lua patterns (regexes when prefixed with `re:`), the `block_deletions` 64-bit int
     /// (non-zero means true) and the `additional_message` string.
-    fn from_typed(config: &HookConfig) -> Result<Self> {
+    pub(crate) fn from_typed(config: &HookConfig) -> Result<Self> {
         let regexes = |key: &str| {
             config
                 .string_lists

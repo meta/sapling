@@ -14,6 +14,7 @@ use mononoke_types::BasicFileChange;
 use mononoke_types::NonRootMPath;
 use regex::Regex;
 use serde::Deserialize;
+use serde::Serialize;
 
 use crate::CrossRepoPushSource;
 use crate::FileHook;
@@ -44,7 +45,7 @@ hook_messages! {
 }
 
 /// Configuration for the `no_questionable_filenames` hook.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct NoQuestionableFilenamesConfig {
     /// Regex for paths that may contain braces.
@@ -56,7 +57,7 @@ pub struct NoQuestionableFilenamesConfig {
 
 impl NoQuestionableFilenamesConfig {
     /// Builds the config from the `allowlist_for_braces` and `allowlist_for_cmd_line` strings.
-    fn from_typed(config: &HookConfig) -> Result<Self> {
+    pub(crate) fn from_typed(config: &HookConfig) -> Result<Self> {
         Ok(Self {
             allowlist_for_braces: config.strings.get("allowlist_for_braces").cloned(),
             allowlist_for_cmd_line: config.strings.get("allowlist_for_cmd_line").cloned(),

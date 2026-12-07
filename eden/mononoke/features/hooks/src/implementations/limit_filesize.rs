@@ -14,6 +14,7 @@ use mononoke_types::BasicFileChange;
 use mononoke_types::NonRootMPath;
 use regex::Regex;
 use serde::Deserialize;
+use serde::Serialize;
 
 use crate::CrossRepoPushSource;
 use crate::FileHook;
@@ -65,7 +66,7 @@ hook_messages! {
 }
 
 /// Configuration for the `limit_filesize` hook.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct LimitFilesizeConfig {
     /// Size limits in order of precedence: a file is subject to the first limit whose
     /// `path_regex` matches its path, and to no limit if none matches. Must not be empty.
@@ -73,7 +74,7 @@ pub struct LimitFilesizeConfig {
 }
 
 /// The size limit for files whose paths match a regex.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FilesizeLimit {
     /// Regex matched against the path of the file.
     pub path_regex: String,
@@ -87,7 +88,7 @@ impl LimitFilesizeConfig {
     /// Builds the config from the `filesize_limits_regexes` string list and the
     /// `filesize_limits_values` int list, pairing them by position. A negative value means no
     /// limit.
-    fn from_typed(config: &HookConfig) -> Result<Self> {
+    pub(crate) fn from_typed(config: &HookConfig) -> Result<Self> {
         let (Some(regexes), Some(values)) = (
             config.string_lists.get("filesize_limits_regexes"),
             config.int_lists.get("filesize_limits_values"),

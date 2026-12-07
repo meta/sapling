@@ -11,6 +11,10 @@ use metaconfig_types::HookConfig;
 use serde::de::DeserializeOwned;
 use stats::prelude::*;
 
+use crate::implementations::deny_files::DenyFilesConfig;
+use crate::implementations::limit_filesize::LimitFilesizeConfig;
+use crate::implementations::no_questionable_filenames::NoQuestionableFilenamesConfig;
+
 define_stats! {
     prefix = "mononoke.hooks";
     typed_config_used: dynamic_timeseries("{}.typed_config_used", (implementation: &'static str); Rate, Sum),
@@ -38,6 +42,24 @@ where
         STATS::typed_config_used.add_value(1, (implementation,));
     }
     from_typed(config)
+}
+
+/// The `config_json` equal to `config`'s typed config maps, for a hook of
+/// `implementation`, or `None` if that implementation reads no typed maps.
+/// Fails for an implementation whose typed maps have no JSON form.
+pub fn typed_options_as_json(implementation: &str, config: &HookConfig) -> Result<Option<String>> {
+    let options = match implementation {
+        "deny_files" => serde_json::to_string(&DenyFilesConfig::from_typed(config)?)?,
+        "limit_filesize" => serde_json::to_string(&LimitFilesizeConfig::from_typed(config)?)?,
+        "no_questionable_filenames" => {
+            serde_json::to_string(&NoQuestionableFilenamesConfig::from_typed(config)?)?
+        }
+        #[cfg(fbcode_build)]
+        other => return crate::facebook::implementations::typed_options_as_json(other, config),
+        #[cfg(not(fbcode_build))]
+        _ => return Ok(None),
+    };
+    Ok(Some(options))
 }
 
 fn has_typed_options(config: &HookConfig) -> bool {
@@ -110,5 +132,34 @@ mod tests {
         };
         let result: Result<TestOptions> = parse_hook_options(&config, "test", from_typed);
         assert!(result.is_err());
+    }
+
+    #[mononoke::test]
+    fn test_typed_options_as_json() -> Result<()> {
+        let typed = HookConfig {
+            string_lists: [(
+                "filesize_limits_regexes".to_owned(),
+                vec!["^big/".to_owned(), ".*".to_owned()],
+            )]
+            .into(),
+            int_lists: [("filesize_limits_values".to_owned(), vec![-1, 1000])].into(),
+            ..Default::default()
+        };
+        let json = HookConfig {
+            options: typed_options_as_json("limit_filesize", &typed)?,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_hook_options(&json, "limit_filesize", LimitFilesizeConfig::from_typed)?,
+            LimitFilesizeConfig::from_typed(&typed)?,
+            "the JSON form parses to what the typed maps give"
+        );
+        assert_eq!(typed_options_as_json("block_empty_commit", &typed)?, None);
+        #[cfg(fbcode_build)]
+        assert!(
+            typed_options_as_json("chef_test_hosts", &typed).is_err(),
+            "chef_test_hosts reads its typed maps, which have no JSON form"
+        );
+        Ok(())
     }
 }
