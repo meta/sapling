@@ -14,15 +14,12 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 
 use crate::clients;
 use crate::commands::exit_code;
 use crate::config;
 use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
-use crate::services;
-use crate::services::Service;
 
 #[derive(clap::Args)]
 pub(crate) struct SaplingrcArgs {
@@ -49,24 +46,15 @@ pub(crate) fn saplingrc(deployment: &LocalDeployment, args: SaplingrcArgs) -> Re
 pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<ExitCode> {
     let scheme = config::repo_scheme(&deployment.config_dir(), &args.repo)?;
     if scheme == config::RepoScheme::Git {
-        // Git personality: clone from the git server. `git clone -c`
-        // writes the certificate settings into the clone's config, so
-        // later fetches and pushes use them too.
-        let addr = services::read_addr(deployment, Service::Git).unwrap_or_default();
-        let port =
-            services::parse_port(&addr).ok_or_else(|| anyhow!("git server is not running"))?;
-        let certs = deployment.certs_dir();
+        // Git personality: clone `monolode:<repo>.git` with the generated
+        // git config included, both for the clone itself and in the
+        // clone's own config.
+        let git_config = clients::git_config_path(deployment);
+        write_atomic(&git_config, &clients::git_config(deployment)?)?;
+        let include = format!("include.path={}", git_config.display());
         let status = Command::new("git")
-            .args([
-                "clone",
-                "-c",
-                &format!("http.sslCAInfo={}", certs.join("root-ca.crt").display()),
-                "-c",
-                &format!("http.sslCert={}", certs.join("client0.crt").display()),
-                "-c",
-                &format!("http.sslKey={}", certs.join("client0.key").display()),
-                &format!("https://localhost:{port}/repos/git/ro/{}.git", args.repo),
-            ])
+            .args(["-c", &include, "clone", "-c", &include])
+            .arg(format!("monolode:{}.git", args.repo))
             .arg(&args.dir)
             .status()
             .context("running git clone")?;
@@ -78,13 +66,11 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<Exi
         .join("client")
         .join(format!("{}.saplingrc", args.repo));
     write_atomic(&saplingrc, &content)?;
-    let addr = services::read_addr(deployment, Service::Slapi).unwrap_or_default();
-    let port = services::parse_port(&addr).ok_or_else(|| anyhow!("slapi server is not running"))?;
     let status = Command::new("sl")
         .arg("--configfile")
         .arg(&saplingrc)
         .arg("clone")
-        .arg(format!("mononoke://localhost:{port}/{}", args.repo))
+        .arg(format!("monolode:{}", args.repo))
         .arg(&args.dir)
         .status()
         .context("running sl clone")?;

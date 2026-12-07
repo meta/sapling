@@ -143,8 +143,11 @@ monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
 The generated Sapling config keeps clients off the legacy wire
 protocol, with the settings production clients get as it is retired,
 and a `monolode clone` includes the file, so regenerating it reaches
-existing clones. A git clone keeps the certificate settings in its own
-config. `monolode env` sets the `THRIFT_TLS_*` variables production
+existing clones. Clones name the repo `monolode:<repo>` (git:
+`monolode:<repo>.git`), and the generated configs map that to the
+server's current port, so clones keep working when a restart has to
+pick a new port. A git clone includes `client/gitconfig`, which holds
+the certificates too. `monolode env` sets the `THRIFT_TLS_*` variables production
 Sapling also reads, so evaluate it in a subshell rather than your
 working shell.
 
