@@ -29,6 +29,23 @@ cpp_unittest(
 )
 
 cpp_unittest(
+    name = "eden_init_test",
+    srcs = ["EdenInitTest.cpp"],
+    network_access = network_access_utils.none(),
+    deps = [
+        "fbsource//third-party/fmt:fmt",
+        "fbsource//third-party/googletest:gtest",
+        "fbsource//xplat/folly/testing:test_util",
+        "//eden/common/utils:file_utils",
+        "//eden/common/utils:path",
+        "//eden/common/utils:user_info",
+        "//eden/fs/config:config",
+        "//eden/fs/service:init",
+    ],
+    external_deps = ["gflags"],
+)
+
+cpp_unittest(
     name = "startup_status_subscriber_test",
     srcs = ["StartupStatusSubscriberTest.cpp"],
     network_access = network_access_utils.none(),

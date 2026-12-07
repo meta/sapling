@@ -25,6 +25,19 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 endif ()
 
+eden_add_test(eden_fs_service_test_eden_init_test
+  SRCS
+    EdenInitTest.cpp
+  DEPS
+    ${GFLAGS_LIBRARIES}
+    ${LIBGMOCK_LIBRARIES}
+    Folly::folly_testing_test_util
+    eden_fs_config
+    eden_fs_service_init
+    edencommon::edencommon_utils
+    fmt::fmt
+)
+
 eden_add_test(eden_fs_service_test_startup_status_subscriber_test
   SRCS
     StartupStatusSubscriberTest.cpp

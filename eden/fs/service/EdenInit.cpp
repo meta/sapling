@@ -137,9 +137,6 @@ std::unique_ptr<EdenConfig> getEdenConfig(UserInfo& identity) {
   auto systemConfigSource = std::make_shared<TomlFileConfigSource>(
       systemConfigPath, ConfigSourceType::SystemConfig);
 
-  auto dynamicConfigSource = std::make_shared<TomlFileConfigSource>(
-      dynamicConfigPath, ConfigSourceType::Dynamic);
-
   auto userConfigSource = std::make_shared<TomlFileConfigSource>(
       userConfigPath, ConfigSourceType::UserConfig);
 
@@ -154,13 +151,20 @@ std::unique_ptr<EdenConfig> getEdenConfig(UserInfo& identity) {
       systemConfigDir,
       EdenConfig::SourceVector{
           std::move(systemConfigSource),
-          std::move(dynamicConfigSource),
+          std::make_shared<NullConfigSource>(ConfigSourceType::Dynamic),
           std::move(userConfigSource)});
 
   // Determine the location of the Eden state directory, and update this value
   // in the EdenConfig object.  This also creates the directory if it does not
   // exist.
   findEdenDir(*edenConfig);
+
+  // The config gets the dynamic config file after findEdenDir(). Thus a
+  // `core:edenDirectory` value in that file does not change the state
+  // directory.
+  edenConfig->replaceSource(
+      std::make_shared<TomlFileConfigSource>(
+          dynamicConfigPath, ConfigSourceType::Dynamic));
 
   return edenConfig;
 }
