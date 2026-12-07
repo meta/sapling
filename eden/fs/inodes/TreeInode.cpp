@@ -5767,14 +5767,12 @@ PathComponent getInodeName(CheckoutContext* ctx, const InodePtr& inode) {
 
 struct TreeInode::RestrictionTransitionPrep {
   // Tri-state result. On Abort, the caller returns
-  // CheckoutActionResult{InvalidationRequired::No, hadConflicts} (the helper
-  // may have already called ctx->addError). On Proceed, `currentName` is set
-  // and the caller must call finalizeRestrictionTransition.
+  // CheckoutActionResult{InvalidationRequired::No}. On Proceed, `currentName`
+  // is set and the caller must call finalizeRestrictionTransition.
   enum class State { NoChange, Proceed, Abort };
   State state{State::Abort};
   std::optional<PathComponent> currentName;
   bool oldRestricted{false};
-  bool hadConflicts{false};
 };
 
 struct TreeInode::DirectoryRemovalResult {
@@ -5938,22 +5936,12 @@ TreeInode::RestrictionTransitionPrep TreeInode::prepareRestrictionTransition(
 
   prep.currentName = getInodeName(ctx, treeInode);
   if (!ctx->isDryRun()) {
-    auto contents = getContentsUnchecked().wlock();
+    auto contents = getContentsUnchecked().rlock();
     auto it = contents->entries.find(prep.currentName->piece());
     if (it == contents->entries.end() ||
         it->second.getInode() != treeInode.get() ||
         it->second.isRestricted() != oldRestricted) {
       prep.state = RestrictionTransitionPrep::State::Abort;
-      return prep;
-    }
-
-    auto invalidateResult = invalidateChannelEntryCache(
-        *contents, prep.currentName->piece(), treeInode->getNodeId());
-    if (invalidateResult.hasException()) {
-      ctx->addError(
-          this, prep.currentName->piece(), invalidateResult.exception());
-      prep.state = RestrictionTransitionPrep::State::Abort;
-      prep.hadConflicts = true;
       return prep;
     }
   }
@@ -5973,16 +5961,26 @@ CheckoutActionResult TreeInode::finalizeRestrictionTransition(
     return CheckoutActionResult{InvalidationRequired::No, result.hadConflicts};
   }
 
-  treeInode->setRestricted(newRestricted);
-  auto newAclRootState = treeInode->aclRootState();
-
   auto contents = getContentsUnchecked().wlock();
   auto it = contents->entries.find(currentName);
   if (it == contents->entries.end() ||
       it->second.getInode() != treeInode.get()) {
     return CheckoutActionResult{InvalidationRequired::No, result.hadConflicts};
   }
-  it->second.setAclRootState(newAclRootState);
+
+  // Invalidate after the contents are checked out: PrjFS cannot drop a
+  // directory that still has files on disk, and a reader could cache the old
+  // state again. The contents lock blocks lookups until the state is set.
+  auto invalidateResult = invalidateChannelEntryCache(
+      *contents, currentName, treeInode->getNodeId());
+  if (invalidateResult.hasException()) {
+    ctx->addError(this, currentName, invalidateResult.exception());
+    return CheckoutActionResult{
+        InvalidationRequired::No, /*hadConflicts=*/true};
+  }
+
+  treeInode->setRestricted(newRestricted);
+  it->second.setAclRootState(treeInode->aclRootState());
   return CheckoutActionResult{InvalidationRequired::Yes, result.hadConflicts};
 }
 
@@ -6175,8 +6173,7 @@ folly::coro::now_task<CheckoutActionResult> TreeInode::co_checkoutUpdateEntry(
             InvalidationRequired::No, result.hadConflicts};
       }
       if (prep.state == PrepState::Abort) {
-        co_return CheckoutActionResult{
-            InvalidationRequired::No, prep.hadConflicts};
+        co_return CheckoutActionResult{InvalidationRequired::No};
       }
 
       auto currentName = std::move(*prep.currentName);

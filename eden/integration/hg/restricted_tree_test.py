@@ -742,6 +742,34 @@ class RestrictedTreeTest(_RestrictedTreeTestMethods, _RestrictedTreeTestBase):
 
 @hg_test
 # pyre-ignore[13]: T62487924
+class RestrictedTreeOnDiskTest(_RestrictedTreeTestBase):
+    """Checkouts that change a restriction over state ProjectedFS keeps on disk."""
+
+    def test_checkout_restricts_dir_with_file_on_disk(self) -> None:
+        self.repo.hg("update", self.initial_commit)
+        regular_file = os.path.join(self.mount, "regular", "file.txt")
+        with open(regular_file, "r") as f:
+            self.assertEqual("regular content", f.read())
+
+        self.repo.hg("update", self.swapped_commit)
+
+        self.assert_status_empty()
+        self.assertFalse(os.path.exists(regular_file))
+
+    def test_checkout_unrestricts_dir_on_disk(self) -> None:
+        self.repo.hg("update", self.initial_commit)
+        restricted_dir = os.path.join(self.mount, "restricted")
+        self.assertTrue(os.path.isdir(restricted_dir))
+
+        self.repo.hg("update", self.swapped_commit)
+
+        with open(os.path.join(restricted_dir, "secret.txt"), "r") as f:
+            self.assertEqual("secret content", f.read())
+        self.assert_status_empty()
+
+
+@hg_test
+# pyre-ignore[13]: T62487924
 class RestrictedTreeAclAttributesTest(
     _RestrictedTreeAclAttributesTestMethods, _RestrictedTreeTestBase
 ):

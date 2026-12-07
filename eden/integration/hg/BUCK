@@ -302,10 +302,6 @@ python_unittest(
 python_unittest(
     name = "restricted_tree",
     srcs = ["restricted_tree_test.py"],
-    compatible_with = [
-        "ovr_config//os:linux",
-        "ovr_config//os:macos",
-    ],
     env = artifacts["env"],
     network_access = network_access_utils.all(),
     # This test relies on the host-installed edenfs_privhelper, which must be
