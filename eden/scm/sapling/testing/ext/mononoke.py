@@ -68,6 +68,29 @@ def setup_monolode(t: TestTmp):
             t.setenv(name, value)
     # Tests create their deployment as $TESTTMP/deployment.
     t.setenv("MONOLODE_DIR", str(t.path / "deployment"))
+    # A hermetic git client: no system or user config from the host, and a
+    # fixed identity and date, so git hashes are the same everywhere.
+    git_config = {
+        "init.defaultBranch": "main",
+        "transfer.bundleURI": "false",
+        "protocol.file.allow": "always",
+    }
+    git_env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(t.path / ".gitconfig"),
+        "GIT_CONFIG_COUNT": str(len(git_config)),
+        "GIT_AUTHOR_NAME": "mononoke",
+        "GIT_AUTHOR_EMAIL": "mononoke@mononoke",
+        "GIT_AUTHOR_DATE": "01/01/0000 00:00 +0000",
+        "GIT_COMMITTER_NAME": "mononoke",
+        "GIT_COMMITTER_EMAIL": "mononoke@mononoke",
+        "GIT_COMMITTER_DATE": "01/01/0000 00:00 +0000",
+    }
+    for i, (key, value) in enumerate(git_config.items()):
+        git_env[f"GIT_CONFIG_KEY_{i}"] = key
+        git_env[f"GIT_CONFIG_VALUE_{i}"] = value
+    for name, value in git_env.items():
+        t.setenv(name, value)
 
     def run(
         subcommand: List[str],
