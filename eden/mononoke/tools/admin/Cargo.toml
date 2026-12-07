@@ -126,6 +126,7 @@ pushredirect = { version = "0.1.0", path = "../../megarepo_api/pushredirect" }
 redaction = { version = "0.1.0", path = "../../features/redaction" }
 redaction_set = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/redaction" }
 regex = "1.13.1"
+regex-syntax = "0.8.12"
 repo_authorization = { version = "0.1.0", path = "../../repo_authorization" }
 repo_blobstore = { version = "0.1.0", path = "../../repo_attributes/repo_blobstore" }
 repo_bookmark_attrs = { version = "0.1.0", path = "../../repo_attributes/repo_bookmark_attrs" }

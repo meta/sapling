@@ -69,6 +69,7 @@ rust_binary(
         "fbsource//third-party/rust:num-format",
         "fbsource//third-party/rust:prettytable-rs",
         "fbsource//third-party/rust:regex",
+        "fbsource//third-party/rust:regex-syntax",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:smallvec",

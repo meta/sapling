@@ -25,6 +25,7 @@ use serde_json::Value;
 mod change_impact;
 mod check;
 mod compare;
+mod convert;
 mod deployment_specs;
 mod minimise;
 mod show;
@@ -60,6 +61,10 @@ pub enum ConfigSubcommand {
     /// can't resolve a preset, so apply the result only once every job that
     /// reads the specs loads them through a deployment.
     Minimise(minimise::MinimiseArgs),
+    /// Rewrite repo specs' hooks and derived data config into the forms that
+    /// layer through presets, checking that every service of the deployment
+    /// that serves each repo still loads an equivalent config.
+    Convert(convert::ConvertArgs),
 }
 
 pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
@@ -71,6 +76,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
             change_impact::run(app, change_impact_args).await
         }
         ConfigSubcommand::Minimise(args) => minimise::run(app, args).await,
+        ConfigSubcommand::Convert(args) => convert::run(app, args).await,
     }
 }
 
