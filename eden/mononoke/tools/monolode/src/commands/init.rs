@@ -70,6 +70,10 @@ pub(crate) struct Args {
     /// just_knobs.json to seed the deployment with
     #[arg(long)]
     pub(crate) just_knobs: Option<PathBuf>,
+    /// Leave commit cloud workspaces to their owners, rather than letting
+    /// the test client identities use every workspace
+    #[arg(long)]
+    pub(crate) no_commit_cloud_allow_list: bool,
 }
 
 /// Fill inputs the caller left unset from the environment, as a test
@@ -431,8 +435,12 @@ fn seed_just_knobs(dir: &Path, just_knobs: Option<PathBuf>) -> Result<()> {
 
 /// The file ACL provider's config. It matches the identities in the test
 /// certificates: the facebook certs carry Mononoke identities, the
-/// open-source certs are plain X.509 subjects.
-fn write_acls(dir: &Path) -> Result<()> {
+/// open-source certs are plain X.509 subjects. With `workspace_allow_list`,
+/// those identities may also use every commit cloud workspace: Mononoke
+/// grants any workspace to the workspace ACL named `allow_list`, and a
+/// workspace such as `user/<unixname>/default` otherwise belongs to a user
+/// the test certificates do not name.
+fn write_acls(dir: &Path, workspace_allow_list: bool) -> Result<()> {
     let client_identities = if cfg!(fbcode_build) {
         ["USER:myusername0", "SERVICE_IDENTITY:proxy"]
     } else {
@@ -441,14 +449,22 @@ fn write_acls(dir: &Path) -> Result<()> {
             "X509_SUBJECT_NAME:CN=proxy,O=Mononoke,C=US,ST=CA",
         ]
     };
+    let mut acls = json!({
+        "repos": {"default": {"actions": {
+            "read": client_identities,
+            "write": client_identities
+        }}}
+    });
+    if workspace_allow_list {
+        acls["workspaces"] = json!({"allow_list": {"actions": {
+            "read": client_identities,
+            "write": client_identities,
+            "maintainers": client_identities
+        }}});
+    }
     write_atomic(
         &dir.join("acls.json"),
-        &serde_json::to_string_pretty(&json!({
-            "repos": {"default": {"actions": {
-                "read": client_identities,
-                "write": client_identities
-            }}}
-        }))?,
+        &serde_json::to_string_pretty(&acls)?,
     )
 }
 
@@ -476,7 +492,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
         .ok_or_else(|| anyhow!("could not find test certificates; pass --certs-dir"))?;
     copy_cert_files(&certs_src, &dir.join("certs"))?;
     seed_just_knobs(&dir, args.just_knobs)?;
-    write_acls(&dir)?;
+    write_acls(&dir, !args.no_commit_cloud_allow_list)?;
 
     let mode = source.mode();
     let (buck_mode, checkout) = source.build().unzip();
@@ -797,5 +813,26 @@ mod tests {
 
         let empty = tempfile::tempdir().expect("tempdir");
         copy_cert_files(empty.path(), dest.path()).expect_err("no certificates in source");
+    }
+
+    #[test]
+    fn acls_allow_commit_cloud_workspaces_unless_asked_not_to() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let read = |dir: &Path| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acls.json")).expect("read"))
+                .expect("parse")
+        };
+        write_acls(dir.path(), true).expect("write");
+        let acls = read(dir.path());
+        assert_eq!(
+            acls["workspaces"]["allow_list"]["actions"]["write"],
+            acls["repos"]["default"]["actions"]["write"],
+            "the client identities may write to every workspace"
+        );
+        write_acls(dir.path(), false).expect("write");
+        assert!(
+            read(dir.path()).get("workspaces").is_none(),
+            "without the allow list, workspaces keep to their owners"
+        );
     }
 }

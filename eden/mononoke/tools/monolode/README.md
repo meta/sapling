@@ -148,6 +148,15 @@ config. `monolode env` sets the `THRIFT_TLS_*` variables production
 Sapling also reads, so evaluate it in a subshell rather than your
 working shell.
 
+Commit cloud works between clones of a repo (`sl cloud join`, then
+`sl cloud sync`): the generated Sapling config accepts the local server,
+`acls.json` lets the test client identities use every workspace
+(`init --no-commit-cloud-allow-list` leaves that out), and the repo
+config sends no commit cloud notifications to production. Integration
+tests use the local server's commit cloud only when they opt in with
+`commitcloud.servicetype=edenapi`; the test runner's default config
+keeps commit cloud inside `$TESTTMP`, and automatic backup is off.
+
 `admin` and `testtool` run at `--log-level WARN` unless the arguments
 pass `--log-level` or `--debug`. `debug scs bookmark-wait` polls SCS until the
 bookmark exists (at `COMMIT`, if given) and prints where it points.

@@ -66,6 +66,23 @@ Clone with Sapling, commit, and pushrebase to main:
   updated remote bookmark main to * (glob)
   $ cd ..
 
+Commit cloud: a draft in one clone reaches a second clone through the
+workspace:
+
+  $ cd clone
+  $ sl cloud join > /dev/null 2>&1
+  $ echo "draft" > draft.txt
+  $ sl add draft.txt
+  $ sl commit -m "smoke draft" > /dev/null
+  $ sl cloud sync > /dev/null 2>&1
+  $ cd ..
+  $ monolode clone repo clone2 > /dev/null 2>&1
+  $ cd clone2
+  $ sl cloud join > /dev/null 2>&1
+  $ sl log -r "draft()" -T "{desc}\n"
+  smoke draft
+  $ cd ..
+
 Git: seed the refs before starting the git server (create-repo pointed
 HEAD at main, so a plain clone checks it out), then clone and check the
 history:

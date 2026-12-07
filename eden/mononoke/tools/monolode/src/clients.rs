@@ -29,6 +29,8 @@ use crate::services::read_addr;
 ///   `--to` instead of falling back to the wire protocol.
 /// - `treemanifest.pullprefetchrevs` is empty because the production
 ///   default names `master`, which local repos do not have.
+/// - `commitcloud.supported-url-regex` admits the local server: the
+///   production pattern only matches production hosts.
 /// - `auth.mononoke.priority` beats the priorities (up to 99) of the
 ///   production auth entries, so a command that still opens a
 ///   wire-protocol connection presents the test certificate. `sl bookmarks
@@ -51,7 +53,7 @@ pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result
          [auth]\nmononoke.prefix = *\nmononoke.schemes = https mononoke\n\
          mononoke.cert = {}\nmononoke.key = {}\nmononoke.cn = localhost\n\
          mononoke.priority = 1000\n\n\
-         [commitcloud]\nautomigrate = false\n",
+         [commitcloud]\nautomigrate = false\nsupported-url-regex = .*\n",
         deployment.dir.join("client/remotefilelog-cache").display(),
         certs.join("root-ca.crt").display(),
         certs.join("client0.crt").display(),
@@ -133,6 +135,7 @@ mod tests {
             "edenapi-push-merges = true",
             "pullprefetchrevs =",
             "mononoke.priority = 1000",
+            "supported-url-regex = .*",
         ] {
             assert!(
                 config.lines().any(|l| l == line),

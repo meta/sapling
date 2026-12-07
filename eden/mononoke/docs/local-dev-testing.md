@@ -84,6 +84,10 @@ a client, `monolode testtool drawdag -R mymononoke --derive-all` accepts
 the usual drawdag input on stdin (`# bookmark: B heads/main` for a Git
 repo).
 
+Commit cloud works too: `sl cloud join` connects a clone to your
+workspace, and `sl cloud sync` shares its draft commits with other clones
+of the same repo.
+
 For SCS, `monolode scsc log --repo mymononoke -B main` runs scsc with
 the deployment's bound SCS address and certificate environment set for
 you. Client wiring is also printable: `monolode env` prints exports for

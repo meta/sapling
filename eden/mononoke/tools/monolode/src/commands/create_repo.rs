@@ -261,6 +261,7 @@ mod tests {
             deployment: Some("test".to_owned()),
             certs_dir: Some(certs),
             just_knobs: Some(knobs),
+            no_commit_cloud_allow_list: false,
             oss: false,
             dev: false,
             mode: None,

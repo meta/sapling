@@ -35,6 +35,7 @@ use repos::RawAsyncRequestsConfig;
 use repos::RawBlobstoreConfig;
 use repos::RawBlobstoreFilePath;
 use repos::RawBubbleDeletionMode;
+use repos::RawCommitCloudConfig;
 use repos::RawCommitIdentityScheme;
 use repos::RawCommonConfig;
 use repos::RawDbConfig;
@@ -278,6 +279,13 @@ fn preset_config(types: &[&[&str]]) -> RawRepoConfig {
             chunk_size: 786432,
             concurrency: 24,
         }),
+        // Commit cloud would otherwise announce every workspace update to the
+        // production notification service. Drop this once Mononoke stops
+        // publishing those notifications.
+        commit_cloud_config: Some(RawCommitCloudConfig {
+            mocked_employees: Vec::new(),
+            disable_interngraph_notification: true,
+        }),
         ..Default::default()
     }
 }
@@ -484,6 +492,18 @@ mod tests {
             serde_json::json!([1, 2, 3, 4, 5, 7]),
             "COMMAND, then the MononokeService of each local service"
         );
+    }
+
+    #[test]
+    fn presets_turn_off_commit_cloud_notifications() {
+        let deployment = empty_deployment(&deployment_dir(), "test");
+        for preset in ["hg", "git"] {
+            assert_eq!(
+                deployment["presets"][preset]["commit_cloud_config"]["disable_interngraph_notification"],
+                true,
+                "the {preset} preset sends no commit cloud notifications"
+            );
+        }
     }
 
     #[test]
