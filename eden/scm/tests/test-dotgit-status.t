@@ -155,3 +155,56 @@ Clean stage after absorb
   $ sl absorb -qa
   $ sl status
   $ git status --porcelain
+
+Status after git commits an sl-added file
+
+  $ cd $TESTTMP
+  $ git init -q -b main git-commit-repo
+  $ cd git-commit-repo
+  $ echo base > base
+  $ git add base
+  $ git commit -q -m base
+  $ echo new > newfile
+  $ sl add newfile
+  $ sl status
+  A newfile
+  $ git add newfile
+  $ git commit -q -m "add newfile"
+
+The file exists in the repo and the checkout:
+
+  $ ls
+  base
+  newfile
+  $ git ls-tree HEAD --name-only
+  base
+  newfile
+
+FIXME: status should be clean, but the file is reported as missing:
+
+  $ sl status
+  ! newfile
+
+Status after git commits an sl-removed file
+
+  $ cd $TESTTMP
+  $ git init -q -b main git-rm-repo
+  $ cd git-rm-repo
+  $ echo base > base
+  $ git add base
+  $ git commit -q -m base
+  $ sl rm base
+  $ sl status
+  R base
+  $ git commit -q -am "remove base"
+
+The removal is in the repo:
+
+  $ ls
+  $ git ls-tree HEAD --name-only
+  $ git status --porcelain
+
+FIXME: status should be clean, but the removal is still reported:
+
+  $ sl status
+  R base
