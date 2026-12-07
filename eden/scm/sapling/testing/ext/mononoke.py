@@ -82,8 +82,11 @@ def setup_monolode(t: TestTmp):
         # runner's, so monolode can still find sl and git.
         procenv["PATH"] = os.pathsep.join([procenv.get("PATH", ""), runner_path])
         merged = stderr is stdout
+        # For a tool, `--` hands the rest to it untouched, so a tool option
+        # never reaches Monolode's own parser.
+        dashes = ["--"] if subcommand[0] in ("admin", "testtool", "scsc") else []
         proc = subprocess.run(
-            [monolode, *subcommand, *args],
+            [monolode, subcommand[0], *dashes, *subcommand[1:], *args],
             input=stdin.read(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if merged else subprocess.PIPE,

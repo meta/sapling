@@ -130,7 +130,7 @@ effect on the next start.
 
 ```sh
 monolode saplingrc REPO      # writes client/<repo>.saplingrc, prints its path
-monolode clone REPO [DIR]    # Sapling for --hg repos, git clone for --git repos
+monolode clone REPO DIR [-- ARGS]   # Sapling for --hg repos, git clone for --git repos
 monolode scsc log --repo REPO -B main   # scsc with SCS address + cert env set
 eval "$(monolode env)"       # SLAPI/SCS/GIT/LFS/LAND_SERVICE ports + scsc env
 monolode admin ...           # mononoke_admin with the local deployment's config flags
@@ -139,6 +139,12 @@ monolode logs [-f] SERVICE
 monolode port SERVICE        # the port SERVICE is bound to
 monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
 ```
+
+Arguments after `--` go to the client or tool untouched: `monolode clone
+REPO DIR -- --mirror` passes `--mirror` to `git clone`, and `monolode
+scsc -- --json lookup ...` gives `--json` to scsc rather than Monolode.
+Without `--`, a tool's arguments still reach it once its first argument
+is not one of Monolode's own options.
 
 The generated Sapling config keeps clients off the legacy wire
 protocol, with the settings production clients get as it is retired,

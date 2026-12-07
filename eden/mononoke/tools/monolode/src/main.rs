@@ -164,3 +164,51 @@ fn main() -> Result<ExitCode> {
     };
     done.map(|()| ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(argv: &[&str]) -> Cli {
+        Cli::try_parse_from(argv).expect("parses")
+    }
+
+    #[test]
+    fn arguments_after_dashes_reach_the_tool_untouched() {
+        let Commands::Scsc(args) = parse(&["monolode", "scsc", "--", "--json", "lookup"]).command
+        else {
+            panic!("expected scsc");
+        };
+        assert_eq!(
+            args.args,
+            ["--json", "lookup"],
+            "the tool's --json is the tool's"
+        );
+
+        let cli = parse(&["monolode", "--json", "admin", "--", "--deployment-dir", "x"]);
+        assert!(cli.json, "options before the subcommand are Monolode's");
+        let Commands::Admin(args) = cli.command else {
+            panic!("expected admin");
+        };
+        assert_eq!(args.args, ["--deployment-dir", "x"]);
+    }
+
+    #[test]
+    fn tool_arguments_need_no_dashes_after_the_first() {
+        let Commands::Admin(args) = parse(&["monolode", "admin", "blobstore", "--json"]).command
+        else {
+            panic!("expected admin");
+        };
+        assert_eq!(args.args, ["blobstore", "--json"]);
+    }
+
+    #[test]
+    fn clone_passes_client_arguments_after_dashes() {
+        let Commands::Clone(args) =
+            parse(&["monolode", "clone", "repo", "dir", "--", "--mirror", "-q"]).command
+        else {
+            panic!("expected clone");
+        };
+        assert_eq!(args.client_args, ["--mirror", "-q"]);
+    }
+}

@@ -30,6 +30,9 @@ pub(crate) struct SaplingrcArgs {
 pub(crate) struct CloneArgs {
     pub(crate) repo: String,
     pub(crate) dir: PathBuf,
+    /// Extra arguments for the client's clone command, after `--`
+    #[arg(last = true)]
+    pub(crate) client_args: Vec<String>,
 }
 
 pub(crate) fn saplingrc(deployment: &LocalDeployment, args: SaplingrcArgs) -> Result<()> {
@@ -54,6 +57,7 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<Exi
         let include = format!("include.path={}", git_config.display());
         let status = Command::new("git")
             .args(["-c", &include, "clone", "-c", &include])
+            .args(&args.client_args)
             .arg(format!("monolode:{}.git", args.repo))
             .arg(&args.dir)
             .status()
@@ -70,6 +74,7 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<Exi
         .arg("--configfile")
         .arg(&saplingrc)
         .arg("clone")
+        .args(&args.client_args)
         .arg(format!("monolode:{}", args.repo))
         .arg(&args.dir)
         .status()
