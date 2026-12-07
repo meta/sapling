@@ -10,11 +10,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::ErrorKind;
+use std::fs::TryLockError;
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -211,8 +212,20 @@ pub(crate) struct DeploymentLock {
     _file: File,
 }
 
+/// How long a command waits for another to release the lock before failing.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest pause between attempts to take the lock.
+const LOCK_RETRY_MAX: Duration = Duration::from_millis(100);
+
 impl DeploymentLock {
     pub(crate) fn acquire(deployment: &Path) -> Result<Self> {
+        Self::acquire_within(deployment, LOCK_WAIT)
+    }
+
+    /// Take the lock, waiting up to `wait` for another holder to release it.
+    /// flock(2) has no timed wait, so this retries, backing off from 1 ms.
+    fn acquire_within(deployment: &Path, wait: Duration) -> Result<Self> {
         let path = deployment.join(".lock");
         let mut file = std::fs::OpenOptions::new()
             .read(true)
@@ -221,18 +234,29 @@ impl DeploymentLock {
             .truncate(false)
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
-        // SAFETY: flock on a descriptor this File owns.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == ErrorKind::WouldBlock {
-                let holder = std::fs::read_to_string(&path).unwrap_or_default();
-                bail!(
-                    "another monolode command (pid {}) holds the lock for {}",
-                    holder.trim(),
-                    deployment.display()
-                );
+        let deadline = Instant::now() + wait;
+        let mut pause = Duration::from_millis(1);
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(
+                        pause.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    pause = (pause * 2).min(LOCK_RETRY_MAX);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
+                    bail!(
+                        "another monolode command (pid {}) holds the lock for {}",
+                        holder.trim(),
+                        deployment.display()
+                    );
+                }
+                Err(TryLockError::Error(err)) => {
+                    return Err(err).with_context(|| format!("locking {}", path.display()));
+                }
             }
-            return Err(err).with_context(|| format!("locking {}", path.display()));
         }
         file.set_len(0)
             .with_context(|| format!("writing {}", path.display()))?;
@@ -531,12 +555,44 @@ mod tests {
     fn lock_refuses_second_holder_until_released() {
         let dir = tempfile::tempdir().expect("tempdir");
         let lock = DeploymentLock::acquire(dir.path()).expect("first acquire");
+        let err = DeploymentLock::acquire_within(dir.path(), Duration::ZERO)
+            .err()
+            .expect("a second holder should be refused while the lock is held");
         assert!(
-            DeploymentLock::acquire(dir.path()).is_err(),
-            "a second holder should be refused while the lock is held"
+            err.to_string()
+                .contains(&format!("(pid {}) holds the lock", std::process::id())),
+            "the refusal names the holder: {err:#}"
         );
         drop(lock);
         DeploymentLock::acquire(dir.path()).expect("acquire after release");
+    }
+
+    #[test]
+    fn lock_waits_for_a_holder_that_releases_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock = DeploymentLock::acquire(dir.path()).expect("first acquire");
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(lock);
+            });
+            DeploymentLock::acquire_within(dir.path(), Duration::from_secs(10))
+                .expect("taken once the holder lets go");
+        });
+    }
+
+    #[test]
+    fn lock_gives_up_when_the_holder_keeps_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _lock = DeploymentLock::acquire(dir.path()).expect("first acquire");
+        let started = Instant::now();
+        DeploymentLock::acquire_within(dir.path(), Duration::from_millis(300))
+            .err()
+            .expect("refused while the lock is held");
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "it waits for the whole timeout before failing"
+        );
     }
 
     #[test]
