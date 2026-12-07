@@ -9,6 +9,7 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -17,6 +18,7 @@ use metaconfig_types::P4ServerConfig;
 use p4_source::P4Args;
 use p4_source::P4AuthArgs;
 use p4_source::P4Cli;
+use p4_source::PathCharsets;
 use p4_source::SecretReader;
 use scuba_ext::MononokeScubaSampleBuilder;
 
@@ -33,6 +35,36 @@ pub(crate) async fn client(
 ) -> Result<P4Cli> {
     let p4port = p4port(&server.host).await?;
     p4_args(server, binary, p4port).client(keychain, scuba)
+}
+
+/// Builds a repo's client: its server's, decoding its depot's paths, with the job's connect
+/// retries.
+#[derive(Clone)]
+pub(crate) struct RepoClients {
+    pub(crate) binary: PathBuf,
+    pub(crate) keychain: Arc<dyn SecretReader>,
+    pub(crate) scuba: MononokeScubaSampleBuilder,
+    pub(crate) path_charsets: PathCharsets,
+    pub(crate) connect_retries: u32,
+}
+
+impl RepoClients {
+    /// For a `p4_servers` entry: at shard setup, and again whenever the entry changes.
+    pub(crate) async fn for_entry(&self, server: &P4ServerConfig) -> Result<P4Cli> {
+        let p4 = client(
+            server,
+            &self.binary,
+            self.keychain.clone(),
+            self.scuba.clone(),
+        )
+        .await?;
+        Ok(self.for_server(&p4))
+    }
+
+    pub(crate) fn for_server(&self, p4: &P4Cli) -> P4Cli {
+        p4.with_path_charsets(self.path_charsets.clone())
+            .with_connect_retries(self.connect_retries)
+    }
 }
 
 /// `ssl6:[addr]:1818` for the host's first IPv6 address. The job resolves it, not p4: the

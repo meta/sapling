@@ -27,11 +27,18 @@ use stats_facebook::service_data::get_service_data_singleton;
 use tokio::time::Instant;
 
 use super::*;
+use crate::server::RepoClients;
 use crate::sharded::BatchSize;
+use crate::sharded::Client;
 use crate::sharded::ConfiguredDepot;
+use crate::sharded::ENTRY_RETRY_INTERVAL;
+use crate::sharded::EntryLog;
+use crate::sharded::EntryOutcome;
 use crate::sharded::LastProgress;
 use crate::sharded::Server;
 use crate::sharded::configured_depot;
+use crate::sharded::entry_log;
+use crate::sharded::follow_entry;
 use crate::sharded::import_enabled;
 use crate::sharded::report_freshness;
 use crate::sharded::retry_delay;
@@ -580,4 +587,360 @@ async fn test_retries_that_fail_where_the_first_attempt_did_still_grow(fb: Faceb
         matches!(value, Some(0..=60)),
         "never more than one attempt old, got {value:?}"
     );
+}
+
+fn htl_entry(host: &str) -> P4ServerConfig {
+    P4ServerConfig {
+        host: host.to_owned(),
+        fingerprint: "AB:CD".to_owned(),
+        user: "svc-scm-p4mirror".to_owned(),
+        ticket_secret: "SCM_P4MIRROR_P4TICKET_HTL".to_owned(),
+    }
+}
+
+fn log(previous: &mut EntryOutcome, outcome: EntryOutcome) -> Option<EntryLog> {
+    entry_log(previous, outcome, "p4/htl", "p4htl", "ssl6:[::1]:1818")
+}
+
+fn rejected(host: &str) -> EntryOutcome {
+    EntryOutcome::Rejected {
+        entry: htl_entry(host),
+        err: "untrusted".to_owned(),
+    }
+}
+
+#[mononoke::test]
+fn test_an_entry_is_logged_once_per_transition() {
+    let mut previous = EntryOutcome::Same;
+    assert_eq!(log(&mut previous, EntryOutcome::Same), None);
+
+    assert_eq!(
+        log(
+            &mut previous,
+            EntryOutcome::Followed {
+                fields: vec!["fingerprint", "ticket_secret"]
+            }
+        ),
+        Some(EntryLog::Info(
+            "p4/htl: p4_servers[p4htl] changed (fingerprint, ticket_secret); now reading ssl6:[::1]:1818"
+                .to_owned()
+        ))
+    );
+    assert_eq!(log(&mut previous, EntryOutcome::Same), None);
+
+    let Some(EntryLog::Error(gone)) = log(&mut previous, EntryOutcome::Gone) else {
+        panic!("a gone entry is an error");
+    };
+    assert!(gone.contains("keeps reading ssl6:[::1]:1818"), "{gone}");
+    assert!(gone.contains("held as UnknownServer"), "{gone}");
+    assert_eq!(log(&mut previous, EntryOutcome::Gone), None);
+
+    let Some(EntryLog::Error(message)) = log(&mut previous, rejected("::2")) else {
+        panic!("a rejected entry is an error");
+    };
+    assert!(message.contains("p4_servers[p4htl]"), "{message}");
+    assert!(message.contains("host ::2 fingerprint AB:CD"), "{message}");
+    assert!(message.contains("retrying every 60s"), "{message}");
+    assert_eq!(log(&mut previous, EntryOutcome::Waiting), None);
+    assert_eq!(log(&mut previous, rejected("::2")), None);
+
+    assert!(matches!(
+        log(&mut previous, EntryOutcome::RebuildFailed {
+            entry: htl_entry("127.0.0.1"),
+            err: "cannot resolve".to_owned(),
+        }),
+        Some(EntryLog::Error(message)) if message.contains("cannot resolve")
+    ));
+    assert_eq!(log(&mut previous, EntryOutcome::Waiting), None);
+    assert!(matches!(
+        log(&mut previous, EntryOutcome::Same),
+        Some(EntryLog::Info(message)) if message.contains("is back to the entry")
+    ));
+    assert_eq!(log(&mut previous, EntryOutcome::Same), None);
+}
+
+#[mononoke::test]
+fn test_a_refused_entry_is_logged_once_however_it_fails() {
+    let mut previous = EntryOutcome::Same;
+    assert!(log(&mut previous, rejected("::2")).is_some());
+    let rebuild_failed = EntryOutcome::RebuildFailed {
+        entry: htl_entry("::2"),
+        err: "cannot resolve".to_owned(),
+    };
+    assert_eq!(log(&mut previous, rebuild_failed), None);
+
+    let Some(EntryLog::Error(message)) = log(&mut previous, rejected("::3")) else {
+        panic!("a second, different refused entry is logged too");
+    };
+    assert!(message.contains("host ::3"), "{message}");
+}
+
+fn repo_clients(fb: FacebookInit) -> RepoClients {
+    RepoClients {
+        binary: PathBuf::from("/mononoke/p4"),
+        keychain: Arc::new(Keychain(fb)),
+        scuba: MononokeScubaSampleBuilder::with_discard(),
+        path_charsets: PathCharsets::default(),
+        connect_retries: 0,
+    }
+}
+
+const OLD_PORT: &str = "ssl6:[::1]:1818";
+const NEW_PORT: &str = "ssl6:[::2]:1818";
+
+async fn client_for(clients: &RepoClients, entry: &P4ServerConfig) -> Client {
+    Client::new(clients.for_entry(entry).await.unwrap(), Some(entry.clone()))
+}
+
+/// A probe that only the clients at `working` ports pass.
+fn passing_at(
+    working: &'static [&'static str],
+) -> impl Fn(P4Cli) -> std::future::Ready<Result<()>> {
+    move |p4| {
+        std::future::ready(if working.contains(&p4.port()) {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("untrusted at {}", p4.port()))
+        })
+    }
+}
+
+/// A probe for a pass that must not get as far as building a client.
+fn never_probed(_: P4Cli) -> std::future::Ready<Result<()>> {
+    panic!("probed while it should wait")
+}
+
+#[mononoke::fbinit_test]
+async fn test_a_changed_entry_is_followed_once_its_client_passes_the_probe(fb: FacebookInit) {
+    let clients = repo_clients(fb);
+    let old = htl_entry("::1");
+    let new = P4ServerConfig {
+        fingerprint: "EF:01".to_owned(),
+        ..htl_entry("::2")
+    };
+    let mut client = client_for(&clients, &old).await;
+    let now = Instant::now();
+
+    let outcome = follow_entry(&mut client, Some(&old), &clients, never_probed, now, false).await;
+    assert!(matches!(outcome, EntryOutcome::Same), "{outcome:?}");
+
+    let outcome = follow_entry(
+        &mut client,
+        Some(&new),
+        &clients,
+        passing_at(&[NEW_PORT]),
+        now,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&outcome, EntryOutcome::Followed { fields } if *fields == ["host", "fingerprint"]),
+        "{outcome:?}"
+    );
+    assert_eq!(client.p4.port(), NEW_PORT);
+    assert_eq!(client.entry, Some(new));
+}
+
+#[mononoke::fbinit_test]
+async fn test_a_new_client_failing_the_probe_is_dropped_while_the_old_one_works(fb: FacebookInit) {
+    let clients = repo_clients(fb);
+    let old = htl_entry("::1");
+    let new = htl_entry("::2");
+    let mut client = client_for(&clients, &old).await;
+    let now = Instant::now();
+
+    let outcome = follow_entry(
+        &mut client,
+        Some(&new),
+        &clients,
+        passing_at(&[OLD_PORT]),
+        now,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&outcome, EntryOutcome::Rejected { entry, err } if *entry == new && err.contains(NEW_PORT)),
+        "{outcome:?}"
+    );
+    assert_eq!(client.p4.port(), OLD_PORT);
+    assert_eq!(client.entry, Some(old.clone()));
+
+    // Neither works: the server has moved on, so the new entry is the one to read.
+    let later = now + ENTRY_RETRY_INTERVAL;
+    let outcome = follow_entry(
+        &mut client,
+        Some(&new),
+        &clients,
+        passing_at(&[]),
+        later,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(outcome, EntryOutcome::Followed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(client.p4.port(), NEW_PORT);
+    assert_eq!(client.entry, Some(new));
+}
+
+#[mononoke::fbinit_test]
+async fn test_a_refused_entry_is_tried_again_only_after_the_retry_interval(fb: FacebookInit) {
+    let clients = repo_clients(fb);
+    let old = htl_entry("::1");
+    let new = htl_entry("::2");
+    let mut client = client_for(&clients, &old).await;
+    let refused_at = Instant::now();
+
+    let outcome = follow_entry(
+        &mut client,
+        Some(&new),
+        &clients,
+        passing_at(&[OLD_PORT]),
+        refused_at,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(outcome, EntryOutcome::Rejected { .. }),
+        "{outcome:?}"
+    );
+
+    let soon = refused_at + ENTRY_RETRY_INTERVAL - Duration::from_secs(1);
+    let outcome = follow_entry(&mut client, Some(&new), &clients, never_probed, soon, false).await;
+    assert!(matches!(outcome, EntryOutcome::Waiting), "{outcome:?}");
+
+    let other = P4ServerConfig {
+        fingerprint: "EF:01".to_owned(),
+        ..htl_entry("::2")
+    };
+    let outcome = follow_entry(
+        &mut client,
+        Some(&other),
+        &clients,
+        passing_at(&[OLD_PORT]),
+        soon,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&outcome, EntryOutcome::Rejected { entry, .. } if *entry == other),
+        "a different entry is tried at once: {outcome:?}"
+    );
+
+    let retry_at = soon + ENTRY_RETRY_INTERVAL;
+    let outcome = follow_entry(
+        &mut client,
+        Some(&other),
+        &clients,
+        passing_at(&[NEW_PORT]),
+        retry_at,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(outcome, EntryOutcome::Followed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(client.p4.port(), NEW_PORT);
+}
+
+#[mononoke::fbinit_test]
+async fn test_a_refused_entry_is_tried_at_once_while_the_old_client_fails(fb: FacebookInit) {
+    let clients = repo_clients(fb);
+    let old = htl_entry("::1");
+    let new = htl_entry("::2");
+    let mut client = client_for(&clients, &old).await;
+    let now = Instant::now();
+
+    let outcome = follow_entry(
+        &mut client,
+        Some(&new),
+        &clients,
+        passing_at(&[OLD_PORT]),
+        now,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(outcome, EntryOutcome::Rejected { .. }),
+        "{outcome:?}"
+    );
+
+    // The server has rotated since: the old client fails now, and the batch with it.
+    let soon = now + Duration::from_secs(1);
+    let outcome = follow_entry(
+        &mut client,
+        Some(&new),
+        &clients,
+        passing_at(&[NEW_PORT]),
+        soon,
+        true,
+    )
+    .await;
+    assert!(
+        matches!(outcome, EntryOutcome::Followed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(client.p4.port(), NEW_PORT);
+}
+
+#[mononoke::fbinit_test]
+async fn test_a_failed_rebuild_or_a_gone_entry_keeps_the_old_client(fb: FacebookInit) {
+    let clients = repo_clients(fb);
+    let old = htl_entry("::1");
+    let mut client = client_for(&clients, &old).await;
+    let now = Instant::now();
+
+    let no_ipv6 = htl_entry("127.0.0.1");
+    let outcome = follow_entry(
+        &mut client,
+        Some(&no_ipv6),
+        &clients,
+        never_probed,
+        now,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&outcome, EntryOutcome::RebuildFailed { err, .. } if err.contains("no IPv6 address")),
+        "{outcome:?}"
+    );
+    assert_eq!(client.p4.port(), OLD_PORT);
+    assert_eq!(client.entry, Some(old.clone()));
+    let outcome = follow_entry(
+        &mut client,
+        Some(&no_ipv6),
+        &clients,
+        never_probed,
+        now,
+        false,
+    )
+    .await;
+    assert!(matches!(outcome, EntryOutcome::Waiting), "{outcome:?}");
+
+    let outcome = follow_entry(&mut client, None, &clients, never_probed, now, false).await;
+    assert!(matches!(outcome, EntryOutcome::Gone), "{outcome:?}");
+    assert_eq!(client.p4.port(), OLD_PORT);
+    assert_eq!(client.entry, Some(old));
+}
+
+#[mononoke::fbinit_test]
+async fn test_a_p4_server_flags_client_never_changes(fb: FacebookInit) {
+    let clients = repo_clients(fb);
+    let mut client = Client {
+        entry: None,
+        ..client_for(&clients, &htl_entry("::1")).await
+    };
+    let outcome = follow_entry(
+        &mut client,
+        None,
+        &clients,
+        never_probed,
+        Instant::now(),
+        false,
+    )
+    .await;
+    assert!(matches!(outcome, EntryOutcome::Same), "{outcome:?}");
+    assert_eq!(client.p4.port(), OLD_PORT);
 }

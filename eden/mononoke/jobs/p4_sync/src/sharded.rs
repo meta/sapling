@@ -54,7 +54,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::Repo;
-use crate::server;
+use crate::server::RepoClients;
 
 const SM_CLEANUP_TIMEOUT_SECS: u64 = 120;
 const BOOKMARK: &str = "master";
@@ -66,6 +66,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 /// Failed batches of a single changelist in a row before the repo counts as stuck.
 const STUCK_AFTER: u32 = 3;
 const FRESHNESS_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const ENTRY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 define_stats! {
     prefix = "mononoke.p4_sync";
@@ -307,8 +308,8 @@ pub(crate) enum ConfiguredDepot<'a, P> {
 /// A server of [`servers`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Server<'a, F> {
-    /// An entry of the tier's `p4_servers`; its client is built at shard setup, so a running
-    /// shard keeps it until the task restarts or the shard moves, whatever configerator says.
+    /// An entry of the tier's `p4_servers`, which a running shard follows (see
+    /// [`follow_entry`]).
     Tier(&'a P4ServerConfig),
     /// A `--p4-server`'s client.
     Flag(&'a F),
@@ -364,6 +365,178 @@ fn exit_file_present(exit_file: &Path) -> bool {
     exit_file.exists()
 }
 
+/// A shard's client and, for a `p4_servers` entry, the entry it was built from. A
+/// `--p4-server` never changes.
+#[derive(Clone)]
+pub(crate) struct Client {
+    pub(crate) p4: P4Cli,
+    pub(crate) entry: Option<P4ServerConfig>,
+    /// The last changed entry it kept the old client over, and when.
+    pub(crate) refused: Option<(P4ServerConfig, Instant)>,
+}
+
+impl Client {
+    pub(crate) fn new(p4: P4Cli, entry: Option<P4ServerConfig>) -> Self {
+        Self {
+            p4,
+            entry,
+            refused: None,
+        }
+    }
+}
+
+/// What a pass did about its shard's `p4_servers` entry.
+#[derive(Debug)]
+pub(crate) enum EntryOutcome {
+    Same,
+    /// The client now reads the changed entry.
+    Followed {
+        fields: Vec<&'static str>,
+    },
+    /// The changed entry was refused less than `ENTRY_RETRY_INTERVAL` ago, and batches since
+    /// have not failed.
+    Waiting,
+    /// The changed entry's client could not be built; the old one is kept.
+    RebuildFailed {
+        entry: P4ServerConfig,
+        err: String,
+    },
+    /// The changed entry's client failed the probe and the old one passed; the old one is kept.
+    Rejected {
+        entry: P4ServerConfig,
+        err: String,
+    },
+    Gone,
+}
+
+/// Rebuilds `client` if its entry changed. Building never contacts the server, so the new
+/// client must pass `probe` first: a wrong pin would otherwise stop every shard of that
+/// server. If the old client fails the probe too, the server has moved on (a real rotation)
+/// and the new one is taken. When the old one is kept, that entry is tried again only after
+/// `ENTRY_RETRY_INTERVAL`, as each try costs a rebuild and two probes, unless
+/// `old_client_failing`: the server may have rotated since.
+pub(crate) async fn follow_entry<Probe, Probed>(
+    client: &mut Client,
+    latest: Option<&P4ServerConfig>,
+    clients: &RepoClients,
+    probe: Probe,
+    now: Instant,
+    old_client_failing: bool,
+) -> EntryOutcome
+where
+    Probe: Fn(P4Cli) -> Probed,
+    Probed: Future<Output = Result<()>>,
+{
+    let Some(built_from) = &client.entry else {
+        return EntryOutcome::Same;
+    };
+    let Some(entry) = latest else {
+        return EntryOutcome::Gone;
+    };
+    if entry == built_from {
+        return EntryOutcome::Same;
+    }
+    if !old_client_failing
+        && matches!(&client.refused, Some((refused, at))
+            if refused == entry && now.duration_since(*at) < ENTRY_RETRY_INTERVAL)
+    {
+        return EntryOutcome::Waiting;
+    }
+    let p4 = match clients.for_entry(entry).await {
+        Ok(p4) => p4,
+        Err(err) => {
+            client.refused = Some((entry.clone(), now));
+            let (entry, err) = (entry.clone(), format!("{err:#}"));
+            return EntryOutcome::RebuildFailed { entry, err };
+        }
+    };
+    if let Err(new_err) = probe(p4.clone()).await {
+        if probe(client.p4.clone()).await.is_ok() {
+            client.refused = Some((entry.clone(), now));
+            let (entry, err) = (entry.clone(), format!("{new_err:#}"));
+            return EntryOutcome::Rejected { entry, err };
+        }
+    }
+    let fields = [
+        ("host", built_from.host != entry.host),
+        ("fingerprint", built_from.fingerprint != entry.fingerprint),
+        ("user", built_from.user != entry.user),
+        (
+            "ticket_secret",
+            built_from.ticket_secret != entry.ticket_secret,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, changed)| changed.then_some(field))
+    .collect();
+    *client = Client::new(p4, Some(entry.clone()));
+    EntryOutcome::Followed { fields }
+}
+
+/// The trust, the ticket and the connection, as a batch's first command would need them.
+async fn probe(p4: P4Cli) -> Result<()> {
+    p4_source::server_info(&p4).await?;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EntryLog {
+    Info(String),
+    Error(String),
+}
+
+/// What to log for this pass's `outcome`: every follow, and otherwise only what differs from
+/// the `previous` logged outcome; a refused entry is logged once whichever way it failed.
+/// `port` is the client's after the pass.
+pub(crate) fn entry_log(
+    previous: &mut EntryOutcome,
+    outcome: EntryOutcome,
+    repo_name: &str,
+    alias: &str,
+    port: &str,
+) -> Option<EntryLog> {
+    use EntryOutcome::*;
+    let repeated = match (&*previous, &outcome) {
+        (_, Waiting) | (Same, Same) | (Gone, Gone) => true,
+        (
+            RebuildFailed { entry: was, .. } | Rejected { entry: was, .. },
+            RebuildFailed { entry, .. } | Rejected { entry, .. },
+        ) => was == entry,
+        _ => false,
+    };
+    if repeated {
+        return None;
+    }
+    let was_failing = !matches!(previous, Same | Followed { .. });
+    let name = format!("{repo_name}: p4_servers[{alias}]");
+    let retry = ENTRY_RETRY_INTERVAL;
+    let log = match &outcome {
+        Followed { fields } => Some(EntryLog::Info(format!(
+            "{name} changed ({}); now reading {port}",
+            fields.join(", ")
+        ))),
+        Same => was_failing.then(|| {
+            EntryLog::Info(format!(
+                "{name} is back to the entry its client was built from; reading {port}"
+            ))
+        }),
+        RebuildFailed { entry, err } => Some(EntryLog::Error(format!(
+            "{name} changed to host {}, but its new client cannot be built: {err}; still reading {port}, retrying every {retry:?}",
+            entry.host
+        ))),
+        Rejected { entry, err } => Some(EntryLog::Error(format!(
+            "{name} changed to host {} fingerprint {}, but it fails trust or connect while the old entry works: {err}; still reading {port}, retrying every {retry:?}",
+            entry.host, entry.fingerprint
+        ))),
+        Gone => Some(EntryLog::Error(format!(
+            "{name} is gone from the tier's p4_servers; this shard keeps reading {port}, and shards set up from now on are held as UnknownServer"
+        ))),
+        Waiting => None,
+    };
+    *previous = outcome;
+    log
+}
+
 pub(crate) struct P4SyncProcess {
     app: Arc<MononokeApp>,
     settings: Arc<Settings>,
@@ -373,7 +546,8 @@ pub(crate) struct P4SyncProcess {
 pub(crate) struct Source {
     alias: String,
     depot: String,
-    p4: P4Cli,
+    client: Client,
+    clients: RepoClients,
     /// Its server's `--unreadable-revision`s in its depot only.
     unreadable_revisions: Arc<HashSet<UnreadableRevision>>,
     /// Its server's `--drop-revision`s in its depot only.
@@ -417,24 +591,31 @@ impl RepoShardedProcess for P4SyncProcess {
                 path_charsets,
                 p4,
             } => {
-                let (from, p4) = match p4 {
+                let clients = RepoClients {
+                    binary: self.settings.p4_binary.clone(),
+                    keychain: Arc::new(Keychain(self.app.fb)),
+                    scuba: self.app.environment().scuba_sample_builder.clone(),
+                    path_charsets,
+                    connect_retries: self.settings.p4_connect_retries,
+                };
+                let (from, client) = match p4 {
                     Server::Tier(server) => {
-                        let p4 = server::client(
-                            server,
-                            &self.settings.p4_binary,
-                            Arc::new(Keychain(self.app.fb)),
-                            self.app.environment().scuba_sample_builder.clone(),
-                        )
-                        .await
-                        .with_context(|| format!("{}: p4_servers[{alias}]", shard.repo_name))?;
-                        ("its p4_servers entry", p4)
+                        let p4 = clients
+                            .for_entry(server)
+                            .await
+                            .with_context(|| format!("{}: p4_servers[{alias}]", shard.repo_name))?;
+                        let entry = Some(P4ServerConfig::clone(server));
+                        ("its p4_servers entry", Client::new(p4, entry))
                     }
-                    Server::Flag(p4) => ("its --p4-server", P4Cli::clone(p4)),
+                    Server::Flag(p4) => {
+                        let p4 = clients.for_server(p4);
+                        ("its --p4-server", Client::new(p4, None))
+                    }
                 };
                 tracing::info!(
                     "{}: server {alias} from {from}, at {}",
                     shard.repo_name,
-                    p4.port()
+                    client.p4.port()
                 );
                 Ok(Source {
                     unreadable_revisions: unreadable_in_depot(
@@ -457,9 +638,8 @@ impl RepoShardedProcess for P4SyncProcess {
                         .then(SkipMismatched::default),
                     alias: alias.to_owned(),
                     depot,
-                    p4: p4
-                        .with_path_charsets(path_charsets)
-                        .with_connect_retries(self.settings.p4_connect_retries),
+                    client,
+                    clients,
                 })
             }
             ConfiguredDepot::NotAMirror => Err("no p4_source in its repo config".to_owned()),
@@ -502,13 +682,14 @@ pub(crate) struct P4SyncProcessExecutor {
 impl P4SyncProcessExecutor {
     /// A context per batch: its own `session_uuid` on the importer's rows and on each p4
     /// command's, plus the repo and its server.
-    fn batch_context(&self, p4_server: &str) -> CoreContext {
+    fn batch_context(&self, p4_server: &str, p4_port: &str) -> CoreContext {
         let ctx = self.app.new_basic_context();
         ctx.with_mutated_scuba(|mut scuba| {
             scuba
                 .add_metadata(ctx.metadata())
                 .add("repo", self.repo.repo_identity().name())
-                .add("p4_server", p4_server);
+                .add("p4_server", p4_server)
+                .add("p4_port", p4_port);
             scuba
         })
     }
@@ -581,6 +762,8 @@ impl P4SyncProcessExecutor {
         };
 
         let mut state = None;
+        let mut current_client = None;
+        let mut entry_outcome = EntryOutcome::Same;
         let mut failures = 0;
         let mut batch_size = BatchSize::new(self.settings.batch_size);
         let _clear_stuck = ClearStuckOnDrop {
@@ -588,9 +771,7 @@ impl P4SyncProcessExecutor {
             repo_name: repo_name.to_owned(),
         };
         while !self.should_stop() {
-            let Source {
-                alias, depot, p4, ..
-            } = match &self.source {
+            let source = match &self.source {
                 Ok(source) => source,
                 Err(reason) => {
                     log_state(&mut state, State::Held, || {
@@ -608,14 +789,33 @@ impl P4SyncProcessExecutor {
                 self.wait(self.settings.idle_interval).await;
                 continue;
             }
+            let Source { alias, depot, .. } = source;
+            let client = current_client.get_or_insert_with(|| source.client.clone());
+            let repo_configs = self.app.repo_configs();
+            let latest = repo_configs.common.p4_servers.get(alias);
+            let outcome = follow_entry(
+                client,
+                latest,
+                &source.clients,
+                probe,
+                Instant::now(),
+                failures > 0,
+            )
+            .await;
+            let port = client.p4.port();
+            match entry_log(&mut entry_outcome, outcome, repo_name, alias, port) {
+                Some(EntryLog::Info(message)) => tracing::info!("{message}"),
+                Some(EntryLog::Error(message)) => tracing::error!("{message}"),
+                None => {}
+            }
 
-            let ctx = self.batch_context(alias);
-            let source = P4CliSource::new(p4.with_scuba(ctx.scuba().clone()))
+            let ctx = self.batch_context(alias, port);
+            let changes = P4CliSource::new(client.p4.with_scuba(ctx.scuba().clone()))
                 .with_filelog_options(self.settings.filelog);
             let batch = p4_import::import_next(
                 &ctx,
                 &self.repo,
-                &source,
+                &changes,
                 depot,
                 &bookmark,
                 batch_size.get(),
@@ -678,11 +878,11 @@ impl P4SyncProcessExecutor {
                     let delay = retry_delay(failures);
                     if batch_size.stuck() {
                         tracing::error!(
-                            "{repo_name}: stuck on the changelist of {depot} after {bookmark}, {failures} failed batches in a row; retrying it alone in {delay:?}"
+                            "{repo_name}: stuck on the changelist of {depot} after {bookmark} at {port}, {failures} failed batches in a row; retrying it alone in {delay:?}"
                         );
                     } else {
                         tracing::warn!(
-                            "{repo_name}: {failures} failed batches of {depot} in a row, retrying with {} changelists in {delay:?}",
+                            "{repo_name}: {failures} failed batches of {depot} at {port} in a row, retrying with {} changelists in {delay:?}",
                             batch_size.get()
                         );
                     }
