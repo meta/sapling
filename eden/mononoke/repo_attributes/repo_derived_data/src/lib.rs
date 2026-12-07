@@ -28,6 +28,7 @@ use derived_data_remote::DerivationClient;
 use ephemeral_blobstore::Bubble;
 use filenodes::Filenodes;
 use filestore::FilestoreConfig;
+use metaconfig_types::DERIVED_DATA_DEFAULT_CONFIG;
 use metaconfig_types::DerivedDataConfig;
 use metaconfig_types::DerivedDataTypesConfig;
 use metaconfig_types::RepoConfig;
@@ -50,6 +51,9 @@ pub struct RepoDerivedData {
 
     /// Derived data manager for the enabled types on this repo.
     enabled_manager: DerivedDataManager,
+
+    /// For a spec that sets both forms, its config as if it set only `types`.
+    types_form_config: Option<DerivedDataConfig>,
 }
 
 impl RepoDerivedData {
@@ -70,6 +74,22 @@ impl RepoDerivedData {
         restricted_paths: ArcRestrictedPathsConfigBased,
         commit_derived_data_mapping: Arc<CommitDerivedDataMapping>,
     ) -> Result<RepoDerivedData> {
+        let types_form_config = config.types_form();
+        // The managers of the configs generated from `types` see the repo as if
+        // its spec set only `types`, so dropping the named configs changes
+        // nothing they do.
+        let types_form_repo_config = types_form_config.as_ref().map(|types_form| {
+            Arc::new(RepoConfig {
+                derived_data_config: types_form.clone(),
+                ..(*repo_config).clone()
+            })
+        });
+        // Migration only: the configs generated from `types` are the ones whose
+        // names start with `_`, which the parser reserves for them.
+        let manager_repo_config = |config_name: &str| match &types_form_repo_config {
+            Some(types_form) if config_name.starts_with('_') => types_form.clone(),
+            _ => repo_config.clone(),
+        };
         let managers = config
             .available_configs
             .iter()
@@ -84,7 +104,7 @@ impl RepoDerivedData {
                         bonsai_git_mapping.clone(),
                         filenodes.clone(),
                         repo_blobstore.clone(),
-                        repo_config.clone(),
+                        manager_repo_config(config_name),
                         filestore_config,
                         scuba.clone(),
                         config_name.to_string(),
@@ -109,6 +129,7 @@ impl RepoDerivedData {
             config,
             managers,
             enabled_manager,
+            types_form_config,
         })
     }
 
@@ -123,6 +144,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self.enabled_manager.with_mutated_scuba(mutator),
         }
@@ -142,6 +164,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self.enabled_manager.with_replaced_blobstore(repo_blobstore),
         }
@@ -161,6 +184,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self
                 .enabled_manager
@@ -185,6 +209,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self
                 .enabled_manager
@@ -209,6 +234,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self
                 .enabled_manager
@@ -230,6 +256,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self.enabled_manager.with_replaced_filenodes(filenodes),
         }
@@ -252,6 +279,7 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self
                 .enabled_manager
@@ -267,14 +295,20 @@ impl RepoDerivedData {
             .collect::<HashMap<_, _>>();
         Self {
             config: self.config.clone(),
+            types_form_config: self.types_form_config.clone(),
             managers: updated_managers,
             enabled_manager: self.enabled_manager.clone().for_bubble(bubble),
         }
     }
 
-    /// Current derived data configuration for this repo.
+    /// Current derived data configuration for this repo: for a spec that sets
+    /// both forms, its `types` form while the repo uses it (see
+    /// [`Self::manager`]).
     pub fn config(&self) -> &DerivedDataConfig {
-        &self.config
+        match &self.types_form_config {
+            Some(types_form) if self.uses_types_form() => types_form,
+            _ => &self.config,
+        }
     }
 
     /// Config for the currently active derived data.
@@ -282,9 +316,28 @@ impl RepoDerivedData {
         self.manager().config()
     }
 
-    /// Default manager for derivation.
+    /// Default manager for derivation. A repo whose spec sets both forms moves
+    /// from its named enabled config to `_default` while it uses its `types`
+    /// form.
     pub fn manager(&self) -> &DerivedDataManager {
+        if self.uses_types_form()
+            && let Some(manager) = self.managers.get(DERIVED_DATA_DEFAULT_CONFIG)
+        {
+            return manager;
+        }
         &self.enabled_manager
+    }
+
+    /// Whether a repo whose spec sets both forms behaves as if it set only
+    /// `types`: while `scm/mononoke:derived_data_migration_configs` is on for
+    /// it, read on each call so that turning it off moves the repo back.
+    fn uses_types_form(&self) -> bool {
+        self.types_form_config.is_some()
+            && justknobs::eval(
+                "scm/mononoke:derived_data_migration_configs",
+                None,
+                Some(self.repo_name()),
+            )
     }
 
     /// Name of the repo this derived data belongs to.

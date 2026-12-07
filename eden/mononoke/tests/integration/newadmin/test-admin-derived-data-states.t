@@ -66,3 +66,38 @@ on stops the config loading too:
   > EOF
   $ mononoke_admin derived-data -R repo exists -T unodes -i $C 2>&1 | grep -o "fastlog.*unodes r2.*" | sort -u
   fastlog r1 is derived from unodes r2, but r1 is the one on
+
+A spec migrating to regenerations sets both forms. Its named enabled config is
+still the one new commits are derived with, and `_default` and `_available` are
+served beside its named configs. Here the named config derives only unodes,
+while the regenerations also derive skeleton_manifests:
+  $ cp "$TESTTMP/server.toml.good" "$CONFIG"
+  $ sed -i 's/^\[derived_data_config\]$/[derived_data_config]\nenabled_config_name = "default"/' "$CONFIG"
+  $ cat >> "$CONFIG" <<EOF
+  > [derived_data_config.available_configs.default]
+  > types = ["unodes"]
+  > EOF
+  $ testtool_drawdag -R repo << 'EOF'
+  > E
+  > |
+  > D
+  > EOF
+  D=* (glob)
+  E=* (glob)
+  $ mononoke_admin derived-data -R repo derive -T skeleton_manifests -i $D
+  Error: Derivation of skeleton_manifests is not enabled for repo=repo repoid=0
+  [1]
+  $ mononoke_admin derived-data -R repo -c _default derive -T skeleton_manifests -i $D
+  $ mononoke_admin derived-data -R repo -c default derive -T unodes -i $D
+
+`scm/mononoke:derived_data_migration_configs` moves the repo to `_default`:
+  $ merge_just_knobs <<EOF
+  > {
+  >   "bools": {
+  >     "scm/mononoke:derived_data_migration_configs": true
+  >   }
+  > }
+  > EOF
+  $ mononoke_admin derived-data -R repo derive -T skeleton_manifests -i $E
+  $ mononoke_admin derived-data -R repo exists -T skeleton_manifests -i $E
+  Derived: * (glob)

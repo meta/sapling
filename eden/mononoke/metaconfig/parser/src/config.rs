@@ -1890,6 +1890,7 @@ mod test {
                     },
                     extra_types_available_for_read: hashset! {},
                     wbc_excluded_types: hashset! {},
+                    types_form_reads: None,
                     pipeline_config: None,
                     shadow_pipeline_config: None,
                 },

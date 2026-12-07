@@ -15,7 +15,6 @@ use std::marker::Unpin;
 use std::sync::Arc;
 
 use anyhow::Result;
-use anyhow::anyhow;
 use bookmarks::BookmarkKey;
 use context::CoreContext;
 use faster_hex::hex_string;
@@ -780,10 +779,8 @@ impl FetchContainer {
         cgdm_changeset_divider: ArcCgdmChangesetDivider,
     ) -> Result<Self> {
         let git_delta_manifest_version = repo
-            .repo_config()
-            .derived_data_config
-            .get_active_config()
-            .ok_or_else(|| anyhow!("No enabled derived data types config"))?
+            .repo_derived_data()
+            .active_config()
             .git_delta_manifest_version;
         Ok(Self {
             ctx,

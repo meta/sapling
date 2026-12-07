@@ -86,6 +86,7 @@ use metaconfig_types::SoftRestrictedPathConfig;
 use metaconfig_types::SourceControlServiceMonitoring;
 use metaconfig_types::SourceControlServiceParams;
 use metaconfig_types::SparseProfilesConfig;
+use metaconfig_types::TypesFormReads;
 use metaconfig_types::UpdateLoggingConfig;
 use metaconfig_types::UriGeneratorType;
 use metaconfig_types::WalkerConfig;
@@ -809,6 +810,13 @@ impl Convert for RawDerivedDataConfig {
     fn convert(self) -> Result<Self::Output> {
         let named_configs = self.enabled_config_name.is_some() || self.available_configs.is_some();
         let generated = self.types.map(convert_derived_data_states).transpose()?;
+        let types_form_reads = generated
+            .as_ref()
+            .filter(|_| named_configs)
+            .map(|generated| TypesFormReads {
+                extra_types_available_for_read: generated.extra_types_available_for_read.clone(),
+                wbc_excluded_types: generated.wbc_excluded_types.clone(),
+            });
         let TypeConfigs {
             enabled_config_name,
             available_configs,
@@ -908,6 +916,7 @@ impl Convert for RawDerivedDataConfig {
                 .unwrap_or_default(),
             extra_types_available_for_read,
             wbc_excluded_types,
+            types_form_reads,
             pipeline_config,
             shadow_pipeline_config,
         })
@@ -2205,6 +2214,70 @@ mod tests {
         }
         .convert()?;
         assert_eq!(migrating.enabled_config_name, "default");
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_types_form_matches_types_only() -> Result<()> {
+        use std::collections::BTreeMap;
+        use std::collections::BTreeSet;
+
+        use repos::RawDerivedDataRegeneration;
+        use repos::RawDerivedDataState as S;
+        use repos::RawDerivedTypeSettings;
+
+        let settings = |state| RawDerivedTypeSettings {
+            regenerations: Some(BTreeMap::from([(
+                "r1".to_owned(),
+                RawDerivedDataRegeneration {
+                    state: Some(state),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        };
+        let types = BTreeMap::from([
+            ("unodes".to_owned(), settings(S::ENABLED)),
+            ("inferred_copy_from".to_owned(), settings(S::READABLE)),
+            (
+                "fsnodes".to_owned(),
+                RawDerivedTypeSettings {
+                    warm_bookmarks_cache: Some(false),
+                    ..settings(S::ENABLED)
+                },
+            ),
+        ]);
+        let types_only = RawDerivedDataConfig {
+            types: Some(types.clone()),
+            ..Default::default()
+        }
+        .convert()?;
+        let both = RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(BTreeMap::from([(
+                "default".to_owned(),
+                RawDerivedDataTypesConfig {
+                    types: BTreeSet::from(["unodes".to_owned()]),
+                    ..Default::default()
+                },
+            )])),
+            extra_types_available_for_read: Some(BTreeSet::from(["blame".to_owned()])),
+            types: Some(types),
+            ..Default::default()
+        }
+        .convert()?;
+
+        let mut types_form = both
+            .types_form()
+            .expect("a spec with both forms has a types form");
+        assert!(
+            types_form.available_configs.remove("default").is_some(),
+            "the named configs stay, for requests that name them"
+        );
+        assert_eq!(
+            types_form, types_only,
+            "with the migration knob on, a spec with both forms derives and reads as its `types` alone"
+        );
         Ok(())
     }
 

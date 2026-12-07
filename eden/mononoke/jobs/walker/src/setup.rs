@@ -30,6 +30,7 @@ use mononoke_app::MononokeApp;
 use mononoke_app::args::MultiRepoArgs;
 use mononoke_types::repo::RepositoryId;
 use newfilenodes::NewFilenodesBuilder;
+use repo_derived_data::RepoDerivedDataRef;
 use repo_factory::RepoFactory;
 use samplingblob::ComponentSamplingHandler;
 use samplingblob::SamplingBlobstore;
@@ -403,10 +404,20 @@ async fn setup_repo<'a>(
     let scheduled_max = scheduled_max / repo_count;
     scuba_builder.add(REPO, repo_name.clone());
 
+    let repo: Repo = repo_factory
+        .build(
+            repo_name.clone(),
+            repo_config.clone(),
+            common_config,
+            RepoConfigSource::default(),
+        )
+        .await?;
+    let derived_data_config = repo.repo_derived_data().config();
+
     // Only walk derived node types that the repo is configured to contain
     include_node_types.retain(|t| {
         if let Some(t) = t.derived_data_type() {
-            repo_config.derived_data_config.is_enabled(t)
+            derived_data_config.is_enabled(t)
         } else {
             true
         }
@@ -418,7 +429,7 @@ async fn setup_repo<'a>(
     if let Some(ref mut chunking) = tail_params.chunking {
         chunking.chunk_by.retain(|t| {
             if let Some(t) = t.derived_data_type() {
-                repo_config.derived_data_config.is_enabled(t)
+                derived_data_config.is_enabled(t)
             } else {
                 true
             }
@@ -452,15 +463,6 @@ async fn setup_repo<'a>(
         progress_node_types,
         progress_options,
     ));
-
-    let repo: Repo = repo_factory
-        .build(
-            repo_name.clone(),
-            repo_config.clone(),
-            common_config,
-            RepoConfigSource::default(),
-        )
-        .await?;
 
     Ok((
         RepoSubcommandParams {

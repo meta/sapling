@@ -231,9 +231,10 @@ fn convert(
         let before = parse_repo_spec(spec.clone(), tier, storage, presets)
             .with_context(|| format!("parsing the spec on tier {tier}"))?;
         // What the repo loads once it uses `_default`.
-        match parse_repo_spec(without_named_configs(&candidate), tier, storage, presets) {
+        let types_only = parse_repo_spec(without_named_configs(&candidate), tier, storage, presets);
+        match &types_only {
             Ok(after) => outcome.problems.extend(
-                differences(&before, &after)
+                differences(&before, after)
                     .into_iter()
                     .map(|problem| format!("tier {tier}: {problem}")),
             ),
@@ -254,7 +255,22 @@ fn convert(
                     "tier {tier}: beside the named configs, the derived data config changes"
                 ))
             }
-            Ok(_) => {}
+            Ok(both) => {
+                // With `scm/mononoke:derived_data_migration_configs` on, the
+                // repo uses the `types` form. A spec without its named configs
+                // that fails to load is reported above.
+                if let Ok(types_only) = &types_only
+                    && !types_form_matches(
+                        &both.derived_data_config,
+                        &types_only.derived_data_config,
+                    )
+                {
+                    outcome.problems.push(format!(
+                        "tier {tier}: with the migration knob on, the derived data config \
+                         differs from the spec without its named configs"
+                    ))
+                }
+            }
             Err(err) => outcome.problems.push(format!(
                 "tier {tier}: the converted spec fails to load: {err:#}"
             )),
@@ -352,12 +368,26 @@ fn without_named_configs(spec: &RepoSpec) -> RepoSpec {
 fn without_generated_configs(config: &DerivedDataConfig) -> DerivedDataConfig {
     let mut config = config.clone();
     if config.enabled_config_name != DERIVED_DATA_DEFAULT_CONFIG {
+        config.types_form_reads = None;
         config.available_configs.remove(DERIVED_DATA_DEFAULT_CONFIG);
         config
             .available_configs
             .remove(DERIVED_DATA_AVAILABLE_CONFIG);
     }
     config
+}
+
+/// Whether a spec with both forms, with the migration knob on, derives and
+/// reads as the spec without its named configs. The named configs stay, for
+/// requests that name them.
+fn types_form_matches(both: &DerivedDataConfig, types_only: &DerivedDataConfig) -> bool {
+    let Some(mut types_form) = both.types_form() else {
+        return true;
+    };
+    types_form
+        .available_configs
+        .retain(|name, _| types_only.available_configs.contains_key(name));
+    types_form == *types_only
 }
 
 /// The legacy typed option maps of `hook`.

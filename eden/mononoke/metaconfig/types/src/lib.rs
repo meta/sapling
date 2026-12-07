@@ -567,6 +567,10 @@ pub struct DerivedDataConfig {
     /// Derived data types the warm bookmarks cache must not wait on.
     pub wbc_excluded_types: HashSet<DerivableType>,
 
+    /// For a spec that sets both forms, the read sets its `types` give, which
+    /// `types_form` uses.
+    pub types_form_reads: Option<TypesFormReads>,
+
     /// Repo-level pipeline configuration.
     pub pipeline_config: Option<DerivationPipelineConfig>,
 
@@ -574,7 +578,32 @@ pub struct DerivedDataConfig {
     pub shadow_pipeline_config: Option<DerivationPipelineConfig>,
 }
 
+/// The read sets a spec's `types` give beside the configs they generate.
+#[derive(Eq, Clone, Default, Debug, PartialEq)]
+pub struct TypesFormReads {
+    /// Types read where they exist, without being derived for reads.
+    pub extra_types_available_for_read: HashSet<DerivableType>,
+    /// Types the warm bookmarks cache must not wait on.
+    pub wbc_excluded_types: HashSet<DerivableType>,
+}
+
 impl DerivedDataConfig {
+    /// For a spec that sets both forms, the config it would have if it set
+    /// only `types`, which the repo uses once
+    /// `scm/mononoke:derived_data_migration_configs` is on for it: `_default`
+    /// is enabled and the read sets are those of `types`. The named configs stay,
+    /// so requests that name one still find it. `None` for a spec with one form.
+    pub fn types_form(&self) -> Option<DerivedDataConfig> {
+        let reads = self.types_form_reads.clone()?;
+        Some(DerivedDataConfig {
+            enabled_config_name: DERIVED_DATA_DEFAULT_CONFIG.to_owned(),
+            extra_types_available_for_read: reads.extra_types_available_for_read,
+            wbc_excluded_types: reads.wbc_excluded_types,
+            types_form_reads: None,
+            ..self.clone()
+        })
+    }
+
     /// Returns whether the named derived data type is enabled.
     pub fn is_enabled(&self, derivable_type: DerivableType) -> bool {
         if let Some(config) = self.available_configs.get(&self.enabled_config_name) {
@@ -3434,5 +3463,73 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    // What it tests: a spec that sets both forms, seen as if it set only
+    // `types`.
+    // Expected: `_default` is enabled, so the enabled checks agree with its
+    // manager; the named configs stay for requests that name them, but the
+    // read sets are those of `types`; a spec with one form has no such view.
+    #[mononoke::test]
+    fn test_types_form() {
+        let types = |types: &[DerivableType]| DerivedDataTypesConfig {
+            types: types.iter().copied().collect(),
+            ..Default::default()
+        };
+        let config = DerivedDataConfig {
+            enabled_config_name: "default".to_owned(),
+            available_configs: HashMap::from([
+                ("default".to_owned(), types(&[DerivableType::Unodes])),
+                (
+                    DERIVED_DATA_DEFAULT_CONFIG.to_owned(),
+                    types(&[DerivableType::Unodes, DerivableType::SkeletonManifests]),
+                ),
+                ("_available".to_owned(), types(&[DerivableType::Unodes])),
+            ]),
+            extra_types_available_for_read: HashSet::from([DerivableType::Fsnodes]),
+            types_form_reads: Some(TypesFormReads {
+                extra_types_available_for_read: HashSet::from([DerivableType::InferredCopyFrom]),
+                wbc_excluded_types: HashSet::from([DerivableType::GitDeltaManifestsV3]),
+            }),
+            ..Default::default()
+        };
+        assert!(!config.is_enabled(DerivableType::SkeletonManifests));
+
+        let types_form = config
+            .types_form()
+            .expect("a spec that sets both forms has a types form");
+        assert_eq!(types_form.enabled_config_name, DERIVED_DATA_DEFAULT_CONFIG);
+        assert!(
+            types_form.is_enabled(DerivableType::SkeletonManifests),
+            "the enabled checks follow `_default`"
+        );
+        assert!(
+            types_form.available_configs.contains_key("default"),
+            "requests that name a named config still find it"
+        );
+        assert_eq!(
+            types_form.extra_types_available_for_read,
+            HashSet::from([DerivableType::InferredCopyFrom]),
+            "the read sets are those of `types`"
+        );
+        assert_eq!(
+            types_form.wbc_excluded_types,
+            HashSet::from([DerivableType::GitDeltaManifestsV3])
+        );
+        assert_eq!(
+            types_form.types_form(),
+            None,
+            "a types-only spec has one form"
+        );
+
+        let named_only = DerivedDataConfig {
+            enabled_config_name: "default".to_owned(),
+            available_configs: HashMap::from([(
+                "default".to_owned(),
+                types(&[DerivableType::Unodes]),
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(named_only.types_form(), None);
     }
 }

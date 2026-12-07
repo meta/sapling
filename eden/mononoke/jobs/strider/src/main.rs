@@ -51,7 +51,6 @@ use futures::stream::BoxStream;
 use futures::stream::StreamExt;
 use metaconfig_types::BlobConfig;
 use metaconfig_types::RepoConfig;
-use metaconfig_types::RepoConfigRef;
 use mononoke_app::MononokeApp;
 use mononoke_app::MononokeAppBuilder;
 use mononoke_app::args::AsRepoArg;
@@ -70,6 +69,7 @@ use replicas::ReplicaChecker;
 use replicas::SCRUB_STATS_KEY;
 use repo_blobstore::RepoBlobstore;
 use repo_derived_data::RepoDerivedData;
+use repo_derived_data::RepoDerivedDataRef;
 use repo_identity::RepoIdentity;
 use repo_identity::RepoIdentityRef;
 use runner::CommitReport;
@@ -382,7 +382,7 @@ async fn run(app: MononokeApp) -> Result<()> {
     );
     let ctx = app.new_basic_context();
     let operation = args.operation;
-    let derived_data_config = &repo.repo_config().derived_data_config;
+    let derived_data_config = repo.repo_derived_data().config();
     let (families, unavailable): (Vec<_>, Vec<_>) = families::families::<Repo>()
         .into_iter()
         .filter(|family| args.family.iter().any(|name| name == family.name))

@@ -26,13 +26,14 @@ use enqueue::EnqueueArgs;
 use ephemeral_blobstore::RepoEphemeralStore;
 use inspect::InspectArgs;
 use metaconfig_types::RepoConfig;
-use metaconfig_types::RepoConfigRef;
 use mononoke_app::MononokeApp;
 use mononoke_app::args::RepoArgs;
 use nuke::NukeArgs;
 use repair::RepairArgs;
 use repo_blobstore::RepoBlobstore;
 use repo_derivation_queues::RepoDerivationQueues;
+use repo_derived_data::RepoDerivedData;
+use repo_derived_data::RepoDerivedDataRef;
 use repo_identity::RepoIdentity;
 use summary::SummaryArgs;
 use unsafe_evict::UnsafeEvictArgs;
@@ -82,6 +83,9 @@ pub struct Repo {
     repo_derivation_queues: RepoDerivationQueues,
 
     #[facet]
+    repo_derived_data: RepoDerivedData,
+
+    #[facet]
     repo_identity: RepoIdentity,
 
     #[facet]
@@ -110,10 +114,8 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     let ctx = app.new_basic_context();
     let repo: Repo = app.open_repo(&args.repo).await?;
 
-    let config_name = args
-        .config_name
-        .as_ref()
-        .unwrap_or_else(|| &repo.repo_config().derived_data_config.enabled_config_name);
+    let derived_with = repo.repo_derived_data().manager().config_name();
+    let config_name = args.config_name.as_ref().unwrap_or(&derived_with);
 
     match args.subcommand {
         DerivationQueueSubcommand::Enqueue(args) => {

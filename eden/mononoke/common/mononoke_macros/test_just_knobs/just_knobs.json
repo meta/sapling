@@ -25,6 +25,7 @@
     "scm/mononoke:derivation_worker_nack_backoff_enabled": false,
     "scm/mononoke:derivation_worker_tolerate_failed_items": false,
     "scm/mononoke:derived_data_disable_remote_derivation": false,
+    "scm/mononoke:derived_data_migration_configs": false,
     "scm/mononoke:derived_data_use_store_mapping_batch": false,
     "scm/mononoke:enable_bubble_hg_mapping": false,
     "scm/mononoke:enable_hg_mutation_store_write_only_missing_rows": true,
