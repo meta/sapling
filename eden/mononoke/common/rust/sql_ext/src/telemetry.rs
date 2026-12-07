@@ -743,8 +743,9 @@ mod facebook {
         log_entry.set_max_poll_time_us(fut_stats.max_poll_time.as_micros() as i64);
         log_entry.set_completion_time_us(fut_stats.completion_time.as_micros() as i64);
 
-        // Log the entry
-        log_entry.log()?;
+        // `log()` would park this tokio worker, possibly inside an open
+        // transaction, while the Scribe buffer is full.
+        log_entry.log_async()?;
 
         Ok(())
     }
@@ -778,8 +779,9 @@ mod facebook {
         log_entry.set_attempt(attempt as i64);
         log_entry.set_will_retry(will_retry);
 
-        // Log the entry
-        log_entry.log()?;
+        // `log()` would park this tokio worker, possibly inside an open
+        // transaction, while the Scribe buffer is full.
+        log_entry.log_async()?;
 
         Ok(())
     }
@@ -824,8 +826,9 @@ mod facebook {
         let query_names: Vec<String> = txn_tel.query_names.iter().cloned().collect();
         log_entry.set_transaction_query_names(query_names);
 
-        // Log the entry
-        log_entry.log()?;
+        // `log()` would park this tokio worker, possibly inside an open
+        // transaction, while the Scribe buffer is full.
+        log_entry.log_async()?;
 
         Ok(())
     }
