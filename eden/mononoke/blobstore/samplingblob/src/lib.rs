@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
 use blobstore::BlobstoreEnumerationData;
 use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeySource;
+use blobstore::BlobstoreWithExpiry;
 use blobstore::OverwriteStatus;
 use blobstore::PutBehaviour;
 use context::CoreContext;
@@ -139,6 +141,35 @@ impl<T: BlobstoreKeySource> BlobstoreKeySource for SamplingBlobstore<T> {
         range: &'a BlobstoreKeyParam,
     ) -> Result<BlobstoreEnumerationData> {
         self.inner.enumerate(ctx, range).await
+    }
+}
+
+#[async_trait]
+impl<T: BlobstoreWithExpiry> BlobstoreWithExpiry for SamplingBlobstore<T> {
+    async fn put_with_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+        put_behaviour: Option<PutBehaviour>,
+        expiry: BlobExpiry,
+    ) -> Result<OverwriteStatus> {
+        let sample_res = self.handler.sample_put(ctx, &key, &value);
+        let status = self
+            .inner
+            .put_with_expiry(ctx, key, value, put_behaviour, expiry)
+            .await?;
+        sample_res?;
+        Ok(status)
+    }
+
+    async fn set_expiry<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: &'a str,
+        expiry: BlobExpiry,
+    ) -> Result<()> {
+        self.inner.set_expiry(ctx, key, expiry).await
     }
 }
 
@@ -361,6 +392,36 @@ mod test {
         assert!(wrapper_present);
         let was_sampled = handler.sampled.load(Ordering::Relaxed);
         assert!(was_sampled);
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_put_with_expiry_sampled_and_expiry_forwarded(fb: FacebookInit) -> Result<()> {
+        let base = Memblob::default();
+        let sample_this = SamplingKey::new();
+        let handler = Arc::new(TestSamplingHandler {
+            sampled: AtomicBool::new(false),
+            looking_for: sample_this,
+        });
+        let wrapper =
+            SamplingBlobstore::new(base.clone(), handler.clone() as Arc<dyn SamplingHandler>);
+        let ctx = CoreContext::test_mock(fb).clone_and_sample(sample_this);
+        borrowed!(ctx);
+
+        wrapper
+            .put_with_expiry(
+                ctx,
+                "k".to_string(),
+                BlobstoreBytes::from_bytes("v"),
+                None,
+                BlobExpiry::AtUnixSeconds(100),
+            )
+            .await?;
+        assert!(handler.sampled.load(Ordering::Relaxed));
+        assert_eq!(base.expiry("k"), Some(BlobExpiry::AtUnixSeconds(100)));
+
+        wrapper.set_expiry(ctx, "k", BlobExpiry::Never).await?;
+        assert_eq!(base.expiry("k"), Some(BlobExpiry::Never));
+        Ok(())
     }
 
     impl ComponentSamplingHandler for TestSamplingHandler {

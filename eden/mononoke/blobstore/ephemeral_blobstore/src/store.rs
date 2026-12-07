@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use blobstore::BlobstoreEnumerableWithUnlink;
+use blobstore::BlobstoreEnumerableWithExpiry;
 use chrono::Duration as ChronoDuration;
 use context::CoreContext;
 use context::PerfCounterType;
@@ -77,7 +77,7 @@ pub struct DeleteBubblesPolicy {
 struct RepoEphemeralStoreInner {
     /// The backing blobstore where blobs are stored, without any redaction
     /// or repo prefix wrappers.
-    pub(crate) blobstore: Arc<dyn BlobstoreEnumerableWithUnlink>,
+    pub(crate) blobstore: Arc<dyn BlobstoreEnumerableWithExpiry>,
 
     #[derivative(Debug = "ignore")]
     /// Database used to manage the ephemeral store.
@@ -843,7 +843,7 @@ impl RepoEphemeralStore {
     pub(crate) fn new(
         repo_id: RepositoryId,
         connections: SqlConnections,
-        blobstore: Arc<dyn BlobstoreEnumerableWithUnlink>,
+        blobstore: Arc<dyn BlobstoreEnumerableWithExpiry>,
         initial_bubble_lifespan: Duration,
         bubble_expiration_grace: Duration,
         bubble_deletion_mode: BubbleDeletionMode,
@@ -1089,14 +1089,16 @@ mod test {
 
     use anyhow::anyhow;
     use async_trait::async_trait;
+    use blobstore::BlobExpiry;
     use blobstore::Blobstore;
     use blobstore::BlobstoreBytes;
-    use blobstore::BlobstoreEnumerableWithUnlink;
+    use blobstore::BlobstoreEnumerableWithExpiry;
     use blobstore::BlobstoreEnumerationData;
     use blobstore::BlobstoreGetData;
     use blobstore::BlobstoreIsPresent;
     use blobstore::BlobstoreKeyParam;
     use blobstore::BlobstoreKeySource;
+    use blobstore::BlobstoreWithExpiry;
     use blobstore::KeyedBlobstore;
     use blobstore::OverwriteStatus;
     use blobstore::PutBehaviour;
@@ -1404,7 +1406,7 @@ mod test {
         deletion_mode: BubbleDeletionMode,
     ) -> Result<(
         CoreContext,
-        Arc<dyn BlobstoreEnumerableWithUnlink>,
+        Arc<dyn BlobstoreEnumerableWithExpiry>,
         RepoBlobstore,
         RepoEphemeralStore,
     )> {
@@ -1414,14 +1416,14 @@ mod test {
         let blobstore = Arc::new(PackBlob::new(
             Memblob::default(),
             PackFormat::ZstdIndividual(0),
-        )) as Arc<dyn BlobstoreEnumerableWithUnlink>;
+        )) as Arc<dyn BlobstoreEnumerableWithExpiry>;
         let repo_blobstore = RepoBlobstore::new(
             Arc::new(Memblob::default()),
             None,
             REPO_ZERO,
             MononokeScubaSampleBuilder::with_discard(),
         );
-        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build(
+        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
             REPO_ZERO,
             blobstore.clone(),
             initial_lifespan,
@@ -2780,7 +2782,7 @@ mod test {
 
     #[derive(Debug)]
     struct FaultyBlobstore {
-        inner: Arc<dyn BlobstoreEnumerableWithUnlink>,
+        inner: Arc<dyn BlobstoreEnumerableWithExpiry>,
         fault: UnlinkFault,
         unlink_attempts: Mutex<HashMap<String, usize>>,
     }
@@ -2854,6 +2856,31 @@ mod test {
     }
 
     #[async_trait]
+    impl BlobstoreWithExpiry for FaultyBlobstore {
+        async fn put_with_expiry<'a>(
+            &'a self,
+            ctx: &'a CoreContext,
+            key: String,
+            value: BlobstoreBytes,
+            put_behaviour: Option<PutBehaviour>,
+            expiry: BlobExpiry,
+        ) -> Result<OverwriteStatus> {
+            self.inner
+                .put_with_expiry(ctx, key, value, put_behaviour, expiry)
+                .await
+        }
+
+        async fn set_expiry<'a>(
+            &'a self,
+            ctx: &'a CoreContext,
+            key: &'a str,
+            expiry: BlobExpiry,
+        ) -> Result<()> {
+            self.inner.set_expiry(ctx, key, expiry).await
+        }
+    }
+
+    #[async_trait]
     impl BlobstoreKeySource for FaultyBlobstore {
         async fn enumerate<'a>(
             &'a self,
@@ -2875,7 +2902,7 @@ mod test {
         fault: UnlinkFault,
     ) -> Result<(
         CoreContext,
-        Arc<dyn BlobstoreEnumerableWithUnlink>,
+        Arc<dyn BlobstoreEnumerableWithExpiry>,
         RepoEphemeralStore,
         BubbleId,
         Arc<FaultyBlobstore>,
@@ -2889,7 +2916,7 @@ mod test {
             fault,
             unlink_attempts: Mutex::new(HashMap::new()),
         });
-        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build(
+        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
             REPO_ZERO,
             faulty.clone(),
             initial,

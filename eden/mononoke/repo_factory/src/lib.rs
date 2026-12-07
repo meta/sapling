@@ -28,7 +28,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use async_once_cell::AsyncOnceCell;
 use blobstore::Blobstore;
-use blobstore::BlobstoreEnumerableWithUnlink;
+use blobstore::BlobstoreEnumerableWithExpiry;
 pub use blobstore_factory::BlobstoreOptions;
 use blobstore_factory::ComponentSamplingHandler;
 use blobstore_factory::MetadataSqlFactory;
@@ -36,7 +36,7 @@ pub use blobstore_factory::ReadOnlyStorage;
 use blobstore_factory::ScrubHandler;
 use blobstore_factory::default_scrub_handler;
 use blobstore_factory::make_blobstore;
-use blobstore_factory::make_blobstore_enumerable_with_unlink;
+use blobstore_factory::make_blobstore_enumerable_with_expiry;
 use bonsai_blob_mapping::ArcBonsaiBlobMapping;
 use bonsai_blob_mapping::BonsaiBlobMapping;
 use bonsai_blob_mapping::SqlBonsaiBlobMapping;
@@ -545,11 +545,11 @@ impl RepoFactory {
 
         Ok(repo_blobstore)
     }
-    async fn blobstore_enumerable_with_unlink(
+    async fn blobstore_enumerable_with_expiry(
         &self,
         config: &BlobConfig,
-    ) -> Result<Arc<dyn BlobstoreEnumerableWithUnlink>> {
-        make_blobstore_enumerable_with_unlink(
+    ) -> Result<Arc<dyn BlobstoreEnumerableWithExpiry>> {
+        make_blobstore_enumerable_with_expiry(
             self.env.fb,
             config.clone(),
             &self.env.blobstore_options,
@@ -1457,7 +1457,7 @@ impl RepoFactory {
     ) -> Result<ArcRepoEphemeralStore> {
         if let Some(ephemeral_config) = &repo_config.storage_config.ephemeral_blobstore {
             let blobstore = self
-                .blobstore_enumerable_with_unlink(&ephemeral_config.blobstore)
+                .blobstore_enumerable_with_expiry(&ephemeral_config.blobstore)
                 .await?;
             let ephemeral_blobstore = RepoEphemeralStoreBuilder::with_database_config(
                 self.env.fb,
@@ -1465,7 +1465,7 @@ impl RepoFactory {
                 &self.env.mysql_options,
                 self.env.readonly_storage.0,
             )?
-            .build(
+            .build_with_expiry(
                 repo_identity.id(),
                 blobstore,
                 ephemeral_config.initial_bubble_lifespan,

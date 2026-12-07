@@ -18,7 +18,7 @@ use acl_regions::ArcAclRegions;
 use acl_regions::build_acl_regions;
 use anyhow::Result;
 use blobstore::Blobstore;
-use blobstore::BlobstoreEnumerableWithUnlink;
+use blobstore::BlobstoreEnumerableWithExpiry;
 use bonsai_git_mapping::ArcBonsaiGitMapping;
 use bonsai_git_mapping::SqlBonsaiGitMappingBuilder;
 use bonsai_globalrev_mapping::ArcBonsaiGlobalrevMapping;
@@ -217,7 +217,7 @@ pub struct TestRepoFactory {
     restricted_paths: Option<ArcRestrictedPaths>,
     acl_provider: Option<Arc<dyn AclProvider>>,
     repo_derivation_queues: Option<ArcRepoDerivationQueues>,
-    ephemeral_blobstore: Option<Arc<dyn BlobstoreEnumerableWithUnlink>>,
+    ephemeral_blobstore: Option<Arc<dyn BlobstoreEnumerableWithExpiry>>,
 }
 
 /// The default derived data types configuration for test repositories.
@@ -438,7 +438,7 @@ impl TestRepoFactory {
     /// Give repos built by this factory an ephemeral store kept in `blobstore`.
     pub fn with_ephemeral_blobstore(
         &mut self,
-        blobstore: Arc<dyn BlobstoreEnumerableWithUnlink>,
+        blobstore: Arc<dyn BlobstoreEnumerableWithExpiry>,
     ) -> &mut Self {
         self.ephemeral_blobstore = Some(blobstore);
         self
@@ -835,7 +835,7 @@ impl TestRepoFactory {
         let Some(blobstore) = &self.ephemeral_blobstore else {
             return Ok(Arc::new(RepoEphemeralStore::disabled(repo_identity.id())));
         };
-        let store = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build(
+        let store = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
             repo_identity.id(),
             blobstore.clone(),
             Duration::from_secs(3600),

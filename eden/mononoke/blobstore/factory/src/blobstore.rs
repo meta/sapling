@@ -14,6 +14,7 @@ use anyhow::Context;
 use anyhow::Error;
 use anyhow::bail;
 use blobstore::Blobstore;
+use blobstore::BlobstoreEnumerableWithExpiry;
 use blobstore::BlobstoreEnumerableWithUnlink;
 use blobstore::DEFAULT_PUT_BEHAVIOUR;
 use blobstore::DisabledBlob;
@@ -339,6 +340,41 @@ pub async fn make_manifold_blobstore_enumerable_with_unlink(
     unimplemented!("This is implemented only for fbcode_build")
 }
 
+#[cfg(fbcode_build)]
+pub async fn make_manifold_blobstore_enumerable_with_expiry(
+    fb: FacebookInit,
+    blobconfig: BlobConfig,
+    blobstore_options: &BlobstoreOptions,
+) -> Result<Arc<dyn BlobstoreEnumerableWithExpiry>, Error> {
+    use BlobConfig::*;
+    let (bucket, prefix, ttl) = match blobconfig {
+        Manifold { bucket, prefix } => (bucket, prefix, None),
+        ManifoldWithTtl {
+            bucket,
+            prefix,
+            ttl,
+        } => (bucket, prefix, Some(ttl)),
+        _ => bail!("Not a Manifold blobstore"),
+    };
+    crate::facebook::make_manifold_blobstore_enumerable_with_expiry(
+        fb,
+        &prefix,
+        &bucket,
+        ttl,
+        &blobstore_options.manifold_options,
+        blobstore_options.put_behaviour,
+    )
+}
+
+#[cfg(not(fbcode_build))]
+pub async fn make_manifold_blobstore_enumerable_with_expiry(
+    _fb: FacebookInit,
+    _blobconfig: BlobConfig,
+    _blobstore_options: &BlobstoreOptions,
+) -> Result<Arc<dyn BlobstoreEnumerableWithExpiry>, Error> {
+    unimplemented!("This is implemented only for fbcode_build")
+}
+
 async fn make_files_blobstore(
     blobconfig: BlobConfig,
     blobstore_options: &BlobstoreOptions,
@@ -439,6 +475,52 @@ pub async fn raw_blobstore_enumerable_with_unlink<'a>(
         Files { .. } => make_files_blobstore(blobconfig, blobstore_options)
             .await
             .map(|store| Arc::new(store) as Arc<dyn BlobstoreEnumerableWithUnlink>),
+        _ => bail!("Not a physical blobstore that supports unlink + keysource"),
+    }
+}
+
+// Constructs the BlobstoreEnumerableWithExpiry store implementations
+// for blobstores. If the blobstore is a wrapper blobstore, the inner
+// physical blobstore construction is delegated to another function
+// and the result is wrapped up in this function.
+pub async fn make_blobstore_enumerable_with_expiry<'a>(
+    fb: FacebookInit,
+    blobconfig: BlobConfig,
+    blobstore_options: &'a BlobstoreOptions,
+) -> Result<Arc<dyn BlobstoreEnumerableWithExpiry>, Error> {
+    use BlobConfig::*;
+    match blobconfig {
+        Pack {
+            pack_config,
+            blobconfig,
+        } => {
+            let store = raw_blobstore_enumerable_with_expiry(fb, *blobconfig, blobstore_options)
+                .watched()
+                .await?;
+            let pack_store = make_packblob_wrapper(pack_config, blobstore_options, store)?;
+            Ok(Arc::new(pack_store) as Arc<dyn BlobstoreEnumerableWithExpiry>)
+        }
+        _ => raw_blobstore_enumerable_with_expiry(fb, blobconfig, blobstore_options).await,
+    }
+}
+
+// Constructs the raw BlobstoreEnumerableWithExpiry store implementations for low level
+// blobstore access. The blobstore created is NOT a wrapper (e.g. PackBlob)
+pub async fn raw_blobstore_enumerable_with_expiry<'a>(
+    fb: FacebookInit,
+    blobconfig: BlobConfig,
+    blobstore_options: &'a BlobstoreOptions,
+) -> Result<Arc<dyn BlobstoreEnumerableWithExpiry>, Error> {
+    use BlobConfig::*;
+    match blobconfig {
+        Manifold { .. } | ManifoldWithTtl { .. } => {
+            make_manifold_blobstore_enumerable_with_expiry(fb, blobconfig, blobstore_options)
+                .watched()
+                .await
+        }
+        Files { .. } => make_files_blobstore(blobconfig, blobstore_options)
+            .await
+            .map(|store| Arc::new(store) as Arc<dyn BlobstoreEnumerableWithExpiry>),
         _ => bail!("Not a physical blobstore that supports unlink + keysource"),
     }
 }

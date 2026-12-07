@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Error;
+use blobstore::BlobstoreEnumerableWithExpiry;
 use blobstore::BlobstoreEnumerableWithUnlink;
+use blobstore::CountedBlobstore;
 use blobstore::PutBehaviour;
 use clap::Args;
 use fbinit::FacebookInit;
@@ -75,6 +77,20 @@ impl From<ManifoldArgs> for ManifoldOptions {
     }
 }
 
+fn prefixed_manifold(
+    fb: FacebookInit,
+    prefix: &str,
+    bucket: &str,
+    ttl: Option<Duration>,
+    manifold_options: &ManifoldOptions,
+    put_behaviour: PutBehaviour,
+) -> Result<PrefixBlobstore<CountedBlobstore<ManifoldBlob>>, Error> {
+    let manifold = ManifoldBlob::new(fb, bucket, ttl, manifold_options.clone(), put_behaviour)
+        .context("Error while opening state for blob store")?;
+
+    Ok(PrefixBlobstore::new(manifold, prefix.to_string()))
+}
+
 pub fn make_manifold_blobstore_enumerable_with_unlink(
     fb: FacebookInit,
     prefix: &str,
@@ -83,11 +99,32 @@ pub fn make_manifold_blobstore_enumerable_with_unlink(
     manifold_options: &ManifoldOptions,
     put_behaviour: PutBehaviour,
 ) -> Result<Arc<dyn BlobstoreEnumerableWithUnlink>, Error> {
-    let manifold = ManifoldBlob::new(fb, bucket, ttl, manifold_options.clone(), put_behaviour)
-        .context("Error while opening state for blob store")?;
+    Ok(Arc::new(prefixed_manifold(
+        fb,
+        prefix,
+        bucket,
+        ttl,
+        manifold_options,
+        put_behaviour,
+    )?) as Arc<dyn BlobstoreEnumerableWithUnlink>)
+}
 
-    Ok(Arc::new(PrefixBlobstore::new(manifold, prefix.to_string()))
-        as Arc<dyn BlobstoreEnumerableWithUnlink>)
+pub fn make_manifold_blobstore_enumerable_with_expiry(
+    fb: FacebookInit,
+    prefix: &str,
+    bucket: &str,
+    ttl: Option<Duration>,
+    manifold_options: &ManifoldOptions,
+    put_behaviour: PutBehaviour,
+) -> Result<Arc<dyn BlobstoreEnumerableWithExpiry>, Error> {
+    Ok(Arc::new(prefixed_manifold(
+        fb,
+        prefix,
+        bucket,
+        ttl,
+        manifold_options,
+        put_behaviour,
+    )?) as Arc<dyn BlobstoreEnumerableWithExpiry>)
 }
 
 #[cfg(test)]

@@ -162,7 +162,7 @@ mod test {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use blobstore::BlobstoreEnumerableWithUnlink;
+    use blobstore::BlobstoreEnumerableWithExpiry;
     use bonsai_hg_mapping::CachingBonsaiHgMapping;
     use bonsai_hg_mapping::SqlBonsaiHgMappingBuilder;
     use fbinit::FacebookInit;
@@ -195,8 +195,8 @@ mod test {
 
     async fn fixture(fb: FacebookInit, persistent: Arc<dyn BonsaiHgMapping>) -> Result<Fixture> {
         let ctx = CoreContext::test_mock(fb);
-        let blobstore = Arc::new(Memblob::default()) as Arc<dyn BlobstoreEnumerableWithUnlink>;
-        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build(
+        let blobstore = Arc::new(Memblob::default()) as Arc<dyn BlobstoreEnumerableWithExpiry>;
+        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
             REPO_ZERO,
             blobstore,
             Duration::from_hours(24),

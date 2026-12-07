@@ -467,7 +467,7 @@ mod test {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use blobstore::BlobstoreEnumerableWithUnlink;
+    use blobstore::BlobstoreEnumerableWithExpiry;
     use fbinit::FacebookInit;
     use memblob::Memblob;
     use mercurial_types_mocks::nodehash as hg;
@@ -485,8 +485,8 @@ mod test {
         fb: FacebookInit,
     ) -> Result<(CoreContext, RepoEphemeralStore, SqlBubbleHgMapping)> {
         let ctx = CoreContext::test_mock(fb);
-        let blobstore = Arc::new(Memblob::default()) as Arc<dyn BlobstoreEnumerableWithUnlink>;
-        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build(
+        let blobstore = Arc::new(Memblob::default()) as Arc<dyn BlobstoreEnumerableWithExpiry>;
+        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
             REPO_ZERO,
             blobstore,
             Duration::from_hours(24),

@@ -837,7 +837,7 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::Result;
-    use blobstore::BlobstoreEnumerableWithUnlink;
+    use blobstore::BlobstoreEnumerableWithExpiry;
     use blobstore::KeyedBlobstore;
     use blobstore::Loadable;
     use bonsai_hg_mapping::BonsaiHgMappingRef;
@@ -1218,7 +1218,7 @@ mod tests {
     async fn store_fixture_on(
         fb: FacebookInit,
         blobstore: Arc<Memblob>,
-        bubbles: Arc<dyn BlobstoreEnumerableWithUnlink>,
+        bubbles: Arc<dyn BlobstoreEnumerableWithExpiry>,
     ) -> Result<StoreFixture> {
         let ctx = CoreContext::test_mock(fb);
         let repo: Repo = TestRepoFactory::new(fb)?

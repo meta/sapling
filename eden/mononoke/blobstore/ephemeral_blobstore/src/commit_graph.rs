@@ -542,7 +542,7 @@ mod test {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use blobstore::BlobstoreEnumerableWithUnlink;
+    use blobstore::BlobstoreEnumerableWithExpiry;
     use commit_graph_types::edges::ChangesetEdgesMut;
     use commit_graph_types::edges::ChangesetNode;
     use commit_graph_types::edges::ChangesetNodeParents;
@@ -578,14 +578,14 @@ mod test {
         deletion_mode: BubbleDeletionMode,
     ) -> Result<(CoreContext, RepoBlobstore, RepoEphemeralStore)> {
         let ctx = CoreContext::test_mock(fb);
-        let blobstore = Arc::new(Memblob::default()) as Arc<dyn BlobstoreEnumerableWithUnlink>;
+        let blobstore = Arc::new(Memblob::default()) as Arc<dyn BlobstoreEnumerableWithExpiry>;
         let repo_blobstore = RepoBlobstore::new(
             Arc::new(Memblob::default()),
             None,
             REPO_ZERO,
             MononokeScubaSampleBuilder::with_discard(),
         );
-        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build(
+        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
             REPO_ZERO,
             blobstore,
             Duration::from_secs(30 * 24 * 3600),

@@ -17,7 +17,7 @@ use anyhow::anyhow;
 use async_stream::try_stream;
 use blobstore::Blobstore;
 use blobstore::BlobstoreBytes;
-use blobstore::BlobstoreEnumerableWithUnlink;
+use blobstore::BlobstoreEnumerableWithExpiry;
 use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
@@ -195,7 +195,7 @@ impl BubbleId {
     }
 }
 
-type RawBubbleBlobstore = PrefixBlobstore<Arc<dyn BlobstoreEnumerableWithUnlink>>;
+type RawBubbleBlobstore = PrefixBlobstore<Arc<dyn BlobstoreEnumerableWithExpiry>>;
 
 enum UnlinkOutcome {
     Unlinked,
@@ -300,7 +300,7 @@ impl Bubble {
     pub(crate) fn new(
         bubble_id: BubbleId,
         expires_at: DateTime,
-        blobstore: Arc<dyn BlobstoreEnumerableWithUnlink>,
+        blobstore: Arc<dyn BlobstoreEnumerableWithExpiry>,
         connections: SqlConnections,
         expired: ExpiryStatus,
         labels: LazyShared<Result<Vec<String>, EphemeralBlobstoreError>>,
