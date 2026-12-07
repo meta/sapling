@@ -62,7 +62,7 @@ import {TypedEventEmitter} from 'shared/TypedEventEmitter';
 import {ejeca, simplifyEjecaError} from 'shared/ejeca';
 import {exists} from 'shared/fs';
 import {removeLeadingPathSep} from 'shared/pathUtils';
-import {isHexHash, notEmpty, nullthrows, pathsAreIdentical, randomId} from 'shared/utils';
+import {isHexHash, notEmpty, pathsAreIdentical, randomId} from 'shared/utils';
 import {Internal} from './Internal';
 import {OperationQueue} from './OperationQueue';
 import {PageFocusTracker} from './PageFocusTracker';
@@ -700,8 +700,6 @@ export class Repository {
     ctx: RepositoryContext,
     operation: RunnableOperation,
   ): {args: Array<string>; stdin?: string | undefined} {
-    const {cwd} = ctx;
-    const repoRoot = nullthrows(this.info.repoRoot);
     let stdin = operation.stdin;
     const args = [];
     for (const arg of operation.args) {
@@ -714,7 +712,7 @@ export class Repository {
             args.push('--config', `${arg.key}=${arg.value}`);
             continue;
           case 'repo-relative-file':
-            args.push(path.normalize(path.relative(cwd, path.join(repoRoot, arg.path))));
+            args.push(exactRepoPathPattern(arg.path));
             continue;
           case 'repo-relative-file-list':
             // pass long lists of files as stdin via fileset patterns
@@ -723,9 +721,7 @@ export class Repository {
             if (stdin != null) {
               throw new Error('stdin already set when using repo-relative-file-list');
             }
-            stdin = arg.paths
-              .map(p => path.normalize(path.relative(cwd, path.join(repoRoot, p))))
-              .join('\0');
+            stdin = arg.paths.map(exactRepoPathPattern).join('\0');
             continue;
           case 'exact-revset':
             if (arg.revset.startsWith('-')) {
@@ -2024,6 +2020,15 @@ export function isIllegalOperationFlag(arg: string): boolean {
     return name.length > 2 && ILLEGAL_LONG_FLAGS.some(flag => flag.startsWith(name));
   }
   return /^-[a-zA-Z]*R/.test(arg);
+}
+
+/**
+ * A `path:` pattern matches exactly this repo-root-relative file. A bare file name is
+ * not safe to pass: `sl` parses one starting with `-` as a flag (a file named
+ * `--config=hooks.pre-add=<cmd>` would run `<cmd>`), and one like `glob:**` as a pattern.
+ */
+function exactRepoPathPattern(repoRelativePath: string): string {
+  return `path:${repoRelativePath}`;
 }
 
 /**

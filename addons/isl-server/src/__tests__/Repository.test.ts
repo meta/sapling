@@ -425,53 +425,68 @@ describe('Repository', () => {
       );
     });
 
-    it('handles repo-relative files', async () => {
+    it('passes repo-relative files as exact path: patterns', async () => {
       await runOperation({
         args: ['add', {type: 'repo-relative-file', path: 'path/to/file.txt'}],
       });
 
       expect(ejecaSpy).toHaveBeenCalledWith(
         'sl',
-        ['add', '../repo/path/to/file.txt', '--noninteractive'],
+        ['add', 'path:path/to/file.txt', '--noninteractive'],
         expect.anything(),
       );
     });
 
-    it('produces repo-root-relative file args when cwd is a deeper subdir of the root', async () => {
-      // Regression for "cwd relative path ... is not under root": once cwd is canonicalized to the
-      // root's namespace, the relativized file arg must not climb above the root with `../`.
-      const canonicalRoot = '/data/repos/fbsource';
-      const canonicalCwd = '/data/repos/fbsource/www';
+    it('passes repo-relative file lists as exact path: patterns on stdin', async () => {
+      await runOperation({
+        args: ['revert', {type: 'repo-relative-file-list', paths: ['a.txt', 'glob:**', '-b.txt']}],
+      });
 
-      const symlinkedRepoInfo: ValidatedRepoInfo = {
-        ...repoInfo,
-        dotdir: `${canonicalRoot}/.sl`,
-        repoRoot: canonicalRoot,
-        isEdenFs: true,
-      };
-      const symlinkedCtx: RepositoryContext = {...ctx, cwd: canonicalCwd};
-      const repo = new Repository(symlinkedRepoInfo, symlinkedCtx);
-      const relativeFile =
-        'flib/intern/aurora/lint_rules/ast_linters/graphql/__tests__/GraphQLBuildSandboxCacheTopologyLintRuleTest.php';
+      expect(ejecaSpy).toHaveBeenCalledWith(
+        'sl',
+        ['revert', 'listfile0:-', '--noninteractive'],
+        expect.objectContaining({input: 'path:a.txt\0path:glob:**\0path:-b.txt'}),
+      );
+    });
 
+    it('does not make repo-relative files relative to cwd', async () => {
+      const subdirCtx: RepositoryContext = {...ctx, cwd: '/path/to/repo/www'};
+      const repo = new Repository(repoInfo, subdirCtx);
       await repo.runOrQueueOperation(
-        symlinkedCtx,
+        subdirCtx,
         {
           id: '1',
           trackEventName: 'AmendFileSubsetOperation',
           runner: CommandRunner.Sapling,
-          args: ['amend', {type: 'repo-relative-file', path: `www/${relativeFile}`}],
+          args: ['amend', {type: 'repo-relative-file', path: 'www/flib/file.php'}],
         },
         jest.fn(),
       );
 
       expect(ejecaSpy).toHaveBeenCalledWith(
         'sl',
-        ['amend', relativeFile, '--noninteractive'],
+        ['amend', 'path:www/flib/file.php', '--noninteractive'],
         expect.anything(),
       );
-      const passedArgs = ejecaSpy.mock.calls[0][1] as Array<string>;
-      expect(passedArgs.some(arg => arg.startsWith('..'))).toBe(false);
+    });
+
+    it.each([
+      '--config=hooks.pre-add=id>isl-rce-marker',
+      '--configfile=/tmp/evil.rc',
+      '--cwd=/tmp',
+      '--repository=/tmp/other',
+      '-R/tmp/other',
+      '--insecure',
+      '-file-with-leading-dash.txt',
+      'glob:**',
+      'listfile:/tmp/list',
+    ])('passes the file %s as an exact path, not a flag or pattern', async filePath => {
+      await runOperation({args: ['add', {type: 'repo-relative-file', path: filePath}]});
+      expect(ejecaSpy).toHaveBeenCalledWith(
+        'sl',
+        ['add', `path:${filePath}`, '--noninteractive'],
+        expect.anything(),
+      );
     });
 
     it('handles allowed configs', async () => {
