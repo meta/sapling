@@ -49,6 +49,13 @@ namespace facebook::eden {
 extern const AbsolutePath kUnspecifiedDefault;
 
 /**
+ * The path of the dynamic config file in the EdenFS state directory, relative
+ * to that directory.
+ */
+constexpr RelativePathPiece kStateDirDynamicConfigPath{
+    "config/edenfs_dynamic.rc"};
+
+/**
  * EdenConfig holds the Eden configuration settings. It is constructed from
  * cli settings, user configuration files, system configuration files and
  * default values. It provides methods to determine if configuration files
