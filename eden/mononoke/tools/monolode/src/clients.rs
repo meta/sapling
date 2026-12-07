@@ -28,11 +28,13 @@ use crate::services::read_addr;
 ///   maps it to the server's current port. `sl clone` writes the path it
 ///   was given into the clone's own config, so a path with a port would
 ///   pin the clone to it.
-/// - The `experimental` and `remotenames.forceto` settings are the ones
-///   production clients get as the wire protocol is retired: lookups,
-///   bookmark pushes and merge pushes all go over SLAPI, which already has
-///   the local deployment's certificates, and a bare `sl push` asks for
-///   `--to` instead of falling back to the wire protocol.
+/// - The `push.edenapi`, `experimental` and `remotenames.forceto` settings
+///   are the ones production clients get as the wire protocol is retired:
+///   lookups, pushes, bookmark pushes and merge pushes all go over SLAPI,
+///   which already has the local deployment's certificates, and a bare
+///   `sl push` asks for `--to` instead of falling back to the wire
+///   protocol. Production clients get `push.edenapi` from dynamic config,
+///   which other builds (tests included) do not load.
 /// - `treemanifest.pullprefetchrevs` is empty because the production
 ///   default names `master`, which local repos do not have.
 /// - `commitcloud.supported-url-regex` admits the local server: the
@@ -53,6 +55,7 @@ pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result
          [edenapi]\nurl = https://localhost:{port}/edenapi/\n\n\
          [remotefilelog]\nreponame = {repo}\ncachepath = {}\n\n\
          [remotenames]\nselectivepulldefault = main\nforceto = true\n\n\
+         [push]\nedenapi = true\n\n\
          [experimental]\nmononokepeer-lazy-connect = true\nslapi-bookmark-push = true\n\
          edenapi-push-merges = true\n\n\
          [treemanifest]\npullprefetchrevs =\n\n\
@@ -166,6 +169,7 @@ mod tests {
             "default = monolode:repo",
             "monolode = mononoke://localhost:4321/",
             "forceto = true",
+            "edenapi = true",
             "mononokepeer-lazy-connect = true",
             "slapi-bookmark-push = true",
             "edenapi-push-merges = true",
