@@ -100,7 +100,7 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
             };
             section_mut(&mut knobs, section)?.insert(name.clone(), parsed);
             config::write_json_atomic(&path, &knobs)?;
-            println!("set {name} ({section}); takes effect on the next service start");
+            println!("set {name} ({section})");
             Ok(())
         }
     }

@@ -733,9 +733,7 @@ pub(crate) fn run(
                     config::validate(&doc, &specs)?;
                     config::write_json_atomic(&path, &doc)?;
                     for key in &applied {
-                        println!(
-                            "set {key} in the Deployment; running servers keep the config they started with, restart to apply"
-                        );
+                        println!("set {key} in the Deployment");
                     }
                 }
                 Target::Repo(repo) => {
@@ -748,9 +746,7 @@ pub(crate) fn run(
                     config::validate(&manifest, &specs)?;
                     config::write_json_atomic(&path, &doc)?;
                     for key in &applied {
-                        println!(
-                            "set {key} in RepoSpec for {repo}; running servers pick this up via config reconcile, no restart needed"
-                        );
+                        println!("set {key} in the RepoSpec for {repo}");
                     }
                 }
             }

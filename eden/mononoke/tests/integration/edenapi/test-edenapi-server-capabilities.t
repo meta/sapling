@@ -13,7 +13,7 @@
   $ monolode create-repo lfs_repo --hg
   created repo lfs_repo (id 2)
   $ monolode config set -R lfs_repo repo_config.lfs.threshold=1000
-  set repo_config.lfs.threshold in RepoSpec for lfs_repo; running servers pick this up via config reconcile, no restart needed
+  set repo_config.lfs.threshold in the RepoSpec for lfs_repo
 
 Setup testing repos for mononoke:
   $ for repo in repo lfs_repo; do
