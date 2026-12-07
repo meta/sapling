@@ -38,6 +38,10 @@ pub fn start_trace(
     None
 }
 
+pub fn annotate_request_block(_fb: FacebookInit, _annotations: &[(String, String)]) -> bool {
+    false
+}
+
 pub fn current_trace_id() -> Option<String> {
     None
 }

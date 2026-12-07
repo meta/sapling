@@ -28,7 +28,16 @@ rust_library(
         "//eden/mononoke/repo_attributes/restricted_paths:restricted_paths",
         "//eden/mononoke/repo_factory:test_repo_factory",
     ]
-    + ([] if rust_oss.is_oss_build() else ["//thrift/lib/rust:fbthrift"]),
+    + (
+        []
+        if rust_oss.is_oss_build()
+        else [
+            "//artillery/artillery2/api/rust:tracer",
+            "//eden/mononoke/features/pushrebase:pushrebase",
+            "//eden/mononoke/tests/utils:tests_utils",
+            "//thrift/lib/rust:fbthrift",
+        ]
+    ),
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:async-compression",
@@ -73,6 +82,7 @@ rust_library(
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/common/permission_checker:permission_checker",
         "//eden/mononoke/common/rate_limiting:rate_limiting",
+        "//eden/mononoke/common/rust/artillery_http_ext:artillery_http_ext",
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",
         "//eden/mononoke/common/scuba_ext:scuba_ext",
         "//eden/mononoke/common/shadow_forwarder:shadow_forwarder",

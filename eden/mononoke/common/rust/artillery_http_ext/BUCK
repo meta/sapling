@@ -19,5 +19,6 @@ rust_library(
         "fbsource//third-party/rust:tracing",
         "fbsource//third-party/rust:tracing-subscriber",
         "//common/rust/shed/fbinit:fbinit",
+        "//eden/mononoke/common/rust/justknobs_ext:justknobs",
     ],
 )

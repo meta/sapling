@@ -15,6 +15,7 @@
     "scm/artillery:root_scs_traces": false,
     "scm/artillery:root_land_service_traces": false,
     "scm/artillery:log_land_trace_id": false,
+    "scm/artillery:log_landed_commit_hash": false,
     "scm/mononoke:cross_repo_skip_backsyncing_ordinary_empty_commits": false,
     "scm/mononoke:synced_commit_mapping_batch_target_repos": true,
     "scs/mononoke:defer_to_backsyncer_for_backsync": true,

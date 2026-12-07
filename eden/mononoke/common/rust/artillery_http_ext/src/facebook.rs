@@ -11,6 +11,7 @@ use fbinit::FacebookInit;
 use trace_context::ObservabilityFlags;
 use trace_context::TraceContextStore;
 use trace_objects::Block;
+use trace_objects::Properties;
 use trace_objects::Timestamp;
 use tracer::ManagedTraceScopeGuard;
 use tracer::SampleValue;
@@ -143,6 +144,24 @@ where
         .with_filter(Targets::new().with_target(TRACING_TARGET, tracing::Level::INFO));
 
     Some(Box::new(layer))
+}
+
+pub fn annotate_request_block(fb: FacebookInit, annotations: &[(String, String)]) -> bool {
+    let Some(context) = TraceContextStore::get_default(fb).get_current_trace_context() else {
+        return false;
+    };
+    if annotations.is_empty() {
+        return false;
+    }
+    let Some(block) = context.get_request_block().upgrade() else {
+        return false;
+    };
+    let mut props = Properties::new();
+    annotations.iter().for_each(|(key, value)| {
+        props.set_custom(key, value);
+    });
+    block.annotate(&props);
+    true
 }
 
 pub fn current_trace_id() -> Option<String> {
