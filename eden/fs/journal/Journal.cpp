@@ -153,6 +153,28 @@ void Journal::recordRenamed(
       oldName, newName, type, FileChangeJournalDelta::RENAMED));
 }
 
+void Journal::recordPrjfsDirectoryRename(
+    RelativePath oldName,
+    RelativePath newName) {
+  FileChangeJournalDelta delta;
+  delta.type = dtype_t::Dir;
+  delta.isPrjfsDirectoryRename = true;
+  delta.isPath1Valid = true;
+  if (oldName.empty()) {
+    delta.path1 = std::move(newName);
+    delta.info1 = PathChangeInfo{false, true};
+  } else {
+    delta.path1 = std::move(oldName);
+    delta.info1 = PathChangeInfo{true, false};
+    if (!newName.empty()) {
+      delta.path2 = std::move(newName);
+      delta.info2 = PathChangeInfo{false, true};
+      delta.isPath2Valid = true;
+    }
+  }
+  addDelta(std::move(delta));
+}
+
 void Journal::recordReplaced(
     RelativePathPiece oldName,
     RelativePathPiece newName,
@@ -585,6 +607,11 @@ std::unique_ptr<JournalDeltaRange> Journal::accumulateRange(
             if (result->containsSaplingOnlyChanges &&
                 !isSaplingMetadataPath(name)) {
               result->containsSaplingOnlyChanges = false;
+            }
+            if (current.isPrjfsDirectoryRename) {
+              // The deltas ProjFS journals for the old and new paths already
+              // hold these changes.
+              continue;
             }
             auto& currentInfo = entry.second;
             auto* resultInfo =

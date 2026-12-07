@@ -832,6 +832,75 @@ std::vector<std::string> describeDeltas(
 
 } // namespace
 
+TEST_F(JournalTest, prjfs_directory_rename_omitted_from_overlay_changes) {
+  journal.recordPrjfsDirectoryRename(RelativePath{"from"}, RelativePath{"to"});
+  journal.recordPrjfsDirectoryRename(RelativePath{}, RelativePath{"moved_in"});
+  journal.recordPrjfsDirectoryRename(RelativePath{"moved_out"}, RelativePath{});
+
+  auto range = journal.accumulateRange(1);
+  ASSERT_TRUE(range);
+  EXPECT_TRUE(range->changedFilesInOverlay.empty());
+  EXPECT_FALSE(range->containsSaplingOnlyChanges);
+  EXPECT_FALSE(journal.containsOnlySaplingChanges(1));
+}
+
+TEST_F(JournalTest, prjfs_directory_rename_sapling_metadata_classification) {
+  journal.recordPrjfsDirectoryRename(
+      RelativePath{".sl/from"}, RelativePath{".sl/to"});
+
+  auto range = journal.accumulateRange(1);
+  ASSERT_TRUE(range);
+  EXPECT_TRUE(range->changedFilesInOverlay.empty());
+  EXPECT_TRUE(range->containsSaplingOnlyChanges);
+  EXPECT_TRUE(journal.containsOnlySaplingChanges(1));
+
+  // Only path2 is outside Sapling metadata.
+  journal.recordPrjfsDirectoryRename(
+      RelativePath{".sl/from"}, RelativePath{"to"});
+  auto seq = journal.observeLatest()->sequenceID;
+  range = journal.accumulateRange(seq);
+  ASSERT_TRUE(range);
+  EXPECT_TRUE(range->changedFilesInOverlay.empty());
+  EXPECT_FALSE(range->containsSaplingOnlyChanges);
+  EXPECT_FALSE(journal.containsOnlySaplingChanges(seq));
+
+  // Move out of mount has only path1 set.
+  journal.recordPrjfsDirectoryRename(RelativePath{"moved_out"}, RelativePath{});
+  seq = journal.observeLatest()->sequenceID;
+  range = journal.accumulateRange(seq);
+  ASSERT_TRUE(range);
+  EXPECT_TRUE(range->changedFilesInOverlay.empty());
+  EXPECT_FALSE(range->containsSaplingOnlyChanges);
+  EXPECT_FALSE(journal.containsOnlySaplingChanges(seq));
+}
+
+TEST_F(JournalTest, debugRawJournalInfoPrjfsDirectoryRename) {
+  journal.recordPrjfsDirectoryRename(RelativePath{"from"}, RelativePath{"to"});
+  journal.recordPrjfsDirectoryRename(RelativePath{}, RelativePath{"moved_in"});
+  journal.recordPrjfsDirectoryRename(RelativePath{"moved_out"}, RelativePath{});
+
+  auto debugDeltas =
+      journal.getDebugRawJournalInfo(0, 3, /*mountGeneration=*/333, codec);
+  ASSERT_EQ(3, debugDeltas.size());
+
+  auto& movedOut = *debugDeltas[0].changedPaths();
+  EXPECT_EQ(1, movedOut.size());
+  EXPECT_TRUE(*movedOut["moved_out"].existedBefore());
+  EXPECT_FALSE(*movedOut["moved_out"].existedAfter());
+
+  auto& movedIn = *debugDeltas[1].changedPaths();
+  EXPECT_EQ(1, movedIn.size());
+  EXPECT_FALSE(*movedIn["moved_in"].existedBefore());
+  EXPECT_TRUE(*movedIn["moved_in"].existedAfter());
+
+  auto& renamed = *debugDeltas[2].changedPaths();
+  EXPECT_EQ(2, renamed.size());
+  EXPECT_TRUE(*renamed["from"].existedBefore());
+  EXPECT_FALSE(*renamed["from"].existedAfter());
+  EXPECT_FALSE(*renamed["to"].existedBefore());
+  EXPECT_TRUE(*renamed["to"].existedAfter());
+}
+
 TEST_F(JournalTest, takeover_round_trip) {
   auto root1 = RootId{"1111111111111111111111111111111111111111"};
   auto root2 = RootId{"2222222222222222222222222222222222222222"};

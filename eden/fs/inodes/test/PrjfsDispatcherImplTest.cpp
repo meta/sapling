@@ -16,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <variant>
 
@@ -24,6 +25,7 @@
 
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/fs/inodes/PrjfsDispatcherImpl.h"
+#include "eden/fs/journal/Journal.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/TestMount.h"
@@ -243,6 +245,104 @@ TEST_F(PrjfsDispatcherImplTest, repeatedSymlinkWithShrinkingSuffixResolves) {
 
   ASSERT_TRUE(std::holds_alternative<RelativePath>(result));
   EXPECT_EQ(RelativePath{"adir"}, std::get<RelativePath>(result));
+}
+
+TEST_F(PrjfsDispatcherImplTest, dirRenamedNormalizesJournalPaths) {
+  auto& journal = mount_.getEdenMount()->getJournal();
+  const auto mountPath = mount_.getEdenMount()->getPath();
+
+  auto latestFileDelta = [&]() {
+    FileChangeJournalDelta captured;
+    bool found = false;
+    journal.forEachDelta(
+        1,
+        1,
+        [&](const FileChangeJournalDelta& delta) {
+          captured.type = delta.type;
+          captured.isPrjfsDirectoryRename = delta.isPrjfsDirectoryRename;
+          captured.isPath1Valid = delta.isPath1Valid;
+          captured.path1 = delta.path1.copy();
+          captured.info1 = delta.info1;
+          captured.isPath2Valid = delta.isPath2Valid;
+          captured.path2 = delta.path2.copy();
+          captured.info2 = delta.info2;
+          found = true;
+          return false;
+        },
+        [](const RootUpdateJournalDelta&) { return false; });
+    EXPECT_TRUE(found);
+    return captured;
+  };
+
+  // In-mount rename: reconcile old (absent on disk) and new (present on disk),
+  // then record the marker with '/' separators.
+  mount_.mkdir("from");
+  mount_.mkdir("from/dir");
+  ensureDirectoryExists(mountPath + RelativePath{"to/dir"});
+  dispatcher_
+      ->dirRenamed(
+          RelativePath{"from\\dir"},
+          RelativePath{"to\\dir"},
+          ObjectFetchContext::getNullContext())
+      .semi()
+      .via(dispatcher_->getNotificationExecutor())
+      .get();
+  {
+    auto marker = latestFileDelta();
+    EXPECT_TRUE(marker.isPrjfsDirectoryRename);
+    EXPECT_EQ(dtype_t::Dir, marker.type);
+    EXPECT_TRUE(marker.isPath1Valid);
+    EXPECT_EQ("from/dir", marker.path1.asString());
+    EXPECT_EQ(PathChangeInfo(true, false), marker.info1);
+    EXPECT_TRUE(marker.isPath2Valid);
+    EXPECT_EQ("to/dir", marker.path2.asString());
+    EXPECT_EQ(PathChangeInfo(false, true), marker.info2);
+  }
+  EXPECT_THROW(mount_.getTreeInode("from/dir"), std::system_error);
+  EXPECT_NO_THROW(mount_.getTreeInode("to/dir"));
+
+  // Move into mount: empty oldPath.
+  ensureDirectoryExists(mountPath + RelativePath{"moved_in/dir"});
+  dispatcher_
+      ->dirRenamed(
+          RelativePath{},
+          RelativePath{"moved_in\\dir"},
+          ObjectFetchContext::getNullContext())
+      .semi()
+      .via(dispatcher_->getNotificationExecutor())
+      .get();
+  {
+    auto marker = latestFileDelta();
+    EXPECT_TRUE(marker.isPrjfsDirectoryRename);
+    EXPECT_EQ(dtype_t::Dir, marker.type);
+    EXPECT_TRUE(marker.isPath1Valid);
+    EXPECT_EQ("moved_in/dir", marker.path1.asString());
+    EXPECT_EQ(PathChangeInfo(false, true), marker.info1);
+    EXPECT_FALSE(marker.isPath2Valid);
+  }
+  EXPECT_NO_THROW(mount_.getTreeInode("moved_in/dir"));
+
+  // Move out of mount: empty newPath.
+  mount_.mkdir("moved_out");
+  mount_.mkdir("moved_out/dir");
+  dispatcher_
+      ->dirRenamed(
+          RelativePath{"moved_out\\dir"},
+          RelativePath{},
+          ObjectFetchContext::getNullContext())
+      .semi()
+      .via(dispatcher_->getNotificationExecutor())
+      .get();
+  {
+    auto marker = latestFileDelta();
+    EXPECT_TRUE(marker.isPrjfsDirectoryRename);
+    EXPECT_EQ(dtype_t::Dir, marker.type);
+    EXPECT_TRUE(marker.isPath1Valid);
+    EXPECT_EQ("moved_out/dir", marker.path1.asString());
+    EXPECT_EQ(PathChangeInfo(true, false), marker.info1);
+    EXPECT_FALSE(marker.isPath2Valid);
+  }
+  EXPECT_THROW(mount_.getTreeInode("moved_out/dir"), std::system_error);
 }
 
 } // namespace facebook::eden

@@ -1333,6 +1333,10 @@ ImmediateFuture<folly::Unit> PrjfsChannelInner::fileRenamed(
     RelativePath newPath,
     bool isDirectory,
     const ObjectFetchContextPtr& context) {
+  if (isDirectory) {
+    return dispatcher_->dirRenamed(
+        std::move(oldPath), std::move(newPath), context);
+  }
   // When files are moved in and out of the repo, the rename paths are
   // empty, handle these like creation/removal of files.
   if (oldPath.empty()) {

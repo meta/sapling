@@ -493,6 +493,7 @@ if (WIN32)
       Folly::folly_executors_inline_executor
       Folly::folly_portability_windows
       eden_fs_inodes
+      eden_fs_journal
       eden_fs_store_context
       eden_fs_testharness_fake_backing_store_and_tree_builder
       eden_fs_testharness_test_mount

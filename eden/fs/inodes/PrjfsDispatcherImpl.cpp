@@ -7,6 +7,7 @@
 
 #ifdef _WIN32
 #include "eden/fs/inodes/PrjfsDispatcherImpl.h"
+#include <algorithm>
 #include <exception>
 #include <filesystem>
 
@@ -28,6 +29,7 @@
 #include "eden/fs/inodes/FileInode.h"
 #include "eden/fs/inodes/ServerState.h"
 #include "eden/fs/inodes/TreeInode.h"
+#include "eden/fs/journal/Journal.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/store/ObjectStore.h"
 #include "eden/fs/store/TreeLookupProcessor.h"
@@ -1258,6 +1260,12 @@ ImmediateFuture<folly::Unit> fileNotification(
       });
 }
 
+RelativePath normalizeJournalPath(RelativePath path) {
+  auto bytes = std::move(path).intoString();
+  std::replace(bytes.begin(), bytes.end(), '\\', '/');
+  return RelativePath{std::move(bytes)};
+}
+
 } // namespace
 
 ImmediateFuture<folly::Unit> PrjfsDispatcherImpl::fileCreated(
@@ -1290,6 +1298,32 @@ ImmediateFuture<folly::Unit> PrjfsDispatcherImpl::fileRenamed(
   return collectAllSafe(std::move(oldNotification), std::move(newNotification))
       .thenValue(
           [](std::tuple<folly::Unit, folly::Unit>&&) { return folly::unit; });
+}
+
+ImmediateFuture<folly::Unit> PrjfsDispatcherImpl::dirRenamed(
+    RelativePath oldPath,
+    RelativePath newPath,
+    const ObjectFetchContextPtr& context) {
+  auto receivedAt = std::chrono::steady_clock::now();
+  folly::stop_watch<std::chrono::milliseconds> watch;
+  return makeNotReadyImmediateFuture().thenValue([this,
+                                                  oldPath = std::move(oldPath),
+                                                  newPath = std::move(newPath),
+                                                  receivedAt,
+                                                  watch,
+                                                  context = context.copy()](
+                                                     auto&&) mutable {
+    if (!oldPath.empty()) {
+      runFileNotification(*mount_, oldPath.copy(), receivedAt, watch, context);
+    }
+    if (!newPath.empty()) {
+      runFileNotification(*mount_, newPath.copy(), receivedAt, watch, context);
+    }
+    mount_->getJournal().recordPrjfsDirectoryRename(
+        normalizeJournalPath(std::move(oldPath)),
+        normalizeJournalPath(std::move(newPath)));
+    return folly::unit;
+  });
 }
 
 ImmediateFuture<folly::Unit> PrjfsDispatcherImpl::preFileRename(

@@ -57,6 +57,11 @@ class PrjfsDispatcherImpl : public PrjfsDispatcher {
       RelativePath newPath,
       const ObjectFetchContextPtr& context) override;
 
+  ImmediateFuture<folly::Unit> dirRenamed(
+      RelativePath oldPath,
+      RelativePath newPath,
+      const ObjectFetchContextPtr& context) override;
+
   ImmediateFuture<folly::Unit> preDirRename(
       RelativePath oldPath,
       RelativePath newPath,

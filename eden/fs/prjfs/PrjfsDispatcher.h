@@ -137,6 +137,11 @@ class PrjfsDispatcher {
       RelativePath newPath,
       const ObjectFetchContextPtr& context) = 0;
 
+  virtual ImmediateFuture<folly::Unit> dirRenamed(
+      RelativePath oldPath,
+      RelativePath newPath,
+      const ObjectFetchContextPtr& context) = 0;
+
   /**
    * Notification sent when a directory is about to be renamed
    *

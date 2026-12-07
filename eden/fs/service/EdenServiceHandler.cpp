@@ -3033,6 +3033,12 @@ void EdenServiceHandler::sync_changesSinceV2(
             toSequence = current.sequenceID;
           }
 
+          if (current.isPrjfsDirectoryRename) {
+            // The deltas ProjFS journals for the old and new paths already
+            // report this rename.
+            return true;
+          }
+
           // A caller without root keeps what the path filters below report.
           if (!root.empty() && current.type == dtype_t::Dir &&
               current.isPath2Valid) {

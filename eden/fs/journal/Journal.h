@@ -92,6 +92,10 @@ class Journal {
       RelativePathPiece newName,
       dtype_t type);
 
+  /** ProjFS reconciles the two paths separately. Keep the rename for rooted
+   * journal queries. An empty endpoint is outside the mount. */
+  void recordPrjfsDirectoryRename(RelativePath oldName, RelativePath newName);
+
   /**
    * "Replaced" means that that newName was overwritten by oldName as a result
    * of the mv(1).

@@ -106,6 +106,7 @@ class FileChangeJournalDelta : public JournalDelta {
   PathChangeInfo info2;
   bool isPath1Valid = false;
   bool isPath2Valid = false;
+  bool isPrjfsDirectoryRename = false;
 
   /**
    * What type of paths do these represent
