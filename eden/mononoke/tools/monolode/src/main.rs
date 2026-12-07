@@ -25,6 +25,8 @@ mod config;
 mod deployment;
 mod facebook;
 mod services;
+#[cfg(test)]
+mod test_util;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

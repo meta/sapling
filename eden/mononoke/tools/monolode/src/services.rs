@@ -805,12 +805,8 @@ mod tests {
             "mononoke=/nonexistent/mononoke\n",
         )
         .expect("binaries.txt");
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn sleep");
+        let (mut child, exe) = crate::test_util::spawn_sleep();
         let pid = child.id() as i32;
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).expect("child exe");
         let pidfile = deployment.run_dir().join("slapi.pid");
 
         std::fs::write(&pidfile, format!("{pid}\n{}\n", exe.display())).expect("pidfile");

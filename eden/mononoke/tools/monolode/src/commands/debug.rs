@@ -160,6 +160,7 @@ mod tests {
     use super::*;
     use crate::deployment::BinaryMode;
     use crate::deployment::DeploymentState;
+    use crate::test_util::retry_while_busy;
 
     /// A deployment whose `scsc` is a shell script with this body.
     fn deployment_with_scsc(dir: &std::path::Path, script: &str) -> LocalDeployment {
@@ -202,7 +203,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let deployment =
             deployment_with_scsc(dir.path(), "echo 'error: repo not found' >&2; exit 1");
-        let err = bookmark_wait(&deployment, wait_args(None)).expect_err("lookup keeps failing");
+        let err = retry_while_busy(|| bookmark_wait(&deployment, wait_args(None)))
+            .expect_err("lookup keeps failing");
         assert_eq!(
             err.to_string(),
             "bookmark main in repo not ready within 0s; last observed: <absent>; \
@@ -215,8 +217,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let deployment = deployment_with_scsc(dir.path(), "exec sleep 30");
         let started = Instant::now();
-        let err = wait_for_bookmark(&deployment, wait_args(None), Duration::from_millis(200))
-            .expect_err("the lookup never answers");
+        let err = retry_while_busy(|| {
+            wait_for_bookmark(&deployment, wait_args(None), Duration::from_millis(200))
+        })
+        .expect_err("the lookup never answers");
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "the hung lookup is killed rather than waited for"
@@ -232,8 +236,9 @@ mod tests {
     fn bookmark_wait_reports_the_last_value_without_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let deployment = deployment_with_scsc(dir.path(), "echo abc");
-        bookmark_wait(&deployment, wait_args(Some("abc"))).expect("bookmark at expected commit");
-        let err = bookmark_wait(&deployment, wait_args(Some("def")))
+        retry_while_busy(|| bookmark_wait(&deployment, wait_args(Some("abc"))))
+            .expect("bookmark at expected commit");
+        let err = retry_while_busy(|| bookmark_wait(&deployment, wait_args(Some("def"))))
             .expect_err("bookmark at another commit");
         assert_eq!(
             err.to_string(),

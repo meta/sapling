@@ -112,7 +112,6 @@ fn restart_targets(deployment: &LocalDeployment, named: Vec<Service>) -> Vec<Ser
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::process::Command;
 
     use super::*;
     use crate::deployment::find_deployment;
@@ -146,12 +145,8 @@ mod tests {
         );
 
         // A live process running the binary its pidfile records is running.
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn sleep");
+        let (mut child, exe) = crate::test_util::spawn_sleep();
         let pid = child.id();
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).expect("child exe");
         std::fs::write(
             deployment.run_dir().join("lfs.pid"),
             format!("{pid}\n{}\n", exe.display()),
