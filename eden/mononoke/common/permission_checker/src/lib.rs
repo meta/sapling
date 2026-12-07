@@ -31,6 +31,8 @@ pub use identity::MononokeIdentitySet;
 pub use identity::MononokeIdentitySetExt;
 pub use identity::merge_identity_sets;
 pub use internal::Acl;
+pub use internal::AclFileReloader;
+pub use internal::AclFileState;
 pub use internal::Acls;
 pub use internal::InternalAclProvider;
 pub use membership::AlwaysMember;

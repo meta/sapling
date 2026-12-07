@@ -6,15 +6,19 @@
  */
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 
+use anyhow::Context;
 use anyhow::Result;
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde::Serialize;
+use sha2::Digest;
+use sha2::Sha256;
 
 use crate::AclProvider;
 use crate::BoxMembershipChecker;
@@ -25,7 +29,7 @@ use crate::PermissionChecker;
 
 #[derive(Default)]
 pub struct InternalAclProvider {
-    acls: Acls,
+    acls: Arc<ArcSwap<Acls>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -62,6 +66,60 @@ impl MembershipChecker for AclMembershipChecker {
     }
 }
 
+/// Re-reads an ACL file on request, for tools and tests that wait for an
+/// edit to apply. Nothing else re-reads it after startup.
+pub struct AclFileReloader {
+    path: PathBuf,
+    acls: Arc<ArcSwap<Acls>>,
+    /// The SHA-256 of the content the ACLs in force were parsed from. Held
+    /// for the whole reload, so concurrent reloads apply the latest read.
+    hash: Mutex<String>,
+}
+
+/// The ACLs a provider reading a file uses after a reload.
+#[derive(Debug)]
+pub struct AclFileState {
+    /// The SHA-256, in hex, of the file content they were parsed from.
+    pub hash: String,
+    /// Why the file's current content is not in use, when it is not.
+    pub rejected: Option<anyhow::Error>,
+}
+
+impl AclFileReloader {
+    /// Re-reads the file now. Blocks on file I/O.
+    pub fn reload(&self) -> AclFileState {
+        let mut hash = self
+            .hash
+            .lock()
+            .expect("should not be poisoned: nothing panics while holding it");
+        let rejected = match read_acls(&self.path) {
+            Ok((acls, content_hash)) => {
+                self.acls.store(Arc::new(acls));
+                *hash = content_hash;
+                None
+            }
+            Err(e) => Some(e.context("The previous ACLs stay in force")),
+        };
+        AclFileState {
+            hash: hash.clone(),
+            rejected,
+        }
+    }
+}
+
+/// The ACLs in a file, with the SHA-256 of its content.
+fn read_acls(path: &Path) -> Result<(Acls, String)> {
+    let content =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let acls = serde_json::from_slice(&content)
+        .with_context(|| format!("{} does not parse", path.display()))?;
+    Ok((acls, sha256_hex(&content)))
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
 pub struct AclPermissionChecker {
     acl: Arc<Acl>,
 }
@@ -82,14 +140,29 @@ impl PermissionChecker for AclPermissionChecker {
 
 impl InternalAclProvider {
     pub fn new(acls: Acls) -> Arc<dyn AclProvider> {
-        Arc::new(InternalAclProvider { acls })
+        Arc::new(InternalAclProvider {
+            acls: Arc::new(ArcSwap::from_pointee(acls)),
+        })
     }
 
+    /// ACLs from a JSON file, read once.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Arc<dyn AclProvider>> {
-        let file = File::open(path.as_ref())?;
-        let reader = BufReader::new(file);
-        let acls = serde_json::from_reader(reader)?;
-        Ok(Self::new(acls))
+        Ok(Self::from_file_with_reloader(path)?.0)
+    }
+
+    /// [`Self::from_file`], with a reloader that re-reads the file on request.
+    pub fn from_file_with_reloader(
+        path: impl AsRef<Path>,
+    ) -> Result<(Arc<dyn AclProvider>, AclFileReloader)> {
+        let path = path.as_ref();
+        let (acls, hash) = read_acls(path)?;
+        let acls = Arc::new(ArcSwap::from_pointee(acls));
+        let reloader = AclFileReloader {
+            path: path.to_path_buf(),
+            acls: acls.clone(),
+            hash: Mutex::new(hash),
+        };
+        Ok((Arc::new(InternalAclProvider { acls }), reloader))
     }
 }
 
@@ -97,7 +170,13 @@ impl InternalAclProvider {
 impl AclProvider for InternalAclProvider {
     async fn repo_acl(&self, name: &str) -> Result<BoxPermissionChecker> {
         Ok(Box::new(AclPermissionChecker {
-            acl: self.acls.repos.get(name).cloned().unwrap_or_default(),
+            acl: self
+                .acls
+                .load()
+                .repos
+                .get(name)
+                .cloned()
+                .unwrap_or_default(),
         }))
     }
 
@@ -105,6 +184,7 @@ impl AclProvider for InternalAclProvider {
         Ok(Box::new(AclPermissionChecker {
             acl: self
                 .acls
+                .load()
                 .repo_regions
                 .get(name)
                 .cloned()
@@ -114,7 +194,13 @@ impl AclProvider for InternalAclProvider {
 
     async fn tier_acl(&self, name: &str) -> Result<BoxPermissionChecker> {
         Ok(Box::new(AclPermissionChecker {
-            acl: self.acls.tiers.get(name).cloned().unwrap_or_default(),
+            acl: self
+                .acls
+                .load()
+                .tiers
+                .get(name)
+                .cloned()
+                .unwrap_or_default(),
         }))
     }
 
@@ -124,13 +210,25 @@ impl AclProvider for InternalAclProvider {
         _create_with_owner: &Option<MononokeIdentitySet>,
     ) -> Result<Option<BoxPermissionChecker>> {
         Ok(Some(Box::new(AclPermissionChecker {
-            acl: self.acls.workspaces.get(name).cloned().unwrap_or_default(),
+            acl: self
+                .acls
+                .load()
+                .workspaces
+                .get(name)
+                .cloned()
+                .unwrap_or_default(),
         })))
     }
 
     async fn group(&self, name: &str) -> Result<BoxMembershipChecker> {
         Ok(Box::new(AclMembershipChecker {
-            group: self.acls.groups.get(name).cloned().unwrap_or_default(),
+            group: self
+                .acls
+                .load()
+                .groups
+                .get(name)
+                .cloned()
+                .unwrap_or_default(),
         }))
     }
 
@@ -198,6 +296,78 @@ mod test {
                 .check_set(&ids(&["IP:localhost", "USER:user1"])?, &["write"])
                 .await
         );
+        Ok(())
+    }
+
+    async fn can_read(prov: &Arc<dyn AclProvider>, user: &str) -> Result<bool> {
+        Ok(prov
+            .repo_acl("repo")
+            .await?
+            .check_set(&ids(&[&format!("USER:{user}")])?, &["read"])
+            .await)
+    }
+
+    fn acls_granting(user: &str) -> String {
+        format!(r#"{{"repos": {{"repo": {{"actions": {{"read": ["USER:{user}"]}}}}}}}}"#)
+    }
+
+    #[mononoke::fbinit_test]
+    async fn acl_file_is_read_again_only_on_reload(_fb: FacebookInit) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("acls.json");
+        std::fs::write(&path, acls_granting("user1"))?;
+        let (prov, reloader) = InternalAclProvider::from_file_with_reloader(&path)?;
+        assert!(can_read(&prov, "user1").await?);
+        assert!(!can_read(&prov, "user2").await?);
+
+        std::fs::write(&path, acls_granting("user2"))?;
+        assert!(
+            can_read(&prov, "user1").await?,
+            "an edit waits for a reload"
+        );
+        let edited = reloader.reload();
+        assert!(edited.rejected.is_none(), "{:?}", edited.rejected);
+        assert_eq!(edited.hash, sha256_hex(acls_granting("user2").as_bytes()));
+        assert!(
+            can_read(&prov, "user2").await?,
+            "the reload applies the edit"
+        );
+        assert!(!can_read(&prov, "user1").await?, "the old grant is gone");
+
+        std::fs::write(&path, "not json")?;
+        let broken = reloader.reload();
+        assert_eq!(
+            broken.hash, edited.hash,
+            "an edit that does not parse keeps the previous ACLs"
+        );
+        let rejected = broken.rejected.expect("the edit is rejected");
+        assert!(
+            format!("{rejected:#}").contains("does not parse"),
+            "{rejected:#}"
+        );
+        assert!(can_read(&prov, "user2").await?);
+
+        std::fs::remove_file(&path)?;
+        let missing = reloader.reload();
+        assert_eq!(missing.hash, edited.hash, "a missing file keeps them too");
+        assert!(missing.rejected.is_some(), "the read is rejected");
+        assert!(can_read(&prov, "user2").await?);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn acl_file_that_does_not_parse_at_startup_is_an_error(_fb: FacebookInit) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("acls.json");
+        std::fs::write(&path, "not json")?;
+        assert!(InternalAclProvider::from_file(&path).is_err());
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn missing_acl_file_is_an_error(_fb: FacebookInit) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(InternalAclProvider::from_file(dir.path().join("missing.json")).is_err());
         Ok(())
     }
 }

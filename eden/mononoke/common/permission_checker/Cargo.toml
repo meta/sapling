@@ -9,16 +9,19 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.104"
+arc-swap = { version = "1.9.4", features = ["weak"] }
 async-trait = "0.1.92"
 base64 = { version = "0.23.1", features = ["alloc"] }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
+hex = { version = "0.4.3", features = ["alloc"] }
 itertools = "0.15.0"
 maplit = "1.0"
 openssl = "0.10.80"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+sha2 = "0.11.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
@@ -27,6 +30,7 @@ tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }
 percent-encoding = "2.1"
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@ rust_library(
     name = "permission_checker",
     srcs = glob(["src/**/*.rs"]),
     test_deps = [
+        "fbsource//third-party/rust:tempfile",
         "fbsource//third-party/rust:tokio",
         "//common/rust/shed/fbinit:fbinit-tokio",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
@@ -20,12 +21,15 @@ rust_library(
     ),
     deps = [
         "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:arc-swap",
         "fbsource//third-party/rust:async-trait",
         "fbsource//third-party/rust:futures",
+        "fbsource//third-party/rust:hex",
         "fbsource//third-party/rust:itertools",
         "fbsource//third-party/rust:openssl",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_json",
+        "fbsource//third-party/rust:sha2",
         "fbsource//third-party/rust:thiserror",
         "//common/rust/aclchecker:aclchecker",
         "//common/rust/identity:identity_ext",
