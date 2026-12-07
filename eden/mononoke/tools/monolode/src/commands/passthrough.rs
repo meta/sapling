@@ -54,6 +54,11 @@ pub(crate) fn tool_command(
     if std::env::var_os("GLOG_minloglevel").is_none() {
         cmd.env("GLOG_minloglevel", "5");
     }
+    // Inside a test, log without timestamps or source locations, as the
+    // integration-test library does, so expected output can include logs.
+    if std::env::var_os("TESTTMP").is_some() {
+        cmd.arg("--tracing-test-format");
+    }
     cmd.args(services::common_args(deployment));
     cmd.args(services::cache_args());
     cmd.args(args);
