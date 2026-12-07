@@ -77,6 +77,19 @@ pub enum UseCaseId {
     Unknown,
 }
 
+const MACOS: bool = cfg!(target_os = "macos");
+
+/// Whether the use-case config is fetched through x2pagentd rather than from
+/// interngraph's direct endpoint. VPNless hosts have no other route. A Mac on
+/// the VPN can reach the direct endpoint, but interngraph requires a client
+/// certificate there and a Mac has none it can present, while x2pagentd
+/// authenticates the request itself; so whenever its proxy is available, use
+/// it. Linux and Windows hosts keep the direct route: Linux hosts present the
+/// host or user certificate there.
+fn fetch_through_x2p(supports_vpnless: bool, macos: bool, proxy_url: &str) -> bool {
+    supports_vpnless || (macos && !proxy_url.is_empty())
+}
+
 pub struct UseCase {
     config_dir: PathBuf,
     id: UseCaseId,
@@ -120,9 +133,9 @@ impl UseCase {
     }
 
     fn get_use_case(&self) -> Option<ScmUseCase> {
-        let is_pub = facebook::supports_vpnless();
-        let config_url = helpers::config_url(is_pub);
         let proxy_url = facebook::proxy_url_http1();
+        let is_pub = fetch_through_x2p(facebook::supports_vpnless(), MACOS, &proxy_url);
+        let config_url = helpers::config_url(is_pub);
         let proxy_sock_path: Option<&str> = if proxy_url.is_empty() {
             None
         } else {
@@ -232,6 +245,29 @@ mod tests {
     use std::str::FromStr;
 
     use super::*;
+
+    #[test]
+    fn fetches_through_x2p_when_vpnless() {
+        assert!(fetch_through_x2p(true, false, "/run/x2p.sock"));
+        assert!(fetch_through_x2p(true, true, "/run/x2p.sock"));
+    }
+
+    #[test]
+    fn fetches_through_x2p_on_a_mac_on_the_vpn_when_the_proxy_is_available() {
+        assert!(fetch_through_x2p(false, true, "/run/x2p.sock"));
+        assert!(
+            !fetch_through_x2p(false, true, ""),
+            "without an x2p proxy, e.g. run as root, the direct route is the only one"
+        );
+    }
+
+    #[test]
+    fn keeps_the_direct_route_off_macos() {
+        assert!(
+            !fetch_through_x2p(false, false, "/run/x2p.sock"),
+            "Linux and Windows hosts present a certificate on the direct route"
+        );
+    }
 
     #[test]
     fn edensearch_round_trips_through_its_string() {
