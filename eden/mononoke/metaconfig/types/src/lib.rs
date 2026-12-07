@@ -533,6 +533,13 @@ pub enum CommitIdentityScheme {
     UNKNOWN,
 }
 
+/// The config the derived-data `types` form generates for new commits. Config
+/// names starting with `_` are Mononoke's own.
+pub const DERIVED_DATA_DEFAULT_CONFIG: &str = "_default";
+
+/// The config the derived-data `types` form generates for derivation on request.
+pub const DERIVED_DATA_AVAILABLE_CONFIG: &str = "_available";
+
 /// Config for derived data
 #[derive(Eq, Clone, Default, Debug, PartialEq)]
 pub struct DerivedDataConfig {
@@ -847,6 +854,99 @@ pub struct InferredCopyFromConfig {
     /// List of file extensions to skip when doing partial content matching
     /// e.g. {".obj", ".bin"}
     pub partial_match_skip_file_extensions: BTreeSet<String>,
+}
+
+/// The settings of git delta manifests v2 that a regeneration leaves unset.
+pub const DEFAULT_GIT_DELTA_MANIFEST_V2_CONFIG: GitDeltaManifestV2Config =
+    GitDeltaManifestV2Config {
+        max_inlined_object_size: 2_000,
+        max_inlined_delta_size: 2_000,
+        delta_chunk_size: 1_000_000,
+    };
+
+/// The settings of git delta manifests v3 that a regeneration leaves unset.
+pub const DEFAULT_GIT_DELTA_MANIFEST_V3_CONFIG: GitDeltaManifestV3Config =
+    GitDeltaManifestV3Config {
+        max_inlined_object_size: 100_000,
+        max_inlined_delta_size: 100_000,
+        delta_chunk_size: 1_000_000,
+        entry_chunk_size: 1_000_000,
+    };
+
+/// The settings of inferred copy-from that a regeneration leaves unset.
+pub fn default_inferred_copy_from_config() -> InferredCopyFromConfig {
+    InferredCopyFromConfig {
+        dir_level_for_basename_lookup: 1,
+        basename_match_max_candidates: 10_000,
+        partial_match_max_file_size: 4 * 1024 * 1024,
+        max_num_changed_files: 6_000,
+        partial_match_skip_file_extensions: BTreeSet::new(),
+    }
+}
+
+/// What one regeneration's config decides about its data: its type's
+/// settings, with Mononoke's defaults for what it leaves unset.
+#[derive(Eq, Clone, Debug, Default, PartialEq)]
+pub struct RegenerationSettings {
+    /// The settings of its type.
+    pub type_settings: TypeSettings,
+}
+
+/// The settings of one derived data type.
+#[derive(Eq, Clone, Debug, Default, PartialEq)]
+pub enum TypeSettings {
+    /// The type has no settings.
+    #[default]
+    None,
+    /// Blame v2.
+    BlameV2 {
+        /// Files larger than this get no blame. Default:
+        /// `blame::DEFAULT_BLAME_FILESIZE_LIMIT`.
+        filesize_limit: Option<u64>,
+    },
+    /// Blame v3.
+    BlameV3 {
+        /// As for blame v2.
+        filesize_limit: Option<u64>,
+    },
+    /// Hg changesets.
+    HgChangesets {
+        /// Whether the committer is saved in the commit extras.
+        set_committer_extra: bool,
+    },
+    /// Git delta manifests v2.
+    GitDeltaManifestV2(GitDeltaManifestV2Config),
+    /// Git delta manifests v3.
+    GitDeltaManifestV3(GitDeltaManifestV3Config),
+    /// Inferred copy-from.
+    InferredCopyFrom(InferredCopyFromConfig),
+}
+
+impl RegenerationSettings {
+    /// Sets in `config` what this regeneration decides.
+    pub fn apply(&self, config: &mut DerivedDataTypesConfig) {
+        match &self.type_settings {
+            TypeSettings::None => {}
+            TypeSettings::BlameV2 { filesize_limit } => {
+                config.blame_v2_filesize_limit = *filesize_limit
+            }
+            TypeSettings::BlameV3 { filesize_limit } => {
+                config.blame_v3_filesize_limit = *filesize_limit
+            }
+            TypeSettings::HgChangesets {
+                set_committer_extra,
+            } => config.hg_set_committer_extra = *set_committer_extra,
+            TypeSettings::GitDeltaManifestV2(format) => {
+                config.git_delta_manifest_v2_config = Some(*format)
+            }
+            TypeSettings::GitDeltaManifestV3(format) => {
+                config.git_delta_manifest_v3_config = Some(*format)
+            }
+            TypeSettings::InferredCopyFrom(format) => {
+                config.inferred_copy_from_config = Some(format.clone())
+            }
+        }
+    }
 }
 
 /// Config for remote derivation

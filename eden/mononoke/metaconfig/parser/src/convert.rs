@@ -10,6 +10,7 @@ use anyhow::Result;
 mod acl_regions;
 mod commit_sync;
 mod common;
+pub(crate) mod derived_data;
 pub(crate) mod hooks;
 pub(crate) mod repo;
 mod storage;

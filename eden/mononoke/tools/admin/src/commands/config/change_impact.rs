@@ -35,6 +35,8 @@ use metaconfig_parser::resolve_repo_spec_with_provenance;
 use metaconfig_parser::service_view;
 use mononoke_app::MononokeApp;
 use repos::MononokeService;
+use repos::RawDerivedDataRegeneration;
+use repos::RawDerivedDataState;
 use repos::RawRepoConfig;
 use repos::RawStorageConfig;
 use repos::RepoSpec;
@@ -211,6 +213,11 @@ pub async fn run(app: MononokeApp, args: ChangeImpactArgs) -> Result<()> {
 struct Comparable {
     value: Value,
     unions: HashSet<ConfigPath>,
+    /// Each derived data type's regenerations, by type and regeneration name.
+    regenerations: BTreeMap<(String, String), RawDerivedDataRegeneration>,
+    /// Whether the derived data config uses `types`. A config that starts or
+    /// stops using it is being converted, so its regenerations aren't compared.
+    uses_types: bool,
 }
 
 /// A resolved config, with the manifest entry under `entry`, the spec's own
@@ -246,7 +253,208 @@ fn comparable(
     let unions = under("repo_config", union_paths(&resolved.value)?)
         .chain(under("storage", union_paths(&storage)?))
         .collect();
-    Ok(Comparable { value, unions })
+    let uses_types = resolved
+        .value
+        .derived_data_config
+        .as_ref()
+        .is_some_and(|config| config.types.is_some());
+    let regenerations = resolved
+        .value
+        .derived_data_config
+        .iter()
+        .flat_map(|config| config.types.iter().flatten())
+        .flat_map(|(type_name, settings)| {
+            settings
+                .regenerations
+                .iter()
+                .flatten()
+                .map(move |(name, regeneration)| {
+                    ((type_name.clone(), name.clone()), regeneration.clone())
+                })
+        })
+        .collect();
+    Ok(Comparable {
+        value,
+        unions,
+        regenerations,
+        uses_types,
+    })
+}
+
+/// The changes to regenerations that aren't OFF, other than to their states.
+/// Their data was derived with the old settings, so new ones need a new
+/// regeneration.
+fn changed_regenerations(before: &Comparable, after: &Comparable) -> Result<Vec<String>> {
+    let settings = |regeneration: &RawDerivedDataRegeneration| -> Result<BTreeMap<String, Value>> {
+        let mut value = serde_json::to_value(regeneration)?;
+        strip_nulls(&mut value);
+        let Value::Object(fields) = value else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(fields
+            .into_iter()
+            .filter(|(field, _)| field != "state")
+            .collect())
+    };
+    let shown = |value: Option<&Value>| value.map_or_else(|| "unset".to_owned(), Value::to_string);
+    let mut changes = Vec::new();
+    for (key, old) in &before.regenerations {
+        let Some(state) = old.state.filter(|state| *state != RawDerivedDataState::OFF) else {
+            continue;
+        };
+        let Some(new) = after.regenerations.get(key) else {
+            continue;
+        };
+        let (type_name, name) = key;
+        let (old, new) = (settings(old)?, settings(new)?);
+        let fields: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        changes.extend(
+            fields
+                .into_iter()
+                .filter(|field| old.get(*field) != new.get(*field))
+                .map(|field| {
+                    format!(
+                        "{type_name} {name} is {state} and its {field} changes from {} to {}",
+                        shown(old.get(field)),
+                        shown(new.get(field)),
+                    )
+                }),
+        );
+    }
+    Ok(changes)
+}
+
+/// A regeneration's state as levels of who derives it (nobody, on request, also
+/// for new commits) and who reads it (nobody, where present, by default).
+fn state_levels(state: Option<RawDerivedDataState>) -> Option<(u8, u8)> {
+    Some(match state.unwrap_or(RawDerivedDataState::OFF) {
+        RawDerivedDataState::OFF => (0, 0),
+        RawDerivedDataState::BACKFILL => (1, 0),
+        RawDerivedDataState::SHADOW => (2, 0),
+        RawDerivedDataState::READABLE => (0, 1),
+        RawDerivedDataState::AVAILABLE => (1, 1),
+        RawDerivedDataState::DERIVED => (2, 1),
+        RawDerivedDataState::ENABLED => (2, 2),
+        _ => return None,
+    })
+}
+
+/// Why a change between two states is risky, if it is: a state should rise one
+/// level at a time, in either who derives it or who reads it, and readers
+/// shouldn't lose it in one step.
+fn transition_risk(before: (u8, u8), after: (u8, u8)) -> Option<&'static str> {
+    let derivation = i16::from(after.0) - i16::from(before.0);
+    let reads = i16::from(after.1) - i16::from(before.1);
+    if derivation == 2 {
+        Some(
+            "it is derived for new commits without first being derived on request, so the tailer derives all its missing history at once",
+        )
+    } else if after.1 == 2 && before.0 < 2 {
+        Some(
+            "it is read by default before being derived for new commits, so readers derive missing data on demand",
+        )
+    } else if reads == 2 {
+        Some("it is read by default without first being read where present")
+    } else if derivation > 0 && reads > 0 {
+        Some("who derives it and who reads it change at once")
+    } else if reads == -2 {
+        Some("readers lose it at once")
+    } else {
+        None
+    }
+}
+
+/// Risky changes to regenerations' states. A regeneration that isn't
+/// configured is OFF, and so, as the parser reads it, is one in a state this
+/// build doesn't know.
+fn state_transitions(before: &Comparable, after: &Comparable) -> Vec<String> {
+    if !(before.uses_types && after.uses_types) {
+        return Vec::new();
+    }
+    let keys: BTreeSet<&(String, String)> = before
+        .regenerations
+        .keys()
+        .chain(after.regenerations.keys())
+        .collect();
+    let state = |comparable: &Comparable, key| {
+        comparable
+            .regenerations
+            .get(key)
+            .and_then(|regeneration: &RawDerivedDataRegeneration| regeneration.state)
+    };
+    keys.into_iter()
+        .filter_map(|key| {
+            let (old, new) = (state(before, key), state(after, key));
+            if old == new {
+                return None;
+            }
+            let levels = |state| state_levels(state).unwrap_or((0, 0));
+            let unknown = [old, new]
+                .into_iter()
+                .flatten()
+                .find(|known| state_levels(Some(*known)).is_none())
+                .map(|unknown| format!("this build doesn't know {unknown}, so it reads it as OFF"));
+            let reason = match (transition_risk(levels(old), levels(new)), unknown) {
+                (None, None) => return None,
+                (Some(risk), None) => risk.to_owned(),
+                (None, Some(unknown)) => unknown,
+                (Some(risk), Some(unknown)) => format!("{risk}; {unknown}"),
+            };
+            let shown = |state: Option<RawDerivedDataState>| {
+                state.map_or_else(|| "OFF".to_owned(), |s| s.to_string())
+            };
+            let (type_name, name) = key;
+            Some(format!(
+                "{type_name} {name} goes from {} to {}: {reason}",
+                shown(old),
+                shown(new)
+            ))
+        })
+        .collect()
+}
+
+/// Each type's regeneration that readers use by default: its newest ENABLED one.
+fn read_by_default(comparable: &Comparable) -> BTreeMap<&str, (u32, &str)> {
+    let mut read = BTreeMap::new();
+    for ((type_name, name), regeneration) in &comparable.regenerations {
+        let number = name
+            .strip_prefix('r')
+            .and_then(|digits| digits.parse().ok());
+        if let (Some(number), Some(RawDerivedDataState::ENABLED)) = (number, regeneration.state) {
+            let newest = read
+                .entry(type_name.as_str())
+                .or_insert((number, name.as_str()));
+            if number > newest.0 {
+                *newest = (number, name.as_str());
+            }
+        }
+    }
+    read
+}
+
+/// Changes to the regeneration readers use by default, which must be derived
+/// for every commit they read before they move to it.
+fn reader_changes(before: &Comparable, after: &Comparable) -> Vec<String> {
+    if !(before.uses_types && after.uses_types) {
+        return Vec::new();
+    }
+    let (old, new) = (read_by_default(before), read_by_default(after));
+    let types: BTreeSet<&&str> = old.keys().chain(new.keys()).collect();
+    types
+        .into_iter()
+        .filter_map(|type_name| match (old.get(type_name), new.get(type_name)) {
+            (Some((_, old)), Some((_, new))) if old != new => Some(format!(
+                "{type_name} readers move from {old} to {new}: check {new} is derived for every commit"
+            )),
+            (Some((_, old)), None) => Some(format!(
+                "{type_name} is no longer read by default (it was {old})"
+            )),
+            (None, Some((_, new))) => Some(format!(
+                "{type_name} is read by default from {new}: check it is derived for every commit"
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The presets whose definitions differ between two versions.
@@ -327,6 +535,15 @@ fn compare(
     }
     for (name, before, after) in &changed {
         println!("  changed {name}");
+        for change in changed_regenerations(before, after)? {
+            println!("    warning: {change}: add a regeneration instead");
+        }
+        for transition in state_transitions(before, after) {
+            println!("    warning: {transition}");
+        }
+        for change in reader_changes(before, after) {
+            println!("    note: {change}");
+        }
         if show_diff {
             print_diff(before, after);
         }
@@ -461,4 +678,227 @@ fn plan_preset_change(
         anyhow::bail!("{} repos failed to resolve", failed.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use mononoke_macros::mononoke;
+    use repos::RawBlameRegenerationConfig;
+
+    use super::*;
+
+    fn comparable(
+        regenerations: &[(&str, Option<RawDerivedDataState>, &[(&str, &str)])],
+    ) -> Comparable {
+        Comparable {
+            value: Value::Null,
+            unions: HashSet::new(),
+            uses_types: true,
+            regenerations: regenerations
+                .iter()
+                .map(|(name, state, derived_from)| {
+                    let derived_from = (!derived_from.is_empty()).then(|| {
+                        derived_from
+                            .iter()
+                            .map(|(dependency, input)| (dependency.to_string(), input.to_string()))
+                            .collect()
+                    });
+                    (
+                        ("fastlog".to_owned(), name.to_string()),
+                        RawDerivedDataRegeneration {
+                            state: *state,
+                            derived_from,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[mononoke::test]
+    fn test_changed_regenerations() -> Result<()> {
+        let enabled = Some(RawDerivedDataState::ENABLED);
+        let off = Some(RawDerivedDataState::OFF);
+        let mut before = comparable(&[
+            ("r1", enabled, &[("unodes", "r2")]),
+            ("r2", enabled, &[]),
+            ("r3", off, &[]),
+            ("r4", None, &[]),
+            ("r5", enabled, &[]),
+            ("r6", enabled, &[]),
+        ]);
+        let mut after = comparable(&[
+            ("r1", enabled, &[]),
+            (
+                "r2",
+                Some(RawDerivedDataState::AVAILABLE),
+                &[("unodes", "r3")],
+            ),
+            ("r3", enabled, &[("unodes", "r3")]),
+            ("r4", enabled, &[("unodes", "r3")]),
+            ("r6", enabled, &[]),
+        ]);
+        let r6 = ("fastlog".to_owned(), "r6".to_owned());
+        before.regenerations.get_mut(&r6).unwrap().blame_config =
+            Some(RawBlameRegenerationConfig {
+                filesize_limit: Some(1),
+            });
+        after.regenerations.get_mut(&r6).unwrap().blame_config = Some(RawBlameRegenerationConfig {
+            filesize_limit: Some(2),
+        });
+        assert_eq!(
+            changed_regenerations(&before, &after)?,
+            vec![
+                r#"fastlog r1 is ENABLED and its derived_from changes from {"unodes":"r2"} to unset"#
+                    .to_owned(),
+                r#"fastlog r2 is ENABLED and its derived_from changes from unset to {"unodes":"r3"}"#
+                    .to_owned(),
+                r#"fastlog r6 is ENABLED and its blame_config changes from {"filesize_limit":1} to {"filesize_limit":2}"#
+                    .to_owned(),
+            ],
+            "r3 and r4 were OFF, r5 is no longer configured, and r2's state may change"
+        );
+        assert!(changed_regenerations(&before, &before)?.is_empty());
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_state_transitions() {
+        use RawDerivedDataState as S;
+        let states = |states: &[(&str, RawDerivedDataState)]| {
+            comparable(
+                &states
+                    .iter()
+                    .map(|(name, state)| (*name, Some(*state), &[][..]))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let safe = [
+            (S::OFF, S::BACKFILL),
+            (S::BACKFILL, S::SHADOW),
+            (S::SHADOW, S::DERIVED),
+            (S::DERIVED, S::ENABLED),
+            (S::BACKFILL, S::AVAILABLE),
+            (S::AVAILABLE, S::DERIVED),
+            (S::OFF, S::READABLE),
+            (S::ENABLED, S::DERIVED),
+            (S::ENABLED, S::READABLE),
+            (S::DERIVED, S::OFF),
+        ];
+        for (old, new) in safe {
+            assert!(
+                state_transitions(&states(&[("r1", old)]), &states(&[("r1", new)])).is_empty(),
+                "{old} to {new} is one step"
+            );
+        }
+        let risky = [
+            (S::OFF, S::ENABLED, "without first being derived on request"),
+            (
+                S::READABLE,
+                S::DERIVED,
+                "without first being derived on request",
+            ),
+            (
+                S::AVAILABLE,
+                S::ENABLED,
+                "read by default before being derived",
+            ),
+            (
+                S::SHADOW,
+                S::ENABLED,
+                "without first being read where present",
+            ),
+            (S::BACKFILL, S::DERIVED, "change at once"),
+            (S::ENABLED, S::OFF, "readers lose it at once"),
+        ];
+        for (old, new, reason) in risky {
+            let warnings = state_transitions(&states(&[("r1", old)]), &states(&[("r1", new)]));
+            assert_eq!(warnings.len(), 1, "{old} to {new}");
+            assert!(
+                warnings[0].starts_with(&format!("fastlog r1 goes from {old} to {new}: "))
+                    && warnings[0].contains(reason),
+                "{}",
+                warnings[0]
+            );
+        }
+
+        // A regeneration added ENABLED goes from OFF; one removed goes to OFF.
+        let warnings = state_transitions(
+            &states(&[("r1", S::ENABLED)]),
+            &states(&[("r2", S::ENABLED)]),
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+
+        // A state this build doesn't know reads as OFF, as the parser reads it.
+        let unknown = RawDerivedDataState(7);
+        let warnings =
+            state_transitions(&states(&[("r1", S::ENABLED)]), &states(&[("r1", unknown)]));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("readers lose it at once")
+                && warnings[0].contains("this build doesn't know"),
+            "{}",
+            warnings[0]
+        );
+        let warnings =
+            state_transitions(&states(&[("r1", unknown)]), &states(&[("r1", S::READABLE)]));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].ends_with("so it reads it as OFF"),
+            "a safe step from an unknown state still names it: {}",
+            warnings[0]
+        );
+        assert!(
+            state_transitions(&states(&[("r1", unknown)]), &states(&[("r1", unknown)])).is_empty(),
+            "an unknown state that doesn't change is no transition"
+        );
+
+        // A config that starts using `types` is being converted.
+        let mut converted = states(&[("r1", S::ENABLED)]);
+        let mut named = states(&[]);
+        named.uses_types = false;
+        assert!(state_transitions(&named, &converted).is_empty());
+        converted.uses_types = false;
+        assert!(state_transitions(&states(&[]), &converted).is_empty());
+    }
+
+    #[mononoke::test]
+    fn test_reader_changes() {
+        use RawDerivedDataState as S;
+        let states = |states: &[(&str, RawDerivedDataState)]| {
+            comparable(
+                &states
+                    .iter()
+                    .map(|(name, state)| (*name, Some(*state), &[][..]))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            reader_changes(
+                &states(&[("r1", S::ENABLED), ("r2", S::DERIVED)]),
+                &states(&[("r1", S::ENABLED), ("r2", S::ENABLED)]),
+            ),
+            vec![
+                "fastlog readers move from r1 to r2: check r2 is derived for every commit"
+                    .to_owned()
+            ],
+            "readers use the newest ENABLED regeneration"
+        );
+        assert_eq!(
+            reader_changes(
+                &states(&[("r1", S::ENABLED)]),
+                &states(&[("r1", S::DERIVED)])
+            ),
+            vec!["fastlog is no longer read by default (it was r1)".to_owned()]
+        );
+        assert!(
+            reader_changes(
+                &states(&[("r2", S::ENABLED), ("r10", S::ENABLED)]),
+                &states(&[("r2", S::DERIVED), ("r10", S::ENABLED)]),
+            )
+            .is_empty(),
+            "r10 is newer than r2"
+        );
+    }
 }

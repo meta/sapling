@@ -167,6 +167,8 @@ use repos::RawXRepoSyncSourceConfigMapping;
 use repos::RawZelosConfig;
 
 use crate::convert::Convert;
+use crate::convert::derived_data::TypeConfigs;
+use crate::convert::derived_data::convert_derived_data_states;
 use crate::errors::ConfigurationError;
 
 #[cfg(test)]
@@ -804,15 +806,66 @@ impl Convert for RawDerivedDataConfig {
     type Output = DerivedDataConfig;
 
     fn convert(self) -> Result<Self::Output> {
+        let named_configs = self.enabled_config_name.is_some() || self.available_configs.is_some();
+        let generated = self.types.map(convert_derived_data_states).transpose()?;
+        let TypeConfigs {
+            enabled_config_name,
+            available_configs,
+            extra_types_available_for_read,
+            wbc_excluded_types,
+        } = match generated {
+            Some(generated) if !named_configs => {
+                ensure!(
+                    self.extra_types_available_for_read.is_none()
+                        && self.wbc_excluded_types.is_none(),
+                    "derived_data_config sets types and no named configs, so it must not set \
+                     extra_types_available_for_read or wbc_excluded_types"
+                );
+                generated
+            }
+            generated => {
+                let mut named = TypeConfigs {
+                    enabled_config_name: self.enabled_config_name.unwrap_or_default(),
+                    available_configs: self
+                        .available_configs
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(s, raw_config)| Ok((s, raw_config.convert()?)))
+                        .collect::<Result<_>>()?,
+                    extra_types_available_for_read: self
+                        .extra_types_available_for_read
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| DerivableType::from_name(&s))
+                        .collect::<Result<_>>()?,
+                    wbc_excluded_types: self
+                        .wbc_excluded_types
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| DerivableType::from_name(&s))
+                        .collect::<Result<_>>()?,
+                };
+                if let Some(name) = std::iter::once(&named.enabled_config_name)
+                    .chain(named.available_configs.keys())
+                    .find(|name| name.starts_with('_'))
+                {
+                    bail!(
+                        "derived-data config name {name:?} is reserved: names starting with _ are Mononoke's own"
+                    );
+                }
+                // While a spec migrates to `types`, the configs they generate are
+                // served beside the named ones, and the named enabled config stays
+                // the repo's.
+                if let Some(generated) = generated {
+                    named.available_configs.extend(generated.available_configs);
+                }
+                named
+            }
+        };
         Ok(DerivedDataConfig {
             scuba_table: self.scuba_table,
-            enabled_config_name: self.enabled_config_name.unwrap_or_default(),
-            available_configs: self
-                .available_configs
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(s, raw_config)| Ok((s, raw_config.convert()?)))
-                .collect::<Result<_, anyhow::Error>>()?,
+            enabled_config_name,
+            available_configs,
             bonsai_hg_mapping_scuba_table: self.bonsai_hg_mapping_scuba_table,
             remote_derivation_config: self
                 .remote_derivation_config
@@ -823,18 +876,8 @@ impl Convert for RawDerivedDataConfig {
                 .map(|blocked_derivation| blocked_derivation.convert())
                 .transpose()?
                 .unwrap_or_default(),
-            extra_types_available_for_read: self
-                .extra_types_available_for_read
-                .unwrap_or_default()
-                .into_iter()
-                .map(|s| DerivableType::from_name(&s))
-                .collect::<Result<_, _>>()?,
-            wbc_excluded_types: self
-                .wbc_excluded_types
-                .unwrap_or_default()
-                .into_iter()
-                .map(|s| DerivableType::from_name(&s))
-                .collect::<Result<_, _>>()?,
+            extra_types_available_for_read,
+            wbc_excluded_types,
             // Reads thrift field `pipeline_config_v2` (renamed from
             // `pipeline_config` so old binaries' JSON deserializer skips
             // the new shape instead of crashing on it). The in-memory
@@ -1852,6 +1895,102 @@ mod tests {
             stages: Default::default(),
             batch_size,
         }
+    }
+
+    #[mononoke::test]
+    fn test_derived_data_forms() -> Result<()> {
+        use std::collections::BTreeMap;
+        use std::collections::BTreeSet;
+
+        use metaconfig_types::DERIVED_DATA_AVAILABLE_CONFIG;
+        use metaconfig_types::DERIVED_DATA_DEFAULT_CONFIG;
+        use repos::RawDerivedDataRegeneration;
+        use repos::RawDerivedDataState;
+        use repos::RawDerivedTypeSettings;
+
+        let names = |config: &DerivedDataConfig| {
+            config
+                .available_configs
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        let named = RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(BTreeMap::from([(
+                "default".to_owned(),
+                RawDerivedDataTypesConfig {
+                    types: BTreeSet::from(["unodes".to_owned()]),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        };
+        let types = BTreeMap::from([(
+            "unodes".to_owned(),
+            RawDerivedTypeSettings {
+                regenerations: Some(BTreeMap::from([(
+                    "r1".to_owned(),
+                    RawDerivedDataRegeneration {
+                        state: Some(RawDerivedDataState::ENABLED),
+                        ..Default::default()
+                    },
+                )])),
+                ..Default::default()
+            },
+        )]);
+
+        let new = RawDerivedDataConfig {
+            types: Some(types.clone()),
+            ..Default::default()
+        }
+        .convert()?;
+        assert_eq!(new.enabled_config_name, DERIVED_DATA_DEFAULT_CONFIG);
+        assert_eq!(
+            names(&new),
+            BTreeSet::from([
+                DERIVED_DATA_AVAILABLE_CONFIG.to_owned(),
+                DERIVED_DATA_DEFAULT_CONFIG.to_owned()
+            ])
+        );
+
+        let both = RawDerivedDataConfig {
+            types: Some(types),
+            ..named.clone()
+        }
+        .convert()?;
+        assert_eq!(
+            both.enabled_config_name, "default",
+            "while a spec migrates, its named enabled config stays the repo's"
+        );
+        assert_eq!(
+            names(&both),
+            BTreeSet::from([
+                DERIVED_DATA_AVAILABLE_CONFIG.to_owned(),
+                DERIVED_DATA_DEFAULT_CONFIG.to_owned(),
+                "default".to_owned()
+            ])
+        );
+        assert_eq!(
+            both.available_configs[DERIVED_DATA_DEFAULT_CONFIG].types,
+            both.available_configs["default"].types
+        );
+
+        for name in ["_default", "_"] {
+            let mut reserved = named.clone();
+            reserved
+                .available_configs
+                .get_or_insert_default()
+                .insert(name.to_owned(), Default::default());
+            let err = reserved
+                .convert()
+                .expect_err("a reserved name must be refused");
+            assert!(
+                format!("{err:#}").contains(&format!("{name:?} is reserved")),
+                "{err:#}"
+            );
+        }
+        Ok(())
     }
 
     #[mononoke::test]
