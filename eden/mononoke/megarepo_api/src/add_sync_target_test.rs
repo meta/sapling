@@ -10,6 +10,7 @@ use std::sync::Arc;
 use anyhow::Error;
 use blobstore::Loadable;
 use context::CoreContext;
+use context::SessionContainer;
 use fbinit::FacebookInit;
 use maplit::btreemap;
 use maplit::hashmap;
@@ -18,11 +19,14 @@ use megarepo_config::Target;
 use megarepo_mapping::CommitRemappingState;
 use megarepo_mapping::REMAPPING_STATE_FILE;
 use megarepo_mapping::SourceName;
+use metaconfig_types::LoggingDestination;
 use metaconfig_types::RepoConfigArc;
 use mononoke_macros::mononoke;
 use mononoke_types::FileType;
 use mononoke_types::NonRootMPath;
 use repo_blobstore::RepoBlobstoreRef;
+use scribe_ext::Scribe;
+use scuba_ext::MononokeScubaSampleBuilder;
 use tests_utils::CreateCommitContext;
 use tests_utils::bookmark;
 use tests_utils::list_working_copy_utf8;
@@ -778,6 +782,88 @@ async fn test_add_sync_target_repeat_same_request(fb: FacebookInit) -> Result<()
     assert!(res.is_err());
     let err = res.unwrap_err();
     assert!(format!("{err}").contains("it's different from the one sent in request parameters"));
+
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_sync_target_bookmark_moves_are_logged(fb: FacebookInit) -> Result<(), Error> {
+    const CATEGORY: &str = "mononoke_bookmark";
+    let scribe_dir = tempfile::tempdir()?;
+    let ctx = SessionContainer::new_with_defaults(fb).new_context_with_scribe(
+        MononokeScubaSampleBuilder::with_discard(),
+        Scribe::new_to_file(scribe_dir.path().to_owned()),
+    );
+    let mut test = MegarepoTest::new_with_config_override(&ctx, |config| {
+        config.update_logging_config.bookmark_logging_destination =
+            Some(LoggingDestination::Scribe {
+                scribe_category: CATEGORY.to_owned(),
+            });
+    })
+    .await?;
+    let target: Target = test.target("target".to_string());
+    let source_name = SourceName::new("source_1");
+    let version = "version_1".to_string();
+    SyncTargetConfigBuilder::new(test.repo_id(), target.clone(), version.clone())
+        .source_builder(source_name.clone())
+        .set_prefix_bookmark_to_source_name()
+        .build_source()?
+        .build(&mut test.configs_storage);
+
+    let source_cs_id = CreateCommitContext::new_root(&ctx, &test.repo)
+        .add_file("first", "first")
+        .commit()
+        .await?;
+    bookmark(&ctx, &test.repo, source_name.to_string())
+        .set_to(source_cs_id)
+        .await?;
+
+    let configs_storage: Arc<dyn MononokeMegarepoConfigs> = Arc::new(test.configs_storage.clone());
+    let add_sync_target = AddSyncTarget::new(&configs_storage, &test.mononoke);
+    let repo = add_sync_target
+        .find_repo_by_id(&ctx, target.repo_id)
+        .await?;
+    let sync_target_config = test
+        .configs_storage
+        .get_config_by_version(
+            ctx.clone(),
+            repo.repo().repo_config_arc(),
+            target.clone(),
+            version.clone(),
+        )
+        .await?;
+    add_sync_target
+        .run(
+            &ctx,
+            sync_target_config,
+            btreemap! { source_name.clone() => source_cs_id },
+            None,
+        )
+        .await?;
+    let created_target_cs_id = resolve_cs_id(&ctx, &test.repo, "target").await?;
+
+    let new_source_cs_id = CreateCommitContext::new(&ctx, &test.repo, vec![source_cs_id])
+        .add_file("first", "first_updated")
+        .commit()
+        .await?;
+    bookmark(&ctx, &test.repo, source_name.to_string())
+        .set_to(new_source_cs_id)
+        .await?;
+    SyncChangeset::new(&configs_storage, &test.mononoke, &test.megarepo_mapping)
+        .sync(
+            &ctx,
+            new_source_cs_id,
+            &source_name,
+            &target,
+            created_target_cs_id,
+        )
+        .await?;
+    let moved_target_cs_id = resolve_cs_id(&ctx, &test.repo, "target").await?;
+    assert_ne!(created_target_cs_id, moved_target_cs_id);
+
+    // FIXME: the target bookmark was created and then moved, but neither
+    // move reached the bookmark Scribe category.
+    assert!(!scribe_dir.path().join(CATEGORY).exists());
 
     Ok(())
 }

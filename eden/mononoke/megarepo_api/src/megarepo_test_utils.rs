@@ -27,6 +27,7 @@ use megarepo_mapping::Source;
 use megarepo_mapping::SourceMappingRules;
 use megarepo_mapping::SourceName;
 use megarepo_mapping::SyncTargetConfig;
+use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigArc;
 use mononoke_api::Mononoke;
 use mononoke_api::MononokeRepo;
@@ -51,9 +52,16 @@ pub struct MegarepoTest<R> {
 
 impl MegarepoTest<Repo> {
     pub async fn new(ctx: &CoreContext) -> Result<Self, Error> {
+        Self::new_with_config_override(ctx, |_| {}).await
+    }
+
+    pub async fn new_with_config_override(
+        ctx: &CoreContext,
+        config_override: impl FnOnce(&mut RepoConfig),
+    ) -> Result<Self, Error> {
         let id = RepositoryId::new(0);
         let mut factory = TestRepoFactory::new(ctx.fb)?;
-        factory.with_id(id);
+        factory.with_id(id).with_config_override(config_override);
         let megarepo_mapping = factory.megarepo_mapping();
         let repo: Repo = factory.build().await?;
         let mononoke =

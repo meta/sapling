@@ -54,6 +54,9 @@ fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperiment
 maplit = "1.0"
 mononoke_macros = { version = "0.1.0", path = "../common/mononoke_macros" }
 mononoke_types-mocks = { version = "0.1.0", path = "../mononoke_types/mocks" }
+scribe_ext = { version = "0.1.0", path = "../common/scribe_ext" }
+scuba_ext = { version = "0.1.0", path = "../common/scuba_ext" }
+tempfile = "3.27.0"
 test_repo_factory = { version = "0.1.0", path = "../repo_factory/test_repo_factory" }
 tests_utils = { version = "0.1.0", path = "../tests/utils" }
 
