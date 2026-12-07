@@ -89,7 +89,7 @@ ServerState::ServerState(
       edenFsEventsLogger_{std::make_shared<EdenFsEventsLogger>(xplatLogger)},
       notificationsStructuredLogger_{std::move(notificationsStructuredLogger)},
       errorLogger_{std::move(errorLogger)},
-      faultInjector_{std::make_unique<FaultInjector>(enableFaultDetection)},
+      faultInjector_{std::make_shared<FaultInjector>(enableFaultDetection)},
       nfsEventBase_{nfsEventBase},
       nfs_{
           initialConfig.enableNfsServer.getValue()

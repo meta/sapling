@@ -237,6 +237,14 @@ class ServerState {
     return *faultInjector_;
   }
 
+  /**
+   * For a caller that may still be inside a fault check when the ServerState
+   * is destroyed.
+   */
+  const std::shared_ptr<FaultInjector>& getSharedFaultInjector() const {
+    return faultInjector_;
+  }
+
   const std::shared_ptr<Notifier>& getNotifier() {
     return notifier_;
   }
@@ -296,7 +304,7 @@ class ServerState {
   std::shared_ptr<EdenFsEventsLogger> edenFsEventsLogger_;
   std::shared_ptr<StructuredLogger> notificationsStructuredLogger_;
   std::shared_ptr<ErrorLogger> errorLogger_;
-  std::unique_ptr<FaultInjector> const faultInjector_;
+  std::shared_ptr<FaultInjector> const faultInjector_;
   folly::EventBase* const nfsEventBase_;
   std::shared_ptr<NfsServer> nfs_;
 

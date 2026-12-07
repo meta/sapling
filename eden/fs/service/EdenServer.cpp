@@ -5085,11 +5085,13 @@ void EdenServer::scheduleRunningMountHealthCheck(
       std::move(progress));
   logContext->count(&MountHealthCheckStats::probes);
 
-  // Only tests turn on fault injection. Otherwise this stays empty, so a probe
-  // never holds ServerState and never becomes its last owner.
-  auto faultInjectionState = serverState_->getFaultInjector().isEnabled()
-      ? std::weak_ptr<ServerState>{serverState_}
-      : std::weak_ptr<ServerState>{};
+  // Only tests turn on fault injection. A probe can still be inside a fault
+  // when EdenServer is destroyed, so it holds the FaultInjector and never
+  // ServerState: as the last owner it would destroy the NFS servers after
+  // nfsEventBaseThread_ is gone.
+  auto faultInjector = serverState_->getFaultInjector().isEnabled()
+      ? std::weak_ptr<FaultInjector>{serverState_->getSharedFaultInjector()}
+      : std::weak_ptr<FaultInjector>{};
 
   auto config = serverState_->getEdenConfig();
   const auto hangThreshold = config->mountHealthCheckHangThreshold.getValue();
@@ -5111,7 +5113,7 @@ void EdenServer::scheduleRunningMountHealthCheck(
        logContext,
        options,
        hangThreshold,
-       serverState = std::move(faultInjectionState)]() {
+       faultInjector = std::move(faultInjector)]() {
         auto& progress = *logContext->progress;
         const auto now = std::chrono::steady_clock::now();
         progress.start(now);
@@ -5127,9 +5129,8 @@ void EdenServer::scheduleRunningMountHealthCheck(
         }
         scheduleMountHealthCheckRuntimeTimeout(
             completed, logContext, hangThreshold);
-        if (auto state = serverState.lock()) {
-          state->getFaultInjector().check(
-              "mountHealthCheck", logContext->mountPath);
+        if (auto injector = faultInjector.lock()) {
+          injector->check("mountHealthCheck", logContext->mountPath);
         }
         auto issue = checkRunningEdenMountHealth(
             logContext->mountPath, &progress, options);
