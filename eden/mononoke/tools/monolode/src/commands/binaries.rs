@@ -47,9 +47,16 @@ pub(crate) struct RefreshArgs {
 }
 
 /// The checkout to build from: the one the current directory is in, else
-/// the one recorded at init.
+/// the one recorded in `monolode.json` by `init` or an earlier refresh.
 fn checkout(deployment: &LocalDeployment) -> Result<PathBuf> {
-    buck::find_fbsource_root().or_else(|err| deployment.state.checkout.clone().ok_or(err))
+    buck::find_fbsource_root().or_else(|err| {
+        deployment.state.checkout.clone().ok_or_else(|| {
+            err.context(
+                "this local deployment has no recorded checkout; run `monolode binaries refresh` \
+                 once from inside an fbsource checkout to record it",
+            )
+        })
+    })
 }
 
 pub(crate) fn run(
