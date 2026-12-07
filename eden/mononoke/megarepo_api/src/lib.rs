@@ -18,6 +18,7 @@ use anyhow::Error;
 use anyhow::anyhow;
 use anyhow::bail;
 use async_once_cell::AsyncOnceCell;
+use bonsai_git_mapping::BonsaiGitMappingRef;
 use bonsai_hg_mapping::BonsaiHgMappingRef;
 use bookmarks::BookmarksRef;
 use change_target_config::ChangeTargetConfig;
@@ -74,7 +75,8 @@ mod remerge_source;
 mod remerge_source_test;
 mod sync_changeset;
 
-pub trait Repo = BonsaiHgMappingRef
+pub trait Repo = BonsaiGitMappingRef
+    + BonsaiHgMappingRef
     + BookmarksRef
     + CommitGraphRef
     + CommitGraphWriterRef

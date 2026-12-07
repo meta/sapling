@@ -17,6 +17,7 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use blobstore::Loadable;
 use bookmarks::BookmarkKey;
+use bookmarks::BookmarkKind;
 use bookmarks::BookmarkUpdateReason;
 use bookmarks::BookmarksRef;
 use bulk_derivation::BulkDerivation;
@@ -71,6 +72,9 @@ use mononoke_types::NonRootMPath;
 use mononoke_types::RepositoryId;
 use mononoke_types::path::MPath;
 use repo_authorization::AuthorizationContext;
+use repo_update_logger::BookmarkInfo;
+use repo_update_logger::BookmarkOperation;
+use repo_update_logger::log_bookmark_operation;
 use sorted_vector_map::SortedVectorMap;
 use tracing::Instrument;
 use tracing::info;
@@ -909,6 +913,7 @@ pub trait MegarepoOp<R> {
                 "failed to create a bookmark, possibly because of race condition"
             )));
         }
+        log_bookmark_move(ctx, repo, bookmark, BookmarkOperation::Create(cs_id)).await;
         Ok(())
     }
 
@@ -968,6 +973,13 @@ pub trait MegarepoOp<R> {
                 "failed to move a bookmark, possibly because of race condition"
             )));
         }
+        log_bookmark_move(
+            ctx,
+            repo,
+            bookmark,
+            BookmarkOperation::Update(from_cs_id, to_cs_id),
+        )
+        .await;
         Ok(())
     }
 
@@ -1386,6 +1398,28 @@ pub(crate) async fn derive_all_types_remotely(
         .await?;
     }
     Ok(())
+}
+
+async fn log_bookmark_move(
+    ctx: &CoreContext,
+    repo: &impl Repo,
+    bookmark_name: BookmarkKey,
+    operation: BookmarkOperation,
+) {
+    if !justknobs::eval(
+        "scm/mononoke:enable_megarepo_bookmark_logging",
+        None,
+        Some(repo.repo_identity().name()),
+    ) {
+        return;
+    }
+    let info = BookmarkInfo {
+        bookmark_name,
+        bookmark_kind: BookmarkKind::PullDefaultPublishing,
+        operation,
+        reason: BookmarkUpdateReason::XRepoSync,
+    };
+    log_bookmark_operation(ctx, repo, &info).await;
 }
 
 pub(crate) async fn derive_all_types(
