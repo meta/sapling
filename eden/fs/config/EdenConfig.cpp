@@ -189,6 +189,15 @@ void EdenConfig::reload() {
   }
 }
 
+void EdenConfig::replaceSource(std::shared_ptr<ConfigSource> source) {
+  const auto type = source->getSourceType();
+  XCHECK_NE(ConfigSourceType::Default, type)
+      << "May not provide a ConfigSource of type Default. Default is prepopulated.";
+  clearAll(type);
+  source->reload(*substitutions_, configMap_);
+  configSources_[ConfigSettingBase::getIdx(type)] = std::move(source);
+}
+
 std::shared_ptr<const EdenConfig> EdenConfig::maybeReload() const {
   std::shared_ptr<EdenConfig> newConfig;
 

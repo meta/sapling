@@ -129,6 +129,14 @@ class EdenConfig : private ConfigSettingManager {
   void reload();
 
   /**
+   * Replaces the ConfigSource of the type of `source` with `source`:
+   * - Removes the values of the old ConfigSource of that type.
+   * - Applies `source` to the ConfigSettings.
+   * The precedence comes from the type, so it does not change.
+   */
+  void replaceSource(std::shared_ptr<ConfigSource> source);
+
+  /**
    * If any ConfigSources are stale, clones this EdenConfig and applies the
    * updated sources to the ConfigSettings.
    *

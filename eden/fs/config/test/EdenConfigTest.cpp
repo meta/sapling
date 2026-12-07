@@ -21,6 +21,7 @@
 #include "eden/common/utils/Bug.h"
 #include "eden/common/utils/FileUtils.h"
 #include "eden/common/utils/PathFuncs.h"
+#include "eden/fs/config/ConfigSource.h"
 #include "eden/fs/config/MinVersionGate.h"
 #include "eden/fs/config/TomlFileConfigSource.h"
 
@@ -140,6 +141,20 @@ class EdenConfigTest : public ::testing::Test {
     testPathMap_[simpleOverRideTest_] =
         std::tuple<AbsolutePath, AbsolutePath, AbsolutePath>(
             systemConfigPath, dynamicConfigPath, userConfigPath);
+  }
+
+  AbsolutePath writeConfigFile(PathComponentPiece name, std::string_view data) {
+    auto path = rootTestDir_ + name;
+    writeFile(path, folly::StringPiece{data}).value();
+    return path;
+  }
+
+  std::shared_ptr<EdenConfig> makeConfig(EdenConfig::SourceVector sources) {
+    return std::make_shared<EdenConfig>(
+        getDefaultVariables(),
+        testHomeDir_,
+        systemConfigDir_,
+        std::move(sources));
   }
 
   ConfigVariables getDefaultVariables() {
@@ -884,4 +899,67 @@ TEST_F(EdenConfigTest, getValueByFullKey) {
       edenConfig->getValueByFullKey("ill-formed-key"),
       std::runtime_error,
       "ill-formed");
+}
+
+TEST_F(EdenConfigTest, replaceSourceKeepsThePrecedenceOfTheType) {
+  auto edenConfig = makeConfig(
+      {std::make_shared<TomlFileConfigSource>(
+           writeConfigFile(
+               "system.rc"_pc,
+               "[treecache]\nminimum-items = \"20\"\n"
+               "[thrift]\nprefetch-blob-batch-size = \"1\"\n"),
+           ConfigSourceType::SystemConfig),
+       std::make_shared<NullConfigSource>(ConfigSourceType::Dynamic),
+       std::make_shared<TomlFileConfigSource>(
+           writeConfigFile(
+               "user.rc"_pc, "[thrift]\nprefetch-blob-batch-size = \"3\"\n"),
+           ConfigSourceType::UserConfig)});
+  EXPECT_EQ(20, edenConfig->inMemoryTreeCacheMinimumItems.getValue());
+
+  const auto dynamicPath = writeConfigFile(
+      "dynamic.rc"_pc,
+      "[treecache]\nminimum-items = \"30\"\n"
+      "[thrift]\nprefetch-blob-batch-size = \"2\"\n");
+  edenConfig->replaceSource(
+      std::make_shared<TomlFileConfigSource>(
+          dynamicPath, ConfigSourceType::Dynamic));
+
+  EXPECT_EQ(30, edenConfig->inMemoryTreeCacheMinimumItems.getValue());
+  EXPECT_EQ(3, edenConfig->prefetchBlobBatchSize.getValue());
+  const auto data = edenConfig->toThriftConfigData();
+  EXPECT_EQ(
+      absolutePathToThrift(dynamicPath),
+      *data.values()->at("treecache:minimum-items").sourcePath());
+}
+
+TEST_F(EdenConfigTest, replaceSourceRemovesTheValuesOfTheOldSource) {
+  auto edenConfig = makeConfig({std::make_shared<TomlFileConfigSource>(
+      writeConfigFile("old.rc"_pc, "[treecache]\nminimum-items = \"30\"\n"),
+      ConfigSourceType::Dynamic)});
+  EXPECT_EQ(30, edenConfig->inMemoryTreeCacheMinimumItems.getValue());
+
+  edenConfig->replaceSource(
+      std::make_shared<TomlFileConfigSource>(
+          writeConfigFile("new.rc"_pc, "[thrift]\n"),
+          ConfigSourceType::Dynamic));
+
+  EXPECT_EQ(
+      ConfigSourceType::Default,
+      edenConfig->inMemoryTreeCacheMinimumItems.getSourceType());
+}
+
+TEST_F(EdenConfigTest, maybeReloadReadsTheReplacedSource) {
+  auto edenConfig = makeConfig(
+      {std::make_shared<NullConfigSource>(ConfigSourceType::Dynamic)});
+  const auto dynamicPath =
+      writeConfigFile("dynamic.rc"_pc, "[treecache]\nminimum-items = \"30\"\n");
+  edenConfig->replaceSource(
+      std::make_shared<TomlFileConfigSource>(
+          dynamicPath, ConfigSourceType::Dynamic));
+
+  writeConfigFile("dynamic.rc"_pc, "[treecache]\nminimum-items = \"400\"\n");
+  auto reloaded = edenConfig->maybeReload();
+
+  ASSERT_NE(nullptr, reloaded);
+  EXPECT_EQ(400, reloaded->inMemoryTreeCacheMinimumItems.getValue());
 }
