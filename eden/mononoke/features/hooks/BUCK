@@ -59,7 +59,7 @@ rust_library(
         "//configerator/structs/infrasec/if:acl-rust",
         "//crewmate/rust:crewmate_access",
         "//crypto/keychain_service:if-rust",
-        "//crypto/keychain_service:if-rust-srclients",
+        "//crypto/secrets/lib/rust:secret_client_factory",
         "//eden/mononoke/blobstore:blobstore",
         "//eden/mononoke/common/facebook/thrift_client:thrift_client",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
