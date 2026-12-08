@@ -791,6 +791,40 @@ _STARTUP_NOTICE = (
     "Starting EdenFS. The startup output will show when the start is complete."
 )
 
+# `systemctl` prints this line when the user manager closes the D-Bus
+# connection before the job ends.
+_SYSTEMCTL_BUS_DISCONNECT = "D-Bus connection terminated while waiting for jobs"
+
+# `systemctl --user` prints this text when it cannot connect to the private
+# socket of the user manager. The errno text follows it.
+_SYSTEMCTL_CONNECT_FAILURE = "Failed to connect to user scope bus via local transport: "
+
+_SYSTEMCTL_START_RETRIES = 2
+_SYSTEMCTL_RECONNECT_TIMEOUT_SECONDS = 30.0
+_SYSTEMCTL_RECONNECT_INTERVAL_SECONDS = 1.0
+
+
+def _run_systemctl(
+    command: List[str], env: Dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, capture_output=True, text=True, env=env)
+
+
+def _start_again_when_connected(
+    command: List[str], env: Dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run the `systemctl` `command` again. While `systemctl` cannot connect
+    to the user manager, wait 1 second and run it again. Stop 30 seconds
+    after the first run. Return the last result."""
+    # The re-executed manager accepts connections only after it loads all
+    # units.
+    deadline = time.monotonic() + _SYSTEMCTL_RECONNECT_TIMEOUT_SECONDS
+    result = _run_systemctl(command, env)
+    while _SYSTEMCTL_CONNECT_FAILURE in result.stderr and time.monotonic() < deadline:
+        time.sleep(_SYSTEMCTL_RECONNECT_INTERVAL_SECONDS)
+        result = _run_systemctl(command, env)
+    return result
+
 
 def _launch_daemon(
     instance: EdenInstance, cmd: List[str], env: Dict[str, str]
@@ -846,12 +880,15 @@ def _systemctl_start_or_reload(
 
     print_stderr(_STARTUP_NOTICE)
     start_time = time.time()
-    result = subprocess.run(
-        ["systemctl", "--user", action, unit],
-        capture_output=True,
-        text=True,
-        env=systemd_env,
-    )
+    command = ["systemctl", "--user", action, unit]
+    result = _run_systemctl(command, systemd_env)
+    # A re-execution of the user manager closes the D-Bus connection of
+    # `systemctl`. The start job continues. A new start waits for that job.
+    max_retries = _SYSTEMCTL_START_RETRIES if action == "start" else 0
+    retries = 0
+    while retries < max_retries and _SYSTEMCTL_BUS_DISCONNECT in result.stderr:
+        retries += 1
+        result = _start_again_when_connected(command, systemd_env)
     rc = result.returncode
 
     # Display the daemon's startup output captured by systemd (StandardOutput=file:).
@@ -864,6 +901,9 @@ def _systemctl_start_or_reload(
         "success": rc == 0,
         "exit_code": rc,
     }
+    if action == "start":
+        # The number of new starts after a closed D-Bus connection.
+        sample_kwargs["retry"] = retries
     if result.stderr:
         sample_kwargs["error"] = result.stderr
     if rc != 0:
