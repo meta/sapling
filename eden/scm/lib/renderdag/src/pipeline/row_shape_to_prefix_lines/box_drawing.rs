@@ -21,23 +21,41 @@ use crate::pipeline::types::PrefixLineKind;
 use crate::pipeline::types::PrefixLinePart;
 use crate::pipeline::types::PrefixLineRenderer;
 
-mod glyph {
-    pub(super) const SPACE: usize = 0;
-    pub(super) const HORIZONTAL: usize = 1;
-    pub(super) const PARENT: usize = 2;
-    pub(super) const ANCESTOR: usize = 3;
-    pub(super) const MERGE_LEFT: usize = 4;
-    pub(super) const MERGE_RIGHT: usize = 5;
-    pub(super) const MERGE_BOTH: usize = 6;
-    pub(super) const FORK_LEFT: usize = 7;
-    pub(super) const FORK_RIGHT: usize = 8;
-    pub(super) const FORK_BOTH: usize = 9;
-    pub(super) const JOIN_LEFT: usize = 10;
-    pub(super) const JOIN_RIGHT: usize = 11;
-    pub(super) const JOIN_BOTH: usize = 12;
-    pub(super) const TERMINATION: usize = 13;
-    pub(super) const ANCESTOR_ONCE: usize = 14;
-    pub(super) const COUNT: usize = 15;
+pub mod glyph {
+    //! Named indices into [`BoxDrawingGlyphSet::GLYPHS`](super::BoxDrawingGlyphSet::GLYPHS).
+
+    /// Blank cell.
+    pub const SPACE: usize = 0;
+    /// Horizontal connector.
+    pub const HORIZONTAL: usize = 1;
+    /// Vertical line to a parent.
+    pub const PARENT: usize = 2;
+    /// Vertical line to an indirect ancestor in persistent dash mode.
+    pub const ANCESTOR: usize = 3;
+    /// Upward line turning left.
+    pub const MERGE_LEFT: usize = 4;
+    /// Upward line turning right.
+    pub const MERGE_RIGHT: usize = 5;
+    /// Upward line branching left and right.
+    pub const MERGE_BOTH: usize = 6;
+    /// Downward line turning left.
+    pub const FORK_LEFT: usize = 7;
+    /// Downward line turning right.
+    pub const FORK_RIGHT: usize = 8;
+    /// Downward line branching left and right.
+    pub const FORK_BOTH: usize = 9;
+    /// Vertical line with a branch to the left.
+    pub const JOIN_LEFT: usize = 10;
+    /// Vertical line with a branch to the right.
+    pub const JOIN_RIGHT: usize = 11;
+    /// Vertical line with branches to both sides.
+    pub const JOIN_BOTH: usize = 12;
+    /// End of a line whose parent or ancestor is not shown.
+    pub const TERMINATION: usize = 13;
+    /// Vertical line to an indirect ancestor in one-shot dash mode.
+    pub const ANCESTOR_ONCE: usize = 14;
+    /// Number of entries in a glyph table.
+    pub const COUNT: usize = 15;
 }
 
 const SQUARE_GLYPHS: [&str; glyph::COUNT] = [
@@ -68,10 +86,27 @@ const DEC_GLYPHS: [&str; glyph::COUNT] = [
 
 /// Glyph table used by box-drawing prefix line renderers.
 pub trait BoxDrawingGlyphSet {
-    /// The glyph table for this box-drawing style.
+    /// The glyph table for this box-drawing style, indexed by [`glyph`] constants.
     /// Each entry contains a column glyph followed by a space or horizontal
     /// glyph, optionally wrapped in DEC special graphics escape sequences.
-    /// The last entry draws vertical ancestor lines for `DashStyle::Once`.
+    ///
+    /// To override selected glyphs, copy a built-in table and replace entries
+    /// by name rather than by numeric index:
+    ///
+    /// ```
+    /// use renderdag::pipeline::row_shape_to_prefix_lines::box_drawing::BoxDrawingGlyphSet;
+    /// use renderdag::pipeline::row_shape_to_prefix_lines::box_drawing::Curved;
+    /// use renderdag::pipeline::row_shape_to_prefix_lines::box_drawing::glyph;
+    ///
+    /// struct Custom;
+    /// impl BoxDrawingGlyphSet for Custom {
+    ///     const GLYPHS: &'static [&'static str; glyph::COUNT] = &{
+    ///         let mut glyphs = *Curved::GLYPHS;
+    ///         glyphs[glyph::PARENT] = "┃ ";
+    ///         glyphs
+    ///     };
+    /// }
+    /// ```
     const GLYPHS: &'static [&'static str; glyph::COUNT];
 
     /// Override the glyph for a link-line cell before it is reduced to a box
