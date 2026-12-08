@@ -28,6 +28,8 @@
     "@typescript-eslint/consistent-type-imports": "error",
     "@typescript-eslint/no-explicit-any": "error",
 
+    "react/no-danger": "error",
+
     "curly": "error",
     "dot-notation": "error",
     "no-await-in-loop": "error",

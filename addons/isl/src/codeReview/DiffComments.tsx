@@ -49,6 +49,7 @@ function Comment({comment, isTopLevel}: {comment: DiffComment; isTopLevel?: bool
             </Link>
           )}
           <div className={css.commentContent}>
+            {/* eslint-disable-next-line react/no-danger -- comment HTML rendered by the code review server */}
             <div className="rendered-markup" dangerouslySetInnerHTML={{__html: comment.html}} />
           </div>
           {comment.suggestedChange != null && comment.suggestedChange.patch != null && (

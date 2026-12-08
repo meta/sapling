@@ -42,6 +42,7 @@ export function RenderMarkup({children}: {children: string}) {
   // TODO: We could consider using DOM purify to sanitize this HTML,
   // though this html is coming directly from a trusted server.
   return renderedHtml != null ? (
+    // eslint-disable-next-line react/no-danger -- HTML the code review server rendered from markup
     <div className="rendered-markup" dangerouslySetInnerHTML={{__html: renderedHtml}} />
   ) : (
     <div>{children}</div>
