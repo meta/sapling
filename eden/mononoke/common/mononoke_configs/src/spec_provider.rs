@@ -20,6 +20,7 @@ mod oss;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
 use metaconfig_parser::ServiceManifest;
@@ -90,7 +91,8 @@ impl SpecSource {
 
     /// The config of the repo called `name` from `spec` on `tier`, resolved
     /// with `manifest`'s storage configs and presets. A listed repo must match
-    /// its manifest entry; a repo found by name has none.
+    /// its manifest entry; a repo found by name has none, and must not take
+    /// the repo id of a repo the manifest lists.
     pub(crate) fn repo_config(
         self,
         manifest: &ServiceManifest,
@@ -101,8 +103,20 @@ impl SpecSource {
         if !self.decided_by_spec() {
             return manifest.repo_config(name, spec, tier);
         }
-        parse_repo_spec(spec, tier, &manifest.storage, manifest.presets.as_ref())
-            .with_context(|| format!("Failed to parse RepoSpec for repo {name}"))
+        let config = parse_repo_spec(spec, tier, &manifest.storage, manifest.presets.as_ref())
+            .with_context(|| format!("Failed to parse RepoSpec for repo {name}"))?;
+        if let Some(listed) = manifest
+            .repos()
+            .iter()
+            .find(|entry| entry.repo_id == config.repoid.id())
+        {
+            bail!(
+                "Repo {name} has repo id {}, which the manifest lists for repo {}",
+                config.repoid,
+                listed.repo_name
+            );
+        }
+        Ok(config)
     }
 }
 
