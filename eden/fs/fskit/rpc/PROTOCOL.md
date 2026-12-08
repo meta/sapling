@@ -49,6 +49,15 @@ child, parent, removed, moved, and overwritten attributes needed by FSKit. A
 Lookup response carries the name as the directory stores it (`name`) when that
 is not the requested name byte for byte, as on a case-insensitive mount.
 
+Remove, Rmdir, and Rename requests name their items by directory and name, and
+the daemon acts on what those names hold when the request runs. After a checkout
+that can be another inode than the one the kernel looked up, so the inode
+numbers in a response can differ from the extension's items. The removed and
+overwritten attributes in a response are those of the items under the names,
+read before the operation, and the parent attributes are read after it. The
+moved attributes are read after the rename, and are the ones from before it only
+when that read fails.
+
 The initial Hello exchange advertises protocol version, feature bits, and the
 three size limits. The mount fails when this exchange cannot complete.
 

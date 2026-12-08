@@ -52,6 +52,10 @@ class MetadataDispatcher final : public FSKitDispatcher {
     child_.st_mode = S_IFREG | 0644;
     child_.st_nlink = 1;
     child_.st_size = contents_.size();
+    overwritten_.st_ino = 84;
+    overwritten_.st_mode = S_IFREG | 0600;
+    overwritten_.st_nlink = 1;
+    overwritten_.st_size = 4;
   }
 
   ImmediateFuture<struct stat> getattr(
@@ -207,23 +211,47 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return createChild(parent, mode);
   }
 
-  ImmediateFuture<RemoveRes>
-  unlink(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
-    unsupported();
+  ImmediateFuture<RemoveRes> unlink(
+      InodeNumber parent,
+      PathComponent name,
+      const ObjectFetchContextPtr&) override {
+    return removeChild(parent, name);
   }
 
-  ImmediateFuture<RemoveRes>
-  rmdir(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
-    unsupported();
+  ImmediateFuture<RemoveRes> rmdir(
+      InodeNumber parent,
+      PathComponent name,
+      const ObjectFetchContextPtr&) override {
+    {
+      std::lock_guard guard{mutex_};
+      ++rmdirs_;
+    }
+    return removeChild(parent, name);
   }
 
   ImmediateFuture<RenameRes> rename(
-      InodeNumber,
-      PathComponent,
-      InodeNumber,
-      PathComponent,
+      InodeNumber sourceParent,
+      PathComponent sourceName,
+      InodeNumber destinationParent,
+      PathComponent destinationName,
       const ObjectFetchContextPtr&) override {
-    unsupported();
+    if (sourceParent != InodeNumber{1} || destinationParent != InodeNumber{1} ||
+        sourceName == PathComponent{"missing"}) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    std::lock_guard guard{mutex_};
+    ++renames_;
+    RenameRes result{
+        child_,
+        root_,
+        root_,
+        destinationName == PathComponent{"overwritten"}
+            ? std::optional<struct stat>{overwritten_}
+            : std::nullopt};
+    // Lets a test tell the destination directory's attributes from the
+    // source directory's, which is the same directory here.
+    ++result.toDir.st_nlink;
+    return result;
   }
 
   ImmediateFuture<ReaddirRes> readdir(
@@ -321,6 +349,16 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return lastReaddirPageSize_;
   }
 
+  int renames() {
+    std::lock_guard guard{mutex_};
+    return renames_;
+  }
+
+  int rmdirs() {
+    std::lock_guard guard{mutex_};
+    return rmdirs_;
+  }
+
   void reclaim(InodeNumber ino, uint64_t count) override {
     {
       std::lock_guard guard{mutex_};
@@ -359,6 +397,16 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return CreateRes{InodeNumber{42}, child_, root_};
   }
 
+  ImmediateFuture<RemoveRes> removeChild(
+      InodeNumber parent,
+      const PathComponent& name) {
+    if (parent != InodeNumber{1} || name == PathComponent{"missing"}) {
+      throw std::system_error(ENOENT, std::generic_category());
+    }
+    std::lock_guard guard{mutex_};
+    return RemoveRes{child_, root_};
+  }
+
   [[noreturn]] static void unsupported() {
     throw std::system_error(ENOTSUP, std::generic_category());
   }
@@ -387,6 +435,9 @@ class MetadataDispatcher final : public FSKitDispatcher {
   bool blockedGetattrsReleased_{false};
   struct stat root_{};
   struct stat child_{};
+  struct stat overwritten_{};
+  int renames_{0};
+  int rmdirs_{0};
   std::string contents_{"hello fskit\n"};
   std::vector<std::pair<uint64_t, uint64_t>> reclaimed_;
 };
@@ -1807,6 +1858,116 @@ TEST_F(FSKitRpcChannelTest, createOperationsReturnChildAndParentAttributes) {
       clientSocket_.fd(),
       makeFrame(fskit::rpc::Opcode::Reclaim, 0, reclaim.SerializeAsString()));
   EXPECT_TRUE(dispatcher_->waitForReclaim(42, 4));
+}
+
+TEST_F(FSKitRpcChannelTest, destructiveOperationsReturnCompoundAttributes) {
+  completeHello();
+
+  fskit::rpc::v1::RemoveRequest remove;
+  remove.set_parent_inode(1);
+  remove.set_name("child");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Remove, 10, remove.SerializeAsString()));
+  auto removeFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, removeFrame.header.error);
+  fskit::rpc::v1::RemoveResponse removeResponse;
+  ASSERT_TRUE(removeResponse.ParseFromString(removeFrame.payload));
+  EXPECT_EQ(42, removeResponse.removed_attributes().inode());
+  EXPECT_EQ(1, removeResponse.parent_attributes().inode());
+
+  fskit::rpc::v1::RenameRequest rename;
+  rename.set_source_parent_inode(1);
+  rename.set_source_name("child");
+  rename.set_destination_parent_inode(1);
+  rename.set_destination_name("overwritten");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rename, 11, rename.SerializeAsString()));
+  auto renameFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, renameFrame.header.error);
+  fskit::rpc::v1::RenameResponse renameResponse;
+  ASSERT_TRUE(renameResponse.ParseFromString(renameFrame.payload));
+  EXPECT_EQ(42, renameResponse.moved_attributes().inode());
+  EXPECT_EQ(S_IFREG | 0644, renameResponse.moved_attributes().mode());
+  EXPECT_EQ(1, renameResponse.source_parent_attributes().inode());
+  EXPECT_EQ(1, renameResponse.destination_parent_attributes().inode());
+  EXPECT_EQ(84, renameResponse.overwritten_attributes().inode());
+  EXPECT_EQ(1, dispatcher_->renames());
+}
+
+TEST_F(FSKitRpcChannelTest, rmdirCallsTheDispatchersRmdir) {
+  completeHello();
+  fskit::rpc::v1::RemoveRequest remove;
+  remove.set_parent_inode(1);
+  remove.set_name("child");
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rmdir, 10, remove.SerializeAsString()));
+
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::RemoveResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(1, response.parent_attributes().inode());
+  EXPECT_EQ(1, dispatcher_->rmdirs());
+}
+
+TEST_F(FSKitRpcChannelTest, renameRepliesWithTheDispatchersError) {
+  completeHello();
+  fskit::rpc::v1::RenameRequest rename;
+  rename.set_source_parent_inode(1);
+  // The test dispatcher has every name but this one.
+  rename.set_source_name("missing");
+  rename.set_destination_parent_inode(1);
+  rename.set_destination_name("renamed");
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rename, 10, rename.SerializeAsString()));
+
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(ENOENT, response.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, renameRepliesWithTheDispatchersAttributes) {
+  completeHello();
+  fskit::rpc::v1::RenameRequest rename;
+  rename.set_source_parent_inode(1);
+  rename.set_source_name("child");
+  rename.set_destination_parent_inode(1);
+  rename.set_destination_name("renamed");
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rename, 10, rename.SerializeAsString()));
+
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::RenameResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(42, response.moved_attributes().inode());
+  EXPECT_EQ(S_IFREG | 0644, response.moved_attributes().mode());
+  // The test dispatcher's root has two links, and its rename() returns the
+  // destination directory with one more.
+  EXPECT_EQ(2, response.source_parent_attributes().link_count());
+  EXPECT_EQ(3, response.destination_parent_attributes().link_count());
+  EXPECT_FALSE(response.has_overwritten_attributes());
+}
+
+TEST_F(FSKitRpcChannelTest, removeOfAMissingNameFails) {
+  completeHello();
+  fskit::rpc::v1::RemoveRequest remove;
+  remove.set_parent_inode(1);
+  remove.set_name("missing");
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Remove, 10, remove.SerializeAsString()));
+
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(ENOENT, response.header.error);
 }
 
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {

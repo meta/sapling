@@ -84,6 +84,8 @@ class FSKitRpcChannel final : public FsChannel {
   void handleMkdir(const Request& request);
   void handleSymlink(const Request& request);
   void handleMakeSocket(const Request& request);
+  void handleRemove(const Request& request, bool directory);
+  void handleRename(const Request& request);
   void handleReclaim(const Request& request);
   void sendCreateResponse(
       const Request& request,

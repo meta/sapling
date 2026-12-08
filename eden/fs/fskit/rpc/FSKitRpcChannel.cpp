@@ -766,6 +766,15 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
       case fskit::rpc::Opcode::MakeSocket:
         handleMakeSocket(request);
         return;
+      case fskit::rpc::Opcode::Remove:
+        handleRemove(request, false);
+        return;
+      case fskit::rpc::Opcode::Rmdir:
+        handleRemove(request, true);
+        return;
+      case fskit::rpc::Opcode::Rename:
+        handleRename(request);
+        return;
       case fskit::rpc::Opcode::Reclaim:
         handleReclaim(request);
         return;
@@ -1222,6 +1231,60 @@ void FSKitRpcChannel::sendCreateResponse(
     dispatcher_->reclaim(child, 1);
     throw;
   }
+}
+
+void FSKitRpcChannel::handleRemove(const Request& request, bool directory) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::RemoveRequest>(request.payload);
+  const auto parent = requireInode(message.parent_inode());
+  auto removal = directory ? dispatcher_->rmdir(
+                                 parent,
+                                 PathComponent{message.name()},
+                                 ObjectFetchContext::getNullContext())
+                           : dispatcher_->unlink(
+                                 parent,
+                                 PathComponent{message.name()},
+                                 ObjectFetchContext::getNullContext());
+  const auto removed = std::move(removal).get();
+  fskit::rpc::v1::RemoveResponse response;
+  *response.mutable_removed_attributes() = makeAttributes(removed.removed);
+  *response.mutable_parent_attributes() = makeAttributes(removed.dir);
+  sendResponse(request.header, response.SerializeAsString());
+}
+
+void FSKitRpcChannel::handleRename(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    sendResponse(request.header, {}, EOPNOTSUPP);
+    return;
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::RenameRequest>(request.payload);
+  const auto sourceParent = requireInode(message.source_parent_inode());
+  const auto destinationParent =
+      requireInode(message.destination_parent_inode());
+  const auto renamed = std::move(dispatcher_->rename(
+                                     sourceParent,
+                                     PathComponent{message.source_name()},
+                                     destinationParent,
+                                     PathComponent{message.destination_name()},
+                                     ObjectFetchContext::getNullContext()))
+                           .get();
+
+  fskit::rpc::v1::RenameResponse response;
+  *response.mutable_moved_attributes() = makeAttributes(renamed.moved);
+  *response.mutable_source_parent_attributes() =
+      makeAttributes(renamed.fromDir);
+  *response.mutable_destination_parent_attributes() =
+      makeAttributes(renamed.toDir);
+  if (renamed.replaced) {
+    *response.mutable_overwritten_attributes() =
+        makeAttributes(*renamed.replaced);
+  }
+  sendResponse(request.header, response.SerializeAsString());
 }
 
 void FSKitRpcChannel::handleReclaim(const Request& request) {
