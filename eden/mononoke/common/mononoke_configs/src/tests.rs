@@ -292,7 +292,6 @@ pub(crate) fn marked_repo_spec_json(repo_id: i32, repo_name: &str, mark: &str) -
 }
 
 /// Finding unlisted repos by name switched `on`, for every repo.
-#[cfg(fbcode_build)]
 pub(crate) fn unlisted_repos_knob(on: bool) -> justknobs::test_helpers::JustKnobsInMemory {
     justknobs::test_helpers::JustKnobsInMemory::new(HashMap::from([(
         crate::spec_provider::RESOLVE_UNLISTED_REPOS_KNOB.to_string(),

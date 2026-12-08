@@ -39,12 +39,10 @@ pub(crate) use self::oss::find_unlisted;
 /// its `/`s): find a repo the manifest does not list by name. On for
 /// `cpentity`, it finds `cpentity/test1`; a repo it is not on for is never
 /// looked up.
-#[cfg(fbcode_build)]
 pub(crate) const RESOLVE_UNLISTED_REPOS_KNOB: &str = "scm/mononoke:resolve_unlisted_repos_by_name";
 
 /// Whether the repo called `name` is found by name when the manifest does not
 /// list it.
-#[cfg(fbcode_build)]
 pub(crate) fn unlisted_repos_enabled(name: &str) -> bool {
     name_prefixes(name)
         .any(|prefix| justknobs::eval(RESOLVE_UNLISTED_REPOS_KNOB, None, Some(prefix)))
@@ -52,7 +50,6 @@ pub(crate) fn unlisted_repos_enabled(name: &str) -> bool {
 
 /// The switch values the knob is evaluated with for `name`: `a`, `a/b` and
 /// `a/b/c` for `a/b/c`.
-#[cfg(fbcode_build)]
 fn name_prefixes(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('/')
         .map(|(end, _)| &name[..end])
@@ -61,9 +58,17 @@ fn name_prefixes(name: &str) -> impl Iterator<Item = &str> {
 
 /// Whether `spec` lets a task on `tier` serve the repo called `name` without
 /// a manifest entry.
-#[cfg(fbcode_build)]
 pub(crate) fn serves_unlisted(spec: &RepoSpec, name: &str, tier: &str) -> bool {
     spec.enabled && spec.repo_name == name && spec.tiers.iter().any(|t| t == tier)
+}
+
+/// The manifest entry of the repo with `repo_id`, which a repo found by name
+/// must not take: both would share that id's storage.
+fn listed_with_id(manifest: &ServiceManifest, repo_id: i32) -> Option<&TierRepoEntry> {
+    manifest
+        .repos()
+        .iter()
+        .find(|entry| entry.repo_id == repo_id)
 }
 
 /// Where a repo's spec was found.
@@ -90,9 +95,10 @@ impl SpecSource {
     }
 
     /// The config of the repo called `name` from `spec` on `tier`, resolved
-    /// with `manifest`'s storage configs and presets. A listed repo must match
-    /// its manifest entry; a repo found by name has none, and must not take
-    /// the repo id of a repo the manifest lists.
+    /// with `manifest`'s storage configs and presets. A repo the manifest lists
+    /// must match its manifest entry, whatever source found it; a repo found by
+    /// name and not listed has none, and must not take the repo id of a repo
+    /// the manifest lists.
     pub(crate) fn repo_config(
         self,
         manifest: &ServiceManifest,
@@ -100,16 +106,12 @@ impl SpecSource {
         spec: RepoSpec,
         tier: &str,
     ) -> Result<RepoConfig> {
-        if !self.decided_by_spec() {
+        if !self.decided_by_spec() || manifest.repo(name).is_some() {
             return manifest.repo_config(name, spec, tier);
         }
         let config = parse_repo_spec(spec, tier, &manifest.storage, manifest.presets.as_ref())
             .with_context(|| format!("Failed to parse RepoSpec for repo {name}"))?;
-        if let Some(listed) = manifest
-            .repos()
-            .iter()
-            .find(|entry| entry.repo_id == config.repoid.id())
-        {
+        if let Some(listed) = listed_with_id(manifest, config.repoid.id()) {
             bail!(
                 "Repo {name} has repo id {}, which the manifest lists for repo {}",
                 config.repoid,
@@ -146,15 +148,25 @@ impl RepoSpecHandle {
         })
     }
 
-    /// Whether the repo called `name` stays served under `manifest`: a listed
-    /// repo while the manifest lists it. A repo found by name is dropped at the
-    /// next manifest pass.
-    pub(crate) fn keeps(&self, name: &str, manifest: &ServiceManifest) -> bool {
-        !self.source.decided_by_spec() && manifest.repo(name).is_some()
+    /// Whether the repo called `name` stays served on `tier` under `manifest`:
+    /// while the manifest lists it, and a repo found by name also while the
+    /// knob is on for it, its spec serves `tier` and the manifest lists no repo
+    /// with its repo id. Once the manifest lists a
+    /// repo found by name, `move_repo_handles` moves its handle to the spec the
+    /// manifest names, as it moves any spec.
+    pub(crate) fn keeps(&self, name: &str, manifest: &ServiceManifest, tier: &str) -> bool {
+        if manifest.repo(name).is_some() {
+            return true;
+        }
+        let spec = self.handle.get();
+        self.source.decided_by_spec()
+            && unlisted_repos_enabled(name)
+            && serves_unlisted(&spec, name, tier)
+            && listed_with_id(manifest, spec.repo_id).is_none()
     }
 }
 
-#[cfg(all(test, fbcode_build))]
+#[cfg(test)]
 mod tests {
     use mononoke_macros::mononoke;
 

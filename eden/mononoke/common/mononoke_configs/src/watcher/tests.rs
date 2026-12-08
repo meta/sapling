@@ -45,7 +45,7 @@ fn test_compute_handles_to_remove_preserves_deep_sharded() {
         tier_entry("deep_sharded_repo", true),
     ]);
     let current = listed_handles(&["non_sharded_repo", "deep_sharded_repo"]);
-    let to_remove = compute_handles_to_remove(&current, &manifest);
+    let to_remove = compute_handles_to_remove(&current, &manifest, "test_tier");
     assert!(
         to_remove.is_empty(),
         "deep-sharded repo present in manifest must not be removed, got {to_remove:?}",
@@ -56,7 +56,7 @@ fn test_compute_handles_to_remove_preserves_deep_sharded() {
 fn test_compute_handles_to_remove_drops_repos_missing_from_manifest() {
     let manifest = manifest_with(vec![tier_entry("still_present", true)]);
     let current = listed_handles(&["still_present", "gone_from_manifest"]);
-    let to_remove = compute_handles_to_remove(&current, &manifest);
+    let to_remove = compute_handles_to_remove(&current, &manifest, "test_tier");
     assert_eq!(
         to_remove,
         vec!["gone_from_manifest".to_string()],
@@ -68,7 +68,7 @@ fn test_compute_handles_to_remove_drops_repos_missing_from_manifest() {
 fn test_compute_handles_to_remove_empty_manifest() {
     let manifest = manifest_with(vec![]);
     let current = listed_handles(&["a", "b"]);
-    let mut to_remove = compute_handles_to_remove(&current, &manifest);
+    let mut to_remove = compute_handles_to_remove(&current, &manifest, "test_tier");
     to_remove.sort();
     assert_eq!(to_remove, vec!["a".to_string(), "b".to_string()]);
 }
@@ -77,7 +77,7 @@ fn test_compute_handles_to_remove_empty_manifest() {
 fn test_compute_handles_to_remove_empty_current() {
     let manifest = manifest_with(vec![tier_entry("a", false), tier_entry("b", true)]);
     let current = listed_handles(&[]);
-    let to_remove = compute_handles_to_remove(&current, &manifest);
+    let to_remove = compute_handles_to_remove(&current, &manifest, "test_tier");
     assert!(to_remove.is_empty());
 }
 
@@ -705,6 +705,7 @@ use crate::tests::marked_repo_spec_json;
 use crate::tests::spec_json;
 use crate::tests::test_raw_common_config;
 use crate::tests::test_storage_map;
+use crate::tests::unlisted_repos_knob;
 use crate::tests::valid_repo_spec;
 use crate::tests::valid_repo_spec_json;
 
@@ -1390,7 +1391,8 @@ async fn test_manifest_reload_drops_parse_for_removed_repo() {
 }
 
 // A repo the manifest stops listing is dropped, even while the spec at the path its entry
-// named still serves this tier: whether a listed repo is served is the manifest's call.
+// named still serves this tier and unlisted repos are found by name: whether a listed repo
+// is served is the manifest's call.
 #[mononoke::test]
 async fn test_manifest_reload_drops_repo_that_left_the_manifest_while_its_spec_serves() {
     const X_PATH: &str = "test/repos/x";
@@ -1402,11 +1404,11 @@ async fn test_manifest_reload_drops_repo_that_left_the_manifest_while_its_spec_s
         ..valid_repo_spec(1, "repo/x")
     };
     fx.put_spec(X_PATH, &spec_json(&serving), 0);
-    fx.run().await;
+    with_just_knobs_async(unlisted_repos_knob(true), fx.run().boxed()).await;
     assert!(fx.repo_configs.load().repos.contains_key("repo/x"));
 
     fx.swap_manifest(&good_manifest("tier_v0", vec![]), 1);
-    fx.run().await;
+    with_just_knobs_async(unlisted_repos_knob(true), fx.run().boxed()).await;
 
     assert!(
         !fx.repo_handles.read().unwrap().contains_key("repo/x"),

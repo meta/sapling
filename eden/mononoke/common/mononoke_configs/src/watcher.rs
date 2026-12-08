@@ -450,7 +450,13 @@ async fn run_manifest_reload_pass(
         }
     };
 
-    match sync_repo_handles(&current_manifest, repo_handles, config_store, bootstrap) {
+    match sync_repo_handles(
+        &current_manifest,
+        tier,
+        repo_handles,
+        config_store,
+        bootstrap,
+    ) {
         Ok(new_watchers) => {
             // Register new watchers so per-repo changes propagate without a bulk reload.
             for (name, watcher) in new_watchers {
@@ -482,7 +488,7 @@ async fn run_manifest_reload_pass(
     let mut parsed_specs = HashMap::with_capacity(current_manifest.repos().len());
 
     // Scoped so the repo_handles read guard is dropped before any await below.
-    let merged = {
+    let (merged, handle_names) = {
         let handles = match repo_handles.read() {
             Ok(h) => h,
             Err(e) => {
@@ -583,16 +589,20 @@ async fn run_manifest_reload_pass(
             }
         }
         // from_arc_map rebuilds repos_by_id from the merged map.
-        RepoConfigs::from_arc_map(repos, common)
+        let handle_names: HashSet<String> = handles.keys().cloned().collect();
+        (RepoConfigs::from_arc_map(repos, common), handle_names)
     };
 
     // Commit only now: everything above can `return`.
     // rcu overlay, not a blind store: keep repos rcu-inserted by concurrent
-    // loads after the merge snapshot; non-members still drop.
+    // loads after the merge snapshot, and repos the manifest does not list
+    // whose handle sync_repo_handles kept, unchanged; other non-members drop.
     repo_configs.rcu(|current| {
         let mut repos = merged.repos.clone();
         for (name, entry) in current.repos.iter() {
-            if current_manifest.repo(name).is_some() && !repos.contains_key(name) {
+            if (current_manifest.repo(name).is_some() || handle_names.contains(name))
+                && !repos.contains_key(name)
+            {
                 repos.insert(name.clone(), entry.clone());
             }
         }
@@ -785,6 +795,7 @@ async fn handle_per_repo_fire(
 /// dataloss is observable in production via the warn log.
 pub(crate) fn sync_repo_handles(
     manifest: &ServiceManifest,
+    tier: &str,
     repo_handles: &RepoHandles,
     config_store: &ConfigStore,
     bootstrap: bool,
@@ -796,7 +807,10 @@ pub(crate) fn sync_repo_handles(
             .read()
             .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?;
         let current_repos: HashSet<String> = handles.keys().cloned().collect();
-        (current_repos, compute_handles_to_remove(&handles, manifest))
+        (
+            current_repos,
+            compute_handles_to_remove(&handles, manifest, tier),
+        )
     };
 
     let new_handles: Vec<_> = manifest
@@ -945,16 +959,17 @@ pub(crate) fn move_repo_handles(
     Ok(moved)
 }
 
-/// Names of the `handles` whose source no longer keeps the repo under
-/// `manifest`. Pure helper extracted to make the diff testable without a
-/// `ConfigStore`.
+/// Names of the `handles` whose source no longer keeps the repo on `tier`
+/// under `manifest`. Pure helper extracted to make the diff testable without
+/// a `ConfigStore`.
 fn compute_handles_to_remove(
     handles: &HashMap<String, RepoSpecHandle>,
     manifest: &ServiceManifest,
+    tier: &str,
 ) -> Vec<String> {
     handles
         .iter()
-        .filter(|(name, handle)| !handle.keeps(name, manifest))
+        .filter(|(name, handle)| !handle.keeps(name, manifest, tier))
         .map(|(name, _)| name.clone())
         .collect()
 }
