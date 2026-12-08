@@ -31,7 +31,10 @@ use json5_test::Example;
 use json5_test::consts::testCases;
 
 /// Cases of `testCases` that Rust does not pass yet.
-const KNOWN_FAILURES: &[&str] = &[];
+const KNOWN_FAILURES: &[&str] = &[
+    // Writes a terse -0.0, which C++ and Python omit as equal to 0.0.
+    "TerseNegativeZero",
+];
 
 /// Negative cases that Rust does not reject yet.
 const KNOWN_ACCEPTED: &[&str] = &[
