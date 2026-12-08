@@ -20,10 +20,6 @@
   "extensionKind": [
     "workspace"
   ],
-  "enabledApiProposals": [
-    "contribMultiDiffEditorMenus",
-    "editorInsets"
-  ],
   "galleryBanner": {
     "color": "#2e8555",
     "theme": "dark"
@@ -374,13 +370,6 @@
           "command": "sapling.open-isl",
           "group": "navigation",
           "when": "scmProvider == sapling"
-        }
-      ],
-      "multiDiffEditor/resource/title": [
-        {
-          "command": "sapling.open-multi-diff-file-head",
-          "group": "navigation@1",
-          "when": "resourceScheme == sapling-comparison-committed"
         }
       ]
     }
