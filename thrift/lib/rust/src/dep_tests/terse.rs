@@ -90,10 +90,7 @@ fn test_terse_newtype() {
         d: Double(OrderedFloat(-0.0)),
         ..Default::default()
     };
-    assert_eq!(
-        serialize(&negative_zero).as_ref(),
-        &[0x27, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-    );
+    assert_eq!(serialize(&negative_zero).as_ref(), &[0x00]);
 }
 
 #[test]

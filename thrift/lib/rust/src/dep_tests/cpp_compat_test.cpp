@@ -232,7 +232,7 @@ TEST(TerseTest, NewType) {
   negativeZero.d() = -0.0;
   EXPECT_EQ(
       apache::thrift::CompactSerializer::serialize<std::string>(negativeZero),
-      std::string("\x27\x80\x00\x00\x00\x00\x00\x00\x00\x00", 10));
+      std::string("\x00", 1));
 }
 
 TEST(TerseTest, Struct) {

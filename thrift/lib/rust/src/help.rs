@@ -296,7 +296,8 @@ macro_rules! impl_is_empty_for_float {
         impl IsEmpty for $float {
             #[inline]
             fn is_empty(&self) -> bool {
-                self.to_bits() == 0
+                // -0.0 compares equal to the 0.0 default, so it is empty too.
+                self.abs().to_bits() == 0
             }
         }
     )* };
