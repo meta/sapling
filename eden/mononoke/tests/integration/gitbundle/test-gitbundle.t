@@ -4,11 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ BUNDLE_OUTPUT="${TESTTMP}/repo.bundle"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -18,7 +20,7 @@
   $ echo "this is file1" > file1
   $ git add file1
   $ git commit -am "Add file1"
-  [master_bookmark (root-commit) 8ce3eae] Add file1
+  [main (root-commit) 8ce3eae] Add file1
    1 file changed, 1 insertion(+)
    create mode 100644 file1
   $ git tag -a -m"new tag" first_tag
@@ -26,7 +28,7 @@
   $ echo "fn main() -> Result<()>" > src/lib.rs
   $ git add .
   $ git commit -m "Added rust library"
-  [master_bookmark a612a21] Added rust library
+  [main a612a21] Added rust library
    1 file changed, 1 insertion(+)
    create mode 100644 src/lib.rs
   $ git tag -a -m "tag for first release" release_v1.0
@@ -35,18 +37,18 @@
   $ echo "mod test.rs" > src/mod.rs
   $ git add .
   $ git commit -m "Added rust tests"
-  [master_bookmark ca4b2b2] Added rust tests
+  [main ca4b2b2] Added rust tests
    2 files changed, 2 insertions(+)
    create mode 100644 src/mod.rs
    create mode 100644 src/test/test.rs
   $ echo "This is new rust library. Use it on your own risk" > README.md
   $ git add .
   $ git commit -m "Added README.md"
-  [master_bookmark 7cb1854] Added README.md
+  [main 7cb1854] Added README.md
    1 file changed, 1 insertion(+)
    create mode 100644 README.md
   $ git log --pretty=format:"%h %an %s %D"
-  7cb1854 mononoke Added README.md HEAD -> master_bookmark
+  7cb1854 mononoke Added README.md HEAD -> main
   ca4b2b2 mononoke Added rust tests 
   a612a21 mononoke Added rust library tag: release_v1.0
   8ce3eae mononoke Add file1 tag: first_tag (no-eol)
@@ -73,7 +75,7 @@
 
 
 # Create Git bundle out of this Git repo
-  $ mononoke_admin git-bundle create from-path -o $BUNDLE_OUTPUT --git-repo-path $GIT_REPO_ORIGIN/.git
+  $ admin git-bundle create from-path -o $BUNDLE_OUTPUT --git-repo-path $GIT_REPO_ORIGIN/.git
 # Ensure that Git considers this a valid bundle
   $ git bundle verify $BUNDLE_OUTPUT
   $TESTTMP/repo.bundle is okay
@@ -84,16 +86,14 @@
   * (glob)
   The bundle records a complete history.
   The bundle uses this hash algorithm: sha1 (?)
-# Create a new empty repo
-  $ mkdir $TESTTMP/git_client_repo
-  $ cd $TESTTMP
 # Clone using the bundle created above
+  $ cd $TESTTMP
   $ git clone --mirror $BUNDLE_OUTPUT git_client_repo
   Cloning into bare repository 'git_client_repo'...
   $ cd git_client_repo
 # Get the repository log and verify if its the same as earlier
   $ git log --pretty=format:"%h %an %s %D"
-  7cb1854 mononoke Added README.md HEAD -> master_bookmark
+  7cb1854 mononoke Added README.md HEAD -> main
   ca4b2b2 mononoke Added rust tests 
   a612a21 mononoke Added rust library tag: release_v1.0
   8ce3eae mononoke Add file1 tag: first_tag (no-eol)
@@ -101,7 +101,7 @@
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
 
 # Ensure that there are no differences between the set of objects by diffing both object list files
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff $TESTTMP/new_object_list $TESTTMP/object_list
 
 List the delta histogram of the pack file - this way we'll see
 if we change whether we delta or not.

@@ -4,16 +4,17 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
 
-# Start up the Mononoke Git Service
-  $ mononoke_git_service
-
-# Set Mononoke as the Source of Truth, otherwise the push is rejected by the
-# source-of-truth gate and the "ng" below would be for the wrong reason.
-  $ set_mononoke_as_source_of_truth_for_git
+# Create a git repo and start the git server. `create-repo --git` records
+# Mononoke as the repo's source of truth; otherwise the push would be rejected
+# by the source-of-truth gate and the "ng" below would be for the wrong reason.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Craft a raw receive-pack request that "deletes" refs/heads/foo with BOTH the old
 # and new oid set to the null (all-zeros) sha1 -- an idempotent delete of a ref that
@@ -31,17 +32,16 @@
   $ echo -n "0000" >> push_data
 
 # POST it to the receive-pack endpoint and capture the HTTP status.
-  $ curl -X POST $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git/git-receive-pack \
+  $ sslcurlas client0 -s -X POST "https://localhost:$(monolode port git)/repos/git/ro/repo.git/git-receive-pack" \
   >   -H 'Content-Type: application/x-git-receive-pack-request' \
   >   -H 'Accept: application/x-git-receive-pack-result' \
-  >   -k --cert "$TEST_CERTDIR/client0.crt" --key "$TEST_CERTDIR/client0.key" \
-  >   --data-binary "@push_data" -o "$TESTTMP/resp.bin" -s -w "Response code: %{http_code}\n"
+  >   --data-binary "@$TESTTMP/push_data" -o "$TESTTMP/resp.bin" -w "Response code: %{http_code}\n"
   Response code: 200
 
 # The push must NOT 500: the (empty) pack is accepted ...
-  $ grep -qa 'unpack ok' "$TESTTMP/resp.bin" && echo "pack accepted (not 5xx)"
+  $ grep -q 'unpack ok' "$TESTTMP/resp.bin" && echo "pack accepted (not 5xx)"
   pack accepted (not 5xx)
 
 # ... and the client gets the downstream validation error for the degenerate 0/0 ref.
-  $ grep -ao 'ng refs/heads/foo.*' "$TESTTMP/resp.bin"
+  $ grep -o 'ng refs/heads/foo.*' "$TESTTMP/resp.bin"
   ng refs/heads/foo Invalid bookmark operation. Both old and new changesets cannot be None
