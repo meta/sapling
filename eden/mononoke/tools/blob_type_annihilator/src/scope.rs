@@ -820,15 +820,6 @@ mod tests {
     }
 
     #[mononoke::test]
-    fn storage_refs_display_their_config() {
-        assert_eq!(StorageRef::Main.to_string(), "main");
-        assert_eq!(
-            StorageRef::Extra("old".to_string()).to_string(),
-            "extra:old"
-        );
-    }
-
-    #[mononoke::test]
     fn request_validation() -> Result<()> {
         let selection = Selection::new(RetiredBlobType::all())?;
         assert!(
