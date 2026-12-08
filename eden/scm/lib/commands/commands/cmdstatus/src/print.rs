@@ -286,6 +286,7 @@ impl Default for PrintConfig {
 
 #[cfg(test)]
 mod test {
+    use std::any::Any;
     use std::collections::BTreeMap;
     use std::str;
 
@@ -300,12 +301,10 @@ mod test {
     }
 
     fn extract_output(io: IO) -> (String, String) {
-        let stdout = io.with_output(|o| o.as_any().downcast_ref::<Vec<u8>>().unwrap().clone());
+        let stdout = io.with_output(|o| (o as &dyn Any).downcast_ref::<Vec<u8>>().unwrap().clone());
         let stdout = str::from_utf8(&stdout).unwrap().to_string();
         let stderr = io.with_error(|e| {
-            e.as_ref()
-                .unwrap()
-                .as_any()
+            (e.unwrap() as &dyn Any)
                 .downcast_ref::<Vec<u8>>()
                 .unwrap()
                 .clone()

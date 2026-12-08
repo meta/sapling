@@ -5,6 +5,7 @@
  * GNU General Public License version 2.
  */
 
+use std::any::Any;
 use std::env;
 use std::path::Path;
 use std::sync::Arc;
@@ -289,8 +290,8 @@ impl HgPython {
 }
 
 fn read_to_py_object(py: Python, reader: &dyn clidispatch::io::Read) -> PyObject {
-    let any = reader.as_any();
-    if any.downcast_ref::<std::io::Stdin>().is_some() {
+    let any: &dyn Any = reader;
+    if any.is::<std::io::Stdin>() {
         // The Python code accepts None, and will use its default input stream.
         py.None()
     } else if let Some(obj) = any.downcast_ref::<WrappedIO>() {
@@ -304,10 +305,8 @@ fn read_to_py_object(py: Python, reader: &dyn clidispatch::io::Read) -> PyObject
 }
 
 fn write_to_py_object(py: Python, writer: &dyn clidispatch::io::Write) -> PyObject {
-    let any = writer.as_any();
-    if any.downcast_ref::<std::io::Stdout>().is_some()
-        || any.downcast_ref::<std::io::Stderr>().is_some()
-    {
+    let any: &dyn Any = writer;
+    if any.is::<std::io::Stdout>() || any.is::<std::io::Stderr>() {
         py.None()
     } else if let Some(obj) = any.downcast_ref::<WrappedIO>() {
         obj.obj.clone_ref(py)

@@ -26,15 +26,9 @@ pub struct AbstractBytes<T: ?Sized> {
 }
 
 /// The actual storage owning the bytes.
-pub trait AbstractOwner<T: ?Sized>: AsRef<T> + Send + Sync + 'static {
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-}
+pub trait AbstractOwner<T: ?Sized>: AsRef<T> + Send + Sync + Any {}
 
-impl<T: BytesOwner> AbstractOwner<[u8]> for T {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+impl<T: BytesOwner> AbstractOwner<[u8]> for T {}
 
 // AbstractOwner<T> is Send + Sync and AbstractBytes<T> is immutable.
 unsafe impl<T: ?Sized> Send for AbstractBytes<T> {}
@@ -173,9 +167,8 @@ where
         (|| -> Option<O> {
             let len = self.len;
             let arc_owner = self.owner.as_mut()?;
-            let owner = Arc::get_mut(arc_owner)?;
-            let any = owner.as_any_mut();
-            let owner = any.downcast_mut::<O>()?;
+            let owner: &mut dyn Any = Arc::get_mut(arc_owner)?;
+            let owner = owner.downcast_mut::<O>()?;
 
             if owner.as_ref().len() == len {
                 Some(std::mem::take(owner))

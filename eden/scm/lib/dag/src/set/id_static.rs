@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::borrow::Cow;
 use std::cmp;
 use std::fmt;
@@ -561,10 +560,6 @@ impl AsyncSetQuery for IdStaticSet {
         self.contains(name).await.map(Some)
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn hints(&self) -> &Hints {
         &self.hints
     }
@@ -759,14 +754,12 @@ pub(crate) mod tests {
 
             // The union2 should use a fast path to "count".
             let count1 = union2
-                .as_any()
                 .downcast_ref::<UnionSet>()
                 .unwrap()
                 .test_slow_count
                 .load(Acquire);
             let _ = r(union2.count())?;
             let count2 = union2
-                .as_any()
                 .downcast_ref::<UnionSet>()
                 .unwrap()
                 .test_slow_count
@@ -1005,7 +998,6 @@ pub(crate) mod tests {
         with_dag(|dag| {
             let desc = r(dag.all())?;
             let asc = desc
-                .as_any()
                 .downcast_ref::<IdStaticSet>()
                 .unwrap()
                 .clone()

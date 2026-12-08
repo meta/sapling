@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::any::Any;
 use std::io::Cursor;
 use std::pin::Pin;
 
@@ -118,11 +119,11 @@ impl Response {
     }
 }
 
-impl TryFrom<&mut Box<dyn HandlerExt>> for Response {
+impl TryFrom<&mut dyn HandlerExt> for Response {
     type Error = HttpClientError;
 
-    fn try_from(buffered: &mut Box<dyn HandlerExt>) -> Result<Self, Self::Error> {
-        let buffered = match buffered.as_any_mut().downcast_mut::<Buffered>() {
+    fn try_from(handler: &mut dyn HandlerExt) -> Result<Self, Self::Error> {
+        let buffered = match (handler as &mut dyn Any).downcast_mut::<Buffered>() {
             Some(v) => v,
             None => {
                 return Err(HttpClientError::Other(anyhow::format_err!(

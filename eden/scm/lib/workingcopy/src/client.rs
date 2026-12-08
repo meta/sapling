@@ -29,7 +29,7 @@ use types::workingcopy_client::ProgressInfo;
 /// This trait is initially modeled after edenfs-client. It does not keep states
 /// about treestate or write to the filesystem. The treestate/dirstate related
 /// logic lives at a higher level.
-pub trait WorkingCopyClient: Send + Sync {
+pub trait WorkingCopyClient: Any + Send + Sync {
     /// Get the "status". Note: those "status" are from the "external" client,
     /// they are probably not the final "status" and needs furtuer processing.
     fn get_status(
@@ -55,9 +55,6 @@ pub trait WorkingCopyClient: Send + Sync {
         tree_node: HgId,
         mode: CheckoutMode,
     ) -> Result<Vec<CheckoutConflict>>;
-
-    /// For downcast.
-    fn as_any(&self) -> &dyn Any;
 }
 
 #[cfg(feature = "eden")]
@@ -89,10 +86,6 @@ impl WorkingCopyClient for edenfs_client::EdenFsClient {
 
     fn checkout_progress(&self) -> Result<Option<ProgressInfo>> {
         edenfs_client::EdenFsClient::checkout_progress(self)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
     }
 }
 
@@ -189,10 +182,6 @@ impl WorkingCopyClient for RepoGit {
         self.call("checkout", &[flags, "--recurse-submodules", &hex])?;
 
         Ok(Vec::new())
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
     }
 
     fn checkout_progress(&self) -> Result<Option<ProgressInfo>> {

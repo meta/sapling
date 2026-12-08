@@ -670,7 +670,7 @@ impl Request {
             }
         }
 
-        Response::try_from(easy.get_mut())
+        Response::try_from(easy.get_mut().as_mut())
     }
 
     /// Turn this `Request` into a streaming request. The

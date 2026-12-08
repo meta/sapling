@@ -716,7 +716,7 @@ impl<T: IdConvert + IdMapSnapshot> ToIdSet for T {
         let version = set.hints().id_map_version();
 
         // Fast path: extract IdSet from IdStaticSet.
-        if let Some(set) = set.as_any().downcast_ref::<IdStaticSet>() {
+        if let Some(set) = set.downcast_ref::<IdStaticSet>() {
             if None < version && version <= Some(self.map_version()) {
                 tracing::debug!(target: "dag::algo::to_id_set", "{:6?} (fast path)", set);
                 return Ok(set.id_set_losing_order().clone());
@@ -732,7 +732,7 @@ impl<T: IdConvert + IdMapSnapshot> ToIdSet for T {
         }
 
         // Convert IdLazySet to IdStaticSet. Bypass hash lookups.
-        if let Some(set) = set.as_any().downcast_ref::<IdLazySet>() {
+        if let Some(set) = set.downcast_ref::<IdLazySet>() {
             if None < version && version <= Some(self.map_version()) {
                 tracing::warn!(target: "dag::algo::to_id_set", "{:6?} (slow path 1)", set);
                 let set: IdStaticSet = set.to_static()?;

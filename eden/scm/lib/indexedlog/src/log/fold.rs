@@ -46,7 +46,9 @@ pub struct FoldDef {
 }
 
 /// The actual logic of a "fold" function, and its associated state.
-pub trait Fold: Debug + 'static + Send + Sync {
+///
+/// Upcast to [`Any`] and downcast to access the state without serializing it.
+pub trait Fold: Debug + Any + Send + Sync {
     /// Load the initial fold state.
     /// This will be called if the state exists.
     fn load(&mut self, state_bytes: &[u8]) -> io::Result<()>;
@@ -56,9 +58,6 @@ pub trait Fold: Debug + 'static + Send + Sync {
 
     /// Process a log entry. Update self state in place.
     fn accumulate(&mut self, entry: &[u8]) -> Result<()>;
-
-    /// Downcast. Useful to access internal state without serialization cost.
-    fn as_any(&self) -> &dyn Any;
 
     /// Clone the state.
     fn clone_boxed(&self) -> Box<dyn Fold>;
@@ -270,10 +269,6 @@ mod test {
             Ok(())
         }
 
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-
         fn clone_boxed(&self) -> Box<dyn Fold> {
             Box::new(Self(self.0.clone()))
         }
@@ -297,10 +292,6 @@ mod test {
         fn accumulate(&mut self, _entry: &[u8]) -> Result<()> {
             self.0 += 1;
             Ok(())
-        }
-
-        fn as_any(&self) -> &dyn Any {
-            self
         }
 
         fn clone_boxed(&self) -> Box<dyn Fold> {
@@ -349,18 +340,14 @@ mod test {
 
         // Helper to read fold results. f1: ConcatFold; f2: CountFold.
         let f1 = |log: &Log| {
-            log.fold(0)
-                .unwrap()
-                .as_any()
+            (log.fold(0).unwrap() as &dyn Any)
                 .downcast_ref::<ConcatFold>()
                 .unwrap()
                 .0
                 .clone()
         };
         let f2 = |log: &Log| {
-            log.fold(1)
-                .unwrap()
-                .as_any()
+            (log.fold(1).unwrap() as &dyn Any)
                 .downcast_ref::<CountFold>()
                 .unwrap()
                 .0

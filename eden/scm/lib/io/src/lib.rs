@@ -155,32 +155,20 @@ pub trait IsTty {
 }
 
 pub trait Read: io::Read + IsTty + Any + Send + Sync {
-    fn as_any(&self) -> &dyn Any;
-
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
 }
 
 pub trait Write: io::Write + IsTty + Any + Send + Sync {
-    fn as_any(&self) -> &dyn Any;
-
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
 }
 
-impl<T: io::Read + IsTty + Any + Send + Sync> Read for T {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
+impl<T: io::Read + IsTty + Any + Send + Sync> Read for T {}
 
-impl<T: io::Write + IsTty + Any + Send + Sync> Write for T {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
+impl<T: io::Write + IsTty + Any + Send + Sync> Write for T {}
 
 // Read from input.
 impl io::Read for IOInput {

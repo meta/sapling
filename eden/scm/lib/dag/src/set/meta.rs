@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::fmt;
 use std::sync::RwLock;
 
@@ -144,10 +143,6 @@ impl AsyncSetQuery for MetaSet {
             Some(f) => Ok(Some(f(self, name).await?)),
             None => Ok(None),
         }
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn hints(&self) -> &Hints {

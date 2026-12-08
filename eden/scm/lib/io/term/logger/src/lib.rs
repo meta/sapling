@@ -94,6 +94,8 @@ impl TermLogger {
 
 #[cfg(test)]
 mod test {
+    use std::any::Any;
+
     use super::*;
 
     #[test]
@@ -132,14 +134,13 @@ mod test {
     }
 
     fn get_stdout(io: &IO) -> String {
-        let stdout = io.with_output(|o| o.as_any().downcast_ref::<Vec<u8>>().unwrap().clone());
+        let stdout = io.with_output(|o| (o as &dyn Any).downcast_ref::<Vec<u8>>().unwrap().clone());
         String::from_utf8(stdout).unwrap()
     }
 
     fn get_stderr(io: &IO) -> String {
         let stderr = io.with_error(|o| {
-            o.unwrap()
-                .as_any()
+            (o.unwrap() as &dyn Any)
                 .downcast_ref::<Vec<u8>>()
                 .unwrap()
                 .clone()

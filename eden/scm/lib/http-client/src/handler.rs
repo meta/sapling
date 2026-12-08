@@ -27,8 +27,7 @@ pub use streaming::Streaming;
 /// Trait allowing a `curl::Handler` to be configured in a generic way.
 /// All of the handlers used by the HTTP client need to implement this
 /// trait so that they can be properly configured prior to use.
-#[auto_impl::auto_impl(Box)]
-pub(crate) trait HandlerExt: Handler {
+pub(crate) trait HandlerExt: Handler + Any {
     /// Obtain the mutable `RequestContext` state.
     fn request_context_mut(&mut self) -> &mut RequestContext;
 
@@ -38,8 +37,6 @@ pub(crate) trait HandlerExt: Handler {
     fn take_receiver(&mut self) -> Option<Box<dyn Receiver>> {
         None
     }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any;
 
     fn is_paused(&self) -> bool {
         false

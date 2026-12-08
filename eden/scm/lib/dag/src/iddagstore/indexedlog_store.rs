@@ -146,10 +146,6 @@ impl Fold for CoveredIdSetFold {
         Ok(())
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn clone_boxed(&self) -> Box<dyn Fold> {
         let mut inner = self.inner.lock().unwrap();
         inner.apply_removals();
@@ -318,10 +314,8 @@ impl IdDagStore for IndexedLogStore {
     }
 
     fn all_ids_in_groups(&self, groups: &[Group]) -> Result<IdSet> {
-        let fold = self
-            .log
-            .fold(Self::FOLD_COVERED_ID_SET)?
-            .as_any()
+        let fold: &dyn Any = self.log.fold(Self::FOLD_COVERED_ID_SET)?;
+        let fold = fold
             .downcast_ref::<CoveredIdSetFold>()
             .expect("should downcast to CoveredIdSetFold defined by OpenOptions");
         let mut result = IdSet::empty();

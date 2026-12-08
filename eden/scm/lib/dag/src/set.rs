@@ -72,6 +72,10 @@ impl Set {
         Self(Arc::new(query))
     }
 
+    pub(crate) fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        (self.0.as_ref() as &dyn Any).downcast_ref()
+    }
+
     /// Creates an empty set.
     pub fn empty() -> Self {
         Self::from_query(r#static::StaticSet::empty())
@@ -240,7 +244,7 @@ impl Set {
             return self.clone();
         }
         if let (Some(this), Some(other)) = (
-            self.as_any().downcast_ref::<IdStaticSet>(),
+            self.downcast_ref::<IdStaticSet>(),
             // xs - ys; the order of ys does not matter
             other.specialized_flatten_id(),
         ) {
@@ -306,7 +310,7 @@ impl Set {
             return Self::empty();
         }
         if let (Some(this), Some(other)) = (
-            self.as_any().downcast_ref::<IdStaticSet>(),
+            self.downcast_ref::<IdStaticSet>(),
             // xs & ys; the order of ys does not matter
             other.specialized_flatten_id(),
         ) {
@@ -515,7 +519,7 @@ impl Set {
         id_map: Arc<dyn IdConvert + Send + Sync>,
         dag: Arc<dyn DagAlgorithm + Send + Sync>,
     ) -> Result<Set> {
-        if self.as_any().is::<IdStaticSet>() {
+        if self.downcast_ref::<IdStaticSet>().is_some() {
             return Ok(self.clone());
         }
         let mut ids = Vec::with_capacity(self.count()?.try_into()?);
@@ -532,7 +536,7 @@ impl Set {
 
     /// Convert this set to a static name set.
     pub async fn flatten_names(&self) -> Result<Set> {
-        if self.as_any().is::<StaticSet>() {
+        if self.downcast_ref::<StaticSet>().is_some() {
             return Ok(self.clone());
         }
         let names = self.iter()?.collect::<Result<Vec<_>>>()?;
@@ -716,9 +720,6 @@ pub trait AsyncSetQuery: Any + Debug + Send + Sync {
         Ok(None)
     }
 
-    /// For downcasting.
-    fn as_any(&self) -> &dyn Any;
-
     /// Get or set optimization hints.
     fn hints(&self) -> &Hints;
 
@@ -776,7 +777,7 @@ pub trait SyncSetQuery {
     /// Test if this set contains a given name.
     fn contains(&self, name: &Vertex) -> Result<bool>;
 
-    /// For downcasting.
+    /// For downcasting. For a [`Set`], returns the underlying query.
     fn as_any(&self) -> &dyn Any;
 
     /// Get or set optimization hints.
@@ -816,7 +817,7 @@ impl<T: AsyncSetQuery> SyncSetQuery for T {
     }
 
     fn as_any(&self) -> &dyn Any {
-        AsyncSetQuery::as_any(self)
+        self
     }
 
     fn hints(&self) -> &Hints {
@@ -858,7 +859,7 @@ impl SyncSetQuery for Set {
     }
 
     fn as_any(&self) -> &dyn Any {
-        AsyncSetQuery::as_any(self.0.deref())
+        self.0.as_ref()
     }
 
     fn hints(&self) -> &Hints {
@@ -986,10 +987,6 @@ pub(crate) mod tests {
             Ok(Box::pin(futures::stream::iter(iter)))
         }
 
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-
         fn hints(&self) -> &Hints {
             &self.1
         }
@@ -1048,6 +1045,14 @@ pub(crate) mod tests {
         iter.unwrap()
             .map(|v| shorten_name(v.unwrap()))
             .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn test_set_downcasts_to_inner_query() {
+        let set = Set::empty();
+        assert!(set.downcast_ref::<StaticSet>().is_some());
+        let query: &dyn SyncSetQuery = &set;
+        assert!(query.as_any().is::<StaticSet>());
     }
 
     #[test]

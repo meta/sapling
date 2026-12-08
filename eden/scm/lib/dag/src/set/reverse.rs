@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
 
@@ -78,10 +77,6 @@ impl AsyncSetQuery for ReverseSet {
 
     async fn is_empty(&self) -> Result<bool> {
         self.inner.is_empty().await
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn hints(&self) -> &Hints {

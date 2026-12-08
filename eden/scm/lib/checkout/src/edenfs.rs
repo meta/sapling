@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#[cfg(feature = "eden")]
+use std::any::Any;
 use std::collections::HashMap;
 #[cfg(feature = "eden")]
 use std::fs::read_to_string;
@@ -600,10 +602,8 @@ fn is_edenfs_redirect_okay(wc: &WorkingCopy) -> anyhow::Result<Option<bool>> {
     let mut redirections = HashMap::new();
 
     let client = wc.working_copy_client()?;
-    let client = match client
-        .as_any()
-        .downcast_ref::<edenfs_client::EdenFsClient>()
-    {
+    let client: &dyn Any = client.as_ref();
+    let client = match client.downcast_ref::<edenfs_client::EdenFsClient>() {
         Some(v) => v,
         None => anyhow::bail!("bug: edenfs_redirect called on non-eden working copy"),
     };

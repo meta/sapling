@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::borrow::Cow;
 
 use super::bytes::AbstractBytes;
@@ -16,11 +15,7 @@ use crate::Bytes;
 pub type Text = AbstractBytes<str>;
 pub trait TextOwner: AsRef<str> + Send + Sync + 'static {}
 
-impl<T: TextOwner> AbstractOwner<str> for T {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+impl<T: TextOwner> AbstractOwner<str> for T {}
 
 impl Text {
     /// Creates `Text` from a static str.

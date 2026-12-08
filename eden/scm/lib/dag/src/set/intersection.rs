@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
@@ -229,10 +228,6 @@ impl AsyncSetQuery for IntersectionSet {
             }
         }
         Ok(Some(true))
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn hints(&self) -> &Hints {

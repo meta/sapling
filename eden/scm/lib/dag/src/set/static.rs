@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::fmt;
 
 use indexmap::IndexSet;
@@ -69,10 +68,6 @@ impl AsyncSetQuery for StaticSet {
 
     async fn contains_fast(&self, name: &Vertex) -> Result<Option<bool>> {
         Ok(Some(self.0.contains(name)))
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn hints(&self) -> &Hints {

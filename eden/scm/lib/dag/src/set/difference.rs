@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
 
@@ -101,10 +100,6 @@ impl AsyncSetQuery for DifferenceSet {
             Some(rhs_max) => lhs_min.saturating_sub(rhs_max),
         };
         (min, lhs_max)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn hints(&self) -> &Hints {

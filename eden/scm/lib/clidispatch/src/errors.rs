@@ -211,6 +211,7 @@ pub fn triage_error(
 
 #[cfg(all(test, feature = "eden"))]
 mod tests {
+    use std::any::Any;
     use std::io::Cursor;
 
     #[cfg(feature = "eden")]
@@ -242,13 +243,9 @@ mod tests {
 
         // Make sure error message is formatted correctly.
         io.with_error(|e| {
-            if let Some(actual_error_wrapped) = e {
-                let any = actual_error_wrapped.as_any();
-                if let Some(c) = any.downcast_ref::<std::io::Cursor<Vec<u8>>>() {
-                    let actual_error = c.clone().into_inner();
-                    assert_eq!(String::from_utf8(actual_error).unwrap(), expected_error);
-                }
-            }
+            let any: &dyn Any = e.unwrap();
+            let actual_error = any.downcast_ref::<Cursor<Vec<u8>>>().unwrap().get_ref();
+            assert_eq!(std::str::from_utf8(actual_error).unwrap(), expected_error);
         });
     }
 }

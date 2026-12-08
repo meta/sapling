@@ -26,7 +26,6 @@ use crate::errors::Abort;
 use crate::errors::HttpClientError;
 use crate::errors::maybe_add_os_error;
 use crate::event_listeners::HttpClientEventListeners;
-use crate::handler::HandlerExt;
 use crate::pool::Pool;
 use crate::receiver::ChannelReceiver;
 use crate::receiver::DEFAULT_RESPONSE_BUFFER_LENGTH;
@@ -240,7 +239,7 @@ impl HttpClient {
                     let info = ctx.info().clone();
                     ctx.event_listeners().trigger_success(&info);
                     self.event_listeners.trigger_succeeded_request(ctx);
-                    Response::try_from(easy.get_mut())
+                    Response::try_from(easy.get_mut().as_mut())
                 });
             response_cb(res)
         })?;

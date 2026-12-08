@@ -5,7 +5,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -223,10 +222,6 @@ impl AsyncSetQuery for LazySet {
             return Ok(Some(false));
         }
         Ok(None)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn hints(&self) -> &Hints {
