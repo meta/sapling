@@ -9,9 +9,11 @@
 
 use std::fmt;
 use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use async_stream::try_stream;
@@ -24,6 +26,9 @@ use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeySource;
 use blobstore::BlobstoreWithExpiry;
+use blobstore_expiry::ExpiryUpdateCounts;
+use blobstore_expiry::ExpiryUpdateRetry;
+use blobstore_expiry::set_expiry_of_keys;
 use bonsai_globalrev_mapping::BonsaiGlobalrevMappingArc;
 use bonsai_hg_mapping::BonsaiHgMapping;
 use commit_graph::ArcCommitGraphWriter;
@@ -35,6 +40,7 @@ use derivative::Derivative;
 use futures::Stream;
 use futures::future::try_join_all;
 use futures::pin_mut;
+use futures::stream;
 use futures::stream::TryStreamExt;
 use futures_lazy_shared::LazyShared;
 use futures_retry::retry;
@@ -412,6 +418,31 @@ impl Bubble {
         }
     }
 
+    pub(crate) async fn set_expiry_of_all_keys(
+        &self,
+        ctx: &CoreContext,
+        expiry: BlobExpiry,
+        concurrency: NonZeroUsize,
+        retry_policy: ExpiryUpdateRetry,
+    ) -> Result<ExpiryUpdateCounts> {
+        let keys = self
+            .get_keys_in_bubble(ctx, None)
+            .await
+            .map_ok(|keys| stream::iter(keys.into_iter().map(anyhow::Ok)))
+            .try_flatten();
+        let bubble_id = self.bubble_id;
+        set_expiry_of_keys(
+            ctx,
+            &self.blobstore,
+            keys,
+            expiry,
+            concurrency,
+            retry_policy,
+        )
+        .await
+        .with_context(|| format!("Setting blob expiry of keys in bubble {bubble_id}"))
+    }
+
     pub(crate) async fn keys_in_bubble(
         &self,
         ctx: &CoreContext,
@@ -485,7 +516,6 @@ impl Bubble {
         self.expires_at
     }
 
-    #[cfg(test)]
     pub(crate) fn blob_expires_at(&self) -> DateTime {
         self.blob_expires_at
     }

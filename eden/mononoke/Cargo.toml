@@ -16,6 +16,7 @@ members = [
   "blobrepo/override",
   "blobrepo_utils",
   "blobstore",
+  "blobstore/blobstore_expiry",
   "blobstore/blobstore_stats",
   "blobstore/cacheblob",
   "blobstore/chaosblob",

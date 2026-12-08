@@ -13,6 +13,7 @@ async-stream = "0.3"
 async-trait = "0.1.92"
 bincode = { version = "2", features = ["serde"] }
 blobstore = { version = "0.1.0", path = ".." }
+blobstore_expiry = { version = "0.1.0", path = "../blobstore_expiry" }
 bonsai_globalrev_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_globalrev_mapping" }
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
