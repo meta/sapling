@@ -4,13 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
 
-  $ . "${TEST_FIXTURES}/library.sh"
-
-Set up local hgrc and Mononoke config.
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ cd $TESTTMP
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Populate test repo
   $ testtool_drawdag -R repo --print-hg-hashes << EOF
@@ -27,7 +27,7 @@ Populate test repo
   >   B
   >   |
   >   A
-  > # bookmark: H master_bookmark
+  > # bookmark: H main
   > EOF
   A=20ca2a4749a439b459125ef0f6a4f26e88ee7538
   B=80521a640a0c8f51dcc128c2658b224d595840ac
@@ -38,15 +38,14 @@ Populate test repo
   G=2685c553bdad5dc2f2ddc23ec329dad1eef1dc18
   H=7e61c4c6dfb99e9134f5a557d948e820e80e9e25
 
-
-
-
 Start up SaplingRemoteAPI server.
-  $ setup_mononoke_config
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
+  $ cd repo
 
 Check response.
-  $ hg debugapi mono:repo -e commitgraph -i "['$H']" -i "['$B','$C']" --sort
+  $ sl debugapi -e commitgraph -i "['$H']" -i "['$B','$C']" --sort
   [{"hgid": bin("2685c553bdad5dc2f2ddc23ec329dad1eef1dc18"),
     "parents": [bin("15337eedcc780f51c80c21c3ed18d2d5ec0c28d9")],
     "is_draft": True},

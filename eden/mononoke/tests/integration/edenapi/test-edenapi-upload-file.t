@@ -4,27 +4,22 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-Set up local hgrc and Mononoke config.
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ cd $TESTTMP
-
-Initialize test repo.
-
-  $ quiet testtool_drawdag -R repo <<EOF
-  > B
-  > |
-  > A
-  > EOF
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Start up SaplingRemoteAPI server.
-  $ setup_mononoke_config
-  $ start_and_wait_for_mononoke_server
-Check responses.
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
+  $ cd repo
 
-  $ hg debugapi mono:repo -e uploadfilecontents -i '[({"Sha1":"03cfd743661f07975fa2f1220c5194cbaff48451"}, b"abc\n")]'
+Upload file contents, then prepare a bubble and upload into it.
+  $ sl debugapi -e uploadfilecontents -i '[({"Sha1":"03cfd743661f07975fa2f1220c5194cbaff48451"}, b"abc\n")]'
   [{"data": {"id": {"AnyFileContentId": {"Sha1": bin("03cfd743661f07975fa2f1220c5194cbaff48451")}},
              "metadata": {"FileContentTokenMetadata": {"content_size": 4}},
              "bubble_id": None},
@@ -47,11 +42,11 @@ Check responses.
                                 114,
                                 101]}}]
 
-  $ hg debugapi mono:repo -e ephemeralprepare -i None -i None
+  $ sl debugapi -e ephemeralprepare -i None -i None
   {"bubble_id": 1,
    "expiration_timestamp": *} (glob)
 
-  $ hg debugapi mono:repo -e uploadfilecontents -i '[({"Sha1":"7b18d017f89f61cf17d47f92749ea6930a3f1deb"}, b"def\n")]' -i 1
+  $ sl debugapi -e uploadfilecontents -i '[({"Sha1":"7b18d017f89f61cf17d47f92749ea6930a3f1deb"}, b"def\n")]' -i 1
   [{"data": {"id": {"AnyFileContentId": {"Sha1": bin("7b18d017f89f61cf17d47f92749ea6930a3f1deb")}},
              "metadata": {"FileContentTokenMetadata": {"content_size": 4}},
              "bubble_id": 1},
@@ -74,18 +69,17 @@ Check responses.
                                 114,
                                 101]}}]
 
-
 Check file in blobstores
-  $ mononoke_admin filestore -R "$REPONAME" verify --content-sha1 03cfd743661f07975fa2f1220c5194cbaff48451
+  $ admin filestore -R repo verify --content-sha1 03cfd743661f07975fa2f1220c5194cbaff48451
   content_id: true
   sha1: true
   sha256: true
   git_sha1: true
   seeded_blake3: true
-  $ mononoke_admin filestore -R "$REPONAME" verify --content-sha1 7b18d017f89f61cf17d47f92749ea6930a3f1deb
+  $ admin filestore -R repo verify --content-sha1 7b18d017f89f61cf17d47f92749ea6930a3f1deb
   Error: Content not found
   [1]
-  $ mononoke_admin filestore -R "$REPONAME" verify --bubble-id 1 --content-sha1 7b18d017f89f61cf17d47f92749ea6930a3f1deb
+  $ admin filestore -R repo verify --bubble-id 1 --content-sha1 7b18d017f89f61cf17d47f92749ea6930a3f1deb
   content_id: true
   sha1: true
   sha256: true

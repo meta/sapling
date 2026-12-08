@@ -4,12 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-Set up local hgrc and Mononoke config
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ cd $TESTTMP
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Populate test repo
   $ testtool_drawdag -R repo --print-hg-hashes << EOF
@@ -35,16 +36,19 @@ Populate test repo
   I=269963e235f635e23caf1d5216b98e0b02fc39b2
 
 Start up SaplingRemoteAPI server
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
+  $ cd repo
 
 Query history with a wrong hash
-  $ hg debugapi mono:repo -e path_history -i "'abc00000000000000000'" -i "['x']" -i None -i "[]" --sort
+  $ sl debugapi -e path_history -i "'abc00000000000000000'" -i "['x']" -i None -i "[]" --sort
   [{"path": "x",
     "entries": {"Err": {"code": 0,
                         "message": "HgId not found: 6162633030303030303030303030303030303030"}}}]
 
 Query history without limit or cursor
-  $ hg debugapi mono:repo -e path_history -i "'$F'" -i "['x', 'A']" -i None -i "[]" --sort
+  $ sl debugapi -e path_history -i "'$F'" -i "['x', 'A']" -i None -i "[]" --sort
   [{"path": "A",
     "entries": {"Ok": {"entries": [{"commit": bin("5e8ea275292b062c658ecd10ec4e8d90159b3ff5")},
                                    {"commit": bin("5e6285c22eb27ccf7c0e47c0e241abd33ddb1464")},
@@ -60,7 +64,7 @@ Query history without limit or cursor
                        "next_commits": []}}}]
 
 Query history with limit 2
-  $ hg debugapi mono:repo -e path_history -i "'$F'" -i "['x', 'A']" -i 2 -i "[]" --sort
+  $ sl debugapi -e path_history -i "'$F'" -i "['x', 'A']" -i 2 -i "[]" --sort
   [{"path": "A",
     "entries": {"Ok": {"entries": [{"commit": bin("5e8ea275292b062c658ecd10ec4e8d90159b3ff5")},
                                    {"commit": bin("5e6285c22eb27ccf7c0e47c0e241abd33ddb1464")}],
@@ -75,7 +79,7 @@ Query history with limit 2
                                          None]]}}}]
 
 Query history with limit 1 and cursor from the previous query
-  $ hg debugapi mono:repo -e path_history -i "'$F'" -i "['x', 'A']" -i 1 -i "[{'path': 'x', 'starting_commits': [('5e6285c22eb27ccf7c0e47c0e241abd33ddb1464', None)]}, {'path': 'A', 'starting_commits': [('6d36fe0b5a1a231b995e54604fd703d3278dea4d', None)]}]" --sort
+  $ sl debugapi -e path_history -i "'$F'" -i "['x', 'A']" -i 1 -i "[{'path': 'x', 'starting_commits': [('5e6285c22eb27ccf7c0e47c0e241abd33ddb1464', None)]}, {'path': 'A', 'starting_commits': [('6d36fe0b5a1a231b995e54604fd703d3278dea4d', None)]}]" --sort
   [{"path": "A",
     "entries": {"Ok": {"entries": [{"commit": bin("6d36fe0b5a1a231b995e54604fd703d3278dea4d")}],
                        "has_more": False,
@@ -87,7 +91,7 @@ Query history with limit 1 and cursor from the previous query
                                          None]]}}}]
 
 Query history after deletion
-  $ hg debugapi mono:repo -e path_history -i "'$I'" -i "['x', 'A']" -i None -i "[]" --sort
+  $ sl debugapi -e path_history -i "'$I'" -i "['x', 'A']" -i None -i "[]" --sort
   [{"path": "A",
     "entries": {"Ok": {"entries": [{"commit": bin("269963e235f635e23caf1d5216b98e0b02fc39b2")},
                                    {"commit": bin("5e8ea275292b062c658ecd10ec4e8d90159b3ff5")},
@@ -101,7 +105,7 @@ Query history after deletion
                        "next_commits": []}}}]
 
 Query deleted path history with limit 2
-  $ hg debugapi mono:repo -e path_history -i "'$I'" -i "['A']" -i 2 -i "[]" --sort
+  $ sl debugapi -e path_history -i "'$I'" -i "['A']" -i 2 -i "[]" --sort
   [{"path": "A",
     "entries": {"Ok": {"entries": [{"commit": bin("269963e235f635e23caf1d5216b98e0b02fc39b2")},
                                    {"commit": bin("5e8ea275292b062c658ecd10ec4e8d90159b3ff5")}],
@@ -110,7 +114,7 @@ Query deleted path history with limit 2
                                          None]]}}}]
 
 Query deleted path history with cursor from the previous query
-  $ hg debugapi mono:repo -e path_history -i "'$I'" -i "['A']" -i 2 -i "[{'path': 'A', 'starting_commits': [('5e6285c22eb27ccf7c0e47c0e241abd33ddb1464', None)]}]" --sort
+  $ sl debugapi -e path_history -i "'$I'" -i "['A']" -i 2 -i "[{'path': 'A', 'starting_commits': [('5e6285c22eb27ccf7c0e47c0e241abd33ddb1464', None)]}]" --sort
   [{"path": "A",
     "entries": {"Ok": {"entries": [{"commit": bin("5e6285c22eb27ccf7c0e47c0e241abd33ddb1464")},
                                    {"commit": bin("6d36fe0b5a1a231b995e54604fd703d3278dea4d")}],

@@ -4,19 +4,21 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-  $ setup_common_config
-  $ configure modern
-  $ setconfig devel.segmented-changelog-rev-compat=False
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+  $ setconfig clone.use-commit-graph=true
 
-  $ testtool_drawdag -R repo --derive-all --print-hg-hashes --log-level ERROR <<'EOF'
+  $ testtool_drawdag -R repo --derive-all --print-hg-hashes <<'EOF'
   > A-B-C-D-G-M-N-O-P-Q
   >    \   /   / /
   >     E-F-K-L /
   >      \     /
   >       H-I-J
-  > # bookmark: Q master_bookmark
+  > # bookmark: Q main
   > EOF
   A=20ca2a4749a439b459125ef0f6a4f26e88ee7538
   B=80521a640a0c8f51dcc128c2658b224d595840ac
@@ -36,16 +38,13 @@
   P=a050a5556469b55ca00d97899b06995b44569989
   Q=4e9f8e556b01de1ac058397e86387d37778808d2
 
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
 
 Ensure we can clone the repo using the commit graph segments endpoint
-  $ cd $TESTTMP
-  $ hg clone mono:repo repo --config clone.use-rust=true --config clone.use-commit-graph=true
-  Cloning repo into $TESTTMP/repo
-  Checking out 'master_bookmark'
-  17 files updated
+  $ sl clone -q mono:repo repo
   $ cd repo
-  $ hg log -G -T '{node|short} {desc}'
+  $ sl log -G -T '{node|short} {desc}'
   @  4e9f8e556b01 Q
   │
   o  a050a5556469 P
@@ -80,16 +79,16 @@ Ensure we can clone the repo using the commit graph segments endpoint
   │
   o  20ca2a4749a4 A
   
-  $ hg log -r tip
+  $ sl log -r tip
   commit:      4e9f8e556b01
-  bookmark:    remote/master_bookmark
-  hoistedname: master_bookmark
+  bookmark:    remote/main
+  hoistedname: main
   user:        author
   date:        Thu Jan 01 00:00:00 1970 +0000
   summary:     Q
   
 
-  $ hg debugapi -e commitgraphsegments -i "[\"$Q\"]" -i "[]"
+  $ sl debugapi -e commitgraphsegments -i "[\"$Q\"]" -i "[]"
   [{"base": bin("705906cc9558bdb08dc5847424b6125c00a01c0f"),
     "head": bin("4e9f8e556b01de1ac058397e86387d37778808d2"),
     "length": 3,
@@ -134,7 +133,7 @@ Ensure we can clone the repo using the commit graph segments endpoint
     "length": 6,
     "parents": []}]
 
-  $ hg debugapi -e commitgraphsegments -i "[\"$Q\"]" -i "[\"$G\"]"
+  $ sl debugapi -e commitgraphsegments -i "[\"$Q\"]" -i "[\"$G\"]"
   [{"base": bin("705906cc9558bdb08dc5847424b6125c00a01c0f"),
     "head": bin("4e9f8e556b01de1ac058397e86387d37778808d2"),
     "length": 3,
@@ -169,9 +168,9 @@ Ensure we can clone the repo using the commit graph segments endpoint
     "parents": [{"hgid": bin("a66a30bed387971d9b4505eff1d9599dc16c141a"),
                  "location": None}]}]
 
-Add some new commits, move the master bookmark and do a pull
+Add some new commits, move the main bookmark and do a pull
 
-  $ testtool_drawdag -R repo --derive-all --print-hg-hashes --log-level ERROR <<'EOF'
+  $ testtool_drawdag -R repo --derive-all --print-hg-hashes <<'EOF'
   > Q-R-S-T-W-X
   >    \   /
   >     U-V
@@ -186,17 +185,14 @@ Add some new commits, move the master bookmark and do a pull
   W=d728ac072e7662d3ce354b3a13dbd7d3ca853591
   X=262080717826d7e3df89d22278d80710f78457e6
 
-  $ mononoke_admin bookmarks -R repo set master_bookmark "$X"
-  Updating publishing bookmark master_bookmark from 2f7f5cd90b7b58f14d6b20b83b95478d5b0ab8c1e5bf429bc317256813516895 to e4b2425dd7affae8fd14348623eb66fa78e9a7ead9330b203d828dae0ec19f79
+  $ admin bookmarks -R repo set main "$X"
+  Updating publishing bookmark main from 2f7f5cd90b7b58f14d6b20b83b95478d5b0ab8c1e5bf429bc317256813516895 to e4b2425dd7affae8fd14348623eb66fa78e9a7ead9330b203d828dae0ec19f79
 
-  $ flush_mononoke_bookmarks
-  $ sleep 1
-
-  $ hg pull --config pull.use-commit-graph=true
+  $ sl pull --config pull.use-commit-graph=true
   pulling from mono:repo
   imported commit graph for 7 commits (3 segments)
 
-  $ hg log -G -T '{node|short} {desc}'
+  $ sl log -G -T '{node|short} {desc}'
   o  262080717826 X
   │
   o    d728ac072e76 W
@@ -246,14 +242,14 @@ Add some new commits, move the master bookmark and do a pull
   o  20ca2a4749a4 A
   
 
-  $ hg log -r tip
+  $ sl log -r tip
   commit:      4e9f8e556b01
   user:        author
   date:        Thu Jan 01 00:00:00 1970 +0000
   summary:     Q
   
 
-  $ hg debugapi -e commitgraphsegments -i "[\"$X\"]" -i "[\"$Q\"]"
+  $ sl debugapi -e commitgraphsegments -i "[\"$X\"]" -i "[\"$Q\"]"
   [{"base": bin("d728ac072e7662d3ce354b3a13dbd7d3ca853591"),
     "head": bin("262080717826d7e3df89d22278d80710f78457e6"),
     "length": 2,

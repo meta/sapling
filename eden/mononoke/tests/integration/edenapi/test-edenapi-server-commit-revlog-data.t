@@ -4,15 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-Set up local hgrc and Mononoke config.
-  $ setup_common_config
-  $ cd $TESTTMP
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Initialize test repo.
-  $ hginit_treemanifest repo
-  $ cd repo
   $ testtool_drawdag -R repo --print-hg-hashes <<EOF
   > COMMIT_2
   > |
@@ -21,18 +21,19 @@ Initialize test repo.
   > # modify: COMMIT_2 "copy.txt" "my commit message\n"
   > # message: COMMIT_1 "add test.txt"
   > # message: COMMIT_2 "copy test.txt to test2.txt"
-  > # bookmark: COMMIT_2 master_bookmark
+  > # bookmark: COMMIT_2 main
   > EOF
   COMMIT_1=2c73711572dcc5fba150bc86885bed40a3950176
   COMMIT_2=87d56d8162fe716b567ccf245ad56fa9a90b5069
 
-Import test repo.
-  $ cd ..
-
 Start up SaplingRemoteAPI server.
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
+  $ cd repo
+
 Check response.
-  $ hg debugapi mono:repo -e commitdata -i "['$COMMIT_1','$COMMIT_2']" --sort
+  $ sl debugapi -e commitdata -i "['$COMMIT_1','$COMMIT_2']" --sort
   [{"hgid": bin("2c73711572dcc5fba150bc86885bed40a3950176"),
     "revlog_data": b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\03aa4499a34ac1ed79157ffad61e912c79a64989b\nauthor\n0 0\nCOMMIT_1\ntest.txt\n\nadd test.txt"},
    {"hgid": bin("87d56d8162fe716b567ccf245ad56fa9a90b5069"),

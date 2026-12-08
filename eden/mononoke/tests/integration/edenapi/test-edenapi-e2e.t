@@ -4,104 +4,111 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ configure modern
-  $ setconfig remotenames.selectivepulldefault=master_bookmark \
-  >  pull.httphashprefix=1 pull.use-commit-graph=true clone.use-rust=true clone.use-commit-graph=true
+#debugruntest-compatible
 
-Set up local hgrc and Mononoke config, with http pull
-  $ setup_common_config
-  $ cd $TESTTMP
+Clients pull over HTTP, using the commit graph.
+  $ setconfig pull.httphashprefix=1 pull.use-commit-graph=true clone.use-commit-graph=true
+
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+  $ monolode config set -R repo repo_config.pushrebase.rewritedates=false
+  set repo_config.pushrebase.rewritedates in the RepoSpec for repo
 
 Custom smartlog
   $ function smartlog {
-  >  hg log -G -T "{node|short} {phase} '{desc|firstline}' {bookmarks} {remotenames}"
+  >  sl log -G -T "{node|short} {phase} '{desc|firstline}' {bookmarks} {remotenames}"
   > }
 
 Initialize test repo.
   $ testtool_drawdag -R repo << EOF
   > base_commit
-  > # bookmark: base_commit master_bookmark
+  > # bookmark: base_commit main
   > EOF
   base_commit=555161ff1f9b160e55d741c854581c8a537b6687b225c6257aeae5433110535b
 
-
-Import and start mononoke
-  $ start_and_wait_for_mononoke_server
+Start up SaplingRemoteAPI server.
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
 
 Clone 1 and 2
-  $ hg clone mono:repo client1
-  Cloning repo into $TESTTMP/client1
-  Checking out 'master_bookmark'
-  1 files updated
-  $ hg clone mono:repo client2 -q
+  $ sl clone -q mono:repo client1
+  $ sl clone mono:repo client2 -q
   $ cd client1
   $ smartlog
-  @  eb9c16dd0f62 public 'base_commit'  remote/master_bookmark
+  @  eb9c16dd0f62 public 'base_commit'  remote/main
   
 
-  $ hg up remote/master_bookmark
+  $ sl up remote/main
   0 files updated, 0 files merged, 0 files removed, 0 files unresolved
-  $ echo a > a && hg commit -m "new commit" -A a
-  $ hg push --to master_bookmark
-  pushing rev 8071ade9a0b0 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  updating bookmark master_bookmark
+  $ echo a > a && sl commit -m "new commit" -A a
+  $ sl push --to main
+  pushing rev 8071ade9a0b0 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (eb9c16dd0f62, 8071ade9a0b0] (1 commit) to remote bookmark main
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 8071ade9a0b0
   $ smartlog
-  @  8071ade9a0b0 public 'new commit'  remote/master_bookmark
+  @  8071ade9a0b0 public 'new commit'  remote/main
   │
   o  eb9c16dd0f62 public 'base_commit'
   
-
 
 Clone 3
   $ cd $TESTTMP
-This is a hack, it seems WBC may be stale, causing the test to be flaky. It needs a proper fix.
-  $ sleep 3
-  $ hg clone mono:repo client3
-  Cloning repo into $TESTTMP/client3
-  Checking out 'master_bookmark'
-  2 files updated
+  $ sl clone -q mono:repo client3
   $ cd client3
-  $ hg up remote/master_bookmark
+  $ sl up remote/main
   0 files updated, 0 files merged, 0 files removed, 0 files unresolved
   $ smartlog
-  @  8071ade9a0b0 public 'new commit'  remote/master_bookmark
+  @  8071ade9a0b0 public 'new commit'  remote/main
   │
   o  eb9c16dd0f62 public 'base_commit'
   
 
-  $ echo b > a && hg commit -m "newer commit"
-  $ hg push --to master_bookmark
-  pushing rev 9430ba18cb53 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  updating bookmark master_bookmark
+  $ echo b > a && sl commit -m "newer commit"
+  $ sl push --to main
+  pushing rev 9430ba18cb53 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (8071ade9a0b0, 9430ba18cb53] (1 commit) to remote bookmark main
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 9430ba18cb53
 
 Back to clone 1
   $ cd "$TESTTMP/client1"
-This is a hack, it seems WBC may be stale, causing the test to be flaky. It needs a proper fix.
-  $ sleep 3
-  $ hg pull
+  $ sl pull
   pulling from mono:repo
-  searching for changes
+  imported commit graph for 1 commit (1 segment)
   $ smartlog
-  o  9430ba18cb53 public 'newer commit'  remote/master_bookmark
+  o  9430ba18cb53 public 'newer commit'  remote/main
   │
   @  8071ade9a0b0 public 'new commit'
   │
   o  eb9c16dd0f62 public 'base_commit'
   
 
-  $ hg up remote/master_bookmark
+  $ sl up remote/main
   1 files updated, 0 files merged, 0 files removed, 0 files unresolved
 
-On clone 2 with tailer
+Clone 2 gets both new commits
   $ cd "$TESTTMP/client2"
-  $ hg pull
+  $ sl pull
   pulling from mono:repo
-  searching for changes
+  imported commit graph for 2 commits (1 segment)
   $ smartlog
-  o  9430ba18cb53 public 'newer commit'  remote/master_bookmark
+  o  9430ba18cb53 public 'newer commit'  remote/main
   │
   o  8071ade9a0b0 public 'new commit'
   │

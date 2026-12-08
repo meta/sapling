@@ -4,12 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-Set up local hgrc and Mononoke config.
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ cd $TESTTMP
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Populate test repo
   $ testtool_drawdag -R repo --print-hg-hashes << EOF
@@ -26,7 +27,7 @@ Populate test repo
   >   B
   >   |
   >   A
-  > # bookmark: G master_bookmark
+  > # bookmark: G main
   > EOF
   A=20ca2a4749a439b459125ef0f6a4f26e88ee7538
   B=80521a640a0c8f51dcc128c2658b224d595840ac
@@ -36,14 +37,12 @@ Populate test repo
   F=f62bbd4a42386754afbb006e366387d8dc03687c
   G=ca68c421d5180ec8ca69aae4746952dd6be3e1c3
 
-
-
 Start up SaplingRemoteAPI server.
-  $ setup_mononoke_config
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
 
 Clone repo
-  $ hg clone -q mono:repo repo
+  $ sl clone -q mono:repo repo
   $ cd repo
 
 Create and send request.
@@ -65,7 +64,7 @@ Create and send request.
   > ]
   > EOF
 
-  $ hg debugapi mono:repo -e commithashtolocation -f master_heads -f hgids
+  $ sl debugapi -e commithashtolocation -f master_heads -f hgids
   [{"hgid": bin("f62bbd4a42386754afbb006e366387d8dc03687c"),
     "result": {"Ok": {"distance": 0,
                       "descendant": bin("f62bbd4a42386754afbb006e366387d8dc03687c")}}},

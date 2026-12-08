@@ -4,26 +4,21 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-Set up local hgrc and Mononoke config.
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ cd $TESTTMP
-
-Initialize test repo.
-
-  $ quiet testtool_drawdag -R repo << EOF
-  > B
-  > |
-  > A
-  > EOF
-
+Set up a local deployment with one repo.
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Start up SaplingRemoteAPI server.
-  $ setup_mononoke_config
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
+  $ cd repo
+
 Check response.
-  $ hg debugapi mono:repo -e ephemeralprepare -i None -i "['some', 'label']"
+  $ sl debugapi -e ephemeralprepare -i None -i "['some', 'label']"
   {"bubble_id": 1,
    "expiration_timestamp": *} (glob)

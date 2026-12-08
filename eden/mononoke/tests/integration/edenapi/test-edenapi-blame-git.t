@@ -4,9 +4,12 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ setup_mononoke_config
-  $ setup_common_config
+#debugruntest-compatible
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
   $ testtool_drawdag -R repo --derive-all << EOF
   > A-B-C
   > # bookmark: C heads/main
@@ -17,10 +20,13 @@
   A=546ab8adb92af7ef882231ea89d5f3d6d1d0345f761aa7b3a25ff08f25aa0e85
   B=2ed9e9a92593a45b058ea55831f878cc2fcae8e3da7586dcfdb803966bd8a849
   C=a6c13a9f21601141386841ed5cb7d78666e026d215af303a6bf96ebd8db6385d
-  $ start_and_wait_for_mononoke_server
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
+  $ cd repo
 
-# Check that file exists
-  $ hg debugapi mono:repo -e blame -i "[{'path': 'A', 'node': 'abba944e59f369b1aea356d1609356a795459436'}]"
+Blame a file given its hg filenode:
+  $ sl debugapi -e blame -i "[{'path': 'A', 'node': 'abba944e59f369b1aea356d1609356a795459436'}]"
   [{"data": {"Ok": {"paths": ["A"],
                     "commits": [bin("ea0571263ad61e03c27820b572efec44de47f636")],
                     "line_ranges": [{"line_count": 1,
@@ -31,8 +37,9 @@
     "file": {"node": bin("abba944e59f369b1aea356d1609356a795459436"),
              "path": "A"}}]
 
-# Test with slapigit with git sha1 input
-  $ hg --config remotefilelog.reponame=repo --config edenapi.url=https://localhost:$MONONOKE_SOCKET/slapigit/ --config edenapi.ignore-capabilities=true debugapi -e blame -i "[{'path': 'A', 'node': 'ca5c1860d51d7cfbc1102f5d6aa1cfe6e44aeeff'}]"
+The same through slapigit, given a git sha1:
+  $ SLAPI_PORT="$(monolode port slapi)"
+  $ sl --config edenapi.url=https://localhost:$SLAPI_PORT/slapigit/ --config edenapi.ignore-capabilities=true debugapi -e blame -i "[{'path': 'A', 'node': 'ca5c1860d51d7cfbc1102f5d6aa1cfe6e44aeeff'}]"
   [{"data": {"Ok": {"paths": ["A"],
                     "commits": [bin("ca5c1860d51d7cfbc1102f5d6aa1cfe6e44aeeff")],
                     "line_ranges": [{"line_count": 1,

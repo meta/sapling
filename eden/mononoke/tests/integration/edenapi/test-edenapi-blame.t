@@ -4,12 +4,17 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ setup_common_config
+#debugruntest-compatible
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
   $ setconfig experimental.edenapi-blame=true
 
-  $ start_and_wait_for_mononoke_server
-  $ hg clone -q mono:repo repo
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
   $ cd repo
   $ drawdag << EOS
   > D # D/bar = zero\nuno\ntwo\n
@@ -22,36 +27,31 @@
   > EOS
 
 Errors are propagated:
-  $ hg debugapi -e blame -i "[{'path': 'bar', 'node': '$D'}]"
+  $ sl debugapi -e blame -i "[{'path': 'bar', 'node': '$D'}]"
   [{"data": {"Err": {"code": 0,
                      "message": "HgId not found: e9ace545f925b6f62ae34087895fdc950d168e5f"}},
     "file": {"node": bin("e9ace545f925b6f62ae34087895fdc950d168e5f"),
              "path": "bar"}}]
 
-Fall back gracefully if edenapi not configured:
-  $ hg blame -cldqf bar -r $D
-  1ac4b616a32d 1970-01-01 bar:1: zero
-  e9ace545f925 1970-01-01 bar:2: uno
-  4b86660b0697 1970-01-01 foo:2: two
-
-Fall back if server doesn't have commits:
-  $ hg blame -cldqf bar -r $D
+Fall back to local blame if the server doesn't have the commits:
+  $ EDENSCM_LOG=edenapi::client=info sl blame -cldqf bar -r $D
+   INFO edenapi::client: Blaming 1 file(s)
   1ac4b616a32d 1970-01-01 bar:1: zero
   e9ace545f925 1970-01-01 bar:2: uno
   4b86660b0697 1970-01-01 foo:2: two
 
 Server has commits - use edenapi blame data:
-  $ hg push -q -r $D --to master --create
+  $ sl push -q -r $D --to master --create
 
-  $ EDENSCM_LOG=edenapi::client=info hg blame -cldqf bar -r $D
+  $ EDENSCM_LOG=edenapi::client=info sl blame -cldqf bar -r $D
    INFO edenapi::client: Blaming 1 file(s)
   1ac4b616a32d 1970-01-01 bar:1: zero
   e9ace545f925 1970-01-01 bar:2: uno
   4b86660b0697 1970-01-01 foo:2: two
 
 Works with "wdir()" for unchanged files:
-  $ hg go -q $D
-  $ EDENSCM_LOG=edenapi::client=info hg blame -cldqf bar -r 'wdir()'
+  $ sl go -q $D
+  $ EDENSCM_LOG=edenapi::client=info sl blame -cldqf bar -r 'wdir()'
    INFO edenapi::client: Blaming 1 file(s)
   1ac4b616a32d 1970-01-01 bar:1: zero
   e9ace545f925 1970-01-01 bar:2: uno
@@ -59,14 +59,14 @@ Works with "wdir()" for unchanged files:
 
 But doesn't work if file is dirty:
   $ echo dirty >> bar
-  $ EDENSCM_LOG=edenapi::client=info hg blame -cldqf bar -r 'wdir()'
+  $ EDENSCM_LOG=edenapi::client=info sl blame -cldqf bar -r 'wdir()'
   1ac4b616a32d  1970-01-01 bar:1: zero
   e9ace545f925  1970-01-01 bar:2: uno
   4b86660b0697  1970-01-01 foo:2: two
   e9ace545f925+ ********** bar:4: dirty (glob)
 
 Peek at what the data looks like:
-  $ hg debugapi -e blame -i "[{'path': 'bar', 'node': '$D'}]"
+  $ sl debugapi -e blame -i "[{'path': 'bar', 'node': '$D'}]"
   [{"data": {"Ok": {"paths": ["foo",
                               "bar"],
                     "commits": [bin("1ac4b616a32d09428a015bf6a11ccbd1c1410aad"),
