@@ -511,11 +511,8 @@ struct DeclareHashSpecialization {}
 struct DeclareEqualToSpecialization {}
 
 /**
- * Allows a field of a `cpp.allocator` struct to declare a custom default, and
- * applies that default in the allocator-extended constructors.
- *
- * Those constructors value-initialize every field, so without this annotation
- * a custom default would never reach them; declaring one is an error instead.
+ * The allocator-extended constructors of a `cpp.allocator` struct apply a
+ * field's custom default, with or without this annotation.
  *
  * `legacy_ignore_custom_default = true` keeps the older behavior, where the
  * allocator-extended constructors value-initialize the field and drop the
