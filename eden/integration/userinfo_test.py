@@ -22,9 +22,11 @@ class UserInfoTest(testcase.IntegrationTestCase):
             expected_user = os.environ["USER"]
         except KeyError:
             self.skipTest("No USER environment variable available")
+            # pyrefly: ignore [unreachable]
             return
         if expected_user == "root":
             self.skipTest("Is root user")
+            # pyrefly: ignore [unreachable]
             return
 
         cmd = ["/usr/bin/sudo", FindExe.DROP_PRIVS, "/usr/bin/env"]
