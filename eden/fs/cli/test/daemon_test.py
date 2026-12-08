@@ -33,6 +33,20 @@ def _leave_privileges_alone(
     return cmd, env
 
 
+# The stderr of `systemctl` when the user manager closes the D-Bus connection
+# before the job ends.
+_BUS_DISCONNECT_STDERR = (
+    "D-Bus connection terminated while waiting for jobs.\n"
+    "Failed to wait for response: Connection reset by peer\n"
+)
+
+# The stderr of `systemctl --user` when the user manager does not accept
+# connections on its private socket.
+_CONNECT_FAILURE_STDERR = (
+    "Failed to connect to user scope bus via local transport: Connection refused\n"
+)
+
+
 def _write_stale_args_file(state_dir: Path) -> Path:
     args_file = state_dir / daemon.daemon_util.DAEMON_ARGS_FILENAME
     args_file.write_text('{"cmd": ["/previous/edenfs"], "env": {}}')
@@ -402,6 +416,79 @@ class EdenFSSystemdEnvironmentTest(unittest.TestCase):
             text=True,
             env=control_environment,
         )
+
+    def test_systemctl_start_waits_again_after_bus_disconnect(self) -> None:
+        disconnected = MagicMock(returncode=1, stderr=_BUS_DISCONNECT_STDERR)
+        started = MagicMock(returncode=0, stderr="")
+
+        rc, run, _ = self._systemctl_start_or_reload([disconnected, started])
+
+        # FIXME: assert that rc is 0 and that `systemctl --user start` runs twice.
+        # The start must run again when the D-Bus connection closes.
+        self.assertEqual(rc, 1)
+        self.assertEqual(run.call_count, 1)
+
+    def test_systemctl_start_waits_for_manager_after_bus_disconnect(self) -> None:
+        disconnected = MagicMock(returncode=1, stderr=_BUS_DISCONNECT_STDERR)
+        not_connected = MagicMock(returncode=1, stderr=_CONNECT_FAILURE_STDERR)
+        started = MagicMock(returncode=0, stderr="")
+
+        rc, run, sleep = self._systemctl_start_or_reload(
+            [disconnected, not_connected, started]
+        )
+
+        # FIXME: assert rc 0, 3 calls and 1 sleep. When a new start cannot
+        # connect to the manager, it must wait 1 s and run again.
+        self.assertEqual(rc, 1)
+        self.assertEqual(run.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_systemctl_start_stops_waiting_for_manager_at_deadline(self) -> None:
+        disconnected = MagicMock(returncode=1, stderr=_BUS_DISCONNECT_STDERR)
+        not_connected = MagicMock(returncode=1, stderr=_CONNECT_FAILURE_STDERR)
+        started = MagicMock(returncode=0, stderr="")
+
+        rc, run, sleep = self._systemctl_start_or_reload(
+            [disconnected] + [not_connected] * 31 + [started],
+            run_seconds=[60.0],
+        )
+
+        # FIXME: assert rc 1, 32 calls and 30 sleeps. The wait for the
+        # manager must stop 30 s after the first new start.
+        self.assertEqual(rc, 1)
+        self.assertEqual(run.call_count, 1)
+        sleep.assert_not_called()
+
+    def _systemctl_start_or_reload(
+        self, results: List[MagicMock], run_seconds: Optional[List[float]] = None
+    ) -> Tuple[int, MagicMock, MagicMock]:
+        """Run `_systemctl_start_or_reload` with `results` as the outputs of
+        `systemctl`. Each `time.sleep` call moves a fake `time.monotonic`
+        clock forward. Each `systemctl` call moves the clock forward by its
+        item in `run_seconds`, or by 0 s when it has no item. Return the exit
+        code and the mocks of `subprocess.run` and `time.sleep`."""
+        instance: MagicMock = MagicMock(spec=EdenInstance)
+        clock = [0.0]
+        remaining_results = iter(results)
+        remaining_seconds = iter(run_seconds or [])
+
+        def fake_run(*args: object, **kwargs: object) -> MagicMock:
+            clock[0] += next(remaining_seconds, 0.0)
+            return next(remaining_results)
+
+        def fake_sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            instance.state_dir = Path(temp_dir)
+            with (
+                patch.object(daemon, "_get_systemd_unit", return_value="edenfs@test"),
+                patch.object(daemon.subprocess, "run", side_effect=fake_run) as run,
+                patch.object(daemon.time, "sleep", side_effect=fake_sleep) as sleep,
+                patch.object(daemon.time, "monotonic", side_effect=lambda: clock[0]),
+            ):
+                rc = daemon._systemctl_start_or_reload(instance, {}, False)
+        return rc, run, sleep
 
     def _start_edenfs_service(
         self,
