@@ -370,6 +370,18 @@ impl KeyedBlobstore for KeyedMemblob {
         self.inner.unlink(key.to_string()).await?;
         Ok(())
     }
+
+    async fn put_overwriting<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+    ) -> Result<()> {
+        self.inner
+            .put_explicit(ctx, key, value, PutBehaviour::OverwriteAndLog)
+            .await?;
+        Ok(())
+    }
 }
 
 impl fmt::Debug for KeyedMemblob {

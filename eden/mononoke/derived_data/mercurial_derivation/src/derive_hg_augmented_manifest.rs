@@ -791,6 +791,13 @@ async fn load_hg_tree_prefer_augmented(
                         "Hg tree {id} cannot be used ({err:#}), and reading the augmented tree stored under its id failed"
                     ))
                 }
+                // Nor may a missing Hg tree hide an augmented tree that is
+                // stored but cannot be used.
+                Some(aug_err) if is_corrupt(&aug_err) && is_missing(&err) => {
+                    aug_err.context(format!(
+                        "Hg tree {id} is not stored, and the augmented tree stored under its id cannot be used"
+                    ))
+                }
                 Some(aug_err) => err.context(format!(
                     "the augmented tree stored under {id} cannot be used: {aug_err:#}"
                 )),
@@ -2424,7 +2431,7 @@ mod tests {
     }
 
     #[mononoke::fbinit_test]
-    async fn test_tree_whose_augmented_envelope_does_not_decode_is_missing(
+    async fn test_tree_whose_augmented_envelope_does_not_decode_is_damaged(
         fb: FacebookInit,
     ) -> Result<()> {
         // Given: an id with no Hg tree stored, as at stage 2, whose
@@ -2445,16 +2452,17 @@ mod tests {
             bail!("neither the augmented tree nor an Hg tree can be used");
         };
 
-        // Then: it is missing data, which no retry can fix, not a storage error.
+        // Then: it is damaged data, which no retry can fix, not a storage
+        // error, and not hidden by the missing Hg tree.
         assert!(
-            is_missing(&err),
-            "an undecodable augmented tree without an Hg tree is missing data: {err:#}"
+            is_corrupt(&err) && !is_missing(&err),
+            "an undecodable augmented tree without an Hg tree is damaged data: {err:#}"
         );
         Ok(())
     }
 
     #[mononoke::fbinit_test]
-    async fn test_tree_whose_augmented_tree_holds_a_git_submodule_is_missing(
+    async fn test_tree_whose_augmented_tree_holds_a_git_submodule_is_damaged(
         fb: FacebookInit,
     ) -> Result<()> {
         // Given: an id with no Hg tree stored, as at stage 2, whose
@@ -2496,10 +2504,11 @@ mod tests {
             bail!("neither the augmented tree nor an Hg tree can be used");
         };
 
-        // Then: it is missing data, which no retry can fix, not a storage error.
+        // Then: it is damaged data, which no retry can fix, not a storage
+        // error, and not hidden by the missing Hg tree.
         assert!(
-            is_missing(&err),
-            "an augmented tree that cannot give the tree's hash, without an Hg tree, is missing data: {err:#}"
+            is_corrupt(&err) && !is_missing(&err),
+            "an augmented tree that cannot give the tree's hash, without an Hg tree, is damaged data: {err:#}"
         );
         Ok(())
     }

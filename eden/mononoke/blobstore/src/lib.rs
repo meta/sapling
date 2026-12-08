@@ -446,6 +446,21 @@ pub trait KeyedBlobstore: fmt::Display + fmt::Debug + Send + Sync {
     /// Similar to unlink(2), this removes a key, resulting in content being removed if its the last key pointing to it.
     /// An error is returned if the key does not exist
     async fn unlink<'a>(&'a self, ctx: &'a CoreContext, key: &'a str) -> Result<()>;
+
+    /// Associate `value` with `key`, replacing any value already stored under it, and log the
+    /// replacement, as `PutBehaviour::OverwriteAndLog` does, whatever the blobstore's put
+    /// behaviour. Only for a caller that knows `value` is the right value for `key`. Blobstores
+    /// that cannot replace a stored value fail.
+    async fn put_overwriting<'a>(
+        &'a self,
+        _ctx: &'a CoreContext,
+        key: String,
+        _value: BlobstoreBytes,
+    ) -> Result<()> {
+        Err(Error::msg(format!(
+            "{self} cannot replace the value stored under {key}"
+        )))
+    }
 }
 
 /// Mononoke binaries will not overwrite existing blobstore keys by default

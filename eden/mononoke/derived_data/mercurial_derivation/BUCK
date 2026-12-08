@@ -37,6 +37,7 @@ rust_library(
         "//common/rust/shed/stats:stats",
         "//eden/mononoke/blobrepo:blobrepo_common",
         "//eden/mononoke/blobstore:blobstore",
+        "//eden/mononoke/blobstore:cacheblob",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",
         "//eden/mononoke/common/thrift_convert:thrift_convert",

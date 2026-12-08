@@ -622,111 +622,137 @@ async fn test_draft_changing_a_large_directory(fb: FacebookInit) -> Result<()> {
 }
 
 /// A stored augmented tree whose entries do not hash to its id is not used:
-/// derivation reads the Hg tree instead and gives today's result, or fails
-/// when that Hg tree is deleted too.
+/// derivation reads the Hg tree instead and gives today's result, or derives
+/// from the commit's file changes when that Hg tree is deleted too, which
+/// replaces the stored tree.
 #[mononoke::fbinit_test]
 async fn test_draft_sharing_a_directory_whose_augmented_tree_was_altered(
     fb: FacebookInit,
 ) -> Result<()> {
-    let ctx = CoreContext::test_mock(fb);
-    let (repo, tracing) = test_repo(fb).await?;
-    let base = derived_base(&ctx, &repo).await?;
-    // As in the shared changed directory test, with `dir1`'s augmented tree
-    // altered.
-    let derived = CreateCommitContext::new(&ctx, &repo, vec![base])
-        .add_file("dir1/x", "x2")
-        .commit()
-        .await?;
-    derive_both(&ctx, &repo, derived).await?;
-    let draft = CreateCommitContext::new(&ctx, &repo, vec![base])
-        .add_file("dir1/x", "x2")
-        .add_file("a", "a2")
-        .commit()
-        .await?;
-    fixtures::store_hg_changesets_as_uploaded(&ctx, &repo, vec![draft]).await?;
-    let draft_root = hg_tree(&ctx, &repo, draft, "").await?;
-    let draft_dir1 = hg_tree(&ctx, &repo, draft, "dir1").await?;
-    let base_dir1 = hg_tree(&ctx, &repo, base, "dir1").await?;
-    let expected = backfill(&ctx, &repo, draft).await?;
+    for hg_tree_stored in [false, true] {
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, tracing) = test_repo(fb).await?;
+        let base = derived_base(&ctx, &repo).await?;
+        // As in the shared changed directory test, with `dir1`'s augmented tree
+        // altered.
+        let derived = CreateCommitContext::new(&ctx, &repo, vec![base])
+            .add_file("dir1/x", "x2")
+            .commit()
+            .await?;
+        derive_both(&ctx, &repo, derived).await?;
+        let draft = CreateCommitContext::new(&ctx, &repo, vec![base])
+            .add_file("dir1/x", "x2")
+            .add_file("a", "a2")
+            .commit()
+            .await?;
+        fixtures::store_hg_changesets_as_uploaded(&ctx, &repo, vec![draft]).await?;
+        let draft_root = hg_tree(&ctx, &repo, draft, "").await?;
+        let draft_dir1 = hg_tree(&ctx, &repo, draft, "dir1").await?;
+        let base_dir1 = hg_tree(&ctx, &repo, base, "dir1").await?;
+        let expected = backfill(&ctx, &repo, draft).await?;
 
-    // Point `dir1/x` in the augmented tree at the base's filenode, keeping the
-    // id.
-    let blobstore = repo.repo_blobstore();
-    let augmented_id = HgAugmentedManifestId::new(draft_dir1.into_nodehash());
-    let mut augmented = augmented_id.load(&ctx, blobstore).await?;
-    let base_x = HgAugmentedManifestId::new(base_dir1.into_nodehash())
-        .load(&ctx, blobstore)
-        .await?
-        .augmented_manifest
-        .lookup(&ctx, blobstore, &MPathElement::new_from_slice(b"x")?)
-        .await?;
-    let altered: Vec<_> = augmented
-        .augmented_manifest
-        .subentries
-        .clone()
-        .into_entries(&ctx, blobstore)
-        .map_ok(|(name, entry)| {
-            let entry = match name.as_slice() {
-                b"x" => base_x.clone().expect("setup: the base has `dir1/x`"),
-                _ => entry,
-            };
-            (
-                MPathElement::from_smallvec(name).expect("valid name"),
-                entry,
-            )
-        })
-        .try_collect()
-        .await?;
-    augmented.augmented_manifest.subentries =
-        ShardedMapV2Node::from_entries(&ctx, blobstore, altered).await?;
-    blobstore
-        .unlink(&ctx, &augmented_id.blobstore_key())
-        .await?;
-    augmented.store(&ctx, blobstore).await?;
+        // Point `dir1/x` in the augmented tree at the base's filenode, keeping the
+        // id.
+        let blobstore = repo.repo_blobstore();
+        let augmented_id = HgAugmentedManifestId::new(draft_dir1.into_nodehash());
+        let original = blobstore
+            .get(&ctx, &augmented_id.blobstore_key())
+            .await?
+            .expect("setup: dir1's record is stored")
+            .into_bytes();
+        let mut augmented = augmented_id.load(&ctx, blobstore).await?;
+        let base_x = HgAugmentedManifestId::new(base_dir1.into_nodehash())
+            .load(&ctx, blobstore)
+            .await?
+            .augmented_manifest
+            .lookup(&ctx, blobstore, &MPathElement::new_from_slice(b"x")?)
+            .await?;
+        let altered: Vec<_> = augmented
+            .augmented_manifest
+            .subentries
+            .clone()
+            .into_entries(&ctx, blobstore)
+            .map_ok(|(name, entry)| {
+                let entry = match name.as_slice() {
+                    b"x" => base_x.clone().expect("setup: the base has `dir1/x`"),
+                    _ => entry,
+                };
+                (
+                    MPathElement::from_smallvec(name).expect("valid name"),
+                    entry,
+                )
+            })
+            .try_collect()
+            .await?;
+        augmented.augmented_manifest.subentries =
+            ShardedMapV2Node::from_entries(&ctx, blobstore, altered).await?;
+        blobstore
+            .unlink(&ctx, &augmented_id.blobstore_key())
+            .await?;
+        augmented.store(&ctx, blobstore).await?;
+        let altered = blobstore
+            .get(&ctx, &augmented_id.blobstore_key())
+            .await?
+            .expect("setup: the altered record is stored")
+            .into_bytes();
 
-    // With `dir1`'s Hg tree deleted too, neither can be used: derivation and
-    // the backfill fail, saying why.
-    let dir1_tree = remove(&ctx, &repo, &draft_dir1.blobstore_key())
-        .await?
-        .expect("setup: `dir1`'s Hg tree is stored");
-    set_stage(2);
-    let err = derive_augmented(&ctx, &repo, draft)
-        .await
-        .expect_err("derivation cannot read `dir1`");
-    assert!(
-        format!("{err:#}").contains("cannot be used"),
-        "the error names the unusable augmented tree: {err:#}",
-    );
-    let err = backfill(&ctx, &repo, draft)
-        .await
-        .expect_err("the backfill cannot read `dir1`");
-    assert!(
-        format!("{err:#}").contains("cannot be used"),
-        "the error names the unusable augmented tree: {err:#}",
-    );
+        if !hg_tree_stored {
+            // With `dir1`'s Hg tree deleted too, neither can be used: the
+            // backfill fails, saying why, and derivation derives the draft from
+            // its file changes, which gives today's root and overwrites the
+            // altered record.
+            remove(&ctx, &repo, &draft_dir1.blobstore_key())
+                .await?
+                .expect("setup: `dir1`'s Hg tree is stored");
+            set_stage(2);
+            let err = backfill(&ctx, &repo, draft)
+                .await
+                .expect_err("the backfill cannot read `dir1`");
+            assert!(
+                format!("{err:#}").contains("cannot be used"),
+                "the error names the unusable augmented tree: {err:#}",
+            );
+            let root = derive_augmented(&ctx, &repo, draft).await;
+            set_stage(0);
+            assert_eq!(
+                root?.hg_augmented_manifest_id(),
+                expected.0,
+                "root of {draft}"
+            );
+            let stored = blobstore
+                .get(&ctx, &augmented_id.blobstore_key())
+                .await?
+                .expect("dir1's record is stored")
+                .into_bytes();
+            assert_ne!(
+                stored, altered,
+                "storage no longer holds the altered record"
+            );
+            assert_eq!(stored, original, "storage holds dir1's record again");
+            continue;
+        }
 
-    // With `dir1`'s Hg tree back, derivation reads it instead of the augmented
-    // tree.
-    blobstore
-        .put(&ctx, draft_dir1.blobstore_key(), dir1_tree)
-        .await?;
-    hg_tree_reads(&tracing);
-    let root = derive_augmented(&ctx, &repo, draft)
-        .await?
-        .hg_augmented_manifest_id();
+        // With `dir1`'s Hg tree stored, derivation reads it instead of the
+        // augmented tree.
+        set_stage(2);
+        hg_tree_reads(&tracing);
+        let root = derive_augmented(&ctx, &repo, draft)
+            .await?
+            .hg_augmented_manifest_id();
 
-    assert_eq!(
-        hg_tree_reads(&tracing),
-        BTreeSet::from([draft_root, draft_dir1]),
-        "derivation reads the Hg tree of `dir1`, whose augmented tree does not hash to its id",
-    );
-    assert_eq!(root, expected.0, "root of {draft}");
-    assert_eq!(
-        root.load(&ctx, blobstore).await?,
-        expected.1[&MPath::ROOT],
-        "the draft's root record, which holds `dir1`'s entry, should equal the \
+        assert_eq!(
+            hg_tree_reads(&tracing),
+            BTreeSet::from([draft_root, draft_dir1]),
+            "derivation reads the Hg tree of `dir1`, whose augmented tree does not hash to its id",
+        );
+        assert_eq!(root, expected.0, "root of {draft}");
+        assert_eq!(
+            root.load(&ctx, blobstore).await?,
+            expected.1[&MPath::ROOT],
+            "the draft's root record, which holds `dir1`'s entry, should equal the \
          backfill's",
-    );
+        );
+    }
     Ok(())
 }
 
@@ -737,68 +763,90 @@ async fn test_draft_sharing_a_directory_whose_augmented_tree_was_altered(
 async fn test_draft_sharing_a_directory_whose_augmented_tree_holds_another_record(
     fb: FacebookInit,
 ) -> Result<()> {
-    let ctx = CoreContext::test_mock(fb);
-    let (repo, tracing) = test_repo(fb).await?;
-    let base = derived_base(&ctx, &repo).await?;
-    // As in the shared changed directory test, with `dir1`'s augmented tree
-    // replaced by the record of the base's `dir1`.
-    let derived = CreateCommitContext::new(&ctx, &repo, vec![base])
-        .add_file("dir1/x", "x2")
-        .commit()
-        .await?;
-    derive_both(&ctx, &repo, derived).await?;
-    let draft = CreateCommitContext::new(&ctx, &repo, vec![base])
-        .add_file("dir1/x", "x2")
-        .add_file("a", "a2")
-        .commit()
-        .await?;
-    fixtures::store_hg_changesets_as_uploaded(&ctx, &repo, vec![draft]).await?;
-    let draft_root = hg_tree(&ctx, &repo, draft, "").await?;
-    let draft_dir1 = hg_tree(&ctx, &repo, draft, "dir1").await?;
-    let base_dir1 = hg_tree(&ctx, &repo, base, "dir1").await?;
-    let expected = backfill(&ctx, &repo, draft).await?;
+    for hg_tree_stored in [false, true] {
+        let ctx = CoreContext::test_mock(fb);
+        let (repo, tracing) = test_repo(fb).await?;
+        let base = derived_base(&ctx, &repo).await?;
+        // As in the shared changed directory test, with `dir1`'s augmented tree
+        // replaced by the record of the base's `dir1`.
+        let derived = CreateCommitContext::new(&ctx, &repo, vec![base])
+            .add_file("dir1/x", "x2")
+            .commit()
+            .await?;
+        derive_both(&ctx, &repo, derived).await?;
+        let draft = CreateCommitContext::new(&ctx, &repo, vec![base])
+            .add_file("dir1/x", "x2")
+            .add_file("a", "a2")
+            .commit()
+            .await?;
+        fixtures::store_hg_changesets_as_uploaded(&ctx, &repo, vec![draft]).await?;
+        let draft_root = hg_tree(&ctx, &repo, draft, "").await?;
+        let draft_dir1 = hg_tree(&ctx, &repo, draft, "dir1").await?;
+        let base_dir1 = hg_tree(&ctx, &repo, base, "dir1").await?;
+        let expected = backfill(&ctx, &repo, draft).await?;
 
-    let blobstore = repo.repo_blobstore();
-    let augmented_key = HgAugmentedManifestId::new(draft_dir1.into_nodehash()).blobstore_key();
-    let other = blobstore
-        .get(
-            &ctx,
-            &HgAugmentedManifestId::new(base_dir1.into_nodehash()).blobstore_key(),
-        )
-        .await?
-        .expect("setup: the base's `dir1` has a record")
-        .into_bytes();
-    blobstore.unlink(&ctx, &augmented_key).await?;
-    blobstore.put(&ctx, augmented_key, other).await?;
+        let blobstore = repo.repo_blobstore();
+        let augmented_key = HgAugmentedManifestId::new(draft_dir1.into_nodehash()).blobstore_key();
+        let original = blobstore
+            .get(&ctx, &augmented_key)
+            .await?
+            .expect("setup: dir1's record is stored")
+            .into_bytes();
+        let other = blobstore
+            .get(
+                &ctx,
+                &HgAugmentedManifestId::new(base_dir1.into_nodehash()).blobstore_key(),
+            )
+            .await?
+            .expect("setup: the base's `dir1` has a record")
+            .into_bytes();
+        blobstore.unlink(&ctx, &augmented_key).await?;
+        blobstore
+            .put(&ctx, augmented_key.clone(), other.clone())
+            .await?;
 
-    // With `dir1`'s Hg tree deleted too, derivation cannot read `dir1`.
-    let dir1_tree = remove(&ctx, &repo, &draft_dir1.blobstore_key())
-        .await?
-        .expect("setup: `dir1`'s Hg tree is stored");
-    set_stage(2);
-    let err = derive_augmented(&ctx, &repo, draft)
-        .await
-        .expect_err("derivation cannot read `dir1`");
-    assert!(
-        format!("{err:#}").contains("cannot be used"),
-        "the error names the unusable augmented tree: {err:#}",
-    );
+        if !hg_tree_stored {
+            // With `dir1`'s Hg tree deleted too, derivation cannot read `dir1`,
+            // so it derives the draft from its file changes, which gives today's
+            // root and overwrites the other directory's record.
+            remove(&ctx, &repo, &draft_dir1.blobstore_key())
+                .await?
+                .expect("setup: `dir1`'s Hg tree is stored");
+            set_stage(2);
+            let root = derive_augmented(&ctx, &repo, draft).await;
+            set_stage(0);
+            assert_eq!(
+                root?.hg_augmented_manifest_id(),
+                expected.0,
+                "root of {draft}"
+            );
+            let stored = blobstore
+                .get(&ctx, &augmented_key)
+                .await?
+                .expect("dir1's record is stored")
+                .into_bytes();
+            assert_ne!(
+                stored, other,
+                "storage no longer holds the other directory's record"
+            );
+            assert_eq!(stored, original, "storage holds dir1's record again");
+            continue;
+        }
 
-    // With `dir1`'s Hg tree back, derivation reads it instead of the augmented
-    // tree.
-    blobstore
-        .put(&ctx, draft_dir1.blobstore_key(), dir1_tree)
-        .await?;
-    hg_tree_reads(&tracing);
-    let root = derive_augmented(&ctx, &repo, draft)
-        .await?
-        .hg_augmented_manifest_id();
-    assert_eq!(
-        hg_tree_reads(&tracing),
-        BTreeSet::from([draft_root, draft_dir1]),
-        "derivation reads the Hg tree of `dir1`, whose augmented tree is another directory's",
-    );
-    assert_eq!(root, expected.0, "root of {draft}");
+        // With `dir1`'s Hg tree stored, derivation reads it instead of the
+        // augmented tree.
+        set_stage(2);
+        hg_tree_reads(&tracing);
+        let root = derive_augmented(&ctx, &repo, draft)
+            .await?
+            .hg_augmented_manifest_id();
+        assert_eq!(
+            hg_tree_reads(&tracing),
+            BTreeSet::from([draft_root, draft_dir1]),
+            "derivation reads the Hg tree of `dir1`, whose augmented tree is another directory's",
+        );
+        assert_eq!(root, expected.0, "root of {draft}");
+    }
     Ok(())
 }
 

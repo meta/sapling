@@ -6,6 +6,7 @@
  */
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -293,7 +294,32 @@ impl<T: KeyedBlobstore + Clone> MemWritesKeyedBlobstore<T> {
             ));
         }
 
-        // Obtain the flush mutex.  This should ensure that only one persist
+        self.flush_with(|items| async move {
+            let flush = async_stream::stream! {
+                for (key, value) in items.iter() {
+                     yield self.inner.put(ctx, key.clone(), value.clone());
+                }
+            };
+            flush
+                .buffered(4096)
+                .try_for_each(|_| future::ready(Ok(())))
+                .await
+        })
+        .await
+    }
+
+    /// Flush all in-memory entries with `flush`, which receives them and
+    /// stores them as it chooses. Only one flush runs at a time, and the
+    /// entries stay readable through this blobstore until `flush` finishes.
+    ///
+    /// NOTE: The entries are discarded afterwards, whether or not `flush`
+    /// succeeded.
+    pub async fn flush_with<F, Fut>(&self, flush: F) -> Result<()>
+    where
+        F: FnOnce(Arc<HashMap<String, BlobstoreBytes>>) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        // Obtain the flush mutex.  This should ensure that only one flush
         // happens at a time.
         let _flush_guard = self.flush_mutex.lock().await;
 
@@ -309,16 +335,7 @@ impl<T: KeyedBlobstore + Clone> MemWritesKeyedBlobstore<T> {
             Ok(flushing)
         })?;
 
-        let flush = async_stream::stream! {
-            for (key, value) in items.iter() {
-                 yield self.inner.put(ctx, key.clone(), value.clone());
-            }
-        };
-
-        let result = flush
-            .buffered(4096)
-            .try_for_each(|_| future::ready(Ok(())))
-            .await;
+        let result = flush(items).await;
 
         // Discard flushing items, whether or not we were successful at
         // flushing the cache.
@@ -430,6 +447,24 @@ impl<T: KeyedBlobstore + Clone> KeyedBlobstore for MemWritesKeyedBlobstore<T> {
 
     async fn unlink<'a>(&'a self, _ctx: &'a CoreContext, _key: &'a str) -> Result<()> {
         Err(anyhow!("MemWritesKeyedBlobstore does not support unlink"))
+    }
+
+    /// Replaces the value stored in the inner blobstore at once instead of
+    /// buffering it, because `persist` stores only values whose keys are
+    /// absent. It does so even when the buffer is used as a sandbox whose
+    /// writes are meant to stay in memory.
+    async fn put_overwriting<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+    ) -> Result<()> {
+        if self.no_access_to_inner.load(Ordering::Relaxed) {
+            return Err(anyhow!(
+                "unexpected write to memory blobstore when access to inner blobstore was disabled"
+            ));
+        }
+        self.inner.put_overwriting(ctx, key, value).await
     }
 }
 
@@ -847,6 +882,75 @@ mod test {
             Some(BlobstoreBytes::from_bytes("v4").into()),
         );
 
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_keyed_put_overwriting(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        borrowed!(ctx);
+
+        let inner = memblob::KeyedMemblob::new(Memblob::new(PutBehaviour::IfAbsent));
+        inner
+            .put(ctx, "key".to_owned(), BlobstoreBytes::from_bytes("damaged"))
+            .await?;
+        let outer = MemWritesKeyedBlobstore::new(inner.clone());
+
+        outer
+            .put_overwriting(ctx, "key".to_owned(), BlobstoreBytes::from_bytes("right"))
+            .await?;
+
+        assert_eq!(
+            inner
+                .get(ctx, "key")
+                .await?
+                .expect("key should be in inner")
+                .into_raw_bytes(),
+            Bytes::from("right"),
+            "the stored value is replaced at once, without a persist"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_flush_with(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        borrowed!(ctx);
+
+        let inner = memblob::KeyedMemblob::new(Memblob::default());
+        let outer = MemWritesKeyedBlobstore::new(inner.clone());
+        let value = BlobstoreBytes::from_bytes("value");
+        outer.put(ctx, "key".to_owned(), value.clone()).await?;
+
+        let mut flushed = HashMap::new();
+        let (buffer, expected) = (&outer, &value);
+        outer
+            .flush_with(|items| {
+                flushed = (*items).clone();
+                async move {
+                    assert_eq!(
+                        buffer.get(ctx, "key").await?.map(BlobstoreBytes::from),
+                        Some(expected.clone()),
+                        "the entry stays readable while it is flushed"
+                    );
+                    Ok(())
+                }
+            })
+            .await?;
+
+        assert_eq!(
+            flushed,
+            HashMap::from([("key".to_owned(), value)]),
+            "the flush receives the buffered entry"
+        );
+        assert!(
+            outer.get(ctx, "key").await?.is_none(),
+            "the flushed entry is discarded from the buffer"
+        );
+        assert!(
+            inner.get(ctx, "key").await?.is_none(),
+            "only the flush stores the entry"
+        );
         Ok(())
     }
 }

@@ -21,6 +21,7 @@ bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg
 borrowed = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 bounded_traversal = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 bytes = { version = "1.12.1", features = ["serde"] }
+cacheblob = { version = "0.1.0", path = "../../blobstore/cacheblob" }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 derivation_queue_thrift = { version = "0.1.0", path = "../../repo_attributes/repo_derivation_queues/if" }
@@ -53,7 +54,6 @@ tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 ascii = "1.1.0"
 blobrepo_hg = { version = "0.1.0", path = "../../blobrepo/blobrepo_hg" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }
-cacheblob = { version = "0.1.0", path = "../../blobstore/cacheblob" }
 changesets_creation = { version = "0.1.0", path = "../../features/changesets_creation" }
 cmdlib_caching = { version = "0.1.0", path = "../../cmdlib/caching" }
 commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph" }

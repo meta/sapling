@@ -15,6 +15,7 @@ use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
 use blobstore::GenericBlobstoreCopier;
 use blobstore::KeyedBlobstore;
+use blobstore::PutBehaviour;
 use context::CoreContext;
 use mononoke_types::BlobstoreBytes;
 use mononoke_types::RepositoryId;
@@ -182,6 +183,25 @@ impl KeyedBlobstore for RepoBlobstore {
     }
     async fn unlink<'a>(&'a self, ctx: &'a CoreContext, key: &'a str) -> Result<()> {
         Blobstore::unlink(&self.blobstore.0, ctx, key).await
+    }
+    async fn put_overwriting<'a>(
+        &'a self,
+        ctx: &'a CoreContext,
+        key: String,
+        value: BlobstoreBytes,
+    ) -> Result<()> {
+        if let Some(check) = &self.hg_manifest_read_check {
+            check.check_write(ctx, &key, "put");
+        }
+        Blobstore::put_explicit(
+            &self.blobstore.0,
+            ctx,
+            key,
+            value,
+            PutBehaviour::OverwriteAndLog,
+        )
+        .await?;
+        Ok(())
     }
 }
 
