@@ -1,9 +1,17 @@
+load("@fbcode_macros//build_defs:export_files.bzl", "export_file")
 load(
     "//eden/mononoke/tests/integration/facebook:fb_manifest_deps.bzl",
     "dott_test",
 )
 
 oncall("scm_server_infra")
+
+# Shared with the facebook/scs tests, which include it.
+export_file(
+    name = "lib-scs-setup.t",
+    mode = "reference",
+    visibility = ["//eden/mononoke/tests/integration/facebook/scs:"],
+)
 
 dott_test(
     name = "scs",

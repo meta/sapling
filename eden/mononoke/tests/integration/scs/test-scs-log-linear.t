@@ -4,10 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-setup configuration
-  $ setup_common_config
+Set up a repo
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
   $ testtool_drawdag -R repo << 'EOF'
   > J G
@@ -33,8 +36,9 @@ setup configuration
   I=03ffabc887d3d9a81be514037b1dfa3020466af9145bafbc33a8880fd8808c01
   J=55e5dbaa7f26e0cfa1c2ee95479e2af088bf81caae4c2356d6eb8dfa6c114284
 
-start SCS server
-  $ start_and_wait_for_scs_server
+Start the SCS server
+  $ monolode start scs
+  scs server is up at * (pid *) (glob)
 
 Query linear history of G. Note that D is not printed as it's an ignored merge commit
   $ scsc log -R repo -i $G --linear
@@ -107,7 +111,7 @@ Query linear history of G including only descendants of C.
   Author: author
   Summary: C
   
-Linear history is not supported when any of the "path", "after" or "before" arguments are specified 
+Linear history is not supported when any of the "path", "after" or "before" arguments are specified
   $ scsc log -R repo -i $G --linear --path ""
   error: the argument '--linear' cannot be used with '--path <PATH>'
   

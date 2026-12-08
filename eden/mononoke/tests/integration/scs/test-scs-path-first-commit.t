@@ -4,22 +4,26 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#require jq
+#debugruntest-compatible
 
-Setup config repo:
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ start_and_wait_for_mononoke_server
-  $ cd "$TESTTMP"
-
-Setup testing repo for mononoke:
-  $ hginit_treemanifest repo
+Set up a repo, start the servers and clone the repo
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ monolode start scs
+  scs server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo repo
   $ cd repo
 
-Helper for making commit:
-  $ function commit() { # the arg is used both for commit message and variable name
-  >   hg commit -qAm $1 -d $2 # create commit with a date
-  >   export COMMIT_$1="$(hg --debug id -i)" # save hash to variable
+Helper for making a commit with a date: the first argument is both the commit
+message and the name of the variable the commit hash is saved in.
+  $ function commit() {
+  >   sl commit -qAm $1 -d $2
+  >   export COMMIT_$1="$(sl --debug id -i)"
   > }
 
 Build a history where "foo" is added, modified, deleted, then re-added, and
@@ -32,23 +36,14 @@ Build a history where "foo" is added, modified, deleted, then re-added, and
   $ echo "2" > foo
   $ commit B "2020-01-02"
 
-  $ hg rm foo
+  $ sl rm foo
   $ commit C "2020-01-03"
 
   $ echo "3" > foo
   $ commit D "2020-01-04"
 
-start SCS server
-  $ start_and_wait_for_scs_server
-
-configure repo to push to mononoke
-  $ cat >> .hg/hgrc <<EOF
-  > [paths]
-  > default = mono:repo
-  > EOF
-
-import testing repo to mononoke
-  $ hg push --to master_bookmark --create -r "$COMMIT_D" -q
+Push the history to Mononoke
+  $ sl push --to main --create -r "$COMMIT_D" -q
 
 The first commit of "bar" is its original (and only) introduction in A.
 (Fastlog is derived on demand by the first query below.)
@@ -61,7 +56,7 @@ re-added it (D) after it was deleted in C (deletions are not followed).
   foo first == D
 
 JSON output exposes the resolved id under "ids".
-  $ test "$(scsc --json path-first-commit --repo repo -i "$COMMIT_D" --path bar -S hg | jq -r .ids.hg)" = "$COMMIT_A" && echo "json bar == A"
+  $ test "$(scsc path-first-commit --json --repo repo -i "$COMMIT_D" --path bar -S hg | jq -r .ids.hg)" = "$COMMIT_A" && echo "json bar == A"
   json bar == A
 
 A path that has never existed is rejected with a clear error.

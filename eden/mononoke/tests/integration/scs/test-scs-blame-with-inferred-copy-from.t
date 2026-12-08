@@ -4,12 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-Set up config
-  $ setup_common_config
-  $ setup_configerator_configs
-  $ cd $TESTTMP
+Set up a repo that also derives inferred copy-from data
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+  $ monolode config set -R repo repo_config.derived_data_config.types.inferred_copy_from.regenerations.r1.state=ENABLED
+  set repo_config.derived_data_config.types.inferred_copy_from.regenerations.r1.state in the RepoSpec for repo
 
 Initialize test repo
   $ testtool_drawdag -R repo --derive-all --print-hg-hashes << EOF
@@ -29,9 +32,9 @@ Initialize test repo
   F=efdf4a8cf83f873c4d9f227c8de01529e73a450a
 
 Verify derived data existence
-  $ mononoke_admin derived-data -R repo fetch -T inferred_copy_from -i $D
+  $ admin derived-data -R repo fetch -T inferred_copy_from -i $D
   Derived: c0e990b4099714ec5db24a73fda645a4926e640e3f43e00d4fe0300903970013 -> RootInferredCopyFromId(InferredCopyFromId(Blake2(2c21a6b73d580ae70dc259cbd6fe023f91ef375a9cd75e35f65184e0f8a0862c)))
-  $ mononoke_admin blobstore -R repo fetch icf.blake2.2c21a6b73d580ae70dc259cbd6fe023f91ef375a9cd75e35f65184e0f8a0862c
+  $ admin blobstore -R repo fetch icf.blake2.2c21a6b73d580ae70dc259cbd6fe023f91ef375a9cd75e35f65184e0f8a0862c
   Key: icf.blake2.2c21a6b73d580ae70dc259cbd6fe023f91ef375a9cd75e35f65184e0f8a0862c
   Ctime: * (glob)
   Size: 63
@@ -54,9 +57,9 @@ Verify derived data existence
 
 
 
-  $ mononoke_admin derived-data -R repo fetch -T inferred_copy_from -i $F
+  $ admin derived-data -R repo fetch -T inferred_copy_from -i $F
   Derived: 250dbd169fcfa356bc459d7d5820cc965e3cad2b9747b551eec3a9036494a2df -> RootInferredCopyFromId(InferredCopyFromId(Blake2(01eb594ca052edc3f4b2346870be58acec07c276b334cc233fe065755305ada5)))
-  $ mononoke_admin blobstore -R repo fetch icf.blake2.01eb594ca052edc3f4b2346870be58acec07c276b334cc233fe065755305ada5
+  $ admin blobstore -R repo fetch icf.blake2.01eb594ca052edc3f4b2346870be58acec07c276b334cc233fe065755305ada5
   Key: icf.blake2.01eb594ca052edc3f4b2346870be58acec07c276b334cc233fe065755305ada5
   Ctime: * (glob)
   Size: 7
@@ -71,8 +74,9 @@ Verify derived data existence
 
 
 
-Start SCS server
-  $ start_and_wait_for_scs_server
+Start the SCS server
+  $ monolode start scs
+  scs server is up at * (pid *) (glob)
 
 Query blame
   $ scsc blame --repo repo -i $A --path foo/x

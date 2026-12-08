@@ -4,16 +4,16 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+
 Test repo_resolve_bookmark with namespaces parameter
 
-  $ . "${TEST_FIXTURES}/library.sh"
-
-setup configuration
-  $ setup_common_config
-  $ cd $TESTTMP
-
-setup repo
-  $ quiet testtool_drawdag -R repo --no-default-files <<EOF
+Set up a repo with one commit and bookmarks to it in several namespaces
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
+  $ testtool_drawdag -R repo --no-default-files <<EOF
   > A
   > # message: A "initial commit"
   > # author: A test
@@ -24,37 +24,38 @@ setup repo
   > # bookmark: A heads/feature-branch
   > # bookmark: A tags/v1.0.0
   > EOF
+  A=2866d7f175fdbe990339bafead93e28311285dbda0bf918e0a4b8d1ca3a5e415
 
-
-start SCS server
-  $ start_and_wait_for_scs_server
+Start the SCS server
+  $ monolode start scs
+  scs server is up at * (pid *) (glob)
 
 Test 1: namespaces parameter with match in first namespace (empty namespace)
-  $ scsc --json lookup --repo repo -S bonsai --bookmark-name main --namespaces "" "heads/" "tags/"
+  $ scsc lookup --json --repo repo -S bonsai --bookmark-name main --namespaces "" "heads/" "tags/"
   {"exists":true,"ids":{"bonsai":"*"}} (glob)
 
 Test 2: namespaces parameter with match in second namespace (heads/)
 Remove the bare "main" bookmark so only heads/main and tags/main exist
-  $ mononoke_admin bookmarks -R repo delete main
+  $ admin bookmarks -R repo delete main
   Deleting publishing bookmark main at 2866d7f175fdbe990339bafead93e28311285dbda0bf918e0a4b8d1ca3a5e415
 
-  $ scsc --json lookup --repo repo -S bonsai --bookmark-name main --namespaces "" "heads/" "tags/"
+  $ scsc lookup --json --repo repo -S bonsai --bookmark-name main --namespaces "" "heads/" "tags/"
   {"exists":true,"ids":{"bonsai":"*"}} (glob)
 
 Test 3: namespaces parameter with match in third namespace (tags/)
 Remove heads/main so only tags/main exists
-  $ mononoke_admin bookmarks -R repo delete heads/main
+  $ admin bookmarks -R repo delete heads/main
   Deleting publishing bookmark heads/main at 2866d7f175fdbe990339bafead93e28311285dbda0bf918e0a4b8d1ca3a5e415
 
-  $ scsc --json lookup --repo repo -S bonsai --bookmark-name main --namespaces "" "heads/" "tags/"
+  $ scsc lookup --json --repo repo -S bonsai --bookmark-name main --namespaces "" "heads/" "tags/"
   {"exists":true,"ids":{"bonsai":"*"}} (glob)
 
 Test 4: namespaces parameter with no matches
-  $ scsc --json lookup --repo repo -S bonsai --bookmark-name nonexistent --namespaces "" "heads/" "tags/"
+  $ scsc lookup --json --repo repo -S bonsai --bookmark-name nonexistent --namespaces "" "heads/" "tags/"
   {"exists":false,"ids":{}}
 
 Test 5: Check that order matters - first match wins
-Re-create bookmarks in different namespaces with divergent commits
+Create bookmarks with the same name in different namespaces, at different commits
   $ testtool_drawdag -R repo --print-hg-hashes --no-default-files <<EOF
   > C
   > |
@@ -83,13 +84,13 @@ Query with "heads/" first in namespaces - should return "heads/release" (not "re
   * (glob)
 
 Test 6: Without namespaces parameter (original behavior)
-  $ scsc --json lookup --repo repo -S bonsai -B release
+  $ scsc lookup --json --repo repo -S bonsai -B release
   {"exists":true,"ids":{"bonsai":"*"}} (glob)
 
 Test 7: Test with feature branch (only in heads/ namespace)
-  $ scsc --json lookup --repo repo -S bonsai --bookmark-name feature-branch --namespaces "" "heads/" "tags/"
+  $ scsc lookup --json --repo repo -S bonsai --bookmark-name feature-branch --namespaces "" "heads/" "tags/"
   {"exists":true,"ids":{"bonsai":"*"}} (glob)
 
 Test 8: Test with tag (only in tags/ namespace)
-  $ scsc --json lookup --repo repo -S bonsai --bookmark-name v1.0.0 --namespaces "" "heads/" "tags/"
+  $ scsc lookup --json --repo repo -S bonsai --bookmark-name v1.0.0 --namespaces "" "heads/" "tags/"
   {"exists":true,"ids":{"bonsai":"*"}} (glob)
