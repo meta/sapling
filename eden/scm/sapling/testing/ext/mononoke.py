@@ -88,6 +88,12 @@ def setup_monolode(t: TestTmp):
             )
 
     t.atexit(stop_services)
+    # Plain `sl clone mono:<repo>` reaches the deployment's SLAPI server, and
+    # clones follow a port change: `monolode start` rewrites this file, and
+    # Sapling skips the include until the first start writes it.
+    client_config_include = f"%include {deployment / 'client' / 'saplingrc'}\n"
+    with open(t.getenv("HGRCPATH"), "a") as f:
+        f.write(client_config_include)
     # A hermetic git client: no system or user config from the host, and a
     # fixed identity and date, so git hashes are the same everywhere.
     git_config = {
@@ -191,6 +197,13 @@ def setup_monolode(t: TestTmp):
         port = out.decode().strip()
         # As wait_for_mononoke does for a server the shell library started.
         env.setenv("MONONOKE_SOCKET", port)
+        # `newserver` tests configure clients as the shell library does,
+        # without the deployment's client config.
+        hgrc = env.getenv("HGRCPATH")
+        with env.fs.open(hgrc, "rb") as f:
+            config = f.read()
+        with env.fs.open(hgrc, "wb") as f:
+            f.write(config.replace(client_config_include.encode(), b""))
         if (code := setup_common_hg_configs(env.fs, env)) != 0:
             return code
         with env.fs.open(env.getenv("HGRCPATH"), "a") as f:
