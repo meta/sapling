@@ -200,7 +200,6 @@ message CreateResponse {
 message RemoveRequest {
   uint64 parent_inode = 1;
   bytes name = 2;
-  uint64 expected_inode = 3;
 }
 
 message RemoveResponse {
@@ -211,10 +210,8 @@ message RemoveResponse {
 message RenameRequest {
   uint64 source_parent_inode = 1;
   bytes source_name = 2;
-  uint64 expected_source_inode = 3;
   uint64 destination_parent_inode = 4;
   bytes destination_name = 5;
-  optional uint64 expected_overwritten_inode = 6;
 }
 
 message RenameResponse {
