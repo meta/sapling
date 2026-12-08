@@ -17,6 +17,7 @@ bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }
 bulk_derivation = { version = "0.1.0", path = "../../../derived_data/bulk_derivation" }
 clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_cross_repo = { version = "0.1.0", path = "../../../cmdlib/cross_repo" }
+cmdlib_logging = { version = "0.1.0", path = "../../../cmdlib/log" }
 commit_graph = { version = "0.1.0", path = "../../../repo_attributes/commit_graph/commit_graph" }
 content_manifest_derivation = { version = "0.1.0", path = "../../../derived_data/content_manifest_derivation" }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }

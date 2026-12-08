@@ -1157,6 +1157,8 @@ impl BackpressureParams {
 #[fbinit::main]
 fn main(fb: FacebookInit) -> Result<()> {
     let app = create_app(fb)?;
+    let args: ForwardSyncerArgs = app.args()?;
+    let scribe = args.scribe_logging_args.get_scribe(fb)?;
 
     let mut metadata = Metadata::default();
     metadata.add_client_info(ClientInfo::default_with_entry_point(
@@ -1170,7 +1172,7 @@ fn main(fb: FacebookInit) -> Result<()> {
         .metadata(Arc::new(metadata))
         .build();
 
-    let ctx = session_container.new_context(scuba);
+    let ctx = session_container.new_context_with_scribe(scuba, scribe);
 
     log_info(
         &ctx,

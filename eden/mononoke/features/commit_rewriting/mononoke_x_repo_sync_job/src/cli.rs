@@ -8,6 +8,7 @@
 use anyhow::Result;
 use clap::Args;
 use clap::Parser;
+use cmdlib_logging::ScribeLoggingArgs;
 use executor_lib::args::ShardedExecutorArgs;
 use fbinit::FacebookInit;
 use mononoke_app::MononokeApp;
@@ -112,6 +113,9 @@ pub struct ForwardSyncerArgs {
     /// set of repos, only the leader instance will run the syncer.
     #[clap(long)]
     pub leader_only: bool,
+
+    #[clap(flatten)]
+    pub scribe_logging_args: ScribeLoggingArgs,
 
     #[command(subcommand)]
     pub command: ForwardSyncerCommand,

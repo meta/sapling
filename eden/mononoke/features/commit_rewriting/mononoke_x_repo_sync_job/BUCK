@@ -25,6 +25,7 @@ rust_binary(
         "//eden/mononoke/blobstore:blobstore",
         "//eden/mononoke/blobstore:blobstore_factory",
         "//eden/mononoke/cmdlib:cmdlib_cross_repo",
+        "//eden/mononoke/cmdlib:cmdlib_logging",
         "//eden/mononoke/cmdlib/mononoke_app:mononoke_app",
         "//eden/mononoke/cmdlib/sharding:executor_lib",
         "//eden/mononoke/cmdlib/sharding_ext:sharding_ext",
