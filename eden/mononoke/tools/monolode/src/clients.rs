@@ -21,13 +21,14 @@ use crate::services::Service;
 use crate::services::parse_port;
 use crate::services::read_addr;
 
-/// Generated Sapling config for a repo. A clone made with `monolode clone`
-/// includes the file, so later changes reach existing clones.
+/// Generated Sapling config for every repo of the deployment
+/// (`client/saplingrc`): what a clone needs to reach the deployment's SLAPI
+/// server. A config that includes it can clone any repo with `sl clone`.
 ///
-/// - The repo's path is `monolode:<repo>`, and the `monolode` scheme here
-///   maps it to the server's current port. `sl clone` writes the path it
-///   was given into the clone's own config, so a path with a port would
-///   pin the clone to it.
+/// - The `monolode` scheme maps `monolode:<repo>` to the server's current
+///   port, and `mono` does the same under the name Mononoke's integration
+///   tests use. `sl clone` writes the path it was given into the clone's
+///   own config, so a path with a port would pin the clone to it.
 /// - The `push.edenapi`, `experimental` and `remotenames.forceto` settings
 ///   are the ones production clients get as the wire protocol is retired:
 ///   lookups, pushes, bookmark pushes and merge pushes all go over SLAPI,
@@ -44,16 +45,15 @@ use crate::services::read_addr;
 ///   wire-protocol connection presents the test certificate. `sl bookmarks
 ///   --remote` does: its remote peer does not see repo-level
 ///   `experimental` settings, lazy connect included.
-pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result<String> {
+pub(crate) fn deployment_sapling_config(deployment: &LocalDeployment) -> Result<String> {
     let addr = read_addr(deployment, Service::Slapi)
         .ok_or_else(|| anyhow!("mononoke is not running (no bound address)"))?;
     let port = parse_port(&addr).ok_or_else(|| anyhow!("could not parse port from {addr}"))?;
     let certs = deployment.certs_dir();
     Ok(format!(
-        "[paths]\ndefault = monolode:{repo}\n\n\
-         [schemes]\nmonolode = mononoke://localhost:{port}/\n\n\
+        "[schemes]\nmonolode = mononoke://localhost:{port}/\nmono = mononoke://localhost:{port}/\n\n\
          [edenapi]\nurl = https://localhost:{port}/edenapi/\n\n\
-         [remotefilelog]\nreponame = {repo}\ncachepath = {}\n\n\
+         [remotefilelog]\ncachepath = {}\n\n\
          [remotenames]\nselectivepulldefault = main\nforceto = true\n\n\
          [push]\nedenapi = true\n\n\
          [experimental]\nmononokepeer-lazy-connect = true\nslapi-bookmark-push = true\n\
@@ -68,6 +68,22 @@ pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result
         certs.join("root-ca.crt").display(),
         certs.join("client0.crt").display(),
         certs.join("client0.key").display(),
+    ))
+}
+
+/// Where the generated Sapling config for every repo lives.
+pub(crate) fn deployment_sapling_config_path(deployment: &LocalDeployment) -> PathBuf {
+    deployment.dir.join("client").join("saplingrc")
+}
+
+/// Generated Sapling config for a repo (`client/<repo>.saplingrc`): the
+/// deployment's, with the repo's path, `monolode:<repo>`, and name. A clone
+/// made with `monolode clone` includes the file, so later changes reach
+/// existing clones.
+pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result<String> {
+    Ok(format!(
+        "[paths]\ndefault = monolode:{repo}\n\n[remotefilelog]\nreponame = {repo}\n\n{}",
+        deployment_sapling_config(deployment)?
     ))
 }
 
@@ -101,6 +117,10 @@ pub(crate) fn generate_client_configs(deployment: &LocalDeployment) -> Result<()
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let manifest = config::read_json(&deployment.deployment_path())?;
     if read_addr(deployment, Service::Slapi).is_some() {
+        write_atomic(
+            &deployment_sapling_config_path(deployment),
+            &deployment_sapling_config(deployment)?,
+        )?;
         for repo in config::repo_names(&manifest) {
             let content = sapling_config(deployment, &repo)?;
             write_atomic(
@@ -182,6 +202,45 @@ mod tests {
                 "{line:?} missing from:\n{config}"
             );
         }
+    }
+
+    #[test]
+    fn deployment_sapling_config_names_no_repo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deployment = LocalDeployment {
+            dir: dir.path().to_path_buf(),
+            state: DeploymentState {
+                version: 1,
+                deployment: "test".to_owned(),
+                binary_mode: BinaryMode::BinDir,
+                buck_mode: None,
+                checkout: None,
+                ports: Default::default(),
+            },
+        };
+        std::fs::create_dir_all(deployment.run_dir()).expect("run dir");
+        std::fs::write(deployment.run_dir().join("slapi.addr"), "[::1]:4321\n")
+            .expect("slapi.addr");
+        let config = deployment_sapling_config(&deployment).expect("config");
+        for line in [
+            "monolode = mononoke://localhost:4321/",
+            "mono = mononoke://localhost:4321/",
+            "url = https://localhost:4321/edenapi/",
+        ] {
+            assert!(
+                config.lines().any(|l| l == line),
+                "{line:?} missing from:\n{config}"
+            );
+        }
+        assert!(
+            !config.contains("[paths]") && !config.contains("reponame"),
+            "the deployment's config names no repo:\n{config}"
+        );
+        let repo_config = sapling_config(&deployment, "repo").expect("repo config");
+        assert!(
+            repo_config.ends_with(&config),
+            "a repo's config is the deployment's with the repo's path and name:\n{repo_config}"
+        );
     }
 
     #[test]

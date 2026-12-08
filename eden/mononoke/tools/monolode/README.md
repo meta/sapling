@@ -157,6 +157,12 @@ the certificates too. `monolode env` sets the `THRIFT_TLS_*` variables productio
 Sapling also reads, so evaluate it in a subshell rather than your
 working shell.
 
+`client/saplingrc` holds the same Sapling settings without a repo's path
+or name. A config that includes it (`%include`) can clone any repo of the
+deployment with `sl clone monolode:<repo>`, or `sl clone mono:<repo>` as
+Mononoke's integration tests do, and as it is rewritten at each start,
+those clones follow a port change too.
+
 Commit cloud works between clones of a repo (`sl cloud join`, then
 `sl cloud sync`): the generated Sapling config accepts the local server,
 `acls.json` lets the test client identities use every workspace

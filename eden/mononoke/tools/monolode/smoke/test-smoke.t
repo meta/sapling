@@ -83,6 +83,19 @@ workspace:
   smoke draft
   $ cd ..
 
+A plain `sl clone` works through the config for every repo:
+
+  $ sl --configfile "$MONOLODE_DIR/client/saplingrc" clone mono:repo clone3 2>/dev/null
+  Cloning repo into */clone3 (glob)
+  Checking out 'main'
+  3 files updated
+  $ cd clone3
+  $ sl pull
+  pulling from mono:repo
+  $ sl log -r main -T "{desc}\n"
+  smoke test commit
+  $ cd ..
+
 Git: seed the refs before starting the git server (create-repo pointed
 HEAD at main, so a plain clone checks it out), then clone and check the
 history:
