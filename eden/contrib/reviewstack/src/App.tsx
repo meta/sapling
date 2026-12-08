@@ -110,8 +110,8 @@ function ContentOrLoginDialog({page}: {page: Page}): React.ReactElement {
     case 'hasError': {
       return (
         <Text>
-          Failed to delete data. Please close all other instances of ReviewStack, refresh this page,
-          and press Logout again.
+          Failed to delete cached data. Please close all other instances of ReviewStack and clear this
+          site's data in your browser settings.
         </Text>
       );
     }

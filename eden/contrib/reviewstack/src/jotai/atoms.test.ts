@@ -99,9 +99,8 @@ describe('logout', () => {
     await rejected;
 
     expect(store.get(gitHubTokenStateAtom).state).toBe('hasError');
-    // FIXME: Failed IndexedDB deletion leaves the token and username in localStorage.
-    expect(localStorage.length).toBe(4);
-    expect(localStorage.getItem('github.token')).toBe(TOKEN);
+    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem('github.token')).toBeNull();
   });
 
   test('reports an IndexedDB deletion timeout', async () => {
@@ -114,9 +113,8 @@ describe('logout', () => {
     await rejected;
 
     expect(store.get(gitHubTokenStateAtom).state).toBe('hasError');
-    // FIXME: A blocked database prevents localStorage from being cleared.
-    expect(localStorage.length).toBe(4);
-    expect(localStorage.getItem('github.token')).toBe(TOKEN);
+    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem('github.token')).toBeNull();
   });
 });
 
@@ -148,8 +146,7 @@ describe('username', () => {
     await pendingUsername;
     expect(store.get(gitHubTokenStateAtom)).toEqual({state: 'hasValue', value: null});
     await expect(store.get(gitHubUsernameAtom)).resolves.toBeNull();
-    // FIXME: The late response recreates a localStorage key containing the token.
-    expect(localStorage.getItem(`username.${TOKEN}`)).toBe(USERNAME);
-    expect(localStorage.length).toBe(1);
+    expect(localStorage.getItem(`username.${TOKEN}`)).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 });

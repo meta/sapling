@@ -130,14 +130,17 @@ async function dropAllDatabases(indexedDB: IDBFactory): Promise<unknown> {
  * Clear all local data (indexedDB and localStorage).
  */
 async function clearAllLocalData(): Promise<void> {
-  if (typeof indexedDB !== 'undefined') {
-    await rejectAfterTimeout(
-      dropAllDatabases(indexedDB),
-      DELETE_ALL_DATABASES_TIMEOUT_MS,
-      `databases not dropped within ${DELETE_ALL_DATABASES_TIMEOUT_MS}ms`,
-    );
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      await rejectAfterTimeout(
+        dropAllDatabases(indexedDB),
+        DELETE_ALL_DATABASES_TIMEOUT_MS,
+        `databases not dropped within ${DELETE_ALL_DATABASES_TIMEOUT_MS}ms`,
+      );
+    }
+  } finally {
+    localStorage.clear();
   }
-  localStorage.clear();
 }
 
 /**
@@ -271,16 +274,8 @@ export const gitHubGraphQLEndpointAtom = atom<string>(get => {
 });
 
 /**
- * Helper to derive localStorage key for cached username.
- */
-function deriveLocalStoragePropForUsername(token: string): string {
-  return `username.${token}`;
-}
-
-/**
  *
  * Fetches the GitHub username for the current token.
- * Caches the username in localStorage to avoid repeated API calls.
  */
 export const gitHubUsernameAtom = atom<Promise<string | null>>(async get => {
   const tokenState = get(gitHubTokenStateAtom);
@@ -298,12 +293,6 @@ export const gitHubUsernameAtom = atom<Promise<string | null>>(async get => {
     return null;
   }
 
-  const key = deriveLocalStoragePropForUsername(token);
-  const cachedUsername = localStorage.getItem(key);
-  if (cachedUsername != null) {
-    return cachedUsername;
-  }
-
   const graphQLEndpoint = get(gitHubGraphQLEndpointAtom);
   const data = await queryGraphQL<UsernameQueryData, UsernameQueryVariables>(
     UsernameQuery,
@@ -311,9 +300,7 @@ export const gitHubUsernameAtom = atom<Promise<string | null>>(async get => {
     createRequestHeaders(token),
     graphQLEndpoint,
   );
-  const username = data.viewer.login;
-  localStorage.setItem(key, username);
-  return username;
+  return data.viewer.login;
 });
 
 // =============================================================================
