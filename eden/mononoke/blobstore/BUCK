@@ -599,6 +599,7 @@ rust_library(
     ]),
     autocargo = {"cargo_toml_dir": "ephemeral_blobstore"},
     test_deps = [
+        "fbsource//third-party/rust:bytes",
         "fbsource//third-party/rust:maplit",
         ":memblob",
         ":packblob",

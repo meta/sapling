@@ -38,6 +38,7 @@ use crate::bubble::Bubble;
 use crate::bubble::BubbleId;
 use crate::bubble::ExpiryStatus;
 use crate::error::EphemeralBlobstoreError;
+use crate::expiry::BLOB_EXPIRATION_GRACE;
 use crate::expiry::new_bubble_is_ttl_bubble;
 use crate::unlink::UnlinkRetry;
 
@@ -92,6 +93,8 @@ struct RepoEphemeralStoreInner {
     /// already opened a bubble can continue to access them.  The bubble
     /// contents will not be deleted until after the grace period.
     pub(crate) bubble_expiration_grace: ChronoDuration,
+
+    pub(crate) blob_expiration_grace: ChronoDuration,
 
     /// The mode of deletion to be used when cleaning up expired bubbles.
     /// The value determines if the bubbles need to be simply marked as
@@ -348,6 +351,7 @@ impl RepoEphemeralStoreInner {
                 Ok(Bubble::new(
                     bubble_id,
                     expires_at + self.bubble_expiration_grace,
+                    expires_at + self.blob_expiration_grace,
                     self.blobstore.clone(),
                     self.connections.clone(),
                     ExpiryStatus::Active,
@@ -679,25 +683,7 @@ impl RepoEphemeralStoreInner {
             &bubble_id,
         )
         .await?;
-        let labels_future = {
-            let ctx = ctx.clone();
-            let connection = self.connections.read_connection.clone();
-            let bubble_id = bubble_id.clone();
-            async move {
-                ctx.perf_counters()
-                    .increment_counter(PerfCounterType::SqlReadsReplica);
-                let label_rows = SelectBubbleLabelsById::query(
-                    &connection,
-                    ctx.sql_query_telemetry(),
-                    &bubble_id,
-                )
-                .await
-                .map_err(|_| EphemeralBlobstoreError::FetchBubbleLabelsFailed(bubble_id))?;
-                let labels = label_rows.into_iter().map(|l| l.0).collect::<Vec<_>>();
-                Ok(labels)
-            }
-        };
-        let labels_lazy = LazyShared::new_future(labels_future);
+        let found_on_replica = !bubble_rows.is_empty();
 
         if bubble_rows.is_empty() {
             // Perhaps the bubble hasn't showed up yet due to replication lag.
@@ -730,6 +716,34 @@ impl RepoEphemeralStoreInner {
                 scuba.log_with_msg("Bubble appeared after short wait", None);
             }
         }
+        let (labels_connection, labels_reads) = if found_on_replica {
+            (
+                self.connections.read_connection.clone(),
+                PerfCounterType::SqlReadsReplica,
+            )
+        } else {
+            (
+                self.connections.read_master_connection.clone(),
+                PerfCounterType::SqlReadsMaster,
+            )
+        };
+        let labels_future = {
+            let ctx = ctx.clone();
+            let bubble_id = bubble_id.clone();
+            async move {
+                ctx.perf_counters().increment_counter(labels_reads);
+                let label_rows = SelectBubbleLabelsById::query(
+                    &labels_connection,
+                    ctx.sql_query_telemetry(),
+                    &bubble_id,
+                )
+                .await
+                .map_err(|_| EphemeralBlobstoreError::FetchBubbleLabelsFailed(bubble_id))?;
+                let labels = label_rows.into_iter().map(|l| l.0).collect::<Vec<_>>();
+                Ok(labels)
+            }
+        };
+        let labels_lazy = LazyShared::new_future(labels_future);
         // TODO(mbthomas): check owner_identity
         let (expires_at, expiry_status, ref _owner_identity, is_ttl_bubble) = bubble_rows[0];
         let db_expires_at: DateTime = expires_at.into();
@@ -761,6 +775,7 @@ impl RepoEphemeralStoreInner {
         Ok(Bubble::new(
             bubble_id,
             expires_at,
+            db_expires_at + self.blob_expiration_grace,
             self.blobstore.clone(),
             self.connections.clone(),
             expiry_status,
@@ -854,13 +869,16 @@ impl RepoEphemeralStore {
         bubble_expiration_grace: Duration,
         bubble_deletion_mode: BubbleDeletionMode,
     ) -> Self {
+        let bubble_expiration_grace = to_chrono(bubble_expiration_grace);
         Self {
             repo_id,
             inner: Some(Arc::new(RepoEphemeralStoreInner {
                 blobstore,
                 connections,
                 initial_bubble_lifespan: to_chrono(initial_bubble_lifespan),
-                bubble_expiration_grace: to_chrono(bubble_expiration_grace),
+                bubble_expiration_grace,
+                blob_expiration_grace: bubble_expiration_grace
+                    .max(to_chrono(BLOB_EXPIRATION_GRACE)),
                 bubble_deletion_mode,
             })),
         }
@@ -1109,8 +1127,12 @@ mod test {
     use blobstore::OverwriteStatus;
     use blobstore::PutBehaviour;
     use bonsai_hg_mapping::BonsaiHgMappingEntry;
+    use bytes::Bytes;
     use context::CoreContext;
     use fbinit::FacebookInit;
+    use filestore::FetchKey;
+    use filestore::FilestoreConfig;
+    use filestore::StoreRequest;
     use futures::FutureExt;
     use futures::TryStreamExt;
     use futures::future::try_join_all;
@@ -1123,6 +1145,7 @@ mod test {
     use metaconfig_types::BubbleDeletionMode;
     use metaconfig_types::PackFormat;
     use mononoke_macros::mononoke;
+    use mononoke_types::ContentId;
     use mononoke_types_mocks::changesetid as bonsai;
     use mononoke_types_mocks::changesetid::ONES_CSID;
     use mononoke_types_mocks::repo::REPO_ONE;
@@ -3464,6 +3487,492 @@ mod test {
             .await?;
         }
         Ok(())
+    }
+
+    fn bootstrap_with_memblob(
+        fb: FacebookInit,
+        initial_lifespan: Duration,
+        grace_period: Duration,
+        deletion_mode: BubbleDeletionMode,
+    ) -> Result<(CoreContext, Memblob, RepoBlobstore, RepoEphemeralStore)> {
+        let ctx = CoreContext::test_mock(fb);
+        let memblob = Memblob::default();
+        let blobstore = Arc::new(PackBlob::new(
+            memblob.clone(),
+            PackFormat::ZstdIndividual(0),
+        )) as Arc<dyn BlobstoreEnumerableWithExpiry>;
+        let repo_blobstore = RepoBlobstore::new(
+            Arc::new(Memblob::default()),
+            None,
+            REPO_ZERO,
+            MononokeScubaSampleBuilder::with_discard(),
+        );
+        let eph = RepoEphemeralStoreBuilder::with_sqlite_in_memory()?.build_with_expiry(
+            REPO_ZERO,
+            blobstore,
+            initial_lifespan,
+            grace_period,
+            deletion_mode,
+        );
+        Ok((ctx, memblob, repo_blobstore, eph))
+    }
+
+    fn physical_test_key(bubble_id: BubbleId) -> String {
+        format!("eph{bubble_id}.repo0000.test_key.pack")
+    }
+
+    fn repo_test_key() -> String {
+        format!("{}test_key", REPO_ZERO.prefix())
+    }
+
+    async fn put_test_key(
+        ctx: &CoreContext,
+        bubble: &Bubble,
+        repo_blobstore: &RepoBlobstore,
+    ) -> Result<()> {
+        bubble
+            .wrap_repo_blobstore(repo_blobstore.clone())
+            .put(
+                ctx,
+                "test_key".to_string(),
+                BlobstoreBytes::from_bytes("test data"),
+            )
+            .await
+    }
+
+    async fn store_test_file(
+        ctx: &CoreContext,
+        bubble: &Bubble,
+        repo_blobstore: &RepoBlobstore,
+    ) -> Result<ContentId> {
+        let content = Bytes::from_static(b"test file content");
+        let metadata = filestore::store(
+            &bubble.wrap_repo_blobstore(repo_blobstore.clone()),
+            FilestoreConfig::no_chunking_filestore(),
+            ctx,
+            &StoreRequest::new(u64::try_from(content.len())?),
+            stream::once(async { Ok(content) }),
+        )
+        .await?;
+        Ok(metadata.content_id)
+    }
+
+    async fn physical_keys_in_bubble(
+        ctx: &CoreContext,
+        memblob: &Memblob,
+        bubble_id: BubbleId,
+    ) -> Result<Vec<String>> {
+        let prefix = bubble_id.prefix();
+        let enumerated = memblob.enumerate(ctx, &BlobstoreKeyParam::from(..)).await?;
+        Ok(enumerated
+            .keys
+            .into_iter()
+            .filter(|key| key.starts_with(&prefix))
+            .collect())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn ttl_bubble_put_stamps_expiry_test(fb: FacebookInit) -> Result<()> {
+        let grace = Duration::from_hours(6);
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            grace,
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+
+            put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+
+            let rows = SelectBubbleById::query(
+                &eph.inner()?.connections.read_master_connection,
+                ctx.sql_query_telemetry(),
+                &bubble.bubble_id(),
+            )
+            .await?;
+            let db_expires_at: DateTime = rows[0].0.into();
+            assert_eq!(
+                bubble.expires_at().timestamp_secs(),
+                (db_expires_at + to_chrono(grace)).timestamp_secs(),
+                "The bubble's expiry should be the DB expires_at plus the bubble grace"
+            );
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                Some(BlobExpiry::AtUnixSeconds(
+                    (db_expires_at + to_chrono(BLOB_EXPIRATION_GRACE)).timestamp_secs()
+                )),
+                "A put into a TTL bubble should carry the DB expires_at plus the blob grace"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn ttl_bubble_blob_grace_is_never_shorter_than_bubble_grace_test(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let grace = BLOB_EXPIRATION_GRACE * 2;
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            grace,
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+
+            put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                Some(BlobExpiry::AtUnixSeconds(
+                    bubble.expires_at().timestamp_secs()
+                )),
+                "With a bubble grace longer than the blob grace, blobs should expire with the bubble"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn ttl_bubble_put_keeps_requested_lifespan_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::ZERO,
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            for lifespan in [Duration::from_secs(60), Duration::from_hours(400 * 24)] {
+                let bubble = eph.create_bubble(&ctx, Some(lifespan), vec![]).await?;
+                put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+
+                assert_eq!(
+                    memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                    Some(BlobExpiry::AtUnixSeconds(
+                        bubble.blob_expires_at().timestamp_secs()
+                    )),
+                    "A put into a bubble with a {lifespan:?} lifespan should carry the bubble's blob expiry unchanged"
+                );
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn legacy_bubble_put_has_no_expiry_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(false, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+
+            put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                None,
+                "A put into a legacy bubble should carry no expiry"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn labelled_bubble_put_never_expires_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let bubble = eph
+                .create_bubble(&ctx, None, vec!["keep".to_string()])
+                .await?;
+
+            put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                Some(BlobExpiry::Never),
+                "A put into a labelled TTL bubble should never expire"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn labelled_bubble_put_never_expires_when_replica_lags_test(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let initial = Duration::from_hours(24);
+        let grace = Duration::from_hours(6);
+        let mode = BubbleDeletionMode::MarkAndDelete;
+        let (ctx, memblob, repo_blobstore, primary) =
+            bootstrap_with_memblob(fb, initial, grace, mode)?;
+        let (_, _, _, replica) = bootstrap_with_memblob(fb, initial, grace, mode)?;
+        let primary_inner = primary.inner()?;
+        let eph = RepoEphemeralStore::new(
+            REPO_ZERO,
+            SqlConnections {
+                write_connection: primary_inner.connections.write_connection.clone(),
+                read_master_connection: primary_inner.connections.read_master_connection.clone(),
+                read_connection: replica.inner()?.connections.read_connection.clone(),
+            },
+            primary_inner.blobstore.clone(),
+            initial,
+            grace,
+            mode,
+        );
+
+        with_ttl_rollout(true, async {
+            let created = eph
+                .create_bubble(&ctx, None, vec!["keep".to_string()])
+                .await?;
+            let bubble = eph.open_bubble(&ctx, created.bubble_id()).await?;
+
+            put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                Some(BlobExpiry::Never),
+                "A labelled TTL bubble opened from the primary while the replica lags should never expire"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn ttl_bubble_put_explicit_stamps_expiry_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, _, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+
+            bubble
+                .put_explicit(
+                    &ctx,
+                    repo_test_key(),
+                    BlobstoreBytes::from_bytes("test data"),
+                    PutBehaviour::Overwrite,
+                )
+                .await?;
+
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                Some(BlobExpiry::AtUnixSeconds(
+                    bubble.blob_expires_at().timestamp_secs()
+                )),
+                "An explicit put into a TTL bubble should carry the bubble's blob expiry"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn ttl_bubble_reput_keeps_first_expiry_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+            let first_expiry = bubble.blob_expires_at().timestamp_secs();
+            put_test_key(&ctx, &bubble, &repo_blobstore).await?;
+            eph.extend_bubble_ttl(&ctx, bubble.bubble_id(), Some(Duration::from_hours(48)))
+                .await?;
+            let reopened = eph.open_bubble(&ctx, bubble.bubble_id()).await?;
+            assert!(
+                reopened.blob_expires_at().timestamp_secs() > first_expiry,
+                "The extended bubble should expire later than the first put's expiry"
+            );
+
+            let status = reopened
+                .put_with_status(
+                    &ctx,
+                    repo_test_key(),
+                    BlobstoreBytes::from_bytes("test data"),
+                )
+                .await?;
+
+            assert_eq!(
+                status,
+                OverwriteStatus::Prevented,
+                "The re-put should be prevented because the key already exists"
+            );
+            assert_eq!(
+                memblob.expiry(&physical_test_key(bubble.bubble_id())),
+                Some(BlobExpiry::AtUnixSeconds(first_expiry)),
+                "A prevented re-put should keep the first put's expiry"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn copy_file_to_ttl_bubble_uses_destination_expiry_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let source = eph
+                .create_bubble(&ctx, Some(Duration::from_hours(1)), vec![])
+                .await?;
+            let destination = eph
+                .create_bubble(&ctx, Some(Duration::from_hours(48)), vec![])
+                .await?;
+            let content_id = store_test_file(&ctx, &source, &repo_blobstore).await?;
+
+            let copied = source
+                .copy_file_to_bubble(
+                    &ctx,
+                    REPO_ZERO,
+                    repo_blobstore.clone(),
+                    &destination,
+                    FilestoreConfig::no_chunking_filestore(),
+                    FetchKey::Canonical(content_id),
+                )
+                .await?;
+
+            assert!(copied.is_some(), "The source file should be copied");
+            let destination_keys =
+                physical_keys_in_bubble(&ctx, &memblob, destination.bubble_id()).await?;
+            assert!(
+                !destination_keys.is_empty(),
+                "The copy should write keys into the destination bubble"
+            );
+            let expected = Some(BlobExpiry::AtUnixSeconds(
+                destination.blob_expires_at().timestamp_secs(),
+            ));
+            for key in destination_keys {
+                assert_eq!(
+                    memblob.expiry(&key),
+                    expected,
+                    "Copied key {key} should carry the destination bubble's expiry"
+                );
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn copy_file_to_legacy_bubble_skips_destination_lookup_test(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let (ctx, _, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(false, async {
+            let source = eph.create_bubble(&ctx, None, vec![]).await?;
+            let destination = eph.create_bubble(&ctx, None, vec![]).await?;
+            let content_id = store_test_file(&ctx, &source, &repo_blobstore).await?;
+            let sql_reads = || {
+                ctx.perf_counters()
+                    .get_counter(PerfCounterType::SqlReadsReplica)
+                    + ctx
+                        .perf_counters()
+                        .get_counter(PerfCounterType::SqlReadsMaster)
+            };
+            let reads_before = sql_reads();
+
+            source
+                .copy_file_to_bubble(
+                    &ctx,
+                    REPO_ZERO,
+                    repo_blobstore.clone(),
+                    &destination,
+                    FilestoreConfig::no_chunking_filestore(),
+                    FetchKey::Canonical(content_id),
+                )
+                .await?;
+
+            assert_eq!(
+                sql_reads(),
+                reads_before,
+                "A copy into a legacy bubble should not read the destination bubble from SQL"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn copy_file_to_legacy_bubble_keeps_raw_copy_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, memblob, repo_blobstore, eph) = bootstrap_with_memblob(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(false, async {
+            let source = eph.create_bubble(&ctx, None, vec![]).await?;
+            let destination = eph.create_bubble(&ctx, None, vec![]).await?;
+            let content_id = store_test_file(&ctx, &source, &repo_blobstore).await?;
+
+            let copied = source
+                .copy_file_to_bubble(
+                    &ctx,
+                    REPO_ZERO,
+                    repo_blobstore.clone(),
+                    &destination,
+                    FilestoreConfig::no_chunking_filestore(),
+                    FetchKey::Canonical(content_id),
+                )
+                .await?;
+
+            assert!(copied.is_some(), "The source file should be copied");
+            let destination_keys =
+                physical_keys_in_bubble(&ctx, &memblob, destination.bubble_id()).await?;
+            assert!(
+                !destination_keys.is_empty(),
+                "The copy should write keys into the destination bubble"
+            );
+            for key in destination_keys {
+                assert_eq!(
+                    memblob.expiry(&key),
+                    None,
+                    "Copied key {key} in a legacy bubble should carry no expiry"
+                );
+            }
+            Ok(())
+        })
+        .await
     }
 
     mononoke_queries! {

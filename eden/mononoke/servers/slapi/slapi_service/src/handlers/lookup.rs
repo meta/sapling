@@ -23,6 +23,7 @@ use ephemeral_blobstore::StorageLocation;
 use filestore::FilestoreConfigRef;
 use futures::StreamExt;
 use futures::stream;
+use futures::try_join;
 use gotham_ext::handler::SlapiCommitIdentityScheme;
 use mercurial_types::HgChangesetId;
 use mercurial_types::HgFileNodeId;
@@ -66,14 +67,16 @@ async fn maybe_copy_file<R: MononokeRepo>(
 ) -> Result<Lookup> {
     Ok(if let Some(bubble_id) = bubble_id {
         let repo = hg_repo_ctx.repo_ctx().repo();
-        match hg_repo_ctx
-            .open_bubble(copy_from_bubble_id)
-            .await?
+        let (source, destination) = try_join!(
+            hg_repo_ctx.open_bubble(copy_from_bubble_id),
+            hg_repo_ctx.open_bubble(bubble_id),
+        )?;
+        match source
             .copy_file_to_bubble(
                 hg_repo_ctx.ctx(),
                 repo.repo_identity().id(),
                 repo.repo_blobstore().clone(),
-                bubble_id,
+                &destination,
                 *repo.filestore_config(),
                 id.into(),
             )

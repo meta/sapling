@@ -15,6 +15,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use anyhow::anyhow;
 use async_stream::try_stream;
+use blobstore::BlobExpiry;
 use blobstore::Blobstore;
 use blobstore::BlobstoreBytes;
 use blobstore::BlobstoreEnumerableWithExpiry;
@@ -22,6 +23,7 @@ use blobstore::BlobstoreGetData;
 use blobstore::BlobstoreIsPresent;
 use blobstore::BlobstoreKeyParam;
 use blobstore::BlobstoreKeySource;
+use blobstore::BlobstoreWithExpiry;
 use bonsai_globalrev_mapping::BonsaiGlobalrevMappingArc;
 use bonsai_hg_mapping::BonsaiHgMapping;
 use commit_graph::ArcCommitGraphWriter;
@@ -63,6 +65,7 @@ use crate::bubble_hg_mapping::BubbleBonsaiHgMapping;
 use crate::commit_graph::EphemeralCommitGraphStorage;
 use crate::commit_graph::EphemeralOnlyChangesetStorage;
 use crate::error::EphemeralBlobstoreError;
+use crate::expiry::blob_expiry_for;
 use crate::handle::EphemeralHandle;
 use crate::store::DeleteBubbleOutcome;
 use crate::store::SqlBubbleHgMapping;
@@ -195,7 +198,7 @@ impl BubbleId {
     }
 }
 
-type RawBubbleBlobstore = PrefixBlobstore<Arc<dyn BlobstoreEnumerableWithExpiry>>;
+pub(crate) type RawBubbleBlobstore = PrefixBlobstore<Arc<dyn BlobstoreEnumerableWithExpiry>>;
 
 enum UnlinkOutcome {
     Unlinked,
@@ -275,6 +278,8 @@ pub struct Bubble {
     /// This includes the grace period from the ephemeral blobstore.
     expires_at: DateTime,
 
+    blob_expires_at: DateTime,
+
     /// Blobstore to use for accessing blobs in this bubble, without redaction
     /// or repo prefix wrappers.
     pub(crate) blobstore: RawBubbleBlobstore,
@@ -302,6 +307,7 @@ impl Bubble {
     pub(crate) fn new(
         bubble_id: BubbleId,
         expires_at: DateTime,
+        blob_expires_at: DateTime,
         blobstore: Arc<dyn BlobstoreEnumerableWithExpiry>,
         connections: SqlConnections,
         expired: ExpiryStatus,
@@ -312,6 +318,7 @@ impl Bubble {
         Self {
             bubble_id,
             expires_at,
+            blob_expires_at,
             blobstore,
             connections,
             expired,
@@ -478,7 +485,11 @@ impl Bubble {
         self.expires_at
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
+    pub(crate) fn blob_expires_at(&self) -> DateTime {
+        self.blob_expires_at
+    }
+
     pub(crate) fn blob_ttl_enabled(&self) -> bool {
         self.is_ttl_bubble
     }
@@ -502,6 +513,14 @@ impl Bubble {
             self.is_present(ctx, key).await?,
             BlobstoreIsPresent::Present
         ))
+    }
+
+    pub(crate) async fn blob_expiry(&self) -> Result<Option<BlobExpiry>> {
+        if !self.blob_ttl_enabled() {
+            return Ok(None);
+        }
+        let has_labels = !self.labels().await?.is_empty();
+        Ok(Some(blob_expiry_for(self.blob_expires_at, has_labels)))
     }
 
     /// Return a blobstore that gives priority to accessing the bubble, but falls back
@@ -656,9 +675,18 @@ impl Bubble {
         put_behaviour: blobstore::PutBehaviour,
     ) -> Result<blobstore::OverwriteStatus> {
         self.check_unexpired().await?;
-        self.blobstore
-            .put_explicit(ctx, key, value, put_behaviour)
-            .await
+        match self.blob_expiry().await? {
+            None => {
+                self.blobstore
+                    .put_explicit(ctx, key, value, put_behaviour)
+                    .await
+            }
+            Some(expiry) => {
+                self.blobstore
+                    .put_with_expiry(ctx, key, value, Some(put_behaviour), expiry)
+                    .await
+            }
+        }
     }
 
     pub(crate) async fn put_with_status(
@@ -668,7 +696,14 @@ impl Bubble {
         value: BlobstoreBytes,
     ) -> Result<blobstore::OverwriteStatus> {
         self.check_unexpired().await?;
-        self.blobstore.put_with_status(ctx, key, value).await
+        match self.blob_expiry().await? {
+            None => self.blobstore.put_with_status(ctx, key, value).await,
+            Some(expiry) => {
+                self.blobstore
+                    .put_with_expiry(ctx, key, value, None, expiry)
+                    .await
+            }
+        }
     }
 
     pub(crate) async fn is_present(

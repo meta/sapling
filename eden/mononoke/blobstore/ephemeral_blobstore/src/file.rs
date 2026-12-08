@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use blobstore::BlobCopier;
@@ -19,34 +20,55 @@ use mononoke_types::RepositoryId;
 use repo_blobstore::RepoBlobstore;
 
 use crate::Bubble;
-use crate::BubbleId;
+use crate::bubble::RawBubbleBlobstore;
+
+enum CopyTarget {
+    Raw {
+        /// Blobstore that writes to ephemeral blobstore but has no bubble prefix
+        /// and doesn't fallback to persistent blobstore
+        raw_eph_blobstore: Arc<dyn Blobstore>,
+        source_prefix: String,
+        destination_prefix: String,
+    },
+    WithExpiry {
+        source: RawBubbleBlobstore,
+        destination: Bubble,
+    },
+}
 
 struct Copier {
-    /// Blobstore that writes to ephemeral blobstore but has no bubble prefix
-    /// and doesn't fallback to persistent blobstore
-    raw_eph_blobstore: Arc<dyn Blobstore>,
     repo_prefix: String,
-    prefix_bubble1: String,
-    prefix_bubble2: String,
+    target: CopyTarget,
 }
 
 #[async_trait]
 impl BlobCopier for Copier {
     async fn copy(&self, ctx: &CoreContext, key: String) -> Result<()> {
-        let old_key = [
-            self.prefix_bubble1.as_str(),
-            self.repo_prefix.as_str(),
-            &key,
-        ]
-        .concat();
-        let new_key = [
-            self.prefix_bubble2.as_str(),
-            self.repo_prefix.as_str(),
-            &key,
-        ]
-        .concat();
-        self.raw_eph_blobstore.copy(ctx, &old_key, new_key).await?;
-        Ok(())
+        let key = [self.repo_prefix.as_str(), &key].concat();
+        match &self.target {
+            CopyTarget::Raw {
+                raw_eph_blobstore,
+                source_prefix,
+                destination_prefix,
+            } => {
+                let old_key = [source_prefix.as_str(), &key].concat();
+                let new_key = [destination_prefix.as_str(), &key].concat();
+                raw_eph_blobstore.copy(ctx, &old_key, new_key).await
+            }
+            CopyTarget::WithExpiry {
+                source,
+                destination,
+            } => {
+                let value = source
+                    .get(ctx, &key)
+                    .await?
+                    .with_context(|| format!("key {key} not present"))?;
+                destination
+                    .put_with_status(ctx, key, value.into_bytes())
+                    .await?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -56,7 +78,7 @@ impl Bubble {
         ctx: &CoreContext,
         repo_id: RepositoryId,
         repo_blobstore: RepoBlobstore,
-        other: BubbleId,
+        destination: &Bubble,
         config: FilestoreConfig,
         id: FetchKey,
     ) -> Result<Option<ContentMetadataV2>> {
@@ -67,15 +89,25 @@ impl Bubble {
             None => return Ok(None),
         };
 
-        let raw_eph_blobstore = Arc::new(self.blobstore.clone().into_inner()) as Arc<dyn Blobstore>;
+        let target = if destination.blob_ttl_enabled() {
+            CopyTarget::WithExpiry {
+                source: self.blobstore.clone(),
+                destination: destination.clone(),
+            }
+        } else {
+            CopyTarget::Raw {
+                raw_eph_blobstore: Arc::new(self.blobstore.clone().into_inner())
+                    as Arc<dyn Blobstore>,
+                source_prefix: self.bubble_id().prefix(),
+                destination_prefix: destination.bubble_id().prefix(),
+            }
+        };
 
         filestore::copy(
             &blobstore,
             &Copier {
-                raw_eph_blobstore,
                 repo_prefix: repo_id.prefix(),
-                prefix_bubble1: self.bubble_id().prefix(),
-                prefix_bubble2: other.prefix(),
+                target,
             },
             config,
             ctx,
