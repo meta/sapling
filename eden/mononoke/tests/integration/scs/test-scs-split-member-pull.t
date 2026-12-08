@@ -172,10 +172,10 @@ stack. It is a control for the absent-canonical case, not a client-side fix.
   base_commit
   c
 
-Even a known canonical head with missing local mutation data is not refreshed
-by today's client pull. The earlier fresh canonical receiver is the control
-showing that the server has the direct entry. This old known-head behaviour is
-kept here; client-side mutation refresh is tested separately.
+The legacy known-head control opts out of optional mutation refresh: repulling
+an already downloaded canonical head retains its missing local mutation data.
+The fresh canonical receiver above checks that the server supplies the direct
+entry; client-side known-head refresh is tested separately.
 
   $ cd "$TESTTMP"
   $ sl clone -q mono:repo known-receiver --noupdate
@@ -185,6 +185,7 @@ kept here; client-side mutation refresh is tested separately.
   $ setconfig pull.httpmutation=false
   $ sl pull -q -r "$S"
   $ setconfig pull.httpmutation=true
+  $ setconfig pull.refresh-known-mutations=false
   $ sl pull -q -r "$S"
   $ sl debugpython -- "$TESTTMP/read-state.py" "$TESTTMP/marks.json"
   local P/C/S: True True True
