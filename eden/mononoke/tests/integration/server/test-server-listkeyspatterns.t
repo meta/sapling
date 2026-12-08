@@ -4,15 +4,12 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-setup configuration
-  $ setup_common_config
-  $ cd $TESTTMP
-
-setup repo
-  $ hginit_treemanifest repo
-  $ cd repo
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
   $ testtool_drawdag -R repo <<'EOF'
   > C E G
   > | | |
@@ -33,40 +30,34 @@ setup repo
   F=9ba339596c48b2c9b6ed1921e999ecfaef9a03e2f63353e66e642b8f1a12c308
   G=d9ab90dd09369a009cb4f8b913a9a6861c98a86bf4659c712352071503a3d074
 
-Import and start mononoke
-  $ cd "$TESTTMP"
-  $ mononoke
-  $ wait_for_mononoke
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
 
-setup client repo
-  $ hg clone -q mono:repo repo-client --noupdate
+  $ sl clone -q mono:repo repo-client
   $ cd repo-client
 
-switch to client and enable extension
-  $ setconfig extensions.commitcloud=
-
-match with glob pattern
-  $ hg book --list-remote test/*
+Match with a glob pattern
+  $ sl book --list-remote test/*
      test/one                  d3b399ca8757acdb81c3681b052eb978db6768d8
      test/three                a5418225e3986ee2c8c49429c777f01469d4c8c7
      test/two                  4a55f53cc855ecee0391508d73e905770b0361e6
 
 match with literal pattern
-  $ hg book --list-remote test
-  $ hg book --list-remote test/three
+  $ sl book --list-remote test
+  $ sl book --list-remote test/three
      test/three                a5418225e3986ee2c8c49429c777f01469d4c8c7
-  $ hg book --list-remote test/t*
+  $ sl book --list-remote test/t*
      test/three                a5418225e3986ee2c8c49429c777f01469d4c8c7
      test/two                  4a55f53cc855ecee0391508d73e905770b0361e6
 
 match multiple patterns
-  $ hg book --list-remote test/one --list-remote test/th*
+  $ sl book --list-remote test/one --list-remote test/th*
      test/one                  d3b399ca8757acdb81c3681b052eb978db6768d8
      test/three                a5418225e3986ee2c8c49429c777f01469d4c8c7
 
 match with SQL wildcards doesn't match arbitrary things (should match nothing)
-  $ hg book --list-remote t__t/*
+  $ sl book --list-remote t__t/*
 
 match with SQL wildcards does match things with those characters
-  $ hg book --list-remote special/__test*
+  $ sl book --list-remote special/__test*
      special/__test__          80521a640a0c8f51dcc128c2658b224d595840ac

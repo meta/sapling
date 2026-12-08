@@ -32,8 +32,6 @@ dott_test(
     dott_files = [
         "test-infinitepush-mutation.t",
         "test-pushrebase.t",
-        "test-server-init.t",
-        "test-server-lookup.t",
     ],
     use_mysql = True,
     deps = [

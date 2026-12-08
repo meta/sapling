@@ -4,19 +4,22 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
-setup configuration
-  $ setup_common_config
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
-setup repo
-  $ cd $TESTTMP
+Create two commits, with bookmarks named like commit hashes: one names B's
+hash, the other a hash that does not exist
   $ testtool_drawdag --print-hg-hashes -R repo --derive-all --no-default-files <<EOF
   > A-B
   > # modify: A "a" "file_content"
   > # modify: B "b" "file_content"
-  > # bookmark: B master_bookmark
+  > # bookmark: B main
   > # bookmark: A ffff775176ed42b1458a6281db4a0ccf4d9f287a
+  > # bookmark: A 08c3b3bd5982552ae16fe66c208e885d1841fa0c
   > # author_date: A "1970-01-01T00:00:00+00:00"
   > # author_date: B "1970-01-01T00:00:00+00:00"
   > # author: A "test"
@@ -27,47 +30,45 @@ setup repo
   A=63854830c9a9dc28e88ff155f2cb8bfebe6e8df0
   B=08c3b3bd5982552ae16fe66c208e885d1841fa0c
 
-start mononoke
-  $ start_and_wait_for_mononoke_server
-  $ cd
-  $ hg clone -q mono:repo client
+  $ monolode start slapi
+  slapi server is up at * (pid *) (glob)
+  $ sl clone -q mono:repo client
   $ cd client
-  $ hg up -q "min(all())"
 
-Helper script to test the lookup function
+A command that looks a key up on the server and prints the commit it names
   $ cat >> $TESTTMP/lookup.py <<EOF
-  > from edenscm import registrar
-  > from edenscm.node import bin
-  > from edenscm import (bundle2, extensions)
+  > from sapling import registrar
+  > from sapling.node import hex
   > cmdtable = {}
   > command = registrar.command(cmdtable)
   > @command('lookup', [], ('key'))
   > def _lookup(ui, repo, key, **opts):
   >     with repo.connectionpool.get(ui.config("paths", "default")) as conn:
-  >         remote = conn.peer
-  >         csid = remote.lookup(key)
-  >         if b'not found' in csid:
-  >             print(csid)
+  >         ui.write("%s\n" % hex(conn.peer.lookup(key)))
   > EOF
 
 Lookup non-existent hash
-  $ hg --config extensions.lookup=$TESTTMP/lookup.py lookup fffffffffffff6c66edf28380101a92122cbea50
+  $ sl --config extensions.lookup=$TESTTMP/lookup.py lookup fffffffffffff6c66edf28380101a92122cbea50
   abort: fffffffffffff6c66edf28380101a92122cbea50 not found!
   [255]
 
 Lookup existing hash
-  $ hg --config extensions.lookup=$TESTTMP/lookup.py lookup $A
+  $ sl --config extensions.lookup=$TESTTMP/lookup.py lookup $A
+  63854830c9a9dc28e88ff155f2cb8bfebe6e8df0
 
 Lookup non-existent bookmark
-  $ hg --config extensions.lookup=$TESTTMP/lookup.py lookup fake_bookmark
-  abort: fake_bookmark not found!
+  $ sl --config extensions.lookup=$TESTTMP/lookup.py lookup fake
+  abort: fake not found!
   [255]
 
 Lookup existing bookmark
-  $ hg --config extensions.lookup=$TESTTMP/lookup.py lookup master_bookmark
+  $ sl --config extensions.lookup=$TESTTMP/lookup.py lookup main
+  08c3b3bd5982552ae16fe66c208e885d1841fa0c
 
-Lookup bookmark with hash name that exists as a hash (returns hash)
-  $ hg --config extensions.lookup=$TESTTMP/lookup.py lookup $B
+Lookup a bookmark name that is also a commit hash: the commit wins
+  $ sl --config extensions.lookup=$TESTTMP/lookup.py lookup $B
+  08c3b3bd5982552ae16fe66c208e885d1841fa0c
 
-Lookup bookmark with hash name that doesn't exist as a hash (returns bookmark -> hash)
-  $ hg --config extensions.lookup=$TESTTMP/lookup.py lookup ffff775176ed42b1458a6281db4a0ccf4d9f287a
+Lookup a bookmark name that looks like a hash of no commit: the bookmark's commit
+  $ sl --config extensions.lookup=$TESTTMP/lookup.py lookup ffff775176ed42b1458a6281db4a0ccf4d9f287a
+  63854830c9a9dc28e88ff155f2cb8bfebe6e8df0
