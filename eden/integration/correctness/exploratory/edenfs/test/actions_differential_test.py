@@ -250,6 +250,7 @@ class DifferentialTableTest(unittest.TestCase):
             kind_action("fault_install", fault_id="F"),
             kind_action("readdir_stream", path="tree/wide", pause_after=1),
         )
+        # pyrefly: ignore [invalid-cast]
         spec = cast(RunSpec, None)
         history = cast(Any, None)
         for action in capable:

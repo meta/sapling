@@ -347,6 +347,7 @@ class Window:
             # following code, but note that the error messages from the curses module
             # usually are not very informative.
             if False:
+                # pyrefly: ignore [unreachable]
                 with open("/tmp/eden_top.log", "a") as f:
                     f.write(f"error at ({y}, {x}): {ex}\n")
 

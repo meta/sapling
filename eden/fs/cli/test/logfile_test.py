@@ -17,6 +17,7 @@ from eden.fs.cli.logfile import follow_log_file, forward_log_file
 from eden.test_support.temporary_directory import TemporaryDirectoryMixin
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class _LogFileTestBase(unittest.TestCase, TemporaryDirectoryMixin):
     def make_empty_file(self) -> pathlib.Path:
         temp_dir = self.make_temporary_directory()

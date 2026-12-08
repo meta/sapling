@@ -36,6 +36,7 @@ class ErrorReportCallSiteTest(unittest.TestCase):
 class RestartErrorReportTest(ErrorReportCallSiteTest):
     def make_restart_cmd(self) -> main_mod.RestartCmd:
         restart_cmd = main_mod.RestartCmd(argparse.ArgumentParser())
+        # pyrefly: ignore [missing-attribute]
         restart_cmd.args = argparse.Namespace(
             allow_root=False,
             daemon_binary=None,
@@ -84,6 +85,7 @@ class RestartErrorReportTest(ErrorReportCallSiteTest):
                 restart_cmd, "_finish_restart", return_value=finish_restart_code
             ),
         ):
+            # pyrefly: ignore [missing-attribute]
             exit_code = restart_cmd._recover_after_failed_graceful_restart(
                 instance, sample
             )
@@ -164,6 +166,7 @@ class RestartErrorReportTest(ErrorReportCallSiteTest):
             ),
             patch.object(main_mod, "wait_for_instance_healthy"),
         ):
+            # pyrefly: ignore [missing-attribute]
             exit_code = restart_cmd._graceful_restart(instance)
 
         self.assertEqual(exit_code, 1)
@@ -193,6 +196,7 @@ class RestartErrorReportTest(ErrorReportCallSiteTest):
             ),
             patch.object(restart_cmd, "_full_restart", return_value=1),
         ):
+            # pyrefly: ignore [missing-attribute]
             exit_code = restart_cmd._graceful_restart(instance)
 
         want_error = "Transport mismatch fallback full restart failed"
@@ -211,6 +215,7 @@ class RestartErrorReportTest(ErrorReportCallSiteTest):
         self.start_report()
 
         with patch.object(main_mod, "get_eden_instance", return_value=instance):
+            # pyrefly: ignore [missing-attribute]
             exit_code = restart_cmd.run(restart_cmd.args)
 
         self.assertEqual(exit_code, 4)

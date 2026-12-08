@@ -1082,12 +1082,14 @@ class HealthReportCmd(Subcmd):
             try:
                 wait_for_instance_healthy(instance, 600)
             except Exception as error:
+                # pyrefly: ignore [missing-attribute]
                 self.error_codes[HealthReportCmd.ErrorCode.EDEN_NOT_RUNNING] = (
                     "EdenFS start error: " + error.args[0]
                 )
                 return False
 
         elif not health_info.is_healthy():
+            # pyrefly: ignore [missing-attribute]
             self.error_codes[HealthReportCmd.ErrorCode.EDEN_NOT_RUNNING] = (
                 "Failed to find EdenFS daemon pid."
             )
@@ -1096,6 +1098,7 @@ class HealthReportCmd(Subcmd):
         try:
             self.running_version = instance.get_running_version()
         except EdenNotRunningError:
+            # pyrefly: ignore [missing-attribute]
             self.error_codes[HealthReportCmd.ErrorCode.EDEN_NOT_RUNNING] = (
                 "Failed to retrieve EdenFS running version."
             )
@@ -1103,6 +1106,7 @@ class HealthReportCmd(Subcmd):
 
         self.version_info = version_mod.get_version_info(self.running_version)
         if not self.version_info.is_eden_running:
+            # pyrefly: ignore [missing-attribute]
             self.error_codes[HealthReportCmd.ErrorCode.EDEN_NOT_RUNNING] = (
                 "Failed to retrieve EdenFS running version."
             )
@@ -1141,6 +1145,7 @@ class HealthReportCmd(Subcmd):
             return True
 
         # cert error!
+        # pyrefly: ignore [missing-attribute]
         self.error_codes[HealthReportCmd.ErrorCode.INVALID_CERTS] = (
             f"Failed to validate x509 certificates: {error_str}"
         )
@@ -1156,6 +1161,7 @@ class HealthReportCmd(Subcmd):
             }
 
             if unmounted_repos:
+                # pyrefly: ignore [missing-attribute]
                 self.error_codes[HealthReportCmd.ErrorCode.NO_REPO_MOUNT_FOUND] = (
                     ", ".join(unmounted_repos) + " not mounted correctly."
                 )
@@ -1164,6 +1170,7 @@ class HealthReportCmd(Subcmd):
             return True
 
         except Exception as ex:
+            # pyrefly: ignore [missing-attribute]
             self.error_codes[HealthReportCmd.ErrorCode.NO_REPO_MOUNT_FOUND] = " ".join(
                 ["Failed to retrieve EdenFS checkouts info: ", ex.args[0]]
             )
@@ -1184,6 +1191,7 @@ class HealthReportCmd(Subcmd):
                 last_chef_run_sec = chef_log[CHEF_LOG_TIMESTAMP_KEY]
 
                 if not isinstance(last_chef_run_sec, (int, float)):
+                    # pyrefly: ignore [missing-attribute]
                     self.error_codes[HealthReportCmd.ErrorCode.CHEF_NOT_RUNNING] = (
                         "Invalid/missing timestamp in "
                         + CHEF_LOG_TIMESTAMP_KEY
@@ -1198,6 +1206,7 @@ class HealthReportCmd(Subcmd):
                 ).total_seconds() * 1000
 
                 if ms_since_last_run >= CHEF_RUN_AGE_PROBLEM.total_seconds() * 1000:
+                    # pyrefly: ignore [missing-attribute]
                     self.error_codes[HealthReportCmd.ErrorCode.CHEF_NOT_RUNNING] = (
                         "Last run was "
                         + str((ms_since_last_run / 3600000))
@@ -1207,6 +1216,7 @@ class HealthReportCmd(Subcmd):
                     return False
                 return True
         except Exception as e:
+            # pyrefly: ignore [missing-attribute]
             self.error_codes[HealthReportCmd.ErrorCode.CHEF_NOT_RUNNING] = (
                 "Failed to load chef log at "
                 + str(chef_log_path)
@@ -1222,11 +1232,13 @@ class HealthReportCmd(Subcmd):
                 None, mount_paths, instance, fs_mod.new()
             )
             if disk_space_issues is not None:
+                # pyrefly: ignore [missing-attribute]
                 self.error_codes[HealthReportCmd.ErrorCode.LOW_DISK_SPACE] = (
                     disk_space_issues
                 )
                 return False
         except Exception as e:
+            # pyrefly: ignore [missing-attribute]
             self.error_codes[HealthReportCmd.ErrorCode.LOW_DISK_SPACE] = (
                 "Failed to check disk space usage: " + str(e.args[0])
             )
@@ -1247,6 +1259,7 @@ class HealthReportCmd(Subcmd):
         # Serialize error codes
         data = [
             {"error": error_code.name, "description": error_additional_info}
+            # pyrefly: ignore [missing-attribute]
             for error_code, error_additional_info in HealthReportCmd.error_codes.items()
         ]
 
@@ -1309,17 +1322,22 @@ class HealthReportCmd(Subcmd):
                     exit_code = 1
 
                 health_report_logger.add_int(
-                    "num_detected_issues", len(HealthReportCmd.error_codes)
+                    # pyrefly: ignore [missing-attribute]
+                    "num_detected_issues",
+                    # pyrefly: ignore [missing-attribute]
+                    len(HealthReportCmd.error_codes),
                 )
                 health_report_logger.add_normvector(
                     "detected_issues",
                     [
                         str(error_code)
+                        # pyrefly: ignore [missing-attribute]
                         for error_code in HealthReportCmd.error_codes.keys()
                     ],
                 )
                 health_report_logger.add_tags(
                     "detected_issues_descriptions",
+                    # pyrefly: ignore [missing-attribute]
                     set(HealthReportCmd.error_codes.values()),
                 )
             except Exception as ex:
@@ -2740,6 +2758,7 @@ class StartCmd(Subcmd):
         if args.daemon_log_level is not None:
             stripped_log_level = args.daemon_log_level.replace('"', "")
             if False and stripped_log_level not in VALID_LOG_LEVELS:
+                # pyrefly: ignore [unreachable]
                 msg = f"invalid log level specified: {stripped_log_level}. Please choose one of {sorted(VALID_LOG_LEVELS)}"
                 raise subcmd_mod.CmdError(msg)
             args.edenfs_args += ["--edenLogLevel", f"{stripped_log_level}"]

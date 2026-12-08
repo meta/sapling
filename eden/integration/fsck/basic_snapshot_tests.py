@@ -272,6 +272,7 @@ def createFsckError(line: str) -> Optional[FsckError]:
 
 
 @unittest.skipIf(not edenclient.can_run_eden(), "unable to run edenfs")
+# pyrefly: ignore [inconsistent-inheritance]
 class SnapshotTestBase(
     unittest.TestCase, TemporaryDirectoryMixin, metaclass=abc.ABCMeta
 ):
@@ -336,16 +337,20 @@ class SnapshotTestBase(
         # pyrefly: ignore [bad-context-manager]
         with self.snapshot.edenfs(use_io_uring=self.use_io_uring()) as eden:
             eden.start()
+            # pyrefly: ignore [missing-attribute]
             mount_state = eden.get_mount_state(self.snapshot.checkout_path)
             self.assertEqual(
                 MountState.RUNNING,
                 mount_state,
+                # pyrefly: ignore [missing-attribute]
                 f"snapshot checkout {self.snapshot.checkout_path} is not RUNNING "
                 f"(state={mount_state!r})",
             )
             verifier.verify_directory(
+                # pyrefly: ignore [missing-attribute]
                 self.snapshot.checkout_path,
                 expected_files,
+                # pyrefly: ignore [missing-attribute]
                 [self.snapshot.checkout_scm_dir],
             )
 
@@ -384,8 +389,10 @@ class Basic20251104Test(SnapshotTestBase):
 
     def test_verify_contents_requires_running_checkout(self) -> None:
         (self._checkout_state_dir() / "config.toml").unlink()
+        # pyrefly: ignore [missing-attribute]
         message = f"snapshot checkout {self.snapshot.checkout_path} is not RUNNING"
         with self.assertRaisesRegex(AssertionError, re.escape(message)):
+            # pyrefly: ignore [missing-attribute]
             self._verify_contents(self.snapshot.get_expected_files())
 
     def _verify_fsck(
@@ -436,6 +443,7 @@ class Basic20251104Test(SnapshotTestBase):
                     inode_number, path, parent_inode=50, bad_data=data
                 )
             )
+        # pyrefly: ignore [missing-attribute]
         repaired_files = self.snapshot.get_expected_files()
         repaired_files.set_file(path, b"", perms=0o644)
 
@@ -497,6 +505,7 @@ class Basic20251104Test(SnapshotTestBase):
                     inode_number, "untracked", parent_inode=1, bad_data=data
                 )
             )
+        # pyrefly: ignore [missing-attribute]
         repaired_files = self.snapshot.get_expected_files()
         # The sockets (inodes 59 and 60) are contentless, so fsck quietly
         # reclaims them rather than reporting orphan errors or archiving
@@ -535,6 +544,7 @@ class Basic20251104Test(SnapshotTestBase):
             InvalidMaterializedInode(4, "main", parent_inode=1, bad_data=bad_main_data)
         ]
 
+        # pyrefly: ignore [missing-attribute]
         repaired_files = self.snapshot.get_expected_files()
         orphan_files = [
             OrphanFile(61, repaired_files.pop("main/untracked.txt")),
@@ -605,6 +615,7 @@ class Basic20251104Test(SnapshotTestBase):
         # Start eden and verify the checkout looks correct.
         # This is relatively slow, compared to running fsck itself, so we only do
         # this on one of the next-inode-number test variants.
+        # pyrefly: ignore [missing-attribute]
         expected_files = self.snapshot.get_expected_files()
         self._verify_contents(expected_files)
 

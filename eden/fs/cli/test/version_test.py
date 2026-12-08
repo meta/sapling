@@ -17,6 +17,7 @@ class FixedClock(datetime):
 
     @classmethod
     def now(cls, tz: tzinfo | None = None) -> "FixedClock":
+        # pyrefly: ignore [bad-return]
         return FIXED_NOW
 
 

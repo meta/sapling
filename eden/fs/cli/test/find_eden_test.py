@@ -66,6 +66,7 @@ class CheckoutInfo:
         os.symlink(str(self.path), eden_dir.joinpath("root"))
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class FindEdenTest(unittest.TestCase, TemporaryDirectoryMixin):
     def setUp(self) -> None:
         self._tmp_path = Path(self.make_temporary_directory()).resolve()

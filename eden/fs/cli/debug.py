@@ -1750,9 +1750,11 @@ class DebugThriftCmd(Subcmd):
         elif isinstance(result, ThriftStruct):
             return json.loads(thrift_serialize(result, protocol=Protocol.JSON))
         elif isinstance(result, (list, tuple)):
+            # pyrefly: ignore [missing-attribute]
             return [DebugThriftCmd._thrift_result_to_json(item) for item in result]
         elif isinstance(result, collections.abc.Mapping):
             return {
+                # pyrefly: ignore [missing-attribute]
                 str(k): DebugThriftCmd._thrift_result_to_json(v)
                 for k, v in result.items()
             }

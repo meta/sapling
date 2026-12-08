@@ -26,6 +26,7 @@ from eden.test_support.temporary_directory import TemporaryDirectoryMixin
 from ..redirect import Redirection, RepoPathDisposition
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class RedirectTest(unittest.TestCase, TemporaryDirectoryMixin):
     def test_normalized_redirections_preserve_user_precedence(self) -> None:
         instance = FakeEdenInstance(self.make_temporary_directory())

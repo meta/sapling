@@ -658,7 +658,10 @@ class ResultSchemaTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(_STATE_TABLE.get(kind, set()), state)
                 if timeout_capable(
-                    cast(RunSpec, None), cast(Any, None), kind_action(kind)
+                    # pyrefly: ignore [invalid-cast]
+                    cast(RunSpec, None),
+                    cast(Any, None),
+                    kind_action(kind),
                 ):
                     self.assertEqual(ErrnoUse.TIMEOUT, errnos["ETIMEDOUT"])
         for kind in ("read_fd", "close"):

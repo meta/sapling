@@ -266,10 +266,12 @@ class UnconfiguredUnmountTest(EdenTestCaseBase):
         command = main_mod.UnmountCmd(main_mod.create_parser())
         self.assertEqual(
             str(self.mount),
+            # pyrefly: ignore [missing-attribute]
             command._resolve_daemon_only_mount(first, str(self.mount), cache),
         )
         self.thrift.listMounts.return_value = []
         self.assertIsNone(
+            # pyrefly: ignore [missing-attribute]
             command._resolve_daemon_only_mount(second, str(self.mount), cache)
         )
         self.assertIn("no EdenFS checkout found", self.stderr.getvalue())
@@ -312,6 +314,7 @@ class UnconfiguredUnmountTest(EdenTestCaseBase):
         cache: dict[Path, set[bytes]] = {}
         self.thrift.listMounts.side_effect = EdenError(message="list rejected")
         self.assertIsNone(
+            # pyrefly: ignore [missing-attribute]
             command._resolve_daemon_only_mount(instance, str(self.mount), cache)
         )
         self.assertEqual({}, cache)

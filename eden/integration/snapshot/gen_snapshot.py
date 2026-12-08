@@ -44,6 +44,7 @@ def main() -> int:
 
     if args.name is None:
         ap.error("must specify a snapshot type or --list")
+        # pyrefly: ignore [unreachable]
         return 1
 
     snapshot_type = snapshot_mod.snapshot_types.get(args.name)
@@ -52,6 +53,7 @@ def main() -> int:
             f'unknown snapshot type "{args.name}".  '
             "Use --list to see a list of available generators."
         )
+        # pyrefly: ignore [unreachable]
         return 1
 
     if args.output is not None:

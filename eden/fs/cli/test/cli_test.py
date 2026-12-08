@@ -162,6 +162,7 @@ class GlobalOptionEnvDefaultsTest(unittest.TestCase):
         self.assertEqual(args.config_dir, "/expanded/base/cfg")
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class UnmountRedirectionsTest(unittest.TestCase, TemporaryDirectoryMixin):
     def test_uses_global_path_environment_defaults(self) -> None:
         for policy_path in ("home/.edenrc", "etc/edenfs.rc"):
@@ -233,6 +234,7 @@ class CloneProtocolDefaultTest(unittest.TestCase):
 class RestartTest(unittest.TestCase):
     def make_restart_cmd(self) -> main_mod.RestartCmd:
         restart_cmd = main_mod.RestartCmd(argparse.ArgumentParser())
+        # pyrefly: ignore [missing-attribute]
         restart_cmd.args = argparse.Namespace(
             allow_root=False,
             daemon_binary=None,
@@ -276,6 +278,7 @@ class RestartTest(unittest.TestCase):
             patch.object(main_mod, "remove_legacyephemeral_checkouts") as remove_legacy,
             patch.object(restart_cmd, "_full_restart", return_value=0) as full_restart,
         ):
+            # pyrefly: ignore [missing-attribute]
             self.assertEqual(0, restart_cmd._graceful_restart(instance))
 
         remove_legacy.assert_not_called()
@@ -318,6 +321,7 @@ class RestartTest(unittest.TestCase):
         ):
             self.assertEqual(
                 main_mod.daemon.TAKEOVER_REFUSED_EXIT_CODE,
+                # pyrefly: ignore [missing-attribute]
                 restart_cmd._graceful_restart(instance),
             )
 
@@ -350,6 +354,7 @@ class RestartTest(unittest.TestCase):
             patch.object(main_mod.daemon, "_last_daemon_error", daemon_error),
             patch.object(main_mod, "wait_for_instance_healthy"),
         ):
+            # pyrefly: ignore [missing-attribute]
             self.assertEqual(1, restart_cmd._graceful_restart(instance))
 
         self.assertEqual(1, len(telemetry_logger.samples))
@@ -392,6 +397,7 @@ class RestartTest(unittest.TestCase):
             ),
             patch.object(restart_cmd, "_full_restart", return_value=0),
         ):
+            # pyrefly: ignore [missing-attribute]
             self.assertEqual(0, restart_cmd._graceful_restart(instance))
 
         instance.log_sample.assert_called_once_with(
@@ -433,6 +439,7 @@ class RestartTest(unittest.TestCase):
                 return_value=0,
             ),
         ):
+            # pyrefly: ignore [missing-attribute]
             self.assertEqual(0, restart_cmd._graceful_restart(instance))
 
         get_mismatches.assert_not_called()
@@ -461,7 +468,10 @@ class RestartTest(unittest.TestCase):
             ) as finish_restart,
         ):
             self.assertEqual(
-                0, restart_cmd._full_restart(instance, 1234, None, True, False)
+                # pyrefly: ignore [missing-attribute]
+                0,
+                # pyrefly: ignore [missing-attribute]
+                restart_cmd._full_restart(instance, 1234, None, True, False),
             )
 
         prompt_confirmation.assert_not_called()
@@ -485,7 +495,10 @@ class RestartTest(unittest.TestCase):
             patch.object(restart_cmd, "_do_stop") as do_stop,
         ):
             self.assertEqual(
-                1, restart_cmd._full_restart(instance, 1234, None, True, False)
+                # pyrefly: ignore [missing-attribute]
+                1,
+                # pyrefly: ignore [missing-attribute]
+                restart_cmd._full_restart(instance, 1234, None, True, False),
             )
 
         prompt_confirmation.assert_called_once_with("Proceed?")
@@ -547,6 +560,7 @@ class StartWithUnresponsiveLockHolderTest(unittest.TestCase):
             contextlib.redirect_stderr(stderr),
         ):
             exit_code = start_cmd.run(args)
+        # pyrefly: ignore [bad-return]
         return exit_code, start_service, stderr.getvalue()
 
     def test_if_necessary_waits_for_an_unresponsive_lock_holder(self) -> None:
@@ -664,6 +678,7 @@ class ListTest(unittest.TestCase):
     def test_no_mounts(self) -> None:
         out = TestOutput()
         mounts = EdenInstance._combine_mount_info([], [])
+        # pyrefly: ignore [missing-attribute]
         main_mod.ListCmd.print_mounts(out, mounts)
         self.assertEqual(out.getvalue(), "")
 
@@ -836,6 +851,7 @@ class ListTest(unittest.TestCase):
         mounts = EdenInstance._combine_mount_info(thrift_mounts, config_checkouts)
 
         normal_out = TestOutput()
+        # pyrefly: ignore [missing-attribute]
         main_mod.ListCmd.print_mounts(normal_out, mounts)
         self.assertEqual(
             """\
@@ -851,6 +867,7 @@ class ListTest(unittest.TestCase):
         )
 
         json_out = TestOutput()
+        # pyrefly: ignore [missing-attribute]
         main_mod.ListCmd.print_mounts_json(json_out, mounts)
         self.assertEqual(
             """\
@@ -996,6 +1013,7 @@ class ListTest(unittest.TestCase):
         mounts = EdenInstance._combine_mount_info(thrift_mounts, config_checkouts)
 
         normal_out = TestOutput()
+        # pyrefly: ignore [missing-attribute]
         main_mod.ListCmd.print_mounts(normal_out, mounts)
         self.assertEqual(
             """\
@@ -1008,6 +1026,7 @@ class ListTest(unittest.TestCase):
         )
 
         json_out = TestOutput()
+        # pyrefly: ignore [missing-attribute]
         main_mod.ListCmd.print_mounts_json(json_out, mounts)
         self.assertEqual(
             """\
@@ -1042,6 +1061,7 @@ class ListTest(unittest.TestCase):
         )
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class LeftoverMountPointTest(unittest.TestCase, TemporaryDirectoryMixin):
     def test_only_edenfs_leftovers_count(self) -> None:
         tmp = Path(self.make_temporary_directory())
@@ -1109,6 +1129,7 @@ class LeftoverMountPointTest(unittest.TestCase, TemporaryDirectoryMixin):
         self.assertTrue((raced / "notes.txt").exists())
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class PathIsMissingTest(unittest.TestCase, TemporaryDirectoryMixin):
     def test_only_a_missing_path_is_missing(self) -> None:
         tmp = Path(self.make_temporary_directory())
@@ -1123,6 +1144,7 @@ class PathIsMissingTest(unittest.TestCase, TemporaryDirectoryMixin):
             self.assertFalse(main_mod._path_is_missing(str(tmp / "stale-mount")))
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class RedirectionBackingLeftBehindTest(unittest.TestCase, TemporaryDirectoryMixin):
     def test_lists_backing_outside_the_checkout(self) -> None:
         tmp = Path(self.make_temporary_directory())
@@ -1216,6 +1238,7 @@ class RedirectionBackingLeftBehindTest(unittest.TestCase, TemporaryDirectoryMixi
         self.assertEqual("", out.getvalue())
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class RemoveCallerErrorTest(unittest.TestCase, TemporaryDirectoryMixin):
     """`eden rm` on something that is not a checkout exits EX_NOINPUT and
     records a `user_error` failure, so the DSU pipeline can tell it from an
@@ -1233,6 +1256,7 @@ class RemoveCallerErrorTest(unittest.TestCase, TemporaryDirectoryMixin):
         args = main_mod.create_parser().parse_args(["rm", "-y", path])
         with patch.object(main_mod, "get_eden_instance", return_value=instance):
             exit_code = main_mod.RemoveCmd(argparse.ArgumentParser()).run(args)
+        # pyrefly: ignore [bad-return]
         return exit_code, telemetry_logger
 
     def test_missing_path(self) -> None:
@@ -1289,6 +1313,7 @@ class RemoveCallerErrorTest(unittest.TestCase, TemporaryDirectoryMixin):
         self.assertIn("neither an EdenFS mount", sample.strings["error"])
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class ClonePrecheckTest(unittest.TestCase, TemporaryDirectoryMixin):
     def test_clone_into_configured_mount_path(self) -> None:
         tmp_dir = Path(self.make_temporary_directory())
@@ -1312,6 +1337,7 @@ class ClonePrecheckTest(unittest.TestCase, TemporaryDirectoryMixin):
                     instance.clone(MagicMock(), mount_path, "0" * 40)
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class CloneRegistrationTest(unittest.TestCase, TemporaryDirectoryMixin):
     """`clone` registers the checkout in config.json before the mount, so a
     clone that stops after the mount never leaves an unregistered mount, and a
@@ -1523,6 +1549,7 @@ class CloneRegistrationTest(unittest.TestCase, TemporaryDirectoryMixin):
                 self.assertIs(expected, instance._daemon_serves(Path(mount_path)))
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class UnregisterCheckoutTest(unittest.TestCase, TemporaryDirectoryMixin):
     """`unregister_checkout` removes a config.json entry only while it still
     names the missing state directory, so a replacement clone registered at
@@ -1597,6 +1624,7 @@ class FsckThreadCountTest(unittest.TestCase):
         instance.get_config_int.return_value = 16
         with patch.object(main_mod, "get_fsck_command", return_value="eden_fsck"):
             with patch.object(main_mod.subprocess, "call", return_value=0) as call:
+                # pyrefly: ignore [missing-attribute]
                 cmd.check_one(args, instance, Path("/checkout"), Path("/state"))
         argv = call.call_args[0][0]
         instance.get_config_int.assert_called_once_with(

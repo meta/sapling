@@ -75,6 +75,7 @@ acceptable_running_version_info = VersionInfo(
 windows_only: bool = sys.platform == "win32"
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
     def setup(self) -> typing.Tuple[MagicMock, argparse.Namespace, str]:
         temp_dir = self.make_temporary_directory()
@@ -206,6 +207,7 @@ class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
         test_health_report_cmd = HealthReportCmd(mock_argument_parser)
         result = test_health_report_cmd.run(args)
         self.assertEqual(
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.error_codes,
             {},
         )
@@ -233,8 +235,10 @@ class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
         test_health_report_cmd = HealthReportCmd(mock_argument_parser)
         result = test_health_report_cmd.run(args)
         self.assertEqual(
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.error_codes,
             {
+                # pyrefly: ignore [missing-attribute]
                 HealthReportCmd.ErrorCode.EDEN_NOT_RUNNING: "Failed to find EdenFS daemon pid.",
             },
         )
@@ -278,8 +282,10 @@ class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
         test_health_report_cmd = HealthReportCmd(mock_argument_parser)
         result = test_health_report_cmd.run(args)
         self.assertEqual(
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.error_codes,
             {
+                # pyrefly: ignore [missing-attribute]
                 HealthReportCmd.ErrorCode.STALE_EDEN_VERSION: "Running EdenFS version: 20240910-144752, installed EdenFS version: 20241030-165642. The running EdenFS daemon is over 45 days out-of-date."
             },
         )
@@ -325,7 +331,9 @@ class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
         test_health_report_cmd = HealthReportCmd(mock_argument_parser)
         test_health_report_cmd.run(args)
         self.assertNotIn(
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.ErrorCode.STALE_EDEN_VERSION,
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.error_codes,
         )
 
@@ -401,8 +409,10 @@ class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
         test_health_report_cmd = HealthReportCmd(mock_argument_parser)
         result = test_health_report_cmd.run(args)
         self.assertEqual(
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.error_codes,
             {
+                # pyrefly: ignore [missing-attribute]
                 HealthReportCmd.ErrorCode.INVALID_CERTS: "Failed to validate x509 certificates: Generic x509 error message"
             },
         )
@@ -447,8 +457,10 @@ class HealthReportTest(unittest.TestCase, TemporaryDirectoryMixin):
         test_health_report_cmd = HealthReportCmd(mock_argument_parser)
         result = test_health_report_cmd.run(args)
         self.assertEqual(
+            # pyrefly: ignore [missing-attribute]
             HealthReportCmd.error_codes,
             {
+                # pyrefly: ignore [missing-attribute]
                 HealthReportCmd.ErrorCode.INVALID_CERTS: "Failed to validate x509 certificates: Could not find x509 certificate path"
             },
         )

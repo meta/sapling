@@ -20,6 +20,7 @@ from eden.fs.cli.test.lib.output import TestOutput
 from eden.test_support.temporary_directory import TemporaryDirectoryMixin
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class DoctorTestBase(unittest.TestCase, TemporaryDirectoryMixin):
     @classmethod
     def setUpClass(cls) -> None:

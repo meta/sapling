@@ -87,6 +87,7 @@ class DebugTest(unittest.TestCase):
         for test_case in test_cases:
             path_and_sizes, min_file_count = test_case.test_input
             self.assertEqual(
+                # pyrefly: ignore [missing-attribute]
                 FileStatsCMD.get_largest_directories_by_count(
                     path_and_sizes, min_file_count
                 ),
@@ -95,6 +96,7 @@ class DebugTest(unittest.TestCase):
             )
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class LocalRepoNameCmdTest(unittest.TestCase, TemporaryDirectoryMixin):
     def _create_cmd(self) -> LocalRepoNameCmd:
         mock_parser = MagicMock(spec=argparse.ArgumentParser)
@@ -125,6 +127,7 @@ class LocalRepoNameCmdTest(unittest.TestCase, TemporaryDirectoryMixin):
         captured_output = io.StringIO()
         with patch.object(sys, "stdout", captured_output):
             result = cmd.run(args)
+        # pyrefly: ignore [bad-return]
         return result, captured_output.getvalue().strip()
 
     @patch("eden.fs.cli.cmd_util.find_checkout")

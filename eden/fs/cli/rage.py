@@ -1069,6 +1069,7 @@ def print_crashed_edenfs_logs(
         out.write("No crashes found\n")
         return
 
+    # pyrefly: ignore [unreachable]
     section_title("EdenFS crashes and dumps:", out)
     num_uploads = 0
     # pyre-fixme[10]: Name `crashes_paths` is used but not defined.
@@ -1117,6 +1118,7 @@ def trace_running_edenfs(
         out.write("Traces are logged only for Windows and MacOS\n")
         return
 
+    # pyrefly: ignore [unreachable]
     try:
         # pyre-fixme[10]: Name `trace_fn` is used but not defined.
         paste_output(lambda sink: trace_fn(pid, sink), processor, out, dry_run)
