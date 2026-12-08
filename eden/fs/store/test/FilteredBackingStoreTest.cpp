@@ -341,12 +341,13 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, co_getBlobMetadata) {
   storedBlob->setReady();
 
   auto result = co_await filteredStore_->co_getBlobMetadata(
-      filteredId, ObjectFetchContext::getNullContext());
+      filteredId,
+      METADATA_SIZE | METADATA_SHA1,
+      ObjectFetchContext::getNullContext());
 
-  EXPECT_NE(result.blobAux, nullptr);
-  EXPECT_EQ(result.blobAux->size, 6);
+  EXPECT_EQ(result.metadata.size, 6);
   EXPECT_EQ(
-      result.blobAux->sha1,
+      result.metadata.sha1,
       Hash20::sha1(folly::ByteRange{folly::StringPiece{"foobar"}}));
 }
 

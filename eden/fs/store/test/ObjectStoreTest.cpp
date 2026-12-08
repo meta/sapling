@@ -701,6 +701,35 @@ CO_TEST_P(ObjectStoreTest, getBlobKeyedBlake3) {
   EXPECT_EQ(expectedBlake3.toString(), blake3.toString());
 }
 
+CO_TEST_P(ObjectStoreTest, blobMetadataTheStoreLacksComesFromTheBlob) {
+  auto data = "A"_sp;
+  ObjectId id = putReadyBlob(data);
+  // The store has the size and the BLAKE3 of a blob, and no SHA-1.
+  fakeBackingStore->setBlobMetadataFields(METADATA_SIZE | METADATA_BLAKE3);
+
+  const auto metadata = co_await objectStore->co_getBlobMetadata(id, context);
+
+  EXPECT_EQ(data.size(), metadata.size);
+  EXPECT_EQ(Hash20::sha1(data), metadata.sha1);
+  EXPECT_EQ(Hash32::blake3(data), metadata.blake3);
+  EXPECT_EQ(
+      std::vector{METADATA_SIZE | METADATA_SHA1},
+      fakeBackingStore->getAuxDataLookupFields());
+}
+
+CO_TEST_P(ObjectStoreTest, blobMetadataOfAStoreWithNoneComesFromTheBlob) {
+  auto data = "A"_sp;
+  ObjectId id = putReadyBlob(data);
+  fakeBackingStore->setBlobMetadataFields(MetadataFields{});
+
+  const auto metadata = co_await objectStore->co_getBlobMetadata(
+      id, context, /*blake3Needed=*/true);
+
+  EXPECT_EQ(data.size(), metadata.size);
+  EXPECT_EQ(Hash20::sha1(data), metadata.sha1);
+  EXPECT_EQ(Hash32::blake3(data), metadata.blake3);
+}
+
 TEST_P(ObjectStoreTest, getBlobSha1NotFound) {
   ObjectId id;
 

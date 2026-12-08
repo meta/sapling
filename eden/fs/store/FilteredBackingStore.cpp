@@ -475,12 +475,13 @@ FilteredBackingStore::co_getTree(
   co_return GetTreeResult{std::move(tree), result.origin};
 }
 
-folly::coro::now_task<BackingStore::GetTreeAuxResult>
+folly::coro::now_task<BackingStore::GetTreeMetadataResult>
 FilteredBackingStore::co_getTreeMetadata(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& context) {
   if (isSlOid(id)) {
-    co_return co_await backingStore_->co_getTreeMetadata(id, context);
+    co_return co_await backingStore_->co_getTreeMetadata(id, wanted, context);
   }
   // TODO(cuev): This is wrong. This is only correct for the case where the
   // user doesn't care about the filter-ness of the tree. We should figure out
@@ -488,20 +489,21 @@ FilteredBackingStore::co_getTreeMetadata(
   // filters or not).
   auto filteredId = FilteredObjectId::fromObjectId(id);
   co_return co_await backingStore_->co_getTreeMetadata(
-      filteredId.object(), context);
+      filteredId.object(), wanted, context);
 }
 
-folly::coro::now_task<BackingStore::GetBlobAuxResult>
+folly::coro::now_task<BackingStore::GetBlobMetadataResult>
 FilteredBackingStore::co_getBlobMetadata(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& context) {
   if (isSlOid(id)) {
-    co_return co_await backingStore_->co_getBlobMetadata(id, context);
+    co_return co_await backingStore_->co_getBlobMetadata(id, wanted, context);
   }
 
   auto filteredId = FilteredObjectId::fromObjectId(id);
   co_return co_await backingStore_->co_getBlobMetadata(
-      filteredId.object(), context);
+      filteredId.object(), wanted, context);
 }
 
 folly::SemiFuture<BackingStore::GetBlobResult> FilteredBackingStore::getBlob(

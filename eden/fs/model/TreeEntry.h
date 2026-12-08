@@ -256,7 +256,11 @@ class TreeEntry {
     if (blake3Required && !contentBlake3_.has_value()) {
       return std::nullopt;
     }
-    return BlobMetadata{*contentSha1_, contentBlake3_, *size_};
+    BlobMetadata metadata;
+    metadata.sha1 = contentSha1_;
+    metadata.blake3 = contentBlake3_;
+    metadata.size = size_;
+    return metadata;
   }
 
   bool isRestricted() const {

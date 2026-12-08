@@ -827,11 +827,11 @@ folly::coro::now_task<bool> FileInode::co_isSameAs(
     XLOGF(DBG2, "Assuming changed: {}", sizeTry.exception());
     co_return false;
   }
-  if (sizeTry.value().has_value() && *sizeTry.value() != auxTry->size) {
+  if (sizeTry.value().has_value() && *sizeTry.value() != auxTry->size.value()) {
     co_return false;
   }
   co_return co_await co_isSameAsSlowImpl(
-      this, auxTry->sha1, fetchContext.copy());
+      this, auxTry->sha1.value(), fetchContext.copy());
 }
 
 std::optional<uint64_t> FileInode::getMaterializedSize() {

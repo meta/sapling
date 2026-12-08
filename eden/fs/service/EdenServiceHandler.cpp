@@ -5403,7 +5403,7 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
                 [](std::shared_ptr<SaplingBackingStore> backingStore,
                    SlOid oid,
                    ObjectFetchContextPtr context)
-                    -> folly::coro::Task<BackingStore::GetBlobAuxResult> {
+                    -> folly::coro::Task<SaplingBackingStore::BlobAuxResult> {
                   co_return co_await backingStore->co_getBlobMetadataEnqueue(
                       oid, context);
                 },
@@ -5411,13 +5411,14 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
                 std::move(slOid),
                 fetchContext.copy())
                 .semi()}
-            .thenValue([edenMount, id](BackingStore::GetBlobAuxResult result) {
-              return transformToBlobMetadataFromOrigin(
-                  edenMount,
-                  id,
-                  std::move(result.blobAux),
-                  DataFetchOrigin::REMOTE_BACKING_STORE);
-            }));
+            .thenValue(
+                [edenMount, id](SaplingBackingStore::BlobAuxResult result) {
+                  return transformToBlobMetadataFromOrigin(
+                      edenMount,
+                      id,
+                      std::move(result.blobAux),
+                      DataFetchOrigin::REMOTE_BACKING_STORE);
+                }));
   }
   if (originFlags.contains(FROMWHERE_ANYWHERE)) {
     blobFutures.emplace_back(store->getBlobMetadata(id, fetchContext)

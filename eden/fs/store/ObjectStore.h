@@ -533,7 +533,8 @@ class ObjectStore : public IObjectStore,
       const BackingStore::GetTreeResult& treeResult) const;
   bool bypassInMemoryTreeCaches(const ObjectFetchContext& context) const;
 
-  folly::coro::now_task<BackingStore::GetTreeAuxResult> co_getTreeMetadataImpl(
+  folly::coro::now_task<BackingStore::GetTreeMetadataResult>
+  co_getTreeMetadataImpl(
       const ObjectId& id,
       const ObjectFetchContextPtr& context,
       folly::stop_watch<std::chrono::milliseconds> watch) const;
@@ -546,10 +547,15 @@ class ObjectStore : public IObjectStore,
       const ObjectId& id,
       const ObjectFetchContextPtr& context) const;
 
-  folly::coro::now_task<BackingStore::GetBlobAuxResult> getBlobMetadataImpl(
+  /**
+   * The metadata of a blob with all of the `wanted` fields: from the cache,
+   * else from the backing store, and what the backing store does not have
+   * from the contents of the blob.
+   */
+  folly::coro::now_task<BlobMetadata> co_getBlobMetadataImpl(
       const ObjectId& id,
-      const ObjectFetchContextPtr& context,
-      folly::stop_watch<std::chrono::milliseconds> watch) const;
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& context) const;
 
   /**
    * During status and checkout, it's common to look up the SHA-1 for a given

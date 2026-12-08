@@ -119,7 +119,6 @@ cpp_library(
         "fbsource//xplat/folly/coro:invoke",
         "//eden/common/utils:bug",
         "//eden/common/utils:process_info_cache",
-        "//eden/common/utils:throw",
         "//eden/fs/model/git:gitignore",
         "//eden/fs/telemetry:log_info",
         "//eden/fs/telemetry:structured_logger",

@@ -810,7 +810,7 @@ void populateBlobAuxAttributes(
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_SHA1)) {
     attributes.sha1 = blobAuxTry.hasException()
         ? folly::Try<Hash20>(blobAuxTry.exception())
-        : folly::Try<Hash20>(blobAuxTry.value().sha1);
+        : folly::Try<Hash20>(blobAuxTry.value().sha1.value());
   }
 
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_BLAKE3)) {
@@ -826,13 +826,13 @@ void populateBlobAuxAttributes(
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_SIZE)) {
     attributes.size = blobAuxTry.hasException()
         ? folly::Try<uint64_t>(blobAuxTry.exception())
-        : folly::Try<uint64_t>(blobAuxTry.value().size);
+        : folly::Try<uint64_t>(blobAuxTry.value().size.value());
   }
 
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_DIGEST_SIZE)) {
     attributes.digestSize = blobAuxTry.hasException()
         ? folly::Try<uint64_t>(blobAuxTry.exception())
-        : folly::Try<uint64_t>(blobAuxTry.value().size);
+        : folly::Try<uint64_t>(blobAuxTry.value().size.value());
   }
 
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_DIGEST_HASH)) {
@@ -1089,7 +1089,7 @@ folly::coro::now_task<struct stat> VirtualInode::co_stat(
       co_await objectStore->co_getBlobMetadata(info->id, fetchContext);
   co_return makeStatFromModeAndSize(
       info->mode,
-      auxData.size,
+      auxData.size.value(),
       mtimeWithoutInode(*objectStore, info->id, lastCheckoutTime));
 }
 
@@ -1138,7 +1138,7 @@ std::optional<struct stat> VirtualInode::tryGetCachedStat(
   }
   return makeStatFromModeAndSize(
       info->mode,
-      blobAux->size,
+      blobAux->size.value(),
       mtimeWithoutInode(*objectStore, info->id, lastCheckoutTime));
 }
 

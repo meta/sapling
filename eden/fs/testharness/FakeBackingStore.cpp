@@ -175,9 +175,10 @@ void FakeBackingStore::putTreeMetadata(
       std::move(id), std::move(treeMetadata));
 }
 
-folly::coro::now_task<BackingStore::GetTreeAuxResult>
+folly::coro::now_task<BackingStore::GetTreeMetadataResult>
 FakeBackingStore::co_getTreeMetadata(
     const ObjectId& id,
+    MetadataFields /*wanted*/,
     const ObjectFetchContextPtr& /*context*/) {
   std::optional<TreeMetadataPtr> treeMetadata;
   {
@@ -191,10 +192,12 @@ FakeBackingStore::co_getTreeMetadata(
     co_yield folly::coro::co_error(
         std::domain_error(fmt::format("tree aux data {} not found", id)));
   }
-  const auto origin = *treeMetadata
-      ? ObjectFetchContext::Origin::FromNetworkFetch
-      : ObjectFetchContext::Origin::NotFetched;
-  co_return GetTreeAuxResult{std::move(*treeMetadata), origin};
+  if (!*treeMetadata) {
+    co_return GetTreeMetadataResult{
+        TreeMetadata{}, ObjectFetchContext::Origin::NotFetched};
+  }
+  co_return GetTreeMetadataResult{
+      **treeMetadata, ObjectFetchContext::Origin::FromNetworkFetch};
 }
 
 SemiFuture<BackingStore::GetBlobResult> FakeBackingStore::getBlob(
@@ -252,13 +255,15 @@ folly::coro::Task<BackingStore::GetBlobResult> FakeBackingStore::co_getBlob(
       std::move(blob), ObjectFetchContext::Origin::FromNetworkFetch};
 }
 
-folly::coro::now_task<BackingStore::GetBlobAuxResult>
+folly::coro::now_task<BackingStore::GetBlobMetadataResult>
 FakeBackingStore::co_getBlobMetadata(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& context) {
   {
     auto data = data_.wlock();
     data->auxDataLookups.push_back(id);
+    data->auxDataLookupFields.push_back(wanted);
   }
 
   if (serverState_) {
@@ -266,17 +271,34 @@ FakeBackingStore::co_getBlobMetadata(
         "getBlobMetadata", id);
   }
 
+  const auto supplied = data_.rlock()->blobMetadataFields;
+  if (supplied.empty()) {
+    co_return GetBlobMetadataResult{
+        BlobMetadata{}, ObjectFetchContext::Origin::NotFetched};
+  }
+
   auto blobResult = co_await co_getBlob(id, context);
-  co_return BackingStore::GetBlobAuxResult{
-      std::make_shared<BlobMetadataPtr::element_type>(
-          Hash20::sha1(blobResult.blob->getContents()),
-          blake3Key_ ? Hash32::keyedBlake3(
-                           folly::ByteRange{folly::StringPiece{
-                               blake3Key_->data(), blake3Key_->size()}},
-                           blobResult.blob->getContents())
-                     : Hash32::blake3(blobResult.blob->getContents()),
-          blobResult.blob->getSize()),
-      blobResult.origin};
+  const auto& contents = blobResult.blob->getContents();
+  BlobMetadata metadata;
+  if (supplied.contains(METADATA_SIZE)) {
+    metadata.size = blobResult.blob->getSize();
+  }
+  if (supplied.contains(METADATA_SHA1)) {
+    metadata.sha1 = Hash20::sha1(contents);
+  }
+  if (supplied.contains(METADATA_BLAKE3)) {
+    metadata.blake3 = blake3Key_
+        ? Hash32::keyedBlake3(
+              folly::ByteRange{
+                  folly::StringPiece{blake3Key_->data(), blake3Key_->size()}},
+              contents)
+        : Hash32::blake3(contents);
+  }
+  co_return GetBlobMetadataResult{std::move(metadata), blobResult.origin};
+}
+
+void FakeBackingStore::setBlobMetadataFields(MetadataFields fields) {
+  data_.wlock()->blobMetadataFields = fields;
 }
 
 Blob FakeBackingStore::makeBlob(folly::StringPiece contents) {

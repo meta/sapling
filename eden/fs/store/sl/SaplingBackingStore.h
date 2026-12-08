@@ -489,8 +489,22 @@ class SaplingBackingStore final
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 
-  folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
+  /**
+   * Metadata from Sapling's stores, or null if they have none for the
+   * object, and where it was found.
+   */
+  struct TreeAuxResult {
+    TreeMetadataPtr treeAux;
+    ObjectFetchContext::Origin origin;
+  };
+  struct BlobAuxResult {
+    BlobMetadataPtr blobAux;
+    ObjectFetchContext::Origin origin;
+  };
+
+  folly::coro::now_task<GetTreeMetadataResult> co_getTreeMetadata(
       const ObjectId& id,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& context) override;
 
   /**
@@ -501,7 +515,7 @@ class SaplingBackingStore final
    * the tree aux data is present locally, as this function will always push
    * the request at the end of the queue.
    */
-  ImmediateFuture<GetTreeAuxResult> getTreeMetadataEnqueue(
+  ImmediateFuture<TreeAuxResult> getTreeMetadataEnqueue(
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 
@@ -601,8 +615,9 @@ class SaplingBackingStore final
         std::move(slOid), context, sapling::FetchMode::RemoteOnly);
   }
 
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
+  folly::coro::now_task<GetBlobMetadataResult> co_getBlobMetadata(
       const ObjectId& id,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& context) override;
 
   /**
@@ -613,7 +628,7 @@ class SaplingBackingStore final
    * the blob aux data is present locally, as this function will always push
    * the request at the end of the queue.
    */
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadataEnqueue(
+  folly::coro::now_task<BlobAuxResult> co_getBlobMetadataEnqueue(
       const SlOid& slOid,
       const ObjectFetchContextPtr& context);
 

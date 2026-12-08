@@ -285,6 +285,13 @@ class FakeBackingStore final : public BackingStore {
     return data_.rlock()->auxDataLookups;
   }
 
+  /**
+   * The fields that each of those lookups asked for.
+   */
+  std::vector<MetadataFields> getAuxDataLookupFields() const {
+    return data_.rlock()->auxDataLookupFields;
+  }
+
   std::shared_ptr<WalkDetector> createWalkDetector(
       AbsolutePathPiece /*mountPath*/) override {
     return std::make_shared<FakeWalkDetector>();
@@ -309,6 +316,12 @@ class FakeBackingStore final : public BackingStore {
   void putTreeMetadata(ObjectId id, TreeMetadataPtr treeMetadata);
 
   /**
+   * The fields that co_getBlobMetadata supplies. By default it supplies all
+   * of them; ObjectStore has to derive from the blob what it does not.
+   */
+  void setBlobMetadataFields(MetadataFields fields);
+
+  /**
    * Configure the result of checkPermission for a specific manifest ID.
    * If not configured, checkPermission defaults to true (fail-open).
    */
@@ -331,7 +344,10 @@ class FakeBackingStore final : public BackingStore {
     std::unordered_map<ObjectId, size_t> accessCounts;
     folly::F14FastMap<ObjectId, TreeMetadataPtr> treeMetadata;
     folly::F14FastMap<ObjectId, uint64_t> blobSizes;
+    MetadataFields blobMetadataFields{
+        METADATA_SIZE | METADATA_SHA1 | METADATA_BLAKE3};
     std::vector<ObjectId> auxDataLookups;
+    std::vector<MetadataFields> auxDataLookupFields;
     folly::F14FastMap<ObjectId, bool> permissionResults;
     folly::F14FastMap<ObjectId, size_t> permissionCheckCounts;
   };
@@ -374,8 +390,9 @@ class FakeBackingStore final : public BackingStore {
   folly::coro::now_task<GetTreeResult> co_getTree(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
+  folly::coro::now_task<GetTreeMetadataResult> co_getTreeMetadata(
       const ObjectId& id,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& context) override;
   folly::SemiFuture<GetBlobResult> getBlob(
       const ObjectId& id,
@@ -383,8 +400,9 @@ class FakeBackingStore final : public BackingStore {
   folly::coro::Task<GetBlobResult> co_getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
+  folly::coro::now_task<GetBlobMetadataResult> co_getBlobMetadata(
       const ObjectId& id,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& context) override;
 
   std::shared_ptr<ServerState> serverState_;

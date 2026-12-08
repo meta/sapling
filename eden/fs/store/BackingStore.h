@@ -18,12 +18,12 @@
 #include "eden/common/utils/ImmediateFuture.h"
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/fs/model/BlobFwd.h"
-#include "eden/fs/model/BlobMetadataFwd.h"
+#include "eden/fs/model/BlobMetadata.h"
 #include "eden/fs/model/ObjectId.h"
 #include "eden/fs/model/RootId.h"
 #include "eden/fs/model/TreeEntry.h"
 #include "eden/fs/model/TreeFwd.h"
-#include "eden/fs/model/TreeMetadataFwd.h"
+#include "eden/fs/model/TreeMetadata.h"
 #include "eden/fs/store/BackingStoreType.h"
 #include "eden/fs/store/ImportPriority.h"
 #include "eden/fs/store/ObjectFetchContext.h"
@@ -109,15 +109,13 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
   };
 
   /**
-   * Return value of the getTreeMetadata method.
+   * Return value of the co_getTreeMetadata method.
    */
-  struct GetTreeAuxResult {
-    /**
-     * The retrieved tree aux data.
-     */
-    TreeMetadataPtr treeAux;
-    /** The fetch origin of the tree aux data. */
-    ObjectFetchContext::Origin origin;
+  struct GetTreeMetadataResult {
+    /** The fields the store has for the tree. */
+    TreeMetadata metadata;
+    /** Where they were found. */
+    ObjectFetchContext::Origin origin{ObjectFetchContext::Origin::NotFetched};
   };
 
   /**
@@ -131,18 +129,13 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
   };
 
   /**
-   * Return value of the getBlobMetadata method.
+   * Return value of the co_getBlobMetadata method.
    */
-  struct GetBlobAuxResult {
-    /**
-     * The retrieved blob aux data.
-     *
-     * Setting this to nullptr will make ObjectStore::getBlobMetadata fallback
-     * to fetching the blob from the BackingStore to compute the blob aux data.
-     */
-    BlobMetadataPtr blobAux;
-    /** The fetch origin of the blob aux data. */
-    ObjectFetchContext::Origin origin;
+  struct GetBlobMetadataResult {
+    /** The fields the store has for the blob. */
+    BlobMetadata metadata;
+    /** Where they were found. */
+    ObjectFetchContext::Origin origin{ObjectFetchContext::Origin::NotFetched};
   };
 
   virtual void periodicManagementTask() {}
@@ -280,12 +273,15 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
       const ObjectFetchContextPtr& context) = 0;
 
   /**
-   * Fetch the tree aux data from the backing store.
+   * Fetch metadata of a tree.
    *
-   * Return the tree aux data and where it was found.
+   * `wanted` names the fields the caller needs. The result holds the fields
+   * the store has for the tree, which may be more than those, and leaves a
+   * field the store cannot supply empty.
    */
-  virtual folly::coro::now_task<GetTreeAuxResult> co_getTreeMetadata(
+  virtual folly::coro::now_task<GetTreeMetadataResult> co_getTreeMetadata(
       const ObjectId& id,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& context) = 0;
 
   /**
@@ -302,12 +298,15 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
       const ObjectFetchContextPtr& context) = 0;
 
   /**
-   * Fetch the blob aux data from the backing store.
+   * Fetch metadata of a blob. See co_getTreeMetadata for `wanted` and the
+   * result.
    *
-   * Return the blob aux data and where it was found.
+   * The store does not have to fetch the blob for it: ObjectStore derives
+   * from the blob's contents the wanted fields that the store left empty.
    */
-  virtual folly::coro::now_task<GetBlobAuxResult> co_getBlobMetadata(
+  virtual folly::coro::now_task<GetBlobMetadataResult> co_getBlobMetadata(
       const ObjectId& id,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& context) = 0;
 
   /**

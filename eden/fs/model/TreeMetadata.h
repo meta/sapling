@@ -11,25 +11,45 @@
 #include <optional>
 
 #include "eden/fs/model/Hash.h"
+#include "eden/fs/model/MetadataFields.h"
 #include "eden/fs/model/TreeMetadataFwd.h"
 
 namespace facebook::eden {
 
 /**
- * A small struct containing both the size (in bytes) and hash of
- * a Tree's RE CAS digest. Note: digest_size != stat(tree).st_size
+ * What is known about a tree besides its entries: the digest of its
+ * augmented manifest in the RE CAS. Note: digestSize != stat(tree).st_size.
+ * A backing store may know only some of it, so any field can be missing.
  */
 class TreeMetadata {
  public:
-  TreeMetadata(Hash32 digestHash, uint64_t digestSize)
-      : digestHash(std::move(digestHash)), digestSize(digestSize) {}
+  TreeMetadata() = default;
 
-  TreeMetadata(std::optional<Hash32> digestHash, uint64_t digestSize)
-      : digestHash(std::move(digestHash)), digestSize(digestSize) {}
+  TreeMetadata(const std::optional<Hash32>& digestHash, uint64_t digestSize)
+      : digestHash{digestHash}, digestSize{digestSize} {}
 
-  // TODO: make it non optional
+  /**
+   * The fields that have a value.
+   */
+  MetadataFields fields() const {
+    return (digestHash ? METADATA_DIGEST_HASH : MetadataFields{}) |
+        (digestSize ? METADATA_DIGEST_SIZE : MetadataFields{});
+  }
+
+  /**
+   * Take from `other` the fields that this is missing.
+   */
+  void merge(const TreeMetadata& other) {
+    if (!digestHash) {
+      digestHash = other.digestHash;
+    }
+    if (!digestSize) {
+      digestSize = other.digestSize;
+    }
+  }
+
   std::optional<Hash32> digestHash;
-  uint64_t digestSize;
+  std::optional<uint64_t> digestSize;
 };
 
 } // namespace facebook::eden

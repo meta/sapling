@@ -68,6 +68,19 @@ namespace facebook::eden {
 namespace {
 // 100,000 hg object fetches in a short term is plausible.
 constexpr size_t kTraceBusCapacity = 100000;
+
+BlobMetadataPtr
+makeBlobMetadata(const Hash20& sha1, const Hash32& blake3, uint64_t size) {
+  auto metadata = std::make_shared<BlobMetadata>();
+  // The zero hash is not the hash of any contents: Sapling has no SHA-1 for
+  // such a blob.
+  if (sha1 != kZeroHash) {
+    metadata->sha1 = sha1;
+  }
+  metadata->blake3 = blake3;
+  metadata->size = size;
+  return metadata;
+}
 static_assert(CheckSize<HgImportTraceEvent, 72>());
 // TraceBus is double-buffered, so the following capacity should be doubled.
 // 10 MB overhead per backing repo is tolerable.
@@ -984,7 +997,7 @@ void SaplingBackingStore::getBlobMetadataBatch(
           result = folly::Try<BlobMetadataPtr>{auxTry.exception()};
         } else {
           auto& aux = auxTry.value();
-          result = folly::Try{std::make_shared<BlobMetadataPtr::element_type>(
+          result = folly::Try{makeBlobMetadata(
               Hash20{std::move(aux->content_sha1)},
               Hash32{std::move(aux->content_blake3)},
               aux->total_size)};
@@ -1116,9 +1129,10 @@ std::string SaplingBackingStore::staticRenderObjectId(
   return fmt::format("{}:{}", slOid.node(), slOid.path());
 }
 
-folly::coro::now_task<BackingStore::GetTreeAuxResult>
+folly::coro::now_task<BackingStore::GetTreeMetadataResult>
 SaplingBackingStore::co_getTreeMetadata(
     const ObjectId& id,
+    MetadataFields /*wanted*/,
     const ObjectFetchContextPtr& context) {
   // Move the DurationScope into a folly::makeGuard so the duration is
   // recorded when the guard goes out of scope at the end of this coroutine
@@ -1139,14 +1153,16 @@ SaplingBackingStore::co_getTreeMetadata(
   if (auxData.hasValue() && auxData.value()) {
     stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataSuccess);
     stats_->increment(&SaplingBackingStoreStats::fetchTreeMetadataLocal);
-    co_return GetTreeAuxResult{
-        std::move(auxData.value()), ObjectFetchContext::Origin::FromDiskCache};
+    co_return GetTreeMetadataResult{
+        *auxData.value(), ObjectFetchContext::Origin::FromDiskCache};
   }
 
-  co_return co_await getTreeMetadataEnqueue(slOid, context).semi();
+  auto result = co_await getTreeMetadataEnqueue(slOid, context).semi();
+  co_return GetTreeMetadataResult{
+      result.treeAux ? *result.treeAux : TreeMetadata{}, result.origin};
 }
 
-ImmediateFuture<BackingStore::GetTreeAuxResult>
+ImmediateFuture<SaplingBackingStore::TreeAuxResult>
 SaplingBackingStore::getTreeMetadataEnqueue(
     const SlOid& slOid,
     const ObjectFetchContextPtr& context) {
@@ -1195,7 +1211,7 @@ SaplingBackingStore::getTreeMetadataEnqueue(
         self->queue_.markImportAsFinished<TreeMetadataPtr::element_type>(
             slOid, requestUnique, result);
         auto treeAux = std::move(result).value();
-        return GetTreeAuxResult{
+        return TreeAuxResult{
             std::move(treeAux), ObjectFetchContext::Origin::FromNetworkFetch};
       });
 }
@@ -1663,9 +1679,10 @@ SaplingBackingStore::co_getBlobEnqueue(
   }
 }
 
-folly::coro::now_task<BackingStore::GetBlobAuxResult>
+folly::coro::now_task<BackingStore::GetBlobMetadataResult>
 SaplingBackingStore::co_getBlobMetadata(
     const ObjectId& id,
+    MetadataFields /*wanted*/,
     const ObjectFetchContextPtr& context) {
   DurationScope<EdenStats> scope{
       stats_, &SaplingBackingStoreStats::getBlobMetadata};
@@ -1681,20 +1698,21 @@ SaplingBackingStore::co_getBlobMetadata(
   if (auxData.hasValue() && auxData.value()) {
     stats_->increment(&SaplingBackingStoreStats::fetchBlobMetadataSuccess);
     stats_->increment(&SaplingBackingStoreStats::fetchBlobMetadataLocal);
-    co_return GetBlobAuxResult{
-        std::move(auxData.value()), ObjectFetchContext::Origin::FromDiskCache};
+    co_return GetBlobMetadataResult{
+        *auxData.value(), ObjectFetchContext::Origin::FromDiskCache};
   }
 
-  co_return co_await co_getBlobMetadataEnqueue(slOid, context);
+  auto result = co_await co_getBlobMetadataEnqueue(slOid, context);
+  co_return GetBlobMetadataResult{
+      result.blobAux ? *result.blobAux : BlobMetadata{}, result.origin};
 }
 
-folly::coro::now_task<BackingStore::GetBlobAuxResult>
+folly::coro::now_task<SaplingBackingStore::BlobAuxResult>
 SaplingBackingStore::co_getBlobMetadataEnqueue(
     const SlOid& slOid,
     const ObjectFetchContextPtr& context) {
   if (!config_->getEdenConfig()->fetchHgAuxMetadata.getValue()) {
-    co_return BackingStore::GetBlobAuxResult{
-        nullptr, ObjectFetchContext::Origin::NotFetched};
+    co_return BlobAuxResult{nullptr, ObjectFetchContext::Origin::NotFetched};
   }
 
   auto self = shared_from_this();
@@ -1738,7 +1756,7 @@ SaplingBackingStore::co_getBlobMetadataEnqueue(
     co_yield folly::coro::co_error(std::move(result).exception());
   }
 
-  co_return BackingStore::GetBlobAuxResult{
+  co_return BlobAuxResult{
       std::move(result).value(), ObjectFetchContext::Origin::FromNetworkFetch};
 }
 
@@ -1759,11 +1777,10 @@ folly::Try<BlobMetadataPtr> SaplingBackingStore::getLocalBlobMetadata(
   }
 
   if (result.data != nullptr) {
-    return GetBlobMetadataResult{
-        std::make_shared<BlobMetadataPtr::element_type>(BlobMetadata{
-            Hash20{std::move(result.data->content_sha1)},
-            Hash32{std::move(result.data->content_blake3)},
-            result.data->total_size})};
+    return GetBlobMetadataResult{makeBlobMetadata(
+        Hash20{std::move(result.data->content_sha1)},
+        Hash32{std::move(result.data->content_blake3)},
+        result.data->total_size)};
   } else {
     return GetBlobMetadataResult{nullptr};
   }

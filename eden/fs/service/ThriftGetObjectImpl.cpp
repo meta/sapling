@@ -31,11 +31,17 @@ BlobMetadataWithOrigin transformToBlobMetadataFromOrigin(
     folly::Try<BlobMetadata> auxData,
     DataFetchOrigin origin) {
   BlobMetadataOrError auxDataOrError;
-  if (auxData.hasValue()) {
+  if (auxData.hasValue() && auxData->size && auxData->sha1) {
     ScmBlobMetadata thriftMetadata;
-    thriftMetadata.size() = auxData.value().size;
-    thriftMetadata.contentsSha1() = thriftHash20(auxData.value().sha1);
+    thriftMetadata.size() = *auxData->size;
+    thriftMetadata.contentsSha1() = thriftHash20(*auxData->sha1);
     auxDataOrError.metadata() = std::move(thriftMetadata);
+  } else if (auxData.hasValue()) {
+    // ScmBlobMetadata holds both, and this source has only one of them.
+    auxDataOrError.error() = newEdenError(
+        ENOENT,
+        EdenErrorType::POSIX_ERROR,
+        "the size or the SHA-1 of the blob is not known");
   } else {
     auxDataOrError.error() = newEdenError(auxData.exception());
   }
@@ -82,16 +88,17 @@ ScmTreeWithOrigin transformToTreeFromOrigin(
   ScmTreeWithOrigin result;
   result.scmTreeData() = std::move(treeOrError);
   result.origin() = std::move(origin);
-  if (tree.hasValue() && tree.value() && tree.value()->getAuxData()) {
+  const auto aux =
+      tree.hasValue() && tree.value() ? tree.value()->getAuxData() : nullptr;
+  if (aux && aux->digestSize && aux->digestHash) {
     TreeAux treeAux;
 
     DigestSizeOrError digestSize;
-    digestSize.digestSize() = tree.value()->getAuxData()->digestSize;
+    digestSize.digestSize() = *aux->digestSize;
     treeAux.digestSize() = std::move(digestSize);
 
     DigestHashOrError digestHash;
-    digestHash.digestHash() =
-        thriftHash32(tree.value()->getAuxData()->digestHash.value());
+    digestHash.digestHash() = thriftHash32(*aux->digestHash);
     treeAux.digestHash() = std::move(digestHash);
 
     result.treeAux() = std::move(treeAux);

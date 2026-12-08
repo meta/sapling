@@ -22,6 +22,14 @@ std::vector<ObjectId> make_keys(size_t numKeys) {
   return keys;
 }
 
+BlobMetadata emptyBlobMetadata() {
+  BlobMetadata metadata;
+  metadata.sha1 = kEmptySha1;
+  metadata.blake3 = kEmptyBlake3;
+  metadata.size = 0;
+  return metadata;
+}
+
 void lru_cache_get(benchmark::State& state) {
   std::vector<ObjectId> keys = make_keys(state.range(1));
 
@@ -30,7 +38,7 @@ void lru_cache_get(benchmark::State& state) {
     cache = ShardedLruCache<BlobMetadata>{static_cast<size_t>(numShards), 128};
 
     for (auto& key : keys) {
-      cache.store(key, BlobMetadata{kEmptySha1, kEmptyBlake3, 0});
+      cache.store(key, emptyBlobMetadata());
     }
   }
 
@@ -51,7 +59,7 @@ void lru_cache_store(benchmark::State& state) {
 
   for (auto _ : state) {
     for (auto& key : keys) {
-      cache.store(key, BlobMetadata{kEmptySha1, kEmptyBlake3, 0});
+      cache.store(key, emptyBlobMetadata());
     }
   }
 }

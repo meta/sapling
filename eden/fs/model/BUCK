@@ -17,6 +17,7 @@ cpp_library(
         "EmbeddedMetadata.h",
         "EntryAttributeFlags.h",
         "Hash.h",
+        "MetadataFields.h",
         "ObjectId.h",
         "RootId.h",
         "Tree.h",

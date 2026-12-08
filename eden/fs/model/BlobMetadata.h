@@ -12,25 +12,46 @@
 
 #include "eden/fs/model/BlobMetadataFwd.h"
 #include "eden/fs/model/Hash.h"
+#include "eden/fs/model/MetadataFields.h"
 
 namespace facebook::eden {
 
 /**
- * A small struct containing both the size, the SHA-1 hash and Blake3 hash of
- * a Blob's contents.
+ * What is known about a blob besides its contents. A backing store may know
+ * only some of it, so any field can be missing.
  */
 class BlobMetadata {
  public:
-  BlobMetadata(Hash20 sha1, Hash32 blake3, uint64_t fileLength)
-      : sha1(std::move(sha1)), blake3(std::move(blake3)), size(fileLength) {}
+  /**
+   * The fields that have a value.
+   */
+  MetadataFields fields() const {
+    return (size ? METADATA_SIZE : MetadataFields{}) |
+        (sha1 ? METADATA_SHA1 : MetadataFields{}) |
+        (blake3 ? METADATA_BLAKE3 : MetadataFields{});
+  }
 
-  BlobMetadata(Hash20 sha1, std::optional<Hash32> blake3, uint64_t fileLength)
-      : sha1(std::move(sha1)), blake3(std::move(blake3)), size(fileLength) {}
+  /**
+   * Take from `other` the fields that this is missing.
+   */
+  void merge(const BlobMetadata& other) {
+    if (!size) {
+      size = other.size;
+    }
+    if (!sha1) {
+      sha1 = other.sha1;
+    }
+    if (!blake3) {
+      blake3 = other.blake3;
+    }
+  }
 
-  Hash20 sha1;
-  // TODO: make it non optional
+  /** The SHA-1 of the contents. */
+  std::optional<Hash20> sha1;
+  /** The BLAKE3 of the contents. */
   std::optional<Hash32> blake3;
-  uint64_t size;
+  /** The size of the contents in bytes. */
+  std::optional<uint64_t> size;
 };
 
 } // namespace facebook::eden
