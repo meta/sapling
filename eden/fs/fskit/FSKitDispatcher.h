@@ -139,16 +139,24 @@ class FSKitDispatcher {
       dev_t rdev,
       const ObjectFetchContextPtr& context) = 0;
 
+  struct RemoveRes {
+    // Read before the entry was removed.
+    struct stat removed;
+    // Read after it.
+    struct stat dir;
+  };
+
   /**
-   * unlink() and rmdir() return the attributes of the directory, read after
-   * the entry was removed.
+   * unlink() and rmdir() return the attributes of the removed item and of the
+   * directory. The removed item is stat'd before the removal, so a failed
+   * fetch of a file's size fails the request while nothing is removed.
    */
-  virtual ImmediateFuture<struct stat> unlink(
+  virtual ImmediateFuture<RemoveRes> unlink(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<struct stat> rmdir(
+  virtual ImmediateFuture<RemoveRes> rmdir(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
@@ -157,11 +165,15 @@ class FSKitDispatcher {
     struct stat moved;
     struct stat fromDir;
     struct stat toDir;
+    // Set when the destination name held an item.
+    std::optional<struct stat> replaced;
   };
 
   /**
    * Renames an entry and returns the attributes of the moved item and of both
    * directories as one operation. All three are read after the rename.
+   * `replaced` has the attributes of the item under the destination name, read
+   * before the rename.
    *
    * The moved item is also stat'd before the rename, so a failed fetch of a
    * file's size fails the request while nothing is renamed. If its stat after

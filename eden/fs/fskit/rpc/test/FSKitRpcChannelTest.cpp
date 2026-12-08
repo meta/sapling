@@ -207,12 +207,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return createChild(parent, mode);
   }
 
-  ImmediateFuture<struct stat>
+  ImmediateFuture<RemoveRes>
   unlink(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
     unsupported();
   }
 
-  ImmediateFuture<struct stat>
+  ImmediateFuture<RemoveRes>
   rmdir(InodeNumber, PathComponent, const ObjectFetchContextPtr&) override {
     unsupported();
   }

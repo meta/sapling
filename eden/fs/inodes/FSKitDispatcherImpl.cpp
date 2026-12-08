@@ -59,6 +59,7 @@ void statDirs(
 ImmediateFuture<FSKitDispatcher::RenameRes> statRenamed(
     InodePtr source,
     const struct stat& movedBefore,
+    const std::optional<struct stat>& replaced,
     TreeInodePtr fromTree,
     TreeInodePtr toTree,
     const ObjectFetchContextPtr& context) {
@@ -66,6 +67,7 @@ ImmediateFuture<FSKitDispatcher::RenameRes> statRenamed(
   return std::move(movedAfter)
       .thenTry([source = std::move(source),
                 movedBefore,
+                replaced,
                 fromTree = std::move(fromTree),
                 toTree = std::move(toTree),
                 context = context.copy()](folly::Try<struct stat>&& moved) {
@@ -81,10 +83,42 @@ ImmediateFuture<FSKitDispatcher::RenameRes> statRenamed(
               moved.exception().what());
           result.moved = movedBefore;
         }
+        result.replaced = replaced;
         statDirs(fromTree, toTree, result, context);
         return result;
       });
 }
+
+/**
+ * The attributes of the item that a rename of `moved` to `name` replaces, or
+ * nullopt when it replaces none. A rename that only changes the case of a
+ * name on a case-insensitive mount finds the moved item under `name`.
+ */
+ImmediateFuture<std::optional<struct stat>> statReplacedChild(
+    const TreeInodePtr& tree,
+    PathComponentPiece name,
+    InodeNumber moved,
+    const ObjectFetchContextPtr& context) {
+  return tree->getOrLoadChildIfExists(name, context)
+      .thenValue(
+          [moved, context = context.copy()](
+              InodePtr&& child) -> ImmediateFuture<std::optional<struct stat>> {
+            if (!child || child->getNodeId() == moved) {
+              return std::optional<struct stat>{};
+            }
+            auto attributes = statHelper(child, context);
+            return std::move(attributes)
+                .thenValue([](struct stat&& st) -> std::optional<struct stat> {
+                  return st;
+                });
+          });
+}
+
+struct RenameStats {
+  InodePtr source;
+  struct stat moved;
+  std::optional<struct stat> replaced;
+};
 
 /**
  * rename() once both directories are loaded. The moved item stays referenced
@@ -109,22 +143,35 @@ ImmediateFuture<FSKitDispatcher::RenameRes> renameChild(
               return std::pair{std::move(source), st};
             });
       })
+      .thenValue([toTree, toName, context = context.copy()](
+                     std::pair<InodePtr, struct stat>&& moved) mutable {
+        // Like the stat of the moved item, a failed fetch of the replaced
+        // file's size fails the request while nothing is renamed.
+        auto replaced = statReplacedChild(
+            toTree, toName, moved.first->getNodeId(), context);
+        return std::move(replaced).thenValue(
+            [moved = std::move(moved)](
+                std::optional<struct stat>&& replaced) mutable {
+              return RenameStats{
+                  std::move(moved.first), moved.second, std::move(replaced)};
+            });
+      })
       .thenValue([fromTree = std::move(fromTree),
                   toTree = std::move(toTree),
                   fromName = std::move(fromName),
                   toName = std::move(toName),
-                  context = context.copy()](
-                     std::pair<InodePtr, struct stat>&& moved) mutable {
+                  context = context.copy()](RenameStats&& stats) mutable {
         auto renamed = fromTree->rename(
             fromName, toTree, toName, InvalidationRequired::No, context);
         return std::move(renamed).thenValue(
             [fromTree = std::move(fromTree),
              toTree = std::move(toTree),
-             moved = std::move(moved),
+             stats = std::move(stats),
              context = context.copy()](folly::Unit&&) mutable {
               return statRenamed(
-                  std::move(moved.first),
-                  moved.second,
+                  std::move(stats.source),
+                  stats.moved,
+                  stats.replaced,
                   std::move(fromTree),
                   std::move(toTree),
                   context);
@@ -204,14 +251,35 @@ ImmediateFuture<FSKitDispatcher::CreateRes> statCreated(
  * The attributes of `dir` once `removed`, the removal of one of its entries,
  * has completed.
  */
-ImmediateFuture<struct stat> statAfterRemoval(
+/**
+ * unlink() or rmdir() once the directory is loaded.
+ */
+ImmediateFuture<FSKitDispatcher::RemoveRes> removeChild(
     TreeInodePtr dir,
-    ImmediateFuture<folly::Unit> removed,
+    PathComponent name,
+    bool directory,
     const ObjectFetchContextPtr& context) {
-  return std::move(removed).thenValue(
-      [dir = std::move(dir), context = context.copy()](folly::Unit&&) {
-        dir->markGcRef();
-        return dir->statAfterMutation(*context);
+  auto childFuture = dir->getOrLoadChild(name, context);
+  return std::move(childFuture)
+      .thenValue([context = context.copy()](InodePtr&& child) {
+        // Fetches the removed file's size if its inode does not hold it. A
+        // failed fetch fails the request here, while nothing is removed.
+        return statHelper(child, context);
+      })
+      .thenValue([dir = std::move(dir),
+                  name = std::move(name),
+                  directory,
+                  context = context.copy()](struct stat&& removed) mutable {
+        auto removal = directory
+            ? dir->rmdir(name, InvalidationRequired::No, context)
+            : dir->unlink(name, InvalidationRequired::No, context);
+        return std::move(removal).thenValue(
+            [dir = std::move(dir), removed, context = context.copy()](
+                folly::Unit&&) {
+              dir->markGcRef();
+              return FSKitDispatcher::RemoveRes{
+                  removed, dir->statAfterMutation(*context)};
+            });
       });
 }
 
@@ -380,29 +448,27 @@ ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::mknod(
           });
 }
 
-ImmediateFuture<struct stat> FSKitDispatcherImpl::unlink(
+ImmediateFuture<FSKitDispatcher::RemoveRes> FSKitDispatcherImpl::unlink(
     InodeNumber dir,
     PathComponent name,
     const ObjectFetchContextPtr& context) {
   return inodeMap_->lookupTreeInode(dir, context)
-      .thenValue([childName = std::move(name),
-                  context = context.copy()](const TreeInodePtr& inode) {
-        auto removed =
-            inode->unlink(childName, InvalidationRequired::No, context);
-        return statAfterRemoval(inode, std::move(removed), context);
+      .thenValue([name = std::move(name),
+                  context = context.copy()](TreeInodePtr&& inode) mutable {
+        return removeChild(
+            std::move(inode), std::move(name), /*directory=*/false, context);
       });
 }
 
-ImmediateFuture<struct stat> FSKitDispatcherImpl::rmdir(
+ImmediateFuture<FSKitDispatcher::RemoveRes> FSKitDispatcherImpl::rmdir(
     InodeNumber dir,
     PathComponent name,
     const ObjectFetchContextPtr& context) {
   return inodeMap_->lookupTreeInode(dir, context)
-      .thenValue([childName = std::move(name),
-                  context = context.copy()](const TreeInodePtr& inode) {
-        auto removed =
-            inode->rmdir(childName, InvalidationRequired::No, context);
-        return statAfterRemoval(inode, std::move(removed), context);
+      .thenValue([name = std::move(name),
+                  context = context.copy()](TreeInodePtr&& inode) mutable {
+        return removeChild(
+            std::move(inode), std::move(name), /*directory=*/true, context);
       });
 }
 

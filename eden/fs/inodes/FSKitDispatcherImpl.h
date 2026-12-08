@@ -82,12 +82,12 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       dev_t rdev,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<struct stat> unlink(
+  ImmediateFuture<RemoveRes> unlink(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<struct stat> rmdir(
+  ImmediateFuture<RemoveRes> rmdir(
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& context) override;

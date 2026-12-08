@@ -530,7 +530,7 @@ TEST_F(FSKitDispatcherTest, createWriteReadUnlink) {
   dispatcher_->reclaim(ino, 1);
 }
 
-TEST_F(FSKitDispatcherTest, createAndRemoveReturnParentAttributes) {
+TEST_F(FSKitDispatcherTest, createAndRemoveReturnAttributes) {
   const auto dir =
       get(dispatcher_->mkdir(rootIno(), PathComponent{"d1"}, 0755, context_));
   EXPECT_EQ(rootIno().get(), dir.parent.st_ino);
@@ -543,14 +543,16 @@ TEST_F(FSKitDispatcherTest, createAndRemoveReturnParentAttributes) {
 
   const auto afterUnlink =
       get(dispatcher_->unlink(dir.ino, PathComponent{"a"}, context_));
-  EXPECT_EQ(dir.ino.get(), afterUnlink.st_ino);
-  EXPECT_EQ(2, afterUnlink.st_nlink);
+  EXPECT_EQ(file.ino.get(), afterUnlink.removed.st_ino);
+  EXPECT_EQ(dir.ino.get(), afterUnlink.dir.st_ino);
+  EXPECT_EQ(2, afterUnlink.dir.st_nlink);
 
   const auto rootBefore = get(dispatcher_->getattr(rootIno(), context_));
   const auto afterRmdir =
       get(dispatcher_->rmdir(rootIno(), PathComponent{"d1"}, context_));
-  EXPECT_EQ(rootIno().get(), afterRmdir.st_ino);
-  EXPECT_EQ(rootBefore.st_nlink - 1, afterRmdir.st_nlink);
+  EXPECT_EQ(dir.ino.get(), afterRmdir.removed.st_ino);
+  EXPECT_EQ(rootIno().get(), afterRmdir.dir.st_ino);
+  EXPECT_EQ(rootBefore.st_nlink - 1, afterRmdir.dir.st_nlink);
 
   dispatcher_->reclaim(dir.ino, 1);
   dispatcher_->reclaim(file.ino, 1);
@@ -601,6 +603,7 @@ TEST_F(FSKitDispatcherTest, mkdirRenameRmdir) {
   EXPECT_EQ(fileIno.get(), renamed.moved.st_ino);
   EXPECT_EQ(dirIno.get(), renamed.fromDir.st_ino);
   EXPECT_EQ(dirIno.get(), renamed.toDir.st_ino);
+  EXPECT_FALSE(renamed.replaced.has_value());
   auto [renamedIno, renamedStat, renamedName] =
       get(dispatcher_->lookup(dirIno, PathComponent{"b"}, context_));
   EXPECT_EQ(fileIno, renamedIno);
@@ -638,6 +641,37 @@ TEST_F(FSKitDispatcherTest, renameFailsBeforeRenamingWhenMovedItemStatFails) {
   dispatcher_->reclaim(dirIno, 1);
 }
 
+TEST_F(
+    FSKitDispatcherTest,
+    renameFailsBeforeRenamingWhenReplacedItemStatFails) {
+  // Created through the dispatcher, so its size is in the overlay and the
+  // stat of the moved item fetches nothing.
+  auto [sourceIno, sourceStat] = getChild(
+      dispatcher_->create(rootIno(), PathComponent{"a"}, 0644, context_));
+  const auto dir = mount_.getTreeInode("dir");
+  // Never stat'd, so the stat of the replaced item has to fetch its size.
+  const auto replacedIno =
+      mount_.getFileInode("dir/committed.txt")->getNodeId();
+  mount_.getServerState()->getFaultInjector().injectError(
+      "getBlobMetadata", ".*", std::system_error(EIO, std::generic_category()));
+
+  try {
+    get(dispatcher_->rename(
+        rootIno(),
+        PathComponent{"a"},
+        dir->getNodeId(),
+        PathComponent{"committed.txt"},
+        context_));
+    FAIL() << "expected the stat of the replaced item to fail";
+  } catch (const std::system_error& error) {
+    EXPECT_EQ(EIO, error.code().value());
+  }
+  EXPECT_EQ(sourceIno, mount_.getRootInode()->getChildInodeNumber("a"_pc));
+  EXPECT_EQ(replacedIno, dir->getChildInodeNumber("committed.txt"_pc));
+
+  dispatcher_->reclaim(sourceIno, 1);
+}
+
 TEST_F(FSKitDispatcherTest, renameUnloadedDirsAndEntries) {
   mount_.mkdir("dst");
   mount_.addFile("dst/target.txt", "old");
@@ -667,6 +701,8 @@ TEST_F(FSKitDispatcherTest, renameUnloadedDirsAndEntries) {
       context_));
   EXPECT_EQ(fileIno.get(), renamed.moved.st_ino);
   EXPECT_EQ(12, renamed.moved.st_size);
+  ASSERT_TRUE(renamed.replaced.has_value());
+  EXPECT_EQ(targetIno.get(), renamed.replaced->st_ino);
   EXPECT_EQ(dirIno.get(), renamed.fromDir.st_ino);
   // Empty after the rename: only "." and "..".
   EXPECT_EQ(2, renamed.fromDir.st_nlink);
@@ -870,6 +906,36 @@ TEST(FSKitDispatcherCaseTest, lookupReturnsTheStoredSpelling) {
 
   EXPECT_EQ("README"_pc, found.name);
   EXPECT_EQ(mount.getFileInode("README"_relpath)->getNodeId(), found.ino);
+  dispatcher.reclaim(found.ino, 1);
+}
+
+TEST(FSKitDispatcherCaseTest, renameChangesTheSpellingOfAName) {
+  TestMount mount{CaseSensitivity::Insensitive};
+  mount.setMountProtocol(MountProtocol::FSKIT);
+  FakeTreeBuilder builder;
+  builder.setFile("README", kContents);
+  mount.initialize(builder);
+  FSKitDispatcherImpl dispatcher{mount.getEdenMount().get()};
+  const auto& context = ObjectFetchContext::getNullContext();
+  const auto file = mount.getFileInode("README"_relpath)->getNodeId();
+
+  // The destination name holds the source itself, so the rename replaces no
+  // item.
+  const auto renamed = dispatcher
+                           .rename(
+                               kRootNodeId,
+                               PathComponent{"README"},
+                               kRootNodeId,
+                               PathComponent{"readme"},
+                               context)
+                           .get(0ms);
+
+  EXPECT_EQ(file.get(), renamed.moved.st_ino);
+  EXPECT_FALSE(renamed.replaced.has_value());
+  const auto found =
+      dispatcher.lookup(kRootNodeId, PathComponent{"README"}, context).get(0ms);
+  EXPECT_EQ("readme"_pc, found.name);
+  EXPECT_EQ(file, found.ino);
   dispatcher.reclaim(found.ino, 1);
 }
 
