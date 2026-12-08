@@ -24,6 +24,7 @@
 #include "eden/common/utils/ProcessInfoCache.h"
 #include "eden/fs/config/EdenConfig.h"
 #include "eden/fs/config/ReloadableConfig.h"
+#include "eden/fs/model/EmbeddedMetadata.h"
 #include "eden/fs/model/TestOps.h"
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/store/ObjectStore.h"
@@ -699,6 +700,133 @@ TEST_P(ObjectStoreTest, mtimeComesFromTheId) {
   EXPECT_EQ(mtime.tv_sec, found->tv_sec);
   EXPECT_EQ(mtime.tv_nsec, found->tv_nsec);
   EXPECT_FALSE(objectStore->getMtime(plainId).has_value());
+}
+
+namespace {
+// An id that carries `metadata`, of an object that FakeBackingStore does not
+// have: a fetch by this id fails.
+ObjectId idWithMetadata(const EmbeddedMetadata& metadata) {
+  return makeObjectId(0x3f, metadata, folly::ByteRange{"not in the store"_sp});
+}
+} // namespace
+
+CO_TEST_P(ObjectStoreTest, blobMetadataComesFromTheId) {
+  EmbeddedMetadata metadata;
+  metadata.size = 7;
+  metadata.sha1 = Hash20::sha1("sha1"_sp);
+  metadata.blake3 = Hash32::blake3("blake3"_sp);
+  const auto id = idWithMetadata(metadata);
+
+  EXPECT_EQ(7, objectStore->getBlobSize(id, context).get(0ms));
+  EXPECT_EQ(metadata.sha1, objectStore->getBlobSha1(id, context).get(0ms));
+  EXPECT_EQ(
+      metadata.blake3, co_await objectStore->co_getBlobBlake3(id, context));
+  const auto peeked = objectStore->peekBlobMetadata(
+      id, METADATA_SIZE | METADATA_SHA1 | METADATA_BLAKE3, context);
+  CO_ASSERT_TRUE(peeked.has_value());
+  EXPECT_EQ(7, peeked->size);
+  EXPECT_EQ(metadata.sha1, peeked->sha1);
+  EXPECT_EQ(metadata.blake3, peeked->blake3);
+
+  EXPECT_TRUE(fakeBackingStore->getAuxDataLookups().empty());
+  EXPECT_TRUE(loggingContext->requests.empty());
+  // None of that put an entry in the in-memory cache.
+  EXPECT_FALSE(
+      objectStore->getBlobMetadataFromInMemoryCache(id, METADATA_SIZE, context)
+          .has_value());
+}
+
+TEST_P(ObjectStoreTest, blobSizeAloneComesFromTheId) {
+  EmbeddedMetadata metadata;
+  metadata.size = 7;
+  const auto id = idWithMetadata(metadata);
+
+  EXPECT_EQ(7, objectStore->getBlobSize(id, context).get(0ms));
+  // The id does not carry the SHA-1, and nothing can be fetched by this id.
+  EXPECT_THROW(objectStore->getBlobSha1(id, context).get(0ms), std::exception);
+}
+
+CO_TEST_P(ObjectStoreTest, blobFieldMissingFromTheIdIsFetched) {
+  const auto data = "contents"_sp;
+  EmbeddedMetadata metadata;
+  metadata.size = data.size();
+  metadata.sha1 = Hash20::sha1(data);
+  const auto id = makeObjectId(0x3f, metadata, folly::ByteRange{"blob"_sp});
+  fakeBackingStore->putBlob(id, data)->setReady();
+  // The store has what the id lacks, and nothing else.
+  fakeBackingStore->setBlobMetadataFields(METADATA_BLAKE3);
+
+  EXPECT_EQ(Hash20::sha1(data), objectStore->getBlobSha1(id, context).get(0ms));
+  EXPECT_TRUE(loggingContext->requests.empty());
+
+  EXPECT_EQ(
+      Hash32::blake3(data),
+      co_await objectStore->co_getBlobBlake3(id, context));
+  EXPECT_FALSE(loggingContext->requests.empty());
+  // The store was asked for the missing field only.
+  EXPECT_EQ(
+      std::vector{METADATA_BLAKE3}, fakeBackingStore->getAuxDataLookupFields());
+  // The fields of the id and the fetched one are known together now.
+  EXPECT_TRUE(
+      objectStore
+          ->peekBlobMetadata(
+              id, METADATA_SIZE | METADATA_SHA1 | METADATA_BLAKE3, context)
+          .has_value());
+}
+
+CO_TEST_P(ObjectStoreTest, treeMetadataComesFromTheId) {
+  const auto digest = Hash32::blake3("digest"_sp);
+  EmbeddedMetadata embedded;
+  embedded.size = 11;
+  embedded.blake3 = digest;
+  const auto id = idWithMetadata(embedded);
+
+  const auto fromFuture =
+      objectStore->getTreeMetadata(id, kTreeDigestFields, context).get(0ms);
+  const auto fromCoro =
+      co_await objectStore->co_getTreeMetadata(id, kTreeDigestFields, context);
+  const auto peeked =
+      objectStore->peekTreeMetadata(id, kTreeDigestFields, context);
+  CO_ASSERT_TRUE(peeked.has_value());
+  for (const auto& metadata : {fromFuture, fromCoro, *peeked}) {
+    EXPECT_EQ(digest, metadata.digestHash);
+    EXPECT_EQ(11, metadata.digestSize);
+  }
+  EXPECT_EQ(digest, co_await objectStore->co_getTreeDigestHash(id, context));
+  EXPECT_EQ(11, objectStore->getTreeDigestSize(id, context).get(0ms));
+
+  EXPECT_TRUE(loggingContext->requests.empty());
+  // None of that put an entry in the in-memory cache.
+  EXPECT_FALSE(
+      objectStore
+          ->getTreeMetadataFromInMemoryCache(id, METADATA_DIGEST_SIZE, context)
+          .has_value());
+}
+
+CO_TEST_P(ObjectStoreTest, treeFieldMissingFromTheIdIsFetched) {
+  // The id carries the digest size, and the store has the digest hash.
+  EmbeddedMetadata embedded;
+  embedded.size = 11;
+  const auto id = idWithMetadata(embedded);
+  const auto digest = Hash32::blake3("digest"_sp);
+  TreeMetadata stored;
+  stored.digestHash = digest;
+  fakeBackingStore->putTreeMetadata(id, std::make_shared<TreeMetadata>(stored));
+
+  // The id answers a request for the size alone.
+  EXPECT_EQ(11, objectStore->getTreeDigestSize(id, context).get(0ms));
+  EXPECT_FALSE(objectStore->peekTreeMetadata(id, kTreeDigestFields, context)
+                   .has_value());
+  EXPECT_TRUE(loggingContext->requests.empty());
+
+  // A request for both takes the size from the id and the hash from the
+  // store.
+  const auto metadata =
+      co_await objectStore->co_getTreeMetadata(id, kTreeDigestFields, context);
+  EXPECT_EQ(11, metadata.digestSize);
+  EXPECT_EQ(digest, metadata.digestHash);
+  EXPECT_TRUE(objectStore->peekTreeMetadata(id, kTreeDigestFields, context)
+                  .has_value());
 }
 
 TEST_P(ObjectStoreTest, getBlobSizeFromBackingStore) {

@@ -237,8 +237,9 @@ class ObjectStore : public IObjectStore,
       const ObjectFetchContextPtr& context) const;
 
   /**
-   * Get the `wanted` metadata of a tree, from the in-memory cache or else
-   * from the backing store, which is asked for the fields the cache lacks.
+   * Get the `wanted` metadata of a tree: from its id (see
+   * EmbeddedMetadata.h), then from the in-memory cache, then from the backing
+   * store, which is asked for the fields that are still missing.
    *
    * A field that the backing store does not have is left empty: unlike a
    * blob's, a tree's metadata cannot be computed from its contents.
@@ -260,6 +261,16 @@ class ObjectStore : public IObjectStore,
    * otherwise.
    */
   std::optional<TreeMetadata> getTreeMetadataFromInMemoryCache(
+      const ObjectId& id,
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& context) const;
+
+  /**
+   * The `wanted` metadata of a tree when it is at hand: from its id, and
+   * from the in-memory cache for the fields that the id does not carry. Does
+   * no I/O, and returns std::nullopt when a wanted field is in neither.
+   */
+  std::optional<TreeMetadata> peekTreeMetadata(
       const ObjectId& id,
       MetadataFields wanted,
       const ObjectFetchContextPtr& context) const;
@@ -317,10 +328,11 @@ class ObjectStore : public IObjectStore,
    * Get metadata about a Blob.
    *
    * The result has all of the `wanted` fields, and may have more: from the
-   * in-memory cache, else from the backing store, and what the backing store
-   * does not have from the contents of the blob. Ask only for the fields
-   * that are used, so that no blob is fetched and hashed for a field that is
-   * not.
+   * blob's id (see EmbeddedMetadata.h), then from the in-memory cache, then
+   * from the backing store, which is asked for the fields that are still
+   * missing, and what the backing store does not have from the contents of
+   * the blob. Ask only for the fields that are used, so that no blob is
+   * fetched and hashed for a field that is not.
    *
    * It may result in a std::domain_error if the specified blob does not
    * exist, or possibly other exceptions on error.
@@ -344,6 +356,16 @@ class ObjectStore : public IObjectStore,
    * caller invoking getBlobMetadata() records the fetch exactly once.
    */
   std::optional<BlobMetadata> getBlobMetadataFromInMemoryCache(
+      const ObjectId& id,
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& context) const;
+
+  /**
+   * The `wanted` metadata of a blob when it is at hand: from its id, and
+   * from the in-memory cache for the fields that the id does not carry. Does
+   * no I/O, and returns std::nullopt when a wanted field is in neither.
+   */
+  std::optional<BlobMetadata> peekBlobMetadata(
       const ObjectId& id,
       MetadataFields wanted,
       const ObjectFetchContextPtr& context) const;

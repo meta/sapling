@@ -615,6 +615,8 @@ struct ObjectStoreStats : StatsGroup<ObjectStoreStats> {
   Counter getTreeFromBackingStore{"object_store.get_tree.backing_store"};
   Counter getTreeFailed{"object_store.get_tree_failed"};
 
+  Counter getTreeMetadataFromObjectId{
+      "object_store.get_tree_metadata.object_id"};
   Counter getTreeMetadataFromMemory{"object_store.get_tree_metadata.memory"};
   Counter getTreeMetadataFromBackingStore{
       "object_store.get_tree_metadata.backing_store"};
@@ -624,6 +626,8 @@ struct ObjectStoreStats : StatsGroup<ObjectStoreStats> {
       "object_store.get_root_tree.backing_store"};
   Counter getRootTreeFailed{"object_store.get_root_tree_failed"};
 
+  Counter getBlobMetadataFromObjectId{
+      "object_store.get_blob_metadata.object_id"};
   Counter getBlobMetadataFromMemory{"object_store.get_blob_metadata.memory"};
   Counter getBlobMetadataFromBackingStore{
       "object_store.get_blob_metadata.backing_store"};

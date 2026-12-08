@@ -1070,7 +1070,7 @@ std::optional<BlobMetadata> FileInode::tryGetCachedBlobMetadata(
   switch (state->tag) {
     case State::BLOB_NOT_LOADING:
     case State::BLOB_LOADING: {
-      return getObjectStore().getBlobMetadataFromInMemoryCache(
+      return getObjectStore().peekBlobMetadata(
           state->nonMaterializedState.id, wanted, context);
     }
     case State::MATERIALIZED_IN_OVERLAY:
@@ -1800,8 +1800,8 @@ void FileInode::materializeNow(
        {METADATA_SHA1 | METADATA_BLAKE3,
         MetadataFields{METADATA_SHA1},
         MetadataFields{METADATA_BLAKE3}}) {
-    if (auto blobMetadata = getObjectStore().getBlobMetadataFromInMemoryCache(
-            id, wanted, fetchContext)) {
+    if (auto blobMetadata =
+            getObjectStore().peekBlobMetadata(id, wanted, fetchContext)) {
       blobSha1 = blobMetadata->sha1;
       blobBlake3 = blobMetadata->blake3;
       break;

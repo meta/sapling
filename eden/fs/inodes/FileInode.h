@@ -256,10 +256,10 @@ class FileInode final : public InodeBaseMetadata<FileInodeState> {
       MetadataFields wanted,
       const ObjectFetchContextPtr& fetchContext);
 
-  /// Sync peek: returns blob aux only if the in-memory cache has a hit
-  /// with all of the `wanted` fields. Returns nullopt for: cache miss,
-  /// materialized inodes (defer to async to avoid overlay I/O), or
-  /// hits that lack a wanted field.
+  /// Sync peek: returns blob aux only if the file's ObjectId and the
+  /// in-memory cache have all of the `wanted` fields between them. Returns
+  /// nullopt for: a wanted field that is in neither, or materialized inodes
+  /// (defer to async to avoid overlay I/O).
   std::optional<BlobMetadata> tryGetCachedBlobMetadata(
       MetadataFields wanted,
       const ObjectFetchContextPtr& context);

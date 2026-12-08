@@ -42,6 +42,24 @@ namespace facebook::eden {
 
 namespace {
 constexpr uint64_t kImportPriorityDeprioritizeAmount = 1;
+
+BlobMetadata embeddedBlobMetadata(const ObjectId& id) {
+  const EmbeddedMetadataView view{id};
+  BlobMetadata metadata;
+  metadata.size = view.size();
+  metadata.sha1 = view.sha1();
+  metadata.blake3 = view.blake3();
+  return metadata;
+}
+
+// The digest of a tree is the BLAKE3 and the size of its augmented manifest.
+TreeMetadata embeddedTreeMetadata(const ObjectId& id) {
+  const EmbeddedMetadataView view{id};
+  TreeMetadata metadata;
+  metadata.digestHash = view.blake3();
+  metadata.digestSize = view.size();
+  return metadata;
+}
 } // namespace
 
 std::shared_ptr<ObjectStore> ObjectStore::create(
@@ -410,6 +428,12 @@ ImmediateFuture<TreeMetadata> ObjectStore::getTreeMetadata(
     const ObjectId& id,
     MetadataFields wanted,
     const ObjectFetchContextPtr& fetchContext) const {
+  // An id that carries the wanted fields needs no coroutine.
+  if (auto metadata = embeddedTreeMetadata(id);
+      metadata.fields().containsAllOf(wanted)) {
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFromObjectId);
+    return metadata;
+  }
   return startInline(
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
@@ -457,9 +481,15 @@ folly::coro::now_task<TreeMetadata> ObjectStore::co_getTreeMetadata(
       stats_, &ObjectStoreStats::getTreeMetadata};
   folly::stop_watch<std::chrono::milliseconds> watch;
 
-  TreeMetadata metadata;
+  TreeMetadata metadata = embeddedTreeMetadata(id);
+  if (metadata.fields().containsAllOf(wanted)) {
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFromObjectId);
+    co_return metadata;
+  }
+
   if (auto cached = treeMetadataCache_.get(id)) {
-    metadata = std::move(*cached);
+    // The id may carry a field that the cached entry lacks.
+    metadata.merge(*cached);
     if (metadata.fields().containsAllOf(wanted)) {
       fetchContext->didFetch(
           ObjectFetchContext::TreeMetadata,
@@ -631,10 +661,52 @@ std::optional<TreeMetadata> ObjectStore::getTreeMetadataFromInMemoryCache(
   return cached;
 }
 
+std::optional<BlobMetadata> ObjectStore::peekBlobMetadata(
+    const ObjectId& id,
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& context) const {
+  auto metadata = embeddedBlobMetadata(id);
+  wanted.clear(metadata.fields());
+  if (wanted.empty()) {
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFromObjectId);
+    return metadata;
+  }
+  const auto cached = getBlobMetadataFromInMemoryCache(id, wanted, context);
+  if (!cached) {
+    return std::nullopt;
+  }
+  metadata.merge(*cached);
+  return metadata;
+}
+
+std::optional<TreeMetadata> ObjectStore::peekTreeMetadata(
+    const ObjectId& id,
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& context) const {
+  auto metadata = embeddedTreeMetadata(id);
+  wanted.clear(metadata.fields());
+  if (wanted.empty()) {
+    stats_->increment(&ObjectStoreStats::getTreeMetadataFromObjectId);
+    return metadata;
+  }
+  const auto cached = getTreeMetadataFromInMemoryCache(id, wanted, context);
+  if (!cached) {
+    return std::nullopt;
+  }
+  metadata.merge(*cached);
+  return metadata;
+}
+
 ImmediateFuture<BlobMetadata> ObjectStore::getBlobMetadata(
     const ObjectId& id,
     MetadataFields wanted,
     const ObjectFetchContextPtr& fetchContext) const {
+  // An id that carries the wanted fields needs no coroutine.
+  if (auto metadata = embeddedBlobMetadata(id);
+      metadata.fields().containsAllOf(wanted)) {
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFromObjectId);
+    return metadata;
+  }
   // DEPRECATED: use co_getBlobMetadata directly. Kept only because
   // EdenServiceHandler.cpp, VirtualInode.cpp, FileInode.cpp, and getBlobSize
   // still consume ImmediateFuture chains;
@@ -665,9 +737,14 @@ folly::coro::now_task<BlobMetadata> ObjectStore::co_getBlobMetadata(
     return missing;
   };
 
-  BlobMetadata metadata;
+  // Start from the fields that the id carries.
+  BlobMetadata metadata = embeddedBlobMetadata(id);
+  if (missingFrom(metadata).empty()) {
+    stats_->increment(&ObjectStoreStats::getBlobMetadataFromObjectId);
+    co_return metadata;
+  }
   if (auto cached = blobMetadataCache_.get(id)) {
-    metadata = std::move(*cached);
+    metadata.merge(*cached);
     if (missingFrom(metadata).empty()) {
       fetchContext->didFetch(
           ObjectFetchContext::BlobMetadata,
@@ -761,16 +838,9 @@ folly::coro::now_task<uint64_t> ObjectStore::co_getBlobSize(
 ImmediateFuture<Hash20> ObjectStore::getBlobSha1(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  return startInline(
-      // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
-      folly::coro::co_invoke(
-          [self = shared_from_this()](
-              ObjectId id,
-              ObjectFetchContextPtr context) -> folly::coro::Task<Hash20> {
-            co_return co_await self->co_getBlobSha1(id, context);
-          },
-          ObjectId{id},
-          context.copy()));
+  return getBlobMetadata(id, METADATA_SHA1, context)
+      .thenValue(
+          [](const BlobMetadata& metadata) { return metadata.sha1.value(); });
 }
 
 Hash32 ObjectStore::computeBlake3(const Blob& blob) const {

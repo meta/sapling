@@ -426,13 +426,13 @@ std::optional<BlobMetadata> VirtualInode::tryGetCachedBlobMetadata(
   } else if (
       auto* entry =
           std::get_if<UnmaterializedUnloadedBlobDirEntry>(&variant_)) {
-    return objectStore->getBlobMetadataFromInMemoryCache(
+    return objectStore->peekBlobMetadata(
         entry->getObjectId(), wanted, fetchContext);
   } else if (auto* treeEntry = std::get_if<TreeEntry>(&variant_)) {
     if (auto inlineAux = treeEntry->tryGetInlineBlobMetadata(wanted)) {
       return inlineAux;
     }
-    return objectStore->getBlobMetadataFromInMemoryCache(
+    return objectStore->peekBlobMetadata(
         treeEntry->getObjectId(), wanted, fetchContext);
   }
   // TreePtr or unexpected: no blob aux available.
@@ -797,13 +797,14 @@ std::optional<EntryAttributes> tryGetEntryAttributesForNonFileSync(
   if (shouldRequestTreeMetadataForEntry(
           entryType, requestedAttributes, isMat) &&
       !vi.isRestricted()) {
-    // Sync peek the ObjectStore in-memory cache for tree aux data. If the
-    // entry has no ObjectId or the cache is cold, bail.
+    // Sync peek for tree aux data: the ObjectId, then the ObjectStore
+    // in-memory cache. If the entry has no ObjectId or neither has the data,
+    // bail.
     auto oid = vi.getObjectId();
     if (!oid) {
       return std::nullopt;
     }
-    auto treeAux = objectStore->getTreeMetadataFromInMemoryCache(
+    auto treeAux = objectStore->peekTreeMetadata(
         *oid, treeMetadataFieldsForEntry(requestedAttributes), fetchContext);
     if (!treeAux) {
       return std::nullopt;
