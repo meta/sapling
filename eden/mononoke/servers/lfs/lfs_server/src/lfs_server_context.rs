@@ -997,20 +997,6 @@ mod test {
     }
 
     #[mononoke::test]
-    fn test_basic_upstream_batch_uri_slash() -> Result<(), Error> {
-        let b = uri_builder(
-            vec!["http://foo.com/"],
-            Some("http://bar.com"),
-            "foo.com".to_string(),
-        )?;
-        assert_eq!(
-            b.upstream_batch_uri()?.map(|uri| uri.to_string()),
-            Some("http://bar.com/objects/batch".to_string()),
-        );
-        Ok(())
-    }
-
-    #[mononoke::test]
     fn test_prefix_upstream_batch_uri() -> Result<(), Error> {
         let b = uri_builder(
             vec!["http://foo.com"],

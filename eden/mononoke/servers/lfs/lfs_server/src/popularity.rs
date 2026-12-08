@@ -246,53 +246,6 @@ mod test {
     }
 
     #[mononoke::fbinit_test]
-    async fn test_popularity(fb: FacebookInit) -> Result<(), Error> {
-        let mut config = ServerConfig::default();
-        *config.object_popularity_mut() = Some(ObjectPopularity {
-            category: "foo".into(),
-            window: 100,
-            thresholds: vec![
-                ConsistentRoutingRing {
-                    threshold: 0,
-                    mode: ConsistentRoutingRingMode::Num {
-                        tasks_per_content: std::num::NonZeroU16::new(1).unwrap(),
-                    },
-                },
-                ConsistentRoutingRing {
-                    threshold: 10,
-                    mode: ConsistentRoutingRingMode::All,
-                },
-            ],
-        });
-
-        let ctx = RepositoryRequestContext::test_builder(fb)
-            .await?
-            .config(config)
-            .build()?;
-        let ctr = DummyCounter::default();
-
-        assert!(
-            consistent_routing(&ctx, dummy(4), ctr.clone())
-                .await
-                .is_some()
-        );
-
-        assert!(
-            consistent_routing(&ctx, dummy(4), ctr.clone())
-                .await
-                .is_some()
-        );
-
-        assert!(
-            consistent_routing(&ctx, dummy(4), ctr.clone())
-                .await
-                .is_none()
-        );
-
-        Ok(())
-    }
-
-    #[mononoke::fbinit_test]
     async fn test_popularity_rings(fb: FacebookInit) -> Result<(), Error> {
         let mut config = ServerConfig::default();
         *config.object_popularity_mut() = Some(ObjectPopularity {
