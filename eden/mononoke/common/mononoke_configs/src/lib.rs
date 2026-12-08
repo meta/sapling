@@ -64,6 +64,7 @@ use tracing::warn;
 use crate::manifest_source::ManifestSource;
 pub use crate::receiver::ConfigUpdateReceiver;
 use crate::spec_provider::RepoSpecHandle;
+use crate::spec_provider::find_unlisted;
 use crate::watcher::ConfigSource;
 use crate::watcher::RepoHandleEvent;
 use crate::watcher::liveness_updater;
@@ -667,7 +668,12 @@ impl MononokeConfigs {
         };
         let manifest = manifest_source.get();
         let Some(entry) = manifest.repo(name) else {
-            return Ok(None);
+            let (Some(config_store), Some(tier)) =
+                (self.config_store.as_ref(), self.tier_name.as_deref())
+            else {
+                return Ok(None);
+            };
+            return Ok(find_unlisted(config_store, tier, name));
         };
         let config_store = self
             .repo_config_store
@@ -678,8 +684,8 @@ impl MononokeConfigs {
 
     /// Idempotent best-effort subscription of a per-repo `ConfigHandle`.
     /// No-op when already registered, when there is no manifest, or when no
-    /// spec source has the repo (a static config). Subscription
-    /// failure is the only `Err` path. Closes the gap that caused
+    /// spec source has the repo (a static config). Subscription failure of a
+    /// listed repo is the only `Err` path. Closes the gap that caused
     /// S678887.
     pub fn ensure_repo_config_handle(&self, repo_name: &str) -> Result<()> {
         if self

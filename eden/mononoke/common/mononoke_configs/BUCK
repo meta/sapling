@@ -11,14 +11,7 @@ rust_library(
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:tempfile",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
-    ]
-    + (
-        []
-        if rust_oss.is_oss_build()
-        else [
-            "//eden/mononoke/metaconfig/facebook/repo_entity:metaconfig_repo_entity",
-        ]
-    ),
+    ],
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:arc-swap",
@@ -35,5 +28,12 @@ rust_library(
         "//eden/mononoke/metaconfig:metaconfig_parser",
         "//eden/mononoke/metaconfig:metaconfig_types",
         "//eden/mononoke/mononoke_types:mononoke_types",
-    ],
+    ]
+    + (
+        []
+        if rust_oss.is_oss_build()
+        else [
+            "//eden/mononoke/metaconfig/facebook/repo_entity:metaconfig_repo_entity",
+        ]
+    ),
 )

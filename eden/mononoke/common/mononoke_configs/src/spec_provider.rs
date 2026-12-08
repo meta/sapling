@@ -8,6 +8,15 @@
 //! Where a repo's `RepoSpec` comes from. Each subscribed spec records the
 //! source it was found in, and that source decides whether the repo stays
 //! served, so the rest of the crate never asks where a spec came from.
+//!
+//! Only the manifest's source is here. A source that finds repos the
+//! manifest does not list, by name, lives in `facebook`; outside fbcode,
+//! `oss` has none.
+
+#[cfg(fbcode_build)]
+pub(crate) mod facebook;
+#[cfg(not(fbcode_build))]
+mod oss;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -15,9 +24,46 @@ use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::configerator_repo_spec_handle;
+use metaconfig_parser::parse_repo_spec;
 use metaconfig_types::RepoConfig;
 use repos::RepoSpec;
 use repos::TierRepoEntry;
+
+#[cfg(fbcode_build)]
+pub(crate) use self::facebook::find_unlisted;
+#[cfg(not(fbcode_build))]
+pub(crate) use self::oss::find_unlisted;
+
+/// Per repo name prefix (switch = the repo's name, or its part before one of
+/// its `/`s): find a repo the manifest does not list by name. On for
+/// `cpentity`, it finds `cpentity/test1`; a repo it is not on for is never
+/// looked up.
+#[cfg(fbcode_build)]
+pub(crate) const RESOLVE_UNLISTED_REPOS_KNOB: &str = "scm/mononoke:resolve_unlisted_repos_by_name";
+
+/// Whether the repo called `name` is found by name when the manifest does not
+/// list it.
+#[cfg(fbcode_build)]
+pub(crate) fn unlisted_repos_enabled(name: &str) -> bool {
+    name_prefixes(name)
+        .any(|prefix| justknobs::eval(RESOLVE_UNLISTED_REPOS_KNOB, None, Some(prefix)))
+}
+
+/// The switch values the knob is evaluated with for `name`: `a`, `a/b` and
+/// `a/b/c` for `a/b/c`.
+#[cfg(fbcode_build)]
+fn name_prefixes(name: &str) -> impl Iterator<Item = &str> {
+    name.match_indices('/')
+        .map(|(end, _)| &name[..end])
+        .chain([name])
+}
+
+/// Whether `spec` lets a task on `tier` serve the repo called `name` without
+/// a manifest entry.
+#[cfg(fbcode_build)]
+pub(crate) fn serves_unlisted(spec: &RepoSpec, name: &str, tier: &str) -> bool {
+    spec.enabled && spec.repo_name == name && spec.tiers.iter().any(|t| t == tier)
+}
 
 /// Where a repo's spec was found.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,12 +71,26 @@ pub(crate) enum SpecSource {
     /// The manifest lists the repo, with the path of its spec in the repo
     /// config store. The repo is served while the manifest lists it.
     Listed,
+    /// The manifest does not list the repo: it was found by name as its entity
+    /// in the `mononoke_repos` CPEntity tenant.
+    #[cfg(fbcode_build)]
+    CpEntity,
 }
 
 impl SpecSource {
+    /// Whether the source found the repo by name, so its spec decides whether
+    /// it is served. A listed repo stays until a manifest pass drops it.
+    pub(crate) fn decided_by_spec(self) -> bool {
+        match self {
+            SpecSource::Listed => false,
+            #[cfg(fbcode_build)]
+            SpecSource::CpEntity => true,
+        }
+    }
+
     /// The config of the repo called `name` from `spec` on `tier`, resolved
     /// with `manifest`'s storage configs and presets. A listed repo must match
-    /// its manifest entry.
+    /// its manifest entry; a repo found by name has none.
     pub(crate) fn repo_config(
         self,
         manifest: &ServiceManifest,
@@ -38,9 +98,11 @@ impl SpecSource {
         spec: RepoSpec,
         tier: &str,
     ) -> Result<RepoConfig> {
-        match self {
-            SpecSource::Listed => manifest.repo_config(name, spec, tier),
+        if !self.decided_by_spec() {
+            return manifest.repo_config(name, spec, tier);
         }
+        parse_repo_spec(spec, tier, &manifest.storage, manifest.presets.as_ref())
+            .with_context(|| format!("Failed to parse RepoSpec for repo {name}"))
     }
 }
 
@@ -70,13 +132,30 @@ impl RepoSpecHandle {
         })
     }
 
-    /// Whether the repo called `name` stays served under `manifest`.
+    /// Whether the repo called `name` stays served under `manifest`: a listed
+    /// repo while the manifest lists it. A repo found by name is dropped at the
+    /// next manifest pass.
     pub(crate) fn keeps(&self, name: &str, manifest: &ServiceManifest) -> bool {
-        match self.source {
-            SpecSource::Listed => manifest.repo(name).is_some(),
-        }
+        !self.source.decided_by_spec() && manifest.repo(name).is_some()
     }
 }
 
-#[cfg(fbcode_build)]
-mod facebook;
+#[cfg(all(test, fbcode_build))]
+mod tests {
+    use mononoke_macros::mononoke;
+
+    use super::name_prefixes;
+
+    #[mononoke::test]
+    fn test_name_prefixes() {
+        assert_eq!(name_prefixes("repo").collect::<Vec<_>>(), ["repo"]);
+        assert_eq!(
+            name_prefixes("cpentity/test1").collect::<Vec<_>>(),
+            ["cpentity", "cpentity/test1"],
+        );
+        assert_eq!(
+            name_prefixes("a/b/c").collect::<Vec<_>>(),
+            ["a", "a/b", "a/b/c"],
+        );
+    }
+}

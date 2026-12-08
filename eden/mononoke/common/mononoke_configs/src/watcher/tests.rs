@@ -1769,3 +1769,6 @@ async fn test_manifest_reload_follows_renamed_repo() {
         Some("repo/x2")
     );
 }
+
+#[cfg(fbcode_build)]
+mod facebook;

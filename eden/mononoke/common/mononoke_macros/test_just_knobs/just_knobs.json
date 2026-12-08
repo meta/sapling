@@ -183,6 +183,7 @@
     "scm/mononoke:tier_repo_names_from_manifest": false,
     "scm/mononoke:incremental_manifest_reload": true,
     "scm/mononoke:configs_follow_moved_repo_specs": true,
+    "scm/mononoke:resolve_unlisted_repos_by_name": false,
     "scm/mononoke:fail_closed_on_repo_config_parse_error": false,
     "scm/mononoke:reject_commit_cloud_writes_on_readonly_repos": true,
     "scm/mononoke:repo_metadata_logger_bookmark_fallback": false,
