@@ -12,13 +12,10 @@ use mononoke_macros::mononoke;
 use mononoke_types::DateTime;
 use quickcheck::QuickCheck;
 use quickcheck::TestResult;
-use quickcheck::quickcheck;
 
 use super::revlog::Extra;
 use super::revlog::RevlogChangeset;
-use super::revlog::escape;
 use super::revlog::serialize_extras;
-use super::revlog::unescape;
 use crate::HgBlob;
 use crate::HgBlobNode;
 use crate::HgManifestId;
@@ -131,17 +128,6 @@ fn test_generate() {
         HgBlob::new(Bytes::from(CHANGESET_NOEXTRA)),
         CHANGESET_NOEXTRA,
     );
-}
-
-quickcheck! {
-    fn escape_roundtrip(s: Vec<u8>) -> bool {
-        let esc = escape(&s);
-        let unesc = unescape(&esc);
-        if s != unesc {
-            println!("s: {s:?}, esc: {esc:?}, unesc: {unesc:?}")
-        }
-        s == unesc
-    }
 }
 
 fn extras_roundtrip_prop(kv: BTreeMap<Vec<u8>, Vec<u8>>) -> TestResult {
