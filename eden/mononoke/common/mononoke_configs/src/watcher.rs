@@ -318,6 +318,17 @@ pub(crate) async fn unified_config_watcher(
                 continue;
             }
             (name, result, watcher) = next_or_pending(&mut per_repo_wait_futures) => {
+                if drop_repo_that_stopped_serving(
+                    &name,
+                    &config_source.tier,
+                    state.prev_manifest.as_deref(),
+                    &repo_handles,
+                    &repo_configs,
+                ) {
+                    prev_specs.remove(&name);
+                    notify_receivers(repo_configs.load_full(), &storage_configs, &update_receivers, false).await;
+                    continue;
+                }
                 handle_per_repo_fire(
                     name,
                     result,
@@ -731,10 +742,11 @@ async fn handle_per_repo_fire(
         per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
         return;
     };
-    if manifest_for_storage.repo(&name).is_none() {
+    if !subscription.source.decided_by_spec() && manifest_for_storage.repo(&name).is_none() {
         // Subscribed from a newer manifest whose bulk pass hasn't committed, so
         // there is no entry to check the spec's repo id against. The bulk pass
-        // that commits it reloads the spec.
+        // that commits it reloads the spec. A repo found by name has no entry,
+        // and no bulk pass reloads it.
         debug!(
             "Per-repo watcher fired for {name}, which the applied manifest lacks; deferring to bulk reload"
         );
@@ -778,6 +790,41 @@ async fn handle_per_repo_fire(
     }
     // Re-push so we observe the next update for this watcher.
     per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
+}
+
+/// Drops `name` when its source decides by its spec and the spec, or the
+/// knob for `name`, no longer lets this task on `tier` serve it, so a spec
+/// change takes it off this tier without waiting for a manifest change.
+/// Returns whether it dropped the repo.
+fn drop_repo_that_stopped_serving(
+    name: &str,
+    tier: &str,
+    manifest: Option<&ServiceManifest>,
+    repo_handles: &RepoHandles,
+    repo_configs: &Swappable<RepoConfigs>,
+) -> bool {
+    // A repo the manifest lists is the manifest pass's to replace or drop.
+    let Some(manifest) = manifest.filter(|manifest| manifest.repo(name).is_none()) else {
+        return false;
+    };
+    let Ok(mut handles) = repo_handles.write() else {
+        return false;
+    };
+    if handles
+        .get(name)
+        .is_none_or(|handle| !handle.source.decided_by_spec() || handle.keeps(name, manifest, tier))
+    {
+        return false;
+    }
+    handles.remove(name);
+    drop(handles);
+    info!("Spec of {name} no longer serves tier {tier}, dropping it");
+    repo_configs.rcu(|current| {
+        let mut next = (**current).clone();
+        next.remove_repo(name);
+        next
+    });
+    true
 }
 
 /// Adds preload handles for new non-deep-sharded entries; removes handles
