@@ -302,6 +302,7 @@ export class Repository {
           );
         } else if (operation.runner === CommandRunner.Conf) {
           const {args: normalizedArgs} = this.normalizeOperationArgs(ctx, operation);
+          assertAllowedRunnerSubcommand(operation.runner, normalizedArgs);
           if (this.codeReviewProvider?.runConfCommand == null) {
             return Promise.reject(
               Error('CodeReviewProvider does not support running conf commands'),
@@ -319,6 +320,7 @@ export class Repository {
         } else if (operation.runner === CommandRunner.InternalArcanist) {
           // TODO: support stdin
           const {args: normalizedArgs} = this.normalizeOperationArgs(ctx, operation);
+          assertAllowedRunnerSubcommand(operation.runner, normalizedArgs);
           if (Internal.runArcanistCommand == null) {
             return Promise.reject(Error('InternalArcanist runner is not supported'));
           }
@@ -2032,6 +2034,25 @@ export function isIllegalOperationFlag(arg: string): boolean {
  */
 function exactRepoPathPattern(repoRelativePath: string): string {
   return `path:${repoRelativePath}`;
+}
+
+/**
+ * The subcommands a client may run through a runner other than Sapling.
+ * These runners start a different program, so the Sapling argument checks say nothing
+ * about what its other subcommands do. Add a subcommand here when an operation needs it.
+ * The code review provider checks the arguments of its own runner.
+ */
+const ALLOWED_RUNNER_SUBCOMMANDS: Partial<Record<CommandRunner, ReadonlyArray<string>>> = {
+  [CommandRunner.InternalArcanist]: ['pull'],
+  [CommandRunner.Conf]: ['submit'],
+};
+
+/** Throws unless `args` starts with a subcommand the runner may run for a client. */
+export function assertAllowedRunnerSubcommand(runner: CommandRunner, args: ReadonlyArray<string>) {
+  const subcommand = args[0];
+  if (!ALLOWED_RUNNER_SUBCOMMANDS[runner]?.includes(subcommand)) {
+    throw new Error(`${runner} subcommand '${subcommand}' is not allowed`);
+  }
 }
 
 /**

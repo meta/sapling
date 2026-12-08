@@ -31,6 +31,7 @@ import {ErrorShortMessages} from '../constants';
 import {Internal} from '../Internal';
 import {
   absolutePathForFileInRepo,
+  assertAllowedRunnerSubcommand,
   isIllegalOperationFlag,
   Repository,
   validateMergeToolArgs,
@@ -390,6 +391,28 @@ describe('Repository', () => {
       );
     }
 
+    it('reports a rejected operation as an error without running anything', async () => {
+      const repo = new Repository(repoInfo, ctx);
+      const progressSpy = jest.fn();
+      await repo.runOrQueueOperation(
+        ctx,
+        {
+          id: '1',
+          trackEventName: 'ArcPullOperation',
+          runner: CommandRunner.InternalArcanist,
+          args: ['stable', 'show-commit'],
+        },
+        progressSpy,
+      );
+      expect(progressSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'error',
+          error: expect.stringContaining("subcommand 'stable' is not allowed"),
+        }),
+      );
+      expect(ejecaSpy).not.toHaveBeenCalledWith('arc', expect.anything(), expect.anything());
+    });
+
     it('runs operations', async () => {
       await runOperation({
         args: ['commit', '--message', 'hi'],
@@ -617,6 +640,27 @@ describe('Repository', () => {
     it('allows the configured ui.merge tool', () => {
       expect(() => validateMergeToolArgs(['resolve', '--tool', 'mytool'], 'mytool')).not.toThrow();
       expect(() => validateMergeToolArgs(['resolve', '--tool', 'other'], 'mytool')).toThrow();
+    });
+  });
+
+  describe('assertAllowedRunnerSubcommand', () => {
+    it('allows the subcommands operations run', () => {
+      expect(() =>
+        assertAllowedRunnerSubcommand(CommandRunner.InternalArcanist, ['pull']),
+      ).not.toThrow();
+      expect(() =>
+        assertAllowedRunnerSubcommand(CommandRunner.Conf, ['submit', '--non-interactive']),
+      ).not.toThrow();
+    });
+
+    it.each([
+      [CommandRunner.InternalArcanist, ['stable', 'show-commit']],
+      [CommandRunner.InternalArcanist, ['--trace', 'pull']],
+      [CommandRunner.InternalArcanist, []],
+      [CommandRunner.Conf, ['land']],
+      [CommandRunner.Conf, ['--non-interactive', 'submit']],
+    ])('rejects %s %j', (runner, args) => {
+      expect(() => assertAllowedRunnerSubcommand(runner, args)).toThrow(/is not allowed/);
     });
   });
 
