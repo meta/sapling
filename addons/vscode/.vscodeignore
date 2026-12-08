@@ -4,3 +4,16 @@ node_modules
 webview/
 extension/
 docs/
+.gitignore
+.vscode/
+__mocks__/
+buildForPublish.js
+jest.config.js
+tsconfig.json
+vite.config.mts
+# HTML entry points are only read by the Vite dev server; production builds embed their HTML.
+webview.html
+inlineCommentWebview.html
+diffSignalWebview.html
+DiffCommentPanelWebview.html
+InlineCommentPanelWebview.html
