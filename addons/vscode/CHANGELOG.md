@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.72
+## 0.1.73
 
 - Remember the last selected ISL workspace folder within a window session
 - Fix ISL showing `cwd webview-panel/... does not exist` when opened from the editor title bar while a webview tab was active
@@ -11,12 +11,17 @@
 - Don't dismiss tooltips on scroll while focus is inside them
 - Re-filter the commit graph once typing stops, rather than on every keystroke
 - Fix a diff's review status going stale after selecting a different commit
-- Add command palette entries for worktree operations
 - Fix background polling accumulating after changing workspace folders
 - Select the existing query when the commit filter opens, so typing replaces it
 - Add "Open file at revision" and "Open working copy" actions to diff views
 - Add a command to toggle inline blame
 - Make the `sapling.commandPath` setting machine-scoped
+- Show no inline blame for untracked or newly added files, instead of an error
+- Fix inline blame not appearing after the repository loads late, or after the setting is turned off and on
+- Keep typing responsive in commit titles in the interactive split view
+- Treat file names literally when passing them to `sl`, so files whose names start with `-` or look like patterns can be added, committed, reverted and resolved
+- Only let the ISL webview run the VS Code commands and settings it needs
+- Check the arguments of operations that run tools other than `sl`
 
 ## 0.1.70
 
