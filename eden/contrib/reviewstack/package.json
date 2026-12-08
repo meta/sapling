@@ -41,6 +41,9 @@
   "resolutions": {
     "@types/eslint": "8.4.1"
   },
+  "jest": {
+    "transformIgnorePatterns": ["/node_modules/(?!jotai-family/)"]
+  },
   "peerDependencies": {
     "styled-components": "4.x || 5.x"
   }
