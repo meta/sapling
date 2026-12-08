@@ -4,10 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
 setup configuration
-  $ setup_common_config
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
   $ testtool_drawdag -R repo << 'EOF'
   > J G
@@ -35,14 +38,14 @@ setup configuration
 
 
 
-  $ mononoke_admin commit-graph -R repo is-ancestor -i $C -i $J
+  $ admin commit-graph -R repo is-ancestor -i $C -i $J
   true
 
-  $ mononoke_admin commit-graph -R repo is-ancestor -i $I -i $F
+  $ admin commit-graph -R repo is-ancestor -i $I -i $F
   false
 
-  $ mononoke_admin commit-graph -R repo is-ancestor -i $I -i $H
+  $ admin commit-graph -R repo is-ancestor -i $I -i $H
   false
 
-  $ mononoke_admin commit-graph -R repo is-ancestor -i $A -i $F
+  $ admin commit-graph -R repo is-ancestor -i $A -i $F
   true

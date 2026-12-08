@@ -4,10 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
 setup configuration
-  $ setup_common_config
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
   $ testtool_drawdag -R repo << 'EOF'
   > J G
@@ -34,16 +37,16 @@ setup configuration
   J=55e5dbaa7f26e0cfa1c2ee95479e2af088bf81caae4c2356d6eb8dfa6c114284
 
 returns nothing as there are no ancestors of C that are not also ancestors of I
-  $ mononoke_admin commit-graph -R repo ancestors-difference --heads $C --common $I
+  $ admin commit-graph -R repo ancestors-difference --heads $C --common $I
 
 returns E, F and G
-  $ mononoke_admin commit-graph -R repo ancestors-difference --heads $G --common $C,$D
+  $ admin commit-graph -R repo ancestors-difference --heads $G --common $C,$D
   9711852ec4f4b42937dd5b760c7b3f84345bf48c74b7ef3ca7118d1d7928744d
   48779d8d497815015031dc3f3e9888abc8cf8273184ebd9ca8a395e24d501c90
   f0c81a03319da010415f712831abe8469ba3c30b93b0b07af175302b8c15f0e6
 
 returns D, E, F, G, H, I and J (order can vary since there are two branches so we only compare the quantity).
-  $ mononoke_admin commit-graph -R repo ancestors-difference --heads $J,$G --common $C
+  $ admin commit-graph -R repo ancestors-difference --heads $J,$G --common $C
   * (glob)
   * (glob)
   * (glob)
@@ -53,7 +56,7 @@ returns D, E, F, G, H, I and J (order can vary since there are two branches so w
   * (glob)
 
 returns G, F, E, and C in graph form, and shows that E is a merge commit.
-  $ mononoke_admin commit-graph -R repo ancestors-difference --graph --heads $G --common $D
+  $ admin commit-graph -R repo ancestors-difference --graph --heads $G --common $D
   o  9711852ec4f4b42937dd5b760c7b3f84345bf48c74b7ef3ca7118d1d7928744d
   │
   o  48779d8d497815015031dc3f3e9888abc8cf8273184ebd9ca8a395e24d501c90

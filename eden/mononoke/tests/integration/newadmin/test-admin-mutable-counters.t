@@ -4,31 +4,34 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
 setup configuration
-  $ setup_common_config
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
 Validate if we can create new mutable counters
-  $ mononoke_admin mutable-counters -R repo set foo 7
-  Value of foo in repo repo(Id: 0) set to 7
-  $ mononoke_admin mutable-counters -R repo set bar 9
-  Value of bar in repo repo(Id: 0) set to 9
+  $ admin mutable-counters -R repo set foo 7
+  Value of foo in repo repo(Id: 1) set to 7
+  $ admin mutable-counters -R repo set bar 9
+  Value of bar in repo repo(Id: 1) set to 9
 
 Validate if we can update an existing counter
-  $ mononoke_admin mutable-counters -R repo set foo 10 --prev-value 7
-  Value of foo in repo repo(Id: 0) set to 10
+  $ admin mutable-counters -R repo set foo 10 --prev-value 7
+  Value of foo in repo repo(Id: 1) set to 10
 
 Validate if we get an error trying to update an existing counter with incorrect previous value
-  $ mononoke_admin mutable-counters -R repo set foo 12 --prev-value 8
-  Error: Value of foo in repo repo(Id: 0) was NOT set to 12. The previous value of the counter did not match Some(8)
+  $ admin mutable-counters -R repo set foo 12 --prev-value 8
+  Error: Value of foo in repo repo(Id: 1) was NOT set to 12. The previous value of the counter did not match Some(8)
   [1]
 
 Validate if all the new added counters are present
-  $ mononoke_admin mutable-counters -R repo list
+  $ admin mutable-counters -R repo list
   bar                           =9
   foo                           =10
-  $ mononoke_admin mutable-counters -R repo get bar
+  $ admin mutable-counters -R repo get bar
   Some(9)
-  $ mononoke_admin mutable-counters -R repo get baz
+  $ admin mutable-counters -R repo get baz
   None

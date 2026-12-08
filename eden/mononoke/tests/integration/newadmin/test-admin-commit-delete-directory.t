@@ -4,12 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
 
 setup configuration
-  $ setup_common_config
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --hg
+  created repo repo (id 1)
 
-  $ testtool_drawdag -R repo --derive-all << 'EOF' 2>/dev/null
+  $ testtool_drawdag -R repo --derive-all << 'EOF'
   > A
   > # modify: A "dir/subdir/file1" "content1"
   > # modify: A "dir/subdir/file2" "content2"
@@ -18,16 +21,17 @@ setup configuration
   > # modify: A "root_file" "root"
   > # bookmark: A main
   > EOF
+  A=2e0f51475f950f2c56963811a603dfeb832ab7d4c5c15cb0e05738a89a417126
 
 Test 1: Basic directory deletion
-  $ mononoke_admin commit -R repo delete-directory --parent $A --path dir/subdir | tee $TESTTMP/delete_output
+  $ admin commit -R repo delete-directory --parent $A --path dir/subdir | tee $TESTTMP/delete_output
   Deleting 3 files under 'dir/subdir'
   * (glob)
 
   $ DELETE_CS_ID=$(tail -1 $TESTTMP/delete_output)
 
 Verify the deletion commit
-  $ mononoke_admin fetch -R repo -i "$DELETE_CS_ID"
+  $ admin fetch -R repo -i "$DELETE_CS_ID"
   BonsaiChangesetId: * (glob)
   Author: svcscm
   Message: Deleted via mononoke_admin commit delete-directory
@@ -38,11 +42,11 @@ Verify the deletion commit
   
 
 Test 2: Error case - non-existent path
-  $ mononoke_admin commit -R repo delete-directory --parent $A --path nonexistent
+  $ admin commit -R repo delete-directory --parent $A --path nonexistent
   Error: Path 'nonexistent' does not exist in the given commit
   [1]
 
 Test 3: Error case - path is a file, not a directory
-  $ mononoke_admin commit -R repo delete-directory --parent $A --path root_file
+  $ admin commit -R repo delete-directory --parent $A --path root_file
   Error: Path 'root_file' is a file, not a directory
   [1]
