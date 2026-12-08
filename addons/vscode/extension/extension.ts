@@ -35,6 +35,11 @@ export async function activate(
   const [outputChannel, logger] = createOutputChannelLogger();
   const platform = getVSCodePlatform(context);
   vscode.commands.executeCommand('setContext', 'sapling:isBasecamp', platform.isBasecamp ?? false);
+  vscode.commands.executeCommand(
+    'setContext',
+    'sapling:worktreesEnabled',
+    Internal.worktreesEnabled === true,
+  );
   const extensionTracker = makeServerSideTracker(
     logger,
     platform as ServerPlatform,

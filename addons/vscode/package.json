@@ -351,6 +351,22 @@
         {
           "command": "sapling.isl.focus",
           "when": "config.sapling.isl.showInSidebar"
+        },
+        {
+          "command": "sapling.worktree.switch",
+          "when": "sapling:worktreesEnabled"
+        },
+        {
+          "command": "sapling.worktree.add",
+          "when": "sapling:worktreesEnabled"
+        },
+        {
+          "command": "sapling.worktree.remove",
+          "when": "sapling:worktreesEnabled"
+        },
+        {
+          "command": "sapling.worktree.rename",
+          "when": "sapling:worktreesEnabled"
         }
       ],
       "scm/resourceState/context": [

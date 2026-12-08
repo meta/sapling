@@ -1002,6 +1002,9 @@ export class Repository {
   }
 
   refreshWorktreeInfo = serializeAsyncCall(async () => {
+    if (Internal.worktreesEnabled !== true) {
+      return;
+    }
     try {
       const ctx = this.initialConnectionContext;
       const [sharedRoot, worktrees] = await Promise.all([findSharedRoot(ctx), listWorktrees(ctx)]);

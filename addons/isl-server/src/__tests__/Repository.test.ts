@@ -21,12 +21,6 @@ import * as ejeca from 'shared/ejeca';
 import * as fsUtils from 'shared/fs';
 import {clone, mockLogger} from 'shared/testUtils';
 import {nextTick} from 'shared/utils';
-import {
-  absolutePathForFileInRepo,
-  isIllegalOperationFlag,
-  Repository,
-  validateMergeToolArgs,
-} from '../Repository';
 import {makeServerSideTracker} from '../analytics/serverSideTracker';
 import {
   extractRepoInfoFromUrl,
@@ -34,6 +28,13 @@ import {
   type ResolveCommandConflictOutput,
 } from '../commands';
 import {ErrorShortMessages} from '../constants';
+import {Internal} from '../Internal';
+import {
+  absolutePathForFileInRepo,
+  isIllegalOperationFlag,
+  Repository,
+  validateMergeToolArgs,
+} from '../Repository';
 import {type ServerPlatform} from '../serverPlatform';
 import {type RepositoryContext} from '../serverTypes';
 import * as templates from '../templates';
@@ -1659,8 +1660,33 @@ describe('fetchSubmoduleMap', () => {
   });
 
   describe('worktree discovery', () => {
+    let originalWorktreesEnabled: boolean | undefined;
     beforeEach(() => {
       setConfigOverrideForTests([['paths.default', 'https://github.com/owner/repo.git']]);
+      originalWorktreesEnabled = Internal.worktreesEnabled;
+      Internal.worktreesEnabled = true;
+    });
+    afterEach(() => {
+      Internal.worktreesEnabled = originalWorktreesEnabled;
+    });
+
+    it('skips worktree discovery when worktrees are not enabled', async () => {
+      Internal.worktreesEnabled = undefined;
+      mockEjeca([
+        [/^sl root --dotdir/, {stdout: '/repo/main/.sl'}],
+        [/^sl root --shared/, {stdout: '/repo/main'}],
+        [/^sl root/, {stdout: '/repo/main'}],
+        [/^sl debugroots/, {stdout: '/repo/main'}],
+        [
+          /^sl --config worktree\.enabled=true worktree list/,
+          {stdout: JSON.stringify([{path: '/repo/main', role: 'main'}])},
+        ],
+      ]);
+
+      const info = (await Repository.getRepoInfo(ctx)) as ValidatedRepoInfo;
+      const repo = new Repository(info, ctx);
+      await repo.refreshWorktreeInfo();
+      expect(repo.getWorktreeInfo()).toBeUndefined();
     });
 
     it('populates worktreeInfo when multiple worktrees exist', async () => {

@@ -61,7 +61,7 @@ import {useRunOperation} from './operationsState';
 import platform from './platform';
 import {irrelevantCwdDisplayModeAtom} from './repositoryData';
 import {renderCompactAtom, useZoomShortcut, zoomUISettingAtom} from './responsive';
-import {mainCommandName, repositoryInfo} from './serverAPIState';
+import {mainCommandName, repositoryInfo, worktreeInfoData} from './serverAPIState';
 import {themePreferenceState, useThemeShortcut} from './theme';
 
 import {Internal} from './Internal';
@@ -391,6 +391,10 @@ function ScrollToYouAreHereSetting() {
 
 function ShowWorktreeLabelsSetting() {
   const [value, setValue] = useAtom(showWorktreeLabels);
+  const worktreeInfo = useAtomValue(worktreeInfoData);
+  if (worktreeInfo == null) {
+    return null;
+  }
   return (
     <Tooltip
       title={t(
