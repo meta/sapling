@@ -263,4 +263,14 @@ inline constexpr std::string_view kMountStatus = "mount_status";
 inline constexpr std::string_view kErrorType = "error_type";
 inline constexpr std::string_view kExtras = "extras";
 
+// --- Raw diagnostic blobs (not a Scuba table) ---
+inline constexpr std::string_view kDiagnosticBlobsCategory{
+    "scm_diagnostic_blobs"};
+inline constexpr std::string_view kDiagnosticBlobsLoggerConfig{
+    "ScmDiagnosticBlobsLoggerConfig"};
+inline constexpr std::string_view kBlobBucket = "bucket";
+inline constexpr std::string_view kBlobKey = "key";
+inline constexpr std::string_view kBlobPayload = "payload";
+inline constexpr std::string_view kBlobCreatedAt = "created_at";
+
 } // namespace facebook::eden::xplat_keys

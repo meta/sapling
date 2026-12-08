@@ -1964,6 +1964,15 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
+   * Send stack traces through the asynchronous logger instead of uploading
+   * directly to Manifold. Requires enableStackTraceUpload.
+   */
+  ConfigSetting<bool> uploadStackTracesViaScribe{
+      "telemetry:upload-stack-traces-via-scribe",
+      false,
+      this};
+
+  /**
    * Whether to attribute the processes accessing a mount to whatever launched
    * them (ProcessInfoCache::ReadFuncConfig::attribution). The attribution is
    * attached to per-process events (currently FetchHeavy) as opaque string

@@ -44,6 +44,7 @@ eden_add_test(eden_fs_telemetry_test_stack_trace_uploader_test
   DEPS
     ${LIBGMOCK_LIBRARIES}
     eden_fs_telemetry_stack_trace_uploader
+    eden_fs_telemetry_test_capturing_xplat_logger
 )
 
 eden_add_test(eden_fs_telemetry_test_event_rate_limiter_test

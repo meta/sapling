@@ -116,7 +116,6 @@ cpp_library(
     ],
     deps = [
         ":error_info",
-        ":stack_trace_uploader",
         ":stats",
         ":xplat_keys",
         ":xplat_logger",
@@ -126,6 +125,7 @@ cpp_library(
     ],
     exported_deps = [
         ":event_rate_limiter",
+        ":stack_trace_uploader",
         "//eden/common/utils:ref_ptr",
     ],
 )
@@ -168,8 +168,13 @@ cpp_library(
     deps = [
         "fbsource//third-party/fmt:fmt",
         "fbsource//xplat/folly:random",
+        "fbsource//xplat/folly:unicode",
         "fbsource//xplat/folly/executors:cpu_thread_pool_executor",
         "fbsource//xplat/folly/logging:logging",
+        ":xplat_keys",
+        ":xplat_logger",
+        "//eden/common/telemetry:log_info",
+        "//eden/common/utils:utf8",
         "//eden/fs/rust/manifold_ffi:manifold-ffi",
         "//eden/fs/rust/manifold_ffi:manifold-ffi@header",
     ],

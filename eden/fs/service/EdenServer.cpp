@@ -1441,9 +1441,8 @@ void EdenServer::registerXplatTransforms() {
   if (!xplatLogger_) {
     return;
   }
-  // Register XplatLogger transforms for all EdenFS Scuba tables.
-  // This must happen before any logging call sites fire.
-  // Add new registerTransform() calls here as new tables are onboarded.
+  // Register XplatLogger transforms before any logging call sites fire.
+  // The diagnostic blob category is raw Scribe only, not a Scuba table.
   //
   // Bind the shared telemetry identity into each transform via a capturing
   // lambda so the generic core stays identity-agnostic.
@@ -1469,6 +1468,10 @@ void EdenServer::registerXplatTransforms() {
       [identity](const DynamicEvent& event) {
         return errorsTransform(identity, event);
       });
+  xplatLogger_->registerTransform(
+      std::string{xplat_keys::kDiagnosticBlobsCategory},
+      std::string{xplat_keys::kDiagnosticBlobsLoggerConfig},
+      diagnosticBlobsTransform);
 }
 #endif
 

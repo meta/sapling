@@ -7,10 +7,13 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
 namespace facebook::eden {
+
+class IXplatLogger;
 
 /**
  * Uploads stack traces to Manifold and returns a URL for viewing them.
@@ -40,6 +43,15 @@ class StackTraceUploader {
    * Excess uploads beyond the pool's task queue are dropped with a debug log.
    */
   static std::string uploadToManifold(std::string content);
+
+  static constexpr size_t kMaxPayloadBytes = 20 * 1024 * 1024;
+
+  /**
+   * Queue an exact UTF-8 payload for asynchronous upload via the logger.
+   * Returns its Manifold URL, or a short error message on local rejection.
+   * Delivery is best-effort; logger failures never trigger a direct upload.
+   */
+  static std::string uploadViaScribe(std::string content, IXplatLogger& logger);
 };
 
 } // namespace facebook::eden

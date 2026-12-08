@@ -305,3 +305,100 @@ TEST(EdenErrorInfoTest, DoesNotLogWithoutXplatLogger) {
   EXPECT_FALSE(errorLogger.isEnabled());
   EXPECT_EQ(getCounter(*stats, "telemetry.errors_via_xplat_logger"), 0);
 }
+
+TEST(EdenErrorInfoTest, ScribeUploadLeavesOnlyMatchingUrlInErrorEvent) {
+  auto config = EdenConfig::createTestEdenConfig();
+  config->enableErrorLogging.setValue(true, ConfigSourceType::UserConfig);
+  config->enableStackTraceUpload.setValue(true, ConfigSourceType::UserConfig);
+  config->uploadStackTracesViaScribe.setValue(
+      true, ConfigSourceType::UserConfig);
+  CapturingXplatLogger logger;
+  size_t directUploads = 0;
+  ErrorLogger errorLogger{
+      std::make_shared<ReloadableConfig>(config),
+      &logger,
+      nullptr,
+      [&](const std::string&) {
+        ++directUploads;
+        return "unexpected direct upload";
+      }};
+
+  EXPECT_EQ(
+      errorLogger.log(EdenErrorInfo::thrift("test error", "unmount")),
+      ErrorLogOutcome::Logged);
+
+  EXPECT_EQ(directUploads, 0);
+  ASSERT_EQ(logger.events().size(), 2);
+  const auto& blob = logger.events()[0];
+  const auto& error = logger.events()[1];
+  EXPECT_EQ(blob.category, "scm_diagnostic_blobs");
+  EXPECT_EQ(error.category, "perfpipe_edenfs_errors");
+  const auto& strings = blob.event.getStringMap();
+  EXPECT_FALSE(strings.at("payload").empty());
+  const auto& errorStrings = error.event.getStringMap();
+  EXPECT_EQ(
+      errorStrings.at("stack_trace"),
+      "manifold://edenfs-errors-stacktraces/" + strings.at("key"));
+  EXPECT_EQ(errorStrings.count("payload"), 0);
+  for (const auto& [key, value] : errorStrings) {
+    EXPECT_EQ(value.find(strings.at("payload")), std::string::npos) << key;
+  }
+}
+
+TEST(EdenErrorInfoTest, StackTraceUploadGatesPreserveDirectFallback) {
+  auto config = EdenConfig::createTestEdenConfig();
+  EXPECT_FALSE(config->uploadStackTracesViaScribe.getValue());
+  config->enableErrorLogging.setValue(true, ConfigSourceType::UserConfig);
+  config->enableStackTraceUpload.setValue(true, ConfigSourceType::UserConfig);
+  CapturingXplatLogger logger;
+  std::string directPayload;
+  ErrorLogger errorLogger{
+      std::make_shared<ReloadableConfig>(config),
+      &logger,
+      nullptr,
+      [&](std::string payload) {
+        directPayload = std::move(payload);
+        return "manifold://edenfs-errors-stacktraces/flat/test";
+      }};
+
+  EXPECT_EQ(
+      errorLogger.log(EdenErrorInfo::thrift("test error", "unmount")),
+      ErrorLogOutcome::Logged);
+  EXPECT_FALSE(directPayload.empty());
+  ASSERT_EQ(logger.events().size(), 1);
+  EXPECT_EQ(logger.events()[0].category, "perfpipe_edenfs_errors");
+  EXPECT_EQ(
+      logger.events()[0].event.getStringMap().at("stack_trace"),
+      "manifold://edenfs-errors-stacktraces/flat/test");
+
+  config->enableStackTraceUpload.setValue(false, ConfigSourceType::UserConfig);
+  config->uploadStackTracesViaScribe.setValue(
+      true, ConfigSourceType::UserConfig);
+  directPayload.clear();
+  EXPECT_EQ(
+      errorLogger.log(EdenErrorInfo::thrift("test error", "unmount")),
+      ErrorLogOutcome::Logged);
+  EXPECT_TRUE(directPayload.empty());
+  ASSERT_EQ(logger.events().size(), 2);
+  EXPECT_EQ(logger.events()[1].category, "perfpipe_edenfs_errors");
+}
+
+TEST(EdenErrorInfoTest, DisabledAndRateLimitedErrorsDoNotUploadStackTraces) {
+  auto config = EdenConfig::createTestEdenConfig();
+  config->enableStackTraceUpload.setValue(true, ConfigSourceType::UserConfig);
+  config->uploadStackTracesViaScribe.setValue(
+      true, ConfigSourceType::UserConfig);
+  config->errorLogMaxPerMinute.setValue(1, ConfigSourceType::UserConfig);
+  config->errorLogBurst.setValue(1, ConfigSourceType::UserConfig);
+  CapturingXplatLogger logger;
+  ErrorLogger errorLogger{std::make_shared<ReloadableConfig>(config), &logger};
+
+  EXPECT_EQ(
+      errorLogger.log(EdenErrorInfo::thrift("disabled", "unmount")),
+      ErrorLogOutcome::Disabled);
+  config->enableErrorLogging.setValue(true, ConfigSourceType::UserConfig);
+  EXPECT_EQ(
+      errorLogger.log(EdenErrorInfo::thrift("rate limited", "unmount")),
+      ErrorLogOutcome::RateLimited);
+  EXPECT_TRUE(logger.events().empty());
+}

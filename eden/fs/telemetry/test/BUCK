@@ -130,6 +130,7 @@ cpp_unittest(
     network_access = network_access_utils.none(),
     deps = [
         "fbsource//third-party/googletest:gtest",
+        ":capturing_xplat_logger",
         "//eden/fs/telemetry:stack_trace_uploader",
     ],
 )

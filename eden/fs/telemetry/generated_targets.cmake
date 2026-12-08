@@ -68,13 +68,13 @@ eden_add_library(eden_fs_telemetry_error_logger
   DEPS
     eden_fs_config
     eden_fs_telemetry_error_info
-    eden_fs_telemetry_stack_trace_uploader
     eden_fs_telemetry_stats
     eden_fs_telemetry_xplat_keys
     eden_fs_telemetry_xplat_logger
     edencommon::edencommon_telemetry
   EXPORTED_DEPS
     eden_fs_telemetry_event_rate_limiter
+    eden_fs_telemetry_stack_trace_uploader
     edencommon::edencommon_utils
 )
 
@@ -108,6 +108,11 @@ eden_add_library(eden_fs_telemetry_stack_trace_uploader
     Folly::folly_executors_cpu_thread_pool_executor
     Folly::folly_logging_logging
     Folly::folly_random
+    Folly::folly_unicode
+    eden_fs_telemetry_xplat_keys
+    eden_fs_telemetry_xplat_logger
+    edencommon::edencommon_telemetry
+    edencommon::edencommon_utils
     fmt::fmt
     manifold_ffi
 )

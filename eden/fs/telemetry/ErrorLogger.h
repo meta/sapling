@@ -7,10 +7,13 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <string>
 
 #include "eden/common/utils/RefPtr.h"
 #include "eden/fs/telemetry/EventRateLimiter.h"
+#include "eden/fs/telemetry/StackTraceUploader.h"
 
 namespace facebook::eden {
 
@@ -35,7 +38,9 @@ class ErrorLogger {
   explicit ErrorLogger(
       std::shared_ptr<ReloadableConfig> config = nullptr,
       IXplatLogger* xplatLogger = nullptr,
-      EdenStatsPtr edenStats = nullptr);
+      EdenStatsPtr edenStats = nullptr,
+      std::function<std::string(std::string)> directStackTraceUploader =
+          StackTraceUploader::uploadToManifold);
 
   /**
    * Log a structured error event.
@@ -53,9 +58,10 @@ class ErrorLogger {
    * returned outcome distinguishes "dropped for volume" from "disabled" and
    * callers may use it to suppress a matching local log line as well.
    *
-   * Stack trace symbolization and Manifold upload happen only when
-   * enableStackTraceUpload is true. If error logging is disabled or XplatLogger
-   * is unavailable, returns with zero cost.
+   * Stack traces are uploaded only when enableStackTraceUpload is true.
+   * uploadStackTracesViaScribe selects asynchronous logger delivery instead of
+   * direct upload. Both paths replace the trace in the error event with its URL
+   * or a short upload error. Disabled logging skips event construction.
    *
    * Example:
    *   logger->log(EdenErrorInfo::fuse(ex, ino, mountPath));
@@ -70,6 +76,7 @@ class ErrorLogger {
   // the XplatLogger is unavailable (e.g. EDEN_HAVE_LOGGER is off, or tests).
   IXplatLogger* xplatLogger_;
   EdenStatsPtr edenStats_;
+  std::function<std::string(std::string)> directStackTraceUploader_;
   EventRateLimiter rateLimiter_;
 };
 

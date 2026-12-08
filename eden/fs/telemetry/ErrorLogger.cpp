@@ -24,10 +24,12 @@ namespace facebook::eden {
 ErrorLogger::ErrorLogger(
     std::shared_ptr<ReloadableConfig> config,
     IXplatLogger* xplatLogger,
-    EdenStatsPtr edenStats)
+    EdenStatsPtr edenStats,
+    std::function<std::string(std::string)> directStackTraceUploader)
     : config_(std::move(config)),
       xplatLogger_(xplatLogger),
-      edenStats_(std::move(edenStats)) {}
+      edenStats_(std::move(edenStats)),
+      directStackTraceUploader_(std::move(directStackTraceUploader)) {}
 
 bool ErrorLogger::isEnabled() const {
   return config_ && xplatLogger_ &&
@@ -64,8 +66,10 @@ ErrorLogOutcome ErrorLogger::log(EdenErrorInfoBuilder builder) {
   }
   if (event.info.stackTrace.has_value() &&
       edenConfig->enableStackTraceUpload.getValue()) {
-    event.info.stackTrace =
-        StackTraceUploader::uploadToManifold(std::move(*event.info.stackTrace));
+    event.info.stackTrace = edenConfig->uploadStackTracesViaScribe.getValue()
+        ? StackTraceUploader::uploadViaScribe(
+              std::move(*event.info.stackTrace), *xplatLogger_)
+        : directStackTraceUploader_(std::move(*event.info.stackTrace));
   }
 
   if (edenStats_) {
