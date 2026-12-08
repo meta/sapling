@@ -235,8 +235,9 @@ class VirtualInode {
       const std::shared_ptr<ObjectStore>& objectStore,
       const ObjectFetchContextPtr& fetchContext) const;
 
-  folly::coro::now_task<std::optional<TreeMetadata>> co_getTreeMetadata(
+  folly::coro::now_task<TreeMetadata> co_getTreeMetadata(
       const std::shared_ptr<ObjectStore>& objectStore,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& fetchContext) const;
 
   std::optional<bool> isUnderAcl() const;
@@ -251,8 +252,8 @@ class VirtualInode {
 
   std::optional<BlobMetadata> tryGetCachedBlobMetadata(
       const std::shared_ptr<ObjectStore>& objectStore,
-      const ObjectFetchContextPtr& fetchContext,
-      bool blake3Required) const;
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& fetchContext) const;
 
  private:
   /**
@@ -261,14 +262,15 @@ class VirtualInode {
   ImmediateFuture<BlobMetadata> getBlobMetadata(
       RelativePathPiece path,
       const std::shared_ptr<ObjectStore>& objectStore,
-      const ObjectFetchContextPtr& fetchContext,
-      bool blake3Required = false) const;
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& fetchContext) const;
 
   /**
    * Helper function for getChildrenAttributes
    */
-  ImmediateFuture<std::optional<TreeMetadata>> getTreeMetadata(
+  ImmediateFuture<TreeMetadata> getTreeMetadata(
       const std::shared_ptr<ObjectStore>& objectStore,
+      MetadataFields wanted,
       const ObjectFetchContextPtr& fetchContext) const;
 
   /**

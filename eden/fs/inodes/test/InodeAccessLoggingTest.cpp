@@ -333,7 +333,10 @@ TEST_F(InodeAccessLoggingTest, getBlobMetadataFileTopLevel) {
   auto fileInode = mount_.getFileInode("toplevel.txt"_relpath);
   resetLogger();
 
-  fileInode->getBlobMetadata(ObjectFetchContext::getNullContext()).get(0ms);
+  fileInode
+      ->getBlobMetadata(
+          METADATA_SIZE | METADATA_SHA1, ObjectFetchContext::getNullContext())
+      .get(0ms);
 
   EXPECT_EQ(1, getAccessCount());
 }
@@ -342,7 +345,10 @@ TEST_F(InodeAccessLoggingTest, getBlobMetadataFileNested) {
   auto fileInode = mount_.getFileInode("src/a/b/1.txt"_relpath);
   resetLogger();
 
-  fileInode->getBlobMetadata(ObjectFetchContext::getNullContext()).get(0ms);
+  fileInode
+      ->getBlobMetadata(
+          METADATA_SIZE | METADATA_SHA1, ObjectFetchContext::getNullContext())
+      .get(0ms);
 
   EXPECT_EQ(1, getAccessCount());
 }

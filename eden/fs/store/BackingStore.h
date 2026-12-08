@@ -231,23 +231,6 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
   friend class FilteredBackingStore;
 
   /**
-   * Returns a known size without fetching contents or computing hashes.
-   *
-   * ObjectStore's blob metadata currently requires SHA-1. These hints allow
-   * size and BLAKE3 reads without fetching contents to compute SHA-1.
-   */
-  virtual std::optional<uint64_t> getBlobSizeFromObjectId(
-      const ObjectId&) const {
-    return std::nullopt;
-  }
-
-  /** Returns a known BLAKE3 hash without fetching contents. */
-  virtual std::optional<Hash32> getBlobBlake3FromObjectId(
-      const ObjectId&) const {
-    return std::nullopt;
-  }
-
-  /**
    * Return the root Tree corresponding to the passed in RootId.
    */
   virtual folly::coro::now_task<GetRootTreeResult> co_getRootTree(

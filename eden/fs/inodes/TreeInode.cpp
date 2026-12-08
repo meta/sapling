@@ -2516,44 +2516,44 @@ ImmediateFuture<std::optional<uint64_t>> TreeInode::getDigestSize(
   return ImmediateFuture<std::optional<uint64_t>>{std::nullopt};
 }
 
-ImmediateFuture<std::optional<TreeMetadata>> TreeInode::getTreeMetadata(
+ImmediateFuture<TreeMetadata> TreeInode::getTreeMetadata(
+    MetadataFields wanted,
     const ObjectFetchContextPtr& fetchContext) {
   if (isRestricted()) [[unlikely]] {
-    return std::optional<TreeMetadata>(std::nullopt);
+    return TreeMetadata{};
   }
   logAccess(*fetchContext);
   auto state = lockContentsRead();
 
   if (!state->isMaterialized()) {
     // If a tree is not materialized, it should have aux data.
-    return getObjectStore()
-        .getTreeMetadata(state->treeId.value(), fetchContext)
-        .thenValue([](std::optional<TreeMetadata>&& treeAux) {
-          return std::move(treeAux);
-        });
+    return getObjectStore().getTreeMetadata(
+        state->treeId.value(), wanted, fetchContext);
   }
-  return ImmediateFuture<std::optional<TreeMetadata>>{std::nullopt};
+  return TreeMetadata{};
 }
 
-folly::coro::now_task<std::optional<TreeMetadata>>
-TreeInode::co_getTreeMetadata(const ObjectFetchContextPtr& fetchContext) {
+folly::coro::now_task<TreeMetadata> TreeInode::co_getTreeMetadata(
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& fetchContext) {
   // Mirrors getTreeMetadata() — restricted directories must not expose
   // aux data, and materialized trees do not have backing-store aux data
   // available.
   if (isRestricted()) [[unlikely]] {
-    co_return std::nullopt;
+    co_return TreeMetadata{};
   }
   logAccess(*fetchContext);
   ObjectId treeId;
   {
     auto state = lockContentsRead();
     if (state->isMaterialized()) {
-      co_return std::nullopt;
+      co_return TreeMetadata{};
     }
     // If a tree is not materialized, it should have aux data.
     treeId = state->treeId.value();
   }
-  co_return co_await getObjectStore().co_getTreeMetadata(treeId, fetchContext);
+  co_return co_await getObjectStore().co_getTreeMetadata(
+      treeId, wanted, fetchContext);
 }
 
 FileInodePtr TreeInode::symlink(

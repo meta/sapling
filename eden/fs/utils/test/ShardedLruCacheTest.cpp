@@ -8,11 +8,28 @@
 #include "eden/fs/utils/ShardedLruCache.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <optional>
 #include "eden/fs/model/ObjectId.h"
 
 namespace {
 
 using namespace facebook::eden;
+
+struct Halves {
+  std::optional<int> first;
+  std::optional<int> second;
+
+  void merge(const Halves& other) {
+    if (!first) {
+      first = other.first;
+    }
+    if (!second) {
+      second = other.second;
+    }
+  }
+
+  bool operator==(const Halves&) const = default;
+};
 
 TEST(ShardedLruCacheTest, basic_store_and_get) {
   ShardedLruCache<int> cache{4, 100};
@@ -42,6 +59,17 @@ TEST(ShardedLruCacheTest, overwrite_existing_key) {
   cache.store(id, 100);
 
   EXPECT_EQ(100, cache.get(id).value());
+}
+
+TEST(ShardedLruCacheTest, store_merged_keeps_what_the_cached_entry_has) {
+  ShardedLruCache<Halves> cache{4, 100};
+  const auto id = ObjectId::sha1("test");
+
+  EXPECT_EQ(
+      (Halves{1, std::nullopt}),
+      cache.storeMerged(id, Halves{1, std::nullopt}));
+  EXPECT_EQ((Halves{1, 2}), cache.storeMerged(id, Halves{std::nullopt, 2}));
+  EXPECT_EQ((Halves{1, 2}), cache.get(id));
 }
 
 TEST(ShardedLruCacheTest, eviction_on_size_limit) {

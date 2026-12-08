@@ -248,18 +248,18 @@ class TreeEntry {
     return contentBlake3_;
   }
 
+  /**
+   * The blob metadata this entry holds, if it has all of the `wanted` fields.
+   */
   std::optional<BlobMetadata> tryGetInlineBlobMetadata(
-      bool blake3Required) const {
-    if (!size_.has_value() || !contentSha1_.has_value()) {
-      return std::nullopt;
-    }
-    if (blake3Required && !contentBlake3_.has_value()) {
-      return std::nullopt;
-    }
+      MetadataFields wanted) const {
     BlobMetadata metadata;
+    metadata.size = size_;
     metadata.sha1 = contentSha1_;
     metadata.blake3 = contentBlake3_;
-    metadata.size = size_;
+    if (!metadata.fields().containsAllOf(wanted)) {
+      return std::nullopt;
+    }
     return metadata;
   }
 

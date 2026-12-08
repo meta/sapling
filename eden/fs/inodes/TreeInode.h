@@ -31,6 +31,7 @@
 #include "eden/fs/inodes/InodeBase.h"
 #include "eden/fs/inodes/Traverse.h"
 #include "eden/fs/model/EntryAttributeFlags.h"
+#include "eden/fs/model/MetadataFields.h"
 #include "eden/fs/model/Tree.h"
 #include "eden/fs/model/TreeMetadataFwd.h"
 #include "eden/fs/store/ObjectFetchContext.h"
@@ -529,12 +530,15 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
       const ObjectFetchContextPtr& fetchContext);
 
   /**
-   * Get the tree aux data for this inode.
+   * Get the `wanted` metadata of this inode's tree. A field that is not known
+   * is left empty; a materialized or restricted directory has none.
    */
-  ImmediateFuture<std::optional<TreeMetadata>> getTreeMetadata(
+  ImmediateFuture<TreeMetadata> getTreeMetadata(
+      MetadataFields wanted,
       const ObjectFetchContextPtr& fetchContext);
 
-  folly::coro::now_task<std::optional<TreeMetadata>> co_getTreeMetadata(
+  folly::coro::now_task<TreeMetadata> co_getTreeMetadata(
+      MetadataFields wanted,
       const ObjectFetchContextPtr& fetchContext);
 
   FileInodePtr symlink(

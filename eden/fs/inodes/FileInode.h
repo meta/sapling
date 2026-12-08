@@ -250,17 +250,19 @@ class FileInode final : public InodeBaseMetadata<FileInodeState> {
   folly::coro::now_task<Hash32> co_getBlake3(
       const ObjectFetchContextPtr& fetchContext);
 
+  /// The result has all of the `wanted` fields. A field that is not wanted
+  /// may be missing: a materialized file is not hashed for it.
   ImmediateFuture<BlobMetadata> getBlobMetadata(
-      const ObjectFetchContextPtr& fetchContext,
-      bool blake3Required = false);
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& fetchContext);
 
   /// Sync peek: returns blob aux only if the in-memory cache has a hit
-  /// satisfying blake3Required. Returns nullopt for: cache miss,
+  /// with all of the `wanted` fields. Returns nullopt for: cache miss,
   /// materialized inodes (defer to async to avoid overlay I/O), or
-  /// blake3-missing hits when blake3Required is true.
+  /// hits that lack a wanted field.
   std::optional<BlobMetadata> tryGetCachedBlobMetadata(
-      const ObjectFetchContextPtr& context,
-      bool blake3Required);
+      MetadataFields wanted,
+      const ObjectFetchContextPtr& context);
 
   /**
    * Check to see if the file has the same contents as the specified blob

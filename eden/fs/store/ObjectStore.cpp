@@ -42,14 +42,6 @@ namespace facebook::eden {
 
 namespace {
 constexpr uint64_t kImportPriorityDeprioritizeAmount = 1;
-
-/**
- * The fields of the BlobMetadata that getBlobMetadata() returns.
- */
-MetadataFields blobFields(bool blake3) {
-  return blake3 ? METADATA_SIZE | METADATA_SHA1 | METADATA_BLAKE3
-                : METADATA_SIZE | METADATA_SHA1;
-}
 } // namespace
 
 std::shared_ptr<ObjectStore> ObjectStore::create(
@@ -414,28 +406,32 @@ folly::coro::now_task<BackingStore::GetTreeResult> ObjectStore::getTreeImpl(
   }
 }
 
-ImmediateFuture<std::optional<TreeMetadata>> ObjectStore::getTreeMetadata(
+ImmediateFuture<TreeMetadata> ObjectStore::getTreeMetadata(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& fetchContext) const {
   return startInline(
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
-          [self = shared_from_this()](ObjectId oid, ObjectFetchContextPtr ctx)
-              -> folly::coro::Task<std::optional<TreeMetadata>> {
-            co_return co_await self->co_getTreeMetadata(oid, ctx);
+          [self = shared_from_this()](
+              ObjectId oid, MetadataFields wanted, ObjectFetchContextPtr ctx)
+              -> folly::coro::Task<TreeMetadata> {
+            co_return co_await self->co_getTreeMetadata(oid, wanted, ctx);
           },
           ObjectId{id},
+          wanted,
           fetchContext.copy()));
 }
 
 folly::coro::now_task<BackingStore::GetTreeMetadataResult>
 ObjectStore::co_getTreeMetadataImpl(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& context,
     folly::stop_watch<std::chrono::milliseconds> watch) const {
   try {
-    auto result = co_await backingStore_->co_getTreeMetadata(
-        id, METADATA_DIGEST_HASH | METADATA_DIGEST_SIZE, context);
+    auto result =
+        co_await backingStore_->co_getTreeMetadata(id, wanted, context);
     if (!result.metadata.fields().empty()) {
       stats_->increment(&ObjectStoreStats::getTreeMetadataFromBackingStore);
       stats_->addDuration(
@@ -453,51 +449,63 @@ ObjectStore::co_getTreeMetadataImpl(
   }
 }
 
-folly::coro::now_task<std::optional<TreeMetadata>>
-ObjectStore::co_getTreeMetadata(
+folly::coro::now_task<TreeMetadata> ObjectStore::co_getTreeMetadata(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& fetchContext) const {
   DurationScope<EdenStats> statScope{
       stats_, &ObjectStoreStats::getTreeMetadata};
   folly::stop_watch<std::chrono::milliseconds> watch;
 
-  auto inMemoryCacheTreeMetadata =
-      getTreeMetadataFromInMemoryCache(id, fetchContext);
-  if (inMemoryCacheTreeMetadata) {
-    stats_->increment(&ObjectStoreStats::getTreeMetadataFromMemory);
-    stats_->addDuration(
-        &ObjectStoreStats::getTreeMetadataMemoryDuration, watch.elapsed());
-    co_return std::move(inMemoryCacheTreeMetadata).value();
+  TreeMetadata metadata;
+  if (auto cached = treeMetadataCache_.get(id)) {
+    metadata = std::move(*cached);
+    if (metadata.fields().containsAllOf(wanted)) {
+      fetchContext->didFetch(
+          ObjectFetchContext::TreeMetadata,
+          id,
+          ObjectFetchContext::FromMemoryCache);
+      updateProcessFetch(*fetchContext);
+      stats_->increment(&ObjectStoreStats::getTreeMetadataFromMemory);
+      stats_->addDuration(
+          &ObjectStoreStats::getTreeMetadataMemoryDuration, watch.elapsed());
+      co_return metadata;
+    }
   }
 
   deprioritizeWhenFetchHeavy(*fetchContext);
 
-  auto result = co_await co_getTreeMetadataImpl(id, fetchContext, watch);
+  auto missing = wanted;
+  missing.clear(metadata.fields());
+  auto result =
+      co_await co_getTreeMetadataImpl(id, missing, fetchContext, watch);
   if (result.metadata.fields().empty()) {
     stats_->increment(&ObjectStoreStats::getTreeMetadataFailed);
     XLOGF(DBG4, "unable to find aux data for {}", id);
-    co_return std::nullopt;
+    co_return metadata;
   }
-  treeMetadataCache_.store(id, result.metadata);
+  metadata.merge(result.metadata);
+  // A request for other fields may have stored them in the meantime.
+  metadata = treeMetadataCache_.storeMerged(id, std::move(metadata));
   fetchContext->didFetch(ObjectFetchContext::TreeMetadata, id, result.origin);
   updateProcessFetch(*fetchContext);
-  co_return std::move(result.metadata);
+  co_return metadata;
 }
 
 folly::coro::now_task<std::optional<Hash32>> ObjectStore::co_getTreeDigestHash(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  auto auxData = co_await co_getTreeMetadata(id, context);
-  co_return auxData.has_value() ? auxData->digestHash : std::nullopt;
+  auto metadata =
+      co_await co_getTreeMetadata(id, METADATA_DIGEST_HASH, context);
+  co_return metadata.digestHash;
 }
 
 ImmediateFuture<std::optional<uint64_t>> ObjectStore::getTreeDigestSize(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  return getTreeMetadata(id, context)
-      .thenValue([](const std::optional<TreeMetadata>& auxData) {
-        return auxData.has_value() ? auxData->digestSize : std::nullopt;
-      });
+  return getTreeMetadata(id, METADATA_DIGEST_SIZE, context)
+      .thenValue(
+          [](const TreeMetadata& metadata) { return metadata.digestSize; });
 }
 
 folly::coro::now_task<folly::Unit> ObjectStore::prefetchBlobs(
@@ -593,10 +601,10 @@ folly::coro::now_task<BackingStore::GetBlobResult> ObjectStore::co_getBlobImpl(
 
 std::optional<BlobMetadata> ObjectStore::getBlobMetadataFromInMemoryCache(
     const ObjectId& id,
-    const ObjectFetchContextPtr& context,
-    bool blake3Required) const {
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& context) const {
   auto cached = blobMetadataCache_.get(id);
-  if (!cached || !cached->fields().containsAllOf(blobFields(blake3Required))) {
+  if (!cached || !cached->fields().containsAllOf(wanted)) {
     return std::nullopt;
   }
   context->didFetch(
@@ -607,29 +615,26 @@ std::optional<BlobMetadata> ObjectStore::getBlobMetadataFromInMemoryCache(
   return cached;
 }
 
-// TODO: This code is "identical" to the blob code. Though it is small today, it
-// might make sense to refactor into some kind of template and/or helper
-// methods.
 std::optional<TreeMetadata> ObjectStore::getTreeMetadataFromInMemoryCache(
     const ObjectId& id,
+    MetadataFields wanted,
     const ObjectFetchContextPtr& context) const {
-  auto ret = treeMetadataCache_.get(id);
-  if (ret) {
-    context->didFetch(
-        ObjectFetchContext::TreeMetadata,
-        id,
-        ObjectFetchContext::FromMemoryCache);
-
-    updateProcessFetch(*context);
+  auto cached = treeMetadataCache_.get(id);
+  if (!cached || !cached->fields().containsAllOf(wanted)) {
+    return std::nullopt;
   }
-
-  return ret;
+  context->didFetch(
+      ObjectFetchContext::TreeMetadata,
+      id,
+      ObjectFetchContext::FromMemoryCache);
+  updateProcessFetch(*context);
+  return cached;
 }
 
 ImmediateFuture<BlobMetadata> ObjectStore::getBlobMetadata(
     const ObjectId& id,
-    const ObjectFetchContextPtr& fetchContext,
-    bool blake3Needed) const {
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& fetchContext) const {
   // DEPRECATED: use co_getBlobMetadata directly. Kept only because
   // EdenServiceHandler.cpp, VirtualInode.cpp, FileInode.cpp, and getBlobSize
   // still consume ImmediateFuture chains;
@@ -638,24 +643,16 @@ ImmediateFuture<BlobMetadata> ObjectStore::getBlobMetadata(
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
           [self = shared_from_this()](
-              ObjectId oid, ObjectFetchContextPtr ctx, bool b3)
+              ObjectId oid, MetadataFields wanted, ObjectFetchContextPtr ctx)
               -> folly::coro::Task<BlobMetadata> {
-            co_return co_await self->co_getBlobMetadata(oid, ctx, b3);
+            co_return co_await self->co_getBlobMetadata(oid, wanted, ctx);
           },
           ObjectId{id},
-          fetchContext.copy(),
-          blake3Needed));
+          wanted,
+          fetchContext.copy()));
 }
 
 folly::coro::now_task<BlobMetadata> ObjectStore::co_getBlobMetadata(
-    const ObjectId& id,
-    const ObjectFetchContextPtr& fetchContext,
-    bool blake3Needed) const {
-  co_return co_await co_getBlobMetadataImpl(
-      id, blobFields(blake3Needed), fetchContext);
-}
-
-folly::coro::now_task<BlobMetadata> ObjectStore::co_getBlobMetadataImpl(
     const ObjectId& id,
     MetadataFields wanted,
     const ObjectFetchContextPtr& fetchContext) const {
@@ -713,9 +710,8 @@ folly::coro::now_task<BlobMetadata> ObjectStore::co_getBlobMetadataImpl(
       co_yield folly::coro::co_error(std::move(blobResult).exception());
     }
     const auto& blob = *blobResult->blob;
-    if (missing.contains(METADATA_SIZE)) {
-      metadata.size = blob.getSize();
-    }
+    // The size costs nothing once the blob is here, wanted or not.
+    metadata.size = blob.getSize();
     if (missing.contains(METADATA_SHA1)) {
       metadata.sha1 = Hash20::sha1(blob.getContents());
     }
@@ -728,7 +724,8 @@ folly::coro::now_task<BlobMetadata> ObjectStore::co_getBlobMetadataImpl(
         &ObjectStoreStats::getBlobMetadataFromBlobDuration, watch.elapsed());
   }
 
-  blobMetadataCache_.store(id, metadata);
+  // A request for other fields may have stored them in the meantime.
+  metadata = blobMetadataCache_.storeMerged(id, std::move(metadata));
   fetchContext->didFetch(ObjectFetchContext::BlobMetadata, id, origin);
   updateProcessFetch(*fetchContext);
   co_return metadata;
@@ -752,10 +749,7 @@ ImmediateFuture<uint64_t> ObjectStore::getBlobSize(
 folly::coro::now_task<uint64_t> ObjectStore::co_getBlobSize(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  if (auto size = backingStore_->getBlobSizeFromObjectId(id)) {
-    co_return *size;
-  }
-  auto auxData = co_await co_getBlobMetadata(id, context);
+  auto auxData = co_await co_getBlobMetadata(id, METADATA_SIZE, context);
   co_return auxData.size.value();
 }
 
@@ -796,20 +790,15 @@ Hash32 ObjectStore::computeBlake3(const Blob& blob) const {
 folly::coro::now_task<Hash20> ObjectStore::co_getBlobSha1(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  auto auxData = co_await co_getBlobMetadata(id, context);
+  auto auxData = co_await co_getBlobMetadata(id, METADATA_SHA1, context);
   co_return auxData.sha1.value();
 }
 
 folly::coro::now_task<Hash32> ObjectStore::co_getBlobBlake3(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) const {
-  auto auxData =
-      co_await co_getBlobMetadata(id, context, true /* blake3Needed */);
-  if (auxData.blake3) {
-    co_return *auxData.blake3;
-  }
-
-  EDEN_BUG() << fmt::format("Blake3 hash is not defined for id={}", id);
+  auto auxData = co_await co_getBlobMetadata(id, METADATA_BLAKE3, context);
+  co_return auxData.blake3.value();
 }
 
 ImmediateFuture<bool> ObjectStore::areBlobsEqual(

@@ -817,7 +817,8 @@ folly::coro::now_task<bool> FileInode::co_isSameAs(
   // materialized file is at most an fstat away, so a size mismatch settles
   // the comparison without reading and hashing the file.
   auto auxTry = co_await folly::coro::co_awaitTry(
-      getObjectStore().co_getBlobMetadata(blobID, fetchContext));
+      getObjectStore().co_getBlobMetadata(
+          blobID, METADATA_SIZE | METADATA_SHA1, fetchContext));
   if (auxTry.hasException()) {
     XLOGF(DBG2, "Assuming changed: {}", auxTry.exception());
     co_return false;
@@ -1031,8 +1032,8 @@ folly::coro::now_task<Hash32> FileInode::co_getBlake3(
 }
 
 ImmediateFuture<BlobMetadata> FileInode::getBlobMetadata(
-    const ObjectFetchContextPtr& fetchContext,
-    bool blake3Required) {
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& fetchContext) {
   auto state = LockedState{this};
   logAccess(*fetchContext);
   switch (state->tag) {
@@ -1040,14 +1041,21 @@ ImmediateFuture<BlobMetadata> FileInode::getBlobMetadata(
     case State::BLOB_LOADING:
       // If a file is not materialized, it should have a id value.
       return getObjectStore().getBlobMetadata(
-          state->nonMaterializedState.id, fetchContext, blake3Required);
+          state->nonMaterializedState.id, wanted, fetchContext);
     case State::MATERIALIZED_IN_OVERLAY:
       return makeImmediateFutureWith([&] {
-        return BlobMetadata{
-            state->materializedState.getSha1(*this),
-            state->materializedState.getBlake3(
-                *this, getMount()->getEdenConfig()->blake3Key.getValue()),
-            state->materializedState.getSize(*this)};
+        BlobMetadata metadata;
+        if (wanted.contains(METADATA_SIZE)) {
+          metadata.size = state->materializedState.getSize(*this);
+        }
+        if (wanted.contains(METADATA_SHA1)) {
+          metadata.sha1 = state->materializedState.getSha1(*this);
+        }
+        if (wanted.contains(METADATA_BLAKE3)) {
+          metadata.blake3 = state->materializedState.getBlake3(
+              *this, getMount()->getEdenConfig()->blake3Key.getValue());
+        }
+        return metadata;
       });
   }
 
@@ -1055,15 +1063,15 @@ ImmediateFuture<BlobMetadata> FileInode::getBlobMetadata(
 }
 
 std::optional<BlobMetadata> FileInode::tryGetCachedBlobMetadata(
-    const ObjectFetchContextPtr& context,
-    bool blake3Required) {
+    MetadataFields wanted,
+    const ObjectFetchContextPtr& context) {
   // Pure peek: no logAccess. Callers log at entry.
   auto state = LockedState{this};
   switch (state->tag) {
     case State::BLOB_NOT_LOADING:
     case State::BLOB_LOADING: {
       return getObjectStore().getBlobMetadataFromInMemoryCache(
-          state->nonMaterializedState.id, context, blake3Required);
+          state->nonMaterializedState.id, wanted, context);
     }
     case State::MATERIALIZED_IN_OVERLAY:
       // Materialized blob aux may block on overlay I/O — defer to async.
@@ -1786,13 +1794,18 @@ void FileInode::materializeNow(
   // calling state.setMaterialized().
   std::optional<Hash20> blobSha1;
   std::optional<Hash32> blobBlake3;
-  // Preserve a cached SHA-1 even when the entry does not include BLAKE3.
-  if (auto blobMetadata = getObjectStore().getBlobMetadataFromInMemoryCache(
-          state->nonMaterializedState.id,
-          fetchContext,
-          false /* blake3Required */)) {
-    blobSha1 = blobMetadata->sha1;
-    blobBlake3 = blobMetadata->blake3;
+  // Preserve whichever of the hashes is at hand: both, or else either one.
+  const auto& id = state->nonMaterializedState.id;
+  for (const auto wanted :
+       {METADATA_SHA1 | METADATA_BLAKE3,
+        MetadataFields{METADATA_SHA1},
+        MetadataFields{METADATA_BLAKE3}}) {
+    if (auto blobMetadata = getObjectStore().getBlobMetadataFromInMemoryCache(
+            id, wanted, fetchContext)) {
+      blobSha1 = blobMetadata->sha1;
+      blobBlake3 = blobMetadata->blake3;
+      break;
+    }
   }
 
   getOverlayFileAccess(state)->createFile(

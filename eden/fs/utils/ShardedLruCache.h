@@ -46,6 +46,24 @@ class ShardedLruCache {
     lock->set(key, std::move(object));
   }
 
+  /**
+   * Store `object` after it has taken, with T::merge(), what the entry cached
+   * for `key` has. Returns what was stored.
+   *
+   * The two happen under one hold of the shard's lock, so callers that each
+   * add a part of an entry all keep their part. With get() followed by
+   * store(), the later store() drops what another caller stored in between.
+   */
+  T storeMerged(const ObjectId& key, T object) {
+    auto& shard = getShard(key);
+    auto cache = shard.wlock();
+    if (auto it = cache->find(key); it != cache->end()) {
+      object.merge(it->second);
+    }
+    cache->set(key, object);
+    return object;
+  }
+
   std::optional<T> get(const ObjectId& key) {
     auto& shard = getShard(key);
     auto cache = shard.wlock();

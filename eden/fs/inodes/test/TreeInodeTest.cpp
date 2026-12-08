@@ -1999,8 +1999,9 @@ CO_TEST(TreeInodeTest, co_getTreeMetadataOnTreeInode) {
   // backing-store call throws std::domain_error. The futures path
   // (getTreeMetadata) propagates this exception; the coroutine path mirrors
   // that behavior.
-  auto result = co_await folly::coro::co_awaitTry(
-      dirInode->co_getTreeMetadata(ObjectFetchContext::getNullContext()));
+  auto result = co_await folly::coro::co_awaitTry(dirInode->co_getTreeMetadata(
+      METADATA_DIGEST_HASH | METADATA_DIGEST_SIZE,
+      ObjectFetchContext::getNullContext()));
   EXPECT_TRUE(result.hasException());
   EXPECT_TRUE(result.hasException<std::domain_error>());
 }

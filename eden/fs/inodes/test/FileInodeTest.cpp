@@ -1114,6 +1114,26 @@ CO_TEST(FileInode, co_getSha1Materialized) {
   EXPECT_EQ(40, sha1.toString().size()); // SHA-1 is 20 bytes = 40 hex chars
 }
 
+CO_TEST(FileInode, blobMetadataOfMaterializedFileHasTheWantedFields) {
+  FakeTreeBuilder builder;
+  builder.setFiles({{"test.txt", "Hello World"}});
+  TestMount mount{builder};
+  auto inode = mount.getFileInode("test.txt");
+  auto fetchContext = ObjectFetchContext::getNullContext();
+  co_await inode->ensureMaterialized(fetchContext, true).semi();
+
+  const auto size =
+      co_await inode->getBlobMetadata(METADATA_SIZE, fetchContext).semi();
+  EXPECT_EQ(11, size.size);
+  EXPECT_FALSE(size.sha1);
+  EXPECT_FALSE(size.blake3);
+
+  const auto sha1 =
+      co_await inode->getBlobMetadata(METADATA_SHA1, fetchContext).semi();
+  EXPECT_EQ(Hash20::sha1(folly::StringPiece{"Hello World"}), sha1.sha1);
+  EXPECT_FALSE(sha1.blake3);
+}
+
 CO_TEST(FileInode, materializationPreservesCachedHashes) {
   FakeTreeBuilder builder;
   builder.setFiles({{"test.txt", "Hello World"}});
@@ -1123,7 +1143,9 @@ CO_TEST(FileInode, materializationPreservesCachedHashes) {
   auto objectStore = mount.getEdenMount()->getObjectStore();
   auto fetchContext = ObjectFetchContext::getNullContext();
   auto cachedAuxData = co_await objectStore->co_getBlobMetadata(
-      inode->getObjectId().value(), fetchContext, true /* blake3Needed */);
+      inode->getObjectId().value(),
+      METADATA_SHA1 | METADATA_BLAKE3,
+      fetchContext);
   CO_ASSERT_TRUE(cachedAuxData.blake3.has_value());
 
   co_await inode->ensureMaterialized(fetchContext, true).semi();
@@ -1136,6 +1158,33 @@ CO_TEST(FileInode, materializationPreservesCachedHashes) {
       mount.getEdenMount()->getOverlayFileAccess()->getBlake3(
           *inode, std::optional<std::string>{std::string(32, 'k')});
   EXPECT_EQ(*cachedAuxData.blake3, materializedBlake3);
+}
+
+CO_TEST(FileInode, materializationPreservesACachedBlake3WithoutASha1) {
+  FakeTreeBuilder builder;
+  builder.setFiles({{"test.txt", "Hello World"}});
+  TestMount mount{builder};
+  // The store has the BLAKE3 of a blob and no SHA-1.
+  mount.getBackingStore()->setBlobMetadataFields(METADATA_BLAKE3);
+
+  auto inode = mount.getFileInode("test.txt");
+  auto objectStore = mount.getEdenMount()->getObjectStore();
+  auto fetchContext = ObjectFetchContext::getNullContext();
+  const auto id = inode->getObjectId().value();
+  const auto cachedBlake3 =
+      co_await objectStore->co_getBlobBlake3(id, fetchContext);
+  CO_ASSERT_FALSE(
+      objectStore
+          ->getBlobMetadataFromInMemoryCache(id, METADATA_SHA1, fetchContext)
+          .has_value());
+
+  co_await inode->ensureMaterialized(fetchContext, true).semi();
+
+  // The overlay has the cached hash: with this key it would compute another.
+  EXPECT_EQ(
+      cachedBlake3,
+      mount.getEdenMount()->getOverlayFileAccess()->getBlake3(
+          *inode, std::optional<std::string>{std::string(32, 'k')}));
 }
 
 TEST(FileInode, loadAttachesParentDirEntryCountsToFetchContext) {

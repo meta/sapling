@@ -5372,7 +5372,8 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
   std::vector<ImmediateFuture<BlobMetadataWithOrigin>> blobFutures;
 
   if (originFlags.contains(FROMWHERE_MEMORY_CACHE)) {
-    auto auxData = store->getBlobMetadataFromInMemoryCache(id, fetchContext);
+    auto auxData = store->getBlobMetadataFromInMemoryCache(
+        id, METADATA_SIZE | METADATA_SHA1, fetchContext);
     blobFutures.emplace_back(transformToBlobMetadataFromOrigin(
         edenMount, id, auxData, DataFetchOrigin::MEMORY_CACHE));
   }
@@ -5421,12 +5422,12 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
                 }));
   }
   if (originFlags.contains(FROMWHERE_ANYWHERE)) {
-    blobFutures.emplace_back(store->getBlobMetadata(id, fetchContext)
-                                 .thenTry([edenMount, id](auto&& auxData) {
-                                   return transformToBlobMetadataFromOrigin(
-                                       std::move(auxData),
-                                       DataFetchOrigin::ANYWHERE);
-                                 }));
+    blobFutures.emplace_back(
+        store->getBlobMetadata(id, METADATA_SIZE | METADATA_SHA1, fetchContext)
+            .thenTry([edenMount, id](auto&& auxData) {
+              return transformToBlobMetadataFromOrigin(
+                  std::move(auxData), DataFetchOrigin::ANYWHERE);
+            }));
   }
 
   return wrapImmediateFuture(

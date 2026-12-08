@@ -271,6 +271,11 @@ FakeBackingStore::co_getBlobMetadata(
         "getBlobMetadata", id);
   }
 
+  if (auto known = folly::get_optional(data_.rlock()->blobMetadata, id)) {
+    co_return GetBlobMetadataResult{
+        std::move(*known), ObjectFetchContext::Origin::FromNetworkFetch};
+  }
+
   const auto supplied = data_.rlock()->blobMetadataFields;
   if (supplied.empty()) {
     co_return GetBlobMetadataResult{
@@ -295,6 +300,12 @@ FakeBackingStore::co_getBlobMetadata(
         : Hash32::blake3(contents);
   }
   co_return GetBlobMetadataResult{std::move(metadata), blobResult.origin};
+}
+
+void FakeBackingStore::putBlobMetadata(
+    const ObjectId& id,
+    BlobMetadata metadata) {
+  data_.wlock()->blobMetadata.insert_or_assign(id, std::move(metadata));
 }
 
 void FakeBackingStore::setBlobMetadataFields(MetadataFields fields) {

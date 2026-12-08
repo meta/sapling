@@ -297,17 +297,11 @@ class FakeBackingStore final : public BackingStore {
     return std::make_shared<FakeWalkDetector>();
   }
 
-  void putBlobSize(const ObjectId& id, uint64_t size) {
-    data_.wlock()->blobSizes[id] = size;
-  }
-
-  std::optional<uint64_t> getBlobSizeFromObjectId(
-      const ObjectId& id) const override {
-    auto data = data_.rlock();
-    const auto it = data->blobSizes.find(id);
-    return it == data->blobSizes.end() ? std::nullopt
-                                       : std::optional{it->second};
-  }
+  /**
+   * Makes co_getBlobMetadata report `metadata` for `id`, whether or not the
+   * store has a blob with that id.
+   */
+  void putBlobMetadata(const ObjectId& id, BlobMetadata metadata);
 
   /**
    * Configure the TreeMetadata returned for an object ID. Passing nullptr
@@ -343,7 +337,7 @@ class FakeBackingStore final : public BackingStore {
     std::unordered_map<RootId, size_t> commitAccessCounts;
     std::unordered_map<ObjectId, size_t> accessCounts;
     folly::F14FastMap<ObjectId, TreeMetadataPtr> treeMetadata;
-    folly::F14FastMap<ObjectId, uint64_t> blobSizes;
+    folly::F14FastMap<ObjectId, BlobMetadata> blobMetadata;
     MetadataFields blobMetadataFields{
         METADATA_SIZE | METADATA_SHA1 | METADATA_BLAKE3};
     std::vector<ObjectId> auxDataLookups;
