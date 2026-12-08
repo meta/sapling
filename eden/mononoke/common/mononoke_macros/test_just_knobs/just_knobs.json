@@ -186,7 +186,8 @@
     "scm/mononoke:fail_closed_on_repo_config_parse_error": false,
     "scm/mononoke:reject_commit_cloud_writes_on_readonly_repos": true,
     "scm/mononoke:repo_metadata_logger_bookmark_fallback": false,
-    "scm/mononoke:augmented_manifest_backfill_paused": false
+    "scm/mononoke:augmented_manifest_backfill_paused": false,
+    "scm/mononoke:ephemeral_store_blob_ttl_rollout": false
   },
   "ints": {
     "scm/mononoke:sslv2_active_window_days": 0,

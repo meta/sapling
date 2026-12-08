@@ -38,6 +38,7 @@ use crate::bubble::Bubble;
 use crate::bubble::BubbleId;
 use crate::bubble::ExpiryStatus;
 use crate::error::EphemeralBlobstoreError;
+use crate::expiry::new_bubble_is_ttl_bubble;
 use crate::unlink::UnlinkRetry;
 
 mod hg_mapping;
@@ -112,10 +113,11 @@ mononoke_queries! {
         created_at: Timestamp,
         expires_at: Timestamp,
         owner_identity: Option<&str>,
+        is_ttl_bubble: bool,
     ) {
         none,
-        "INSERT INTO ephemeral_bubbles (created_at, expires_at, owner_identity)
-         VALUES ({created_at}, {expires_at}, {owner_identity})"
+        "INSERT INTO ephemeral_bubbles (created_at, expires_at, owner_identity, is_ttl_bubble)
+         VALUES ({created_at}, {expires_at}, {owner_identity}, {is_ttl_bubble})"
     }
 
     write AddBubbleLabels(
@@ -147,8 +149,8 @@ mononoke_queries! {
 
     read SelectBubbleById(
         id: BubbleId,
-    ) -> (Timestamp, ExpiryStatus, Option<String>) {
-        "SELECT expires_at, expired, owner_identity FROM ephemeral_bubbles
+    ) -> (Timestamp, ExpiryStatus, Option<String>, bool) {
+        "SELECT expires_at, expired, owner_identity, is_ttl_bubble FROM ephemeral_bubbles
          WHERE id = {id}"
     }
 
@@ -186,8 +188,8 @@ mononoke_queries! {
 
     cacheable read SelectBubbleByIdMaybeStale(
          id: BubbleId,
-    ) -> (Timestamp, ExpiryStatus, Option<String>) {
-         "SELECT expires_at, expired, owner_identity FROM ephemeral_bubbles
+    ) -> (Timestamp, ExpiryStatus, Option<String>, bool) {
+         "SELECT expires_at, expired, owner_identity, is_ttl_bubble FROM ephemeral_bubbles
          WHERE id={id}"
     }
 
@@ -205,7 +207,7 @@ mononoke_queries! {
     ) -> (BubbleId,) {
         "SELECT B.id
         FROM ephemeral_bubbles B
-        WHERE B.expires_at < {expires_at}
+        WHERE B.expires_at < {expires_at} AND B.is_ttl_bubble = 0
         AND NOT EXISTS (SELECT id from ephemeral_bubble_labels L WHERE B.id = L.bubble_id LIMIT 1)
         LIMIT {limit}"
     }
@@ -217,7 +219,7 @@ mononoke_queries! {
     ) -> (BubbleId,) {
         "SELECT B.id
         FROM ephemeral_bubbles B
-        WHERE B.expires_at < {expires_at} AND B.expired = {expiry_status}
+        WHERE B.expires_at < {expires_at} AND B.expired = {expiry_status} AND B.is_ttl_bubble = 0
         AND NOT EXISTS (SELECT id FROM ephemeral_bubble_labels L WHERE B.id = L.bubble_id LIMIT 1)
         LIMIT {limit}"
     }
@@ -306,6 +308,7 @@ impl RepoEphemeralStoreInner {
             Some(duration) => to_chrono(duration),
         };
         let expires_at = created_at + duration;
+        let is_ttl_bubble = new_bubble_is_ttl_bubble(ctx.metadata().unix_name());
 
         let txn = self
             .connections
@@ -317,6 +320,7 @@ impl RepoEphemeralStoreInner {
             &Timestamp::from(created_at),
             &Timestamp::from(expires_at),
             &None,
+            &is_ttl_bubble,
         )
         .await?;
 
@@ -347,6 +351,7 @@ impl RepoEphemeralStoreInner {
                     self.blobstore.clone(),
                     self.connections.clone(),
                     ExpiryStatus::Active,
+                    is_ttl_bubble,
                     LazyShared::new_ready(Ok(labels)),
                 ))
             }
@@ -726,7 +731,7 @@ impl RepoEphemeralStoreInner {
             }
         }
         // TODO(mbthomas): check owner_identity
-        let (expires_at, expiry_status, ref _owner_identity) = bubble_rows[0];
+        let (expires_at, expiry_status, ref _owner_identity, is_ttl_bubble) = bubble_rows[0];
         let db_expires_at: DateTime = expires_at.into();
         let expires_at = db_expires_at + self.bubble_expiration_grace;
         let now = DateTime::now();
@@ -759,6 +764,7 @@ impl RepoEphemeralStoreInner {
             self.blobstore.clone(),
             self.connections.clone(),
             expiry_status,
+            is_ttl_bubble,
             labels_lazy,
         ))
     }
@@ -1105,7 +1111,12 @@ mod test {
     use bonsai_hg_mapping::BonsaiHgMappingEntry;
     use context::CoreContext;
     use fbinit::FacebookInit;
+    use futures::FutureExt;
+    use futures::TryStreamExt;
     use futures::future::try_join_all;
+    use justknobs::test_helpers::JustKnobsInMemory;
+    use justknobs::test_helpers::KnobVal;
+    use justknobs::test_helpers::with_just_knobs_async;
     use maplit::hashset;
     use memblob::Memblob;
     use mercurial_types_mocks::nodehash as hg;
@@ -1123,6 +1134,7 @@ mod test {
 
     use super::*;
     use crate::builder::RepoEphemeralStoreBuilder;
+    use crate::expiry::BLOB_TTL_ROLLOUT_JK;
 
     mononoke_queries! {
         read CountBubbleHgMappingRows(bubble_id: BubbleId) -> (u64) {
@@ -3168,6 +3180,289 @@ mod test {
             .enumerate(&ctx, &BlobstoreKeyParam::from(..))
             .await?;
         assert!(enumerated.keys.is_empty(), "No bubble data should remain");
+        Ok(())
+    }
+
+    fn with_ttl_rollout<'a, T: 'a>(
+        ttl_rollout: bool,
+        fut: impl Future<Output = Result<T>> + Send + 'a,
+    ) -> impl Future<Output = Result<T>> + 'a {
+        with_just_knobs_async(
+            JustKnobsInMemory::new(HashMap::from([(
+                BLOB_TTL_ROLLOUT_JK.to_string(),
+                KnobVal::Bool(ttl_rollout),
+            )])),
+            fut.boxed(),
+        )
+    }
+
+    async fn is_ttl_bubble_in_db(
+        ctx: &CoreContext,
+        eph: &RepoEphemeralStore,
+        bubble_id: BubbleId,
+    ) -> Result<Option<bool>> {
+        let rows = SelectBubbleById::query(
+            &eph.inner()?.connections.read_master_connection,
+            ctx.sql_query_telemetry(),
+            &bubble_id,
+        )
+        .await?;
+        Ok(rows.into_iter().next().map(|row| row.3))
+    }
+
+    async fn bubble_with_test_key(
+        ctx: &CoreContext,
+        eph: &RepoEphemeralStore,
+        repo_blobstore: &RepoBlobstore,
+    ) -> Result<BubbleId> {
+        let bubble = eph.create_bubble(ctx, None, vec![]).await?;
+        bubble
+            .wrap_repo_blobstore(repo_blobstore.clone())
+            .put(
+                ctx,
+                "test_key".to_string(),
+                BlobstoreBytes::from_bytes("test data"),
+            )
+            .await?;
+        Ok(bubble.bubble_id())
+    }
+
+    async fn expire_bubble_in_db(
+        ctx: &CoreContext,
+        eph: &RepoEphemeralStore,
+        bubble_id: BubbleId,
+    ) -> Result<()> {
+        UpdateBubbleExpiration::query(
+            &eph.inner()?.connections.write_connection,
+            ctx.sql_query_telemetry(),
+            &Timestamp::from(DateTime::now() - to_chrono(Duration::from_hours(24))),
+            &bubble_id,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_bubbles_with(
+        ctx: &CoreContext,
+        eph: &RepoEphemeralStore,
+        bubble_ids: Vec<BubbleId>,
+        policy: DeleteBubblesPolicy,
+    ) -> Result<HashMap<BubbleId, DeleteBubbleOutcome>> {
+        eph.delete_bubbles(ctx, bubble_ids, 2, policy)
+            .map(|(bubble_id, result)| result.map(|outcome| (bubble_id, outcome)))
+            .try_collect()
+            .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn get_expired_bubbles_skips_ttl_bubbles_test(fb: FacebookInit) -> Result<()> {
+        for mode in [
+            BubbleDeletionMode::MarkAndDelete,
+            BubbleDeletionMode::MarkOnly,
+        ] {
+            let (ctx, _, _, eph) =
+                bootstrap(fb, Duration::from_secs(0), Duration::from_secs(0), mode)?;
+            let ttl_bubble_id = with_ttl_rollout(true, async {
+                Ok(eph.create_bubble(&ctx, None, vec![]).await?.bubble_id())
+            })
+            .await?;
+            let regular_bubble_id = with_ttl_rollout(false, async {
+                Ok(eph.create_bubble(&ctx, None, vec![]).await?.bubble_id())
+            })
+            .await?;
+
+            let expired = eph
+                .get_expired_bubbles(&ctx, Duration::from_secs(0), 10)
+                .await?;
+
+            assert!(
+                !expired.contains(&ttl_bubble_id),
+                "GC should not list an expired TTL bubble in {mode:?} mode"
+            );
+            assert_eq!(
+                expired,
+                vec![regular_bubble_id],
+                "GC should list the expired regular bubble in {mode:?} mode"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn gc_leaves_expired_ttl_bubble_rows_and_blobs_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, blobstore, repo_blobstore, eph) = bootstrap(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_secs(0),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+        let bubble_id =
+            with_ttl_rollout(true, bubble_with_test_key(&ctx, &eph, &repo_blobstore)).await?;
+        expire_bubble_in_db(&ctx, &eph, bubble_id).await?;
+
+        let expired = eph
+            .get_expired_bubbles(&ctx, Duration::from_secs(0), 10)
+            .await?;
+        let outcomes =
+            delete_bubbles_with(&ctx, &eph, expired, DeleteBubblesPolicy::default()).await?;
+
+        assert!(
+            outcomes.is_empty(),
+            "GC should not delete the TTL bubble, got {outcomes:?}"
+        );
+        let bubble = eph.inner()?.open_bubble_raw(&ctx, bubble_id, false).await?;
+        assert!(
+            bubble.blob_ttl_enabled(),
+            "The TTL bubble's row should still be there"
+        );
+        assert_eq!(
+            bubble.expired(),
+            ExpiryStatus::Active,
+            "GC should not mark the TTL bubble as expired"
+        );
+        let enumerated = blobstore
+            .enumerate(&ctx, &BlobstoreKeyParam::from(..))
+            .await?;
+        assert_eq!(
+            enumerated.keys.len(),
+            1,
+            "The TTL bubble's blob should be left for Manifold to expire"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn admin_delete_removes_ttl_bubble_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, blobstore, repo_blobstore, eph) = bootstrap(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+        let bubble_id =
+            with_ttl_rollout(true, bubble_with_test_key(&ctx, &eph, &repo_blobstore)).await?;
+
+        let outcome = eph.delete_bubble(&ctx, bubble_id).await?;
+
+        assert_eq!(
+            outcome,
+            DeleteBubbleOutcome {
+                keys_deleted: 1,
+                keys_already_deleted: 0,
+            },
+            "Deleting a TTL bubble by id should unlink its blob"
+        );
+        let enumerated = blobstore
+            .enumerate(&ctx, &BlobstoreKeyParam::from(..))
+            .await?;
+        assert!(enumerated.keys.is_empty(), "No bubble data should remain");
+        let err = eph
+            .open_bubble_raw(&ctx, bubble_id)
+            .await
+            .expect_err("The TTL bubble's rows should be deleted");
+        assert!(
+            matches!(
+                err.downcast_ref::<EphemeralBlobstoreError>(),
+                Some(EphemeralBlobstoreError::NoSuchBubble(_))
+            ),
+            "Opening the deleted TTL bubble should fail with NoSuchBubble, got {err:#}"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn create_bubble_marks_ttl_bubble_when_rollout_passes_test(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let (ctx, _blobstore, _repo_blobstore, eph) = bootstrap(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(true, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+            let reopened = eph.open_bubble(&ctx, bubble.bubble_id()).await?;
+
+            assert_eq!(
+                is_ttl_bubble_in_db(&ctx, &eph, bubble.bubble_id()).await?,
+                Some(true),
+                "A bubble created while the rollout knob passes should be stored as a TTL bubble"
+            );
+            assert!(
+                bubble.blob_ttl_enabled() && reopened.blob_ttl_enabled(),
+                "Both the created and the reopened bubble should be TTL bubbles"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn create_bubble_marks_regular_bubble_when_rollout_fails_test(
+        fb: FacebookInit,
+    ) -> Result<()> {
+        let (ctx, _blobstore, _repo_blobstore, eph) = bootstrap(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+
+        with_ttl_rollout(false, async {
+            let bubble = eph.create_bubble(&ctx, None, vec![]).await?;
+            let reopened = eph.open_bubble(&ctx, bubble.bubble_id()).await?;
+
+            assert_eq!(
+                is_ttl_bubble_in_db(&ctx, &eph, bubble.bubble_id()).await?,
+                Some(false),
+                "A bubble created while the rollout knob fails should be stored as a regular bubble"
+            );
+            assert!(
+                !bubble.blob_ttl_enabled() && !reopened.blob_ttl_enabled(),
+                "Both the created and the reopened bubble should be regular bubbles"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[mononoke::fbinit_test]
+    async fn ttl_bubble_flag_ignores_later_rollout_changes_test(fb: FacebookInit) -> Result<()> {
+        let (ctx, _blobstore, _repo_blobstore, eph) = bootstrap(
+            fb,
+            Duration::from_hours(24),
+            Duration::from_hours(6),
+            BubbleDeletionMode::MarkAndDelete,
+        )?;
+        let ttl_bubble_id = with_ttl_rollout(true, async {
+            Ok(eph.create_bubble(&ctx, None, vec![]).await?.bubble_id())
+        })
+        .await?;
+        let regular_bubble_id = with_ttl_rollout(false, async {
+            Ok(eph.create_bubble(&ctx, None, vec![]).await?.bubble_id())
+        })
+        .await?;
+
+        for rollout in [false, true] {
+            with_ttl_rollout(rollout, async {
+                assert!(
+                    eph.open_bubble(&ctx, ttl_bubble_id)
+                        .await?
+                        .blob_ttl_enabled(),
+                    "A TTL bubble should stay a TTL bubble with the rollout knob at {rollout}"
+                );
+                assert!(
+                    !eph.open_bubble(&ctx, regular_bubble_id)
+                        .await?
+                        .blob_ttl_enabled(),
+                    "A regular bubble should stay regular with the rollout knob at {rollout}"
+                );
+                Ok(())
+            })
+            .await?;
+        }
         Ok(())
     }
 

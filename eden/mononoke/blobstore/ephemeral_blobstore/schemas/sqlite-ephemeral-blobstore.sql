@@ -10,11 +10,12 @@ CREATE TABLE IF NOT EXISTS `ephemeral_bubbles` (
   `created_at` BIGINT NOT NULL,
   `expires_at` BIGINT NOT NULL,
   `expired` BIT NOT NULL DEFAULT '0',
-  `owner_identity` VARCHAR(255)
+  `owner_identity` VARCHAR(255),
+  `is_ttl_bubble` BIT NOT NULL DEFAULT '0'
 );
 
 CREATE INDEX IF NOT EXISTS `ephemeral_bubbles_expires`
-  ON `ephemeral_bubbles` (`expires_at`, `id`);
+  ON `ephemeral_bubbles` (`is_ttl_bubble`, `expires_at`, `id`);
 
 CREATE TABLE IF NOT EXISTS `ephemeral_bubble_changeset_mapping` (
     `repo_id` INT NOT NULL,

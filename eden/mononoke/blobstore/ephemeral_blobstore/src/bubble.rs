@@ -281,6 +281,8 @@ pub struct Bubble {
 
     expired: ExpiryStatus,
 
+    is_ttl_bubble: bool,
+
     /// SQL connection
     #[derivative(Debug = "ignore")]
     pub(crate) connections: SqlConnections,
@@ -303,6 +305,7 @@ impl Bubble {
         blobstore: Arc<dyn BlobstoreEnumerableWithExpiry>,
         connections: SqlConnections,
         expired: ExpiryStatus,
+        is_ttl_bubble: bool,
         labels: LazyShared<Result<Vec<String>, EphemeralBlobstoreError>>,
     ) -> Self {
         let blobstore = PrefixBlobstore::new(blobstore, bubble_id.prefix());
@@ -312,6 +315,7 @@ impl Bubble {
             blobstore,
             connections,
             expired,
+            is_ttl_bubble,
             labels,
         }
     }
@@ -472,6 +476,11 @@ impl Bubble {
 
     pub fn expires_at(&self) -> DateTime {
         self.expires_at
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn blob_ttl_enabled(&self) -> bool {
+        self.is_ttl_bubble
     }
 
     #[cfg(test)]

@@ -17,6 +17,7 @@ mod bubble_hg_mapping;
 mod builder;
 mod commit_graph;
 mod error;
+mod expiry;
 mod file;
 mod handle;
 mod store;
