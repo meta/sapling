@@ -193,7 +193,7 @@ cpp_unittest(
     supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
-        "//folly:scope_guard",
+        "fbsource//xplat/folly:scope_guard",
     ],
 )
 
@@ -206,7 +206,7 @@ cpp_unittest(
     supports_static_listing = False,
     deps = [
         "fbsource//third-party/googletest:gtest",
-        "//folly:scope_guard",
+        "fbsource//xplat/folly:scope_guard",
     ],
 )
 
