@@ -71,13 +71,13 @@ use crate::thrift;
 use crate::unode::FileUnode;
 use crate::unode::ManifestUnode;
 
-pub const SLOW_DESERIAZLIZATION_THRESHOLD_MS: u128 = 100;
+pub const SLOW_DESERIALIZATION_THRESHOLD_MS: u128 = 100;
 
 /// Run `decode` on the blob loaded from `blobstore_key` (`len` bytes), and
-/// warn if it took more than `SLOW_DESERIAZLIZATION_THRESHOLD_MS` of the
-/// calling thread's CPU time. Elapsed time also counts any time the thread
-/// spent descheduled on a busy host, which says nothing about the blob; it is
-/// only the measure where the platform has no thread CPU clock.
+/// warn if it took more than `SLOW_DESERIALIZATION_THRESHOLD_MS` of the
+/// calling thread's CPU time. Elapsed time says little about the blob, as it
+/// also counts time the thread spent descheduled on a busy host, so platforms
+/// without a thread CPU clock get no warning.
 pub fn decode_and_warn_if_slow<T>(
     blobstore_key: &str,
     len: usize,
@@ -87,26 +87,16 @@ pub fn decode_and_warn_if_slow<T>(
     let cpu_start = thread_cpu_time();
     let ret = decode();
     let elapsed = start.elapsed();
-    let cpu = cpu_start.and_then(|cpu_start| thread_cpu_time()?.checked_sub(cpu_start));
-    match cpu {
-        Some(cpu) if cpu.as_millis() > SLOW_DESERIAZLIZATION_THRESHOLD_MS => {
-            tracing::warn!(
-                "Slow load of {} ({} bytes) took {:?} of CPU time ({:?} elapsed)",
-                blobstore_key,
-                len,
-                cpu,
-                elapsed
-            );
-        }
-        None if elapsed.as_millis() > SLOW_DESERIAZLIZATION_THRESHOLD_MS => {
-            tracing::warn!(
-                "Slow load of {} ({} bytes) took {:?}",
-                blobstore_key,
-                len,
-                elapsed
-            );
-        }
-        _ => {}
+    if let Some(cpu) = cpu_start.and_then(|cpu_start| thread_cpu_time()?.checked_sub(cpu_start))
+        && cpu.as_millis() > SLOW_DESERIALIZATION_THRESHOLD_MS
+    {
+        tracing::warn!(
+            "Slow load of {} ({} bytes) took {:?} of CPU time ({:?} elapsed)",
+            blobstore_key,
+            len,
+            cpu,
+            elapsed
+        );
     }
     ret
 }
