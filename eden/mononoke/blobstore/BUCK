@@ -254,7 +254,7 @@ rust_library(
 
 rust_library(
     name = "s3blob",
-    srcs = glob(["s3blob/src/*.rs"]),
+    srcs = glob(["s3blob/src/**/*.rs"]),
     autocargo = {"cargo_toml_dir": "s3blob"},
     deps = [
         "fbsource//third-party/rust:anyhow",
@@ -269,6 +269,7 @@ rust_library(
         "fbsource//third-party/rust:rusoto_s3",
         "fbsource//third-party/rust:rusoto_sts",
         "fbsource//third-party/rust:tokio",
+        "fbsource//third-party/rust:tracing",
         "//common/rust/shed/futures_stats:futures_stats",
         "//common/rust/shed/time_ext:time_ext",
         "//eden/mononoke/blobstore:blobstore",
