@@ -81,7 +81,7 @@ cpp_unittest(
         "fbsource//xplat/folly/io/async:async_base",
         "fbsource//xplat/folly/io/async:event_base_manager",
         "fbsource//xplat/folly/logging:logging",
-        "fbsource//xplat/folly/logging/test:test_handler",
+        "fbsource//xplat/folly/logging/testing:test_handler",
         "//eden/fs/service:server",
         "//eden/fs/testharness:test_server",
         "//thrift/lib/cpp2:server",

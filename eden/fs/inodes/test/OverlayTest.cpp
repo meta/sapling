@@ -20,7 +20,7 @@
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/io/FsUtil.h>
 #include <folly/io/IOBufQueue.h>
-#include <folly/logging/test/TestLogHandler.h>
+#include <folly/logging/testing/TestLogHandler.h>
 #include <folly/synchronization/Baton.h>
 #include <folly/synchronization/LifoSem.h>
 #include <folly/test/TestUtils.h>
