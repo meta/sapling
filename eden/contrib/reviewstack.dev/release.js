@@ -36,8 +36,8 @@ function replaceDevelopmentJavaScriptURLsWithProductionURLs(htmlFile) {
   // Key is the value in public/index.html; value is the path within the
   // corresponding Node module.
   const scriptURLMapping = {
-    'react@18.2.0/umd/react.development.min.js': 'react/umd/react.production.min.js',
-    'react-dom@18.2.0/umd/react-dom.development.min.js':
+    'react@18.3.1/umd/react.development.min.js': 'react/umd/react.production.min.js',
+    'react-dom@18.3.1/umd/react-dom.development.min.js':
       'react-dom/umd/react-dom.production.min.js',
     'history@5.3.0/umd/history.production.min.js': 'history/umd/history.production.min.js',
     'react-router@6.2.2/umd/react-router.development.js':
