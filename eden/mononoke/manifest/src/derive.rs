@@ -804,14 +804,9 @@ where
               }| {
             async move {
                 let reuse_first_parent_map = changes.is_empty()
-                    && (parents.len() <= 1
-                        || (justknobs::eval(
-                            "scm/mononoke:manifest_merge_reuse_identical_parent_maps",
-                            None,
-                            None,
-                        ) && parents.split_first().is_some_and(|(first, rest)| {
-                            rest.iter().all(|parent| first.is_identical_to(parent))
-                        })));
+                    && parents.split_first().is_none_or(|(first, rest)| {
+                        rest.iter().all(|parent| first.is_identical_to(parent))
+                    });
                 if reuse_first_parent_map {
                     return Ok((
                         MergeSubentriesResult {

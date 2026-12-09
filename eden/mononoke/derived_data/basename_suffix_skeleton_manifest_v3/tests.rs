@@ -5,7 +5,6 @@
  * GNU General Public License version 2.
  */
 
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -31,9 +30,6 @@ use filestore::FilestoreConfig;
 use fixtures::TestRepoFixture;
 use futures::TryStreamExt;
 use itertools::Itertools;
-use justknobs::test_helpers::JustKnobsInMemory;
-use justknobs::test_helpers::KnobVal;
-use justknobs::test_helpers::override_just_knobs;
 use manifest::ManifestOps;
 use memblob::Memblob;
 use mononoke_macros::mononoke;
@@ -217,31 +213,10 @@ async fn test_bssm_v3_repo_fixtures(fb: FacebookInit) {
     .unwrap();
 }
 
-fn set_reuse_identical_parent_maps(enabled: bool) {
-    override_just_knobs(JustKnobsInMemory::new(HashMap::from([(
-        "scm/mononoke:manifest_merge_reuse_identical_parent_maps".to_string(),
-        KnobVal::Bool(enabled),
-    )])));
-}
-
-#[mononoke::fbinit_test]
-async fn test_bssm_v3_merge_fixtures_reusing_identical_parent_maps(fb: FacebookInit) -> Result<()> {
-    set_reuse_identical_parent_maps(true);
-    futures::try_join!(
-        test_for_fixture::<fixtures::MergeEven>(fb),
-        test_for_fixture::<fixtures::MergeUneven>(fb),
-        test_for_fixture::<fixtures::UnsharedMergeEven>(fb),
-        test_for_fixture::<fixtures::UnsharedMergeUneven>(fb),
-        test_for_fixture::<fixtures::ManyDiamonds>(fb),
-    )?;
-    Ok(())
-}
-
 #[mononoke::fbinit_test]
 async fn test_bssm_v3_merges_with_removals_and_file_dir_replacements(
     fb: FacebookInit,
 ) -> Result<()> {
-    set_reuse_identical_parent_maps(true);
     let ctx = &CoreContext::test_mock(fb);
     let repo: TestRepo = TestRepoFactory::new(fb)?.build().await?;
 
@@ -282,10 +257,10 @@ async fn test_bssm_v3_merges_with_removals_and_file_dir_replacements(
     validate_all_commits(ctx, &repo).await
 }
 
-async fn derive_merge_over_wide_root(
+#[mononoke::fbinit_test]
+async fn test_bssm_v3_merge_reads_no_more_than_equivalent_single_parent_commit(
     fb: FacebookInit,
-    reuse_identical_parent_maps: bool,
-) -> Result<(RootBssmV3DirectoryId, u64)> {
+) -> Result<()> {
     let ctx = &CoreContext::test_mock(fb);
     let counters = Arc::new(BlobstoreCounters::new());
     let blobstore: Arc<dyn Blobstore> =
@@ -312,6 +287,10 @@ async fn derive_merge_over_wide_root(
     let merge = CreateCommitContext::new(ctx, &repo, vec![p0, p1])
         .commit()
         .await?;
+    let single_parent = CreateCommitContext::new(ctx, &repo, vec![p0])
+        .add_file("p1_only", "")
+        .commit()
+        .await?;
 
     let derived_data = repo.repo_derived_data();
     for parent in [p0, p1] {
@@ -319,33 +298,31 @@ async fn derive_merge_over_wide_root(
             .derive::<RootBssmV3DirectoryId>(ctx, parent, DerivationPriority::LOW)
             .await?;
     }
-    derived_data
-        .derive::<RootSkeletonManifestId>(ctx, merge, DerivationPriority::LOW)
-        .await?;
+    for cs_id in [merge, single_parent] {
+        derived_data
+            .derive::<RootSkeletonManifestId>(ctx, cs_id, DerivationPriority::LOW)
+            .await?;
+    }
 
-    set_reuse_identical_parent_maps(reuse_identical_parent_maps);
     counters.reset();
-    let root = derived_data
+    let merge_root = derived_data
         .derive::<RootBssmV3DirectoryId>(ctx, merge, DerivationPriority::LOW)
         .await?;
-    Ok((root, counters.snapshot().gets))
-}
+    let merge_gets = counters.snapshot().gets;
 
-#[mononoke::fbinit_test]
-async fn test_bssm_v3_merge_reusing_identical_parent_maps_reads_only_changed_paths(
-    fb: FacebookInit,
-) -> Result<()> {
-    let (root_merging_parents, gets_merging_parents) =
-        derive_merge_over_wide_root(fb, false).await?;
-    let (root_reusing_maps, gets_reusing_maps) = derive_merge_over_wide_root(fb, true).await?;
+    counters.reset();
+    let single_parent_root = derived_data
+        .derive::<RootBssmV3DirectoryId>(ctx, single_parent, DerivationPriority::LOW)
+        .await?;
+    let single_parent_gets = counters.snapshot().gets;
 
     assert_eq!(
-        root_reusing_maps, root_merging_parents,
-        "Both ways of deriving the merge must produce the same BSSM"
+        merge_root, single_parent_root,
+        "The merge and the single-parent commit have the same files, so they must have the same BSSM"
     );
     assert!(
-        gets_reusing_maps * 4 < gets_merging_parents,
-        "Reusing identical parent maps should read far fewer blobs: {gets_reusing_maps} reads, against {gets_merging_parents} without reuse"
+        merge_gets <= single_parent_gets * 2,
+        "Merging two parents that differ by one file each should read about as many blobs as a single-parent commit adding one file: {merge_gets} reads for the merge, {single_parent_gets} for the single-parent commit"
     );
     Ok(())
 }

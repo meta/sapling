@@ -499,7 +499,6 @@ rust_library(
         "//eden/mononoke/blobstore:counting_blob",
         "//eden/mononoke/blobstore:memblob",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
-        "//eden/mononoke/common/rust/justknobs_ext:justknobs",
         "//eden/mononoke/repo_attributes/bonsai_hg_mapping:bonsai_hg_mapping",
         "//eden/mononoke/repo_attributes/bookmarks:bookmarks",
         "//eden/mononoke/repo_attributes/commit_graph/commit_graph:commit_graph",

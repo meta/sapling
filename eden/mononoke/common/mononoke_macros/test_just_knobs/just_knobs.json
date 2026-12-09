@@ -42,7 +42,6 @@
     "scm/mononoke:disable_git_symbolic_refs_caching": false,
     "scm/mononoke:ignore_change_xrepo_mapping_extra": false,
     "scm/mononoke:scs_commit_find_files_disable_bssm": false,
-    "scm/mononoke:manifest_merge_reuse_identical_parent_maps": false,
     "scm/mononoke:scs_thriftcache_nocache_for_non_kcb_identities": false,
     "scm/mononoke:scs_thriftcache_nocache_for_proxied_callers": true,
     "scm/mononoke:sql_disable_auto_cache": false,
