@@ -1,0 +1,115 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+//! `get_or_load_repo` with repos the manifest does not list, defined by their
+//! entity in the `mononoke_repos` CPEntity tenant.
+
+use metaconfig_repo_entity::RepoEntityId;
+
+use super::*;
+
+const UNLISTED_REPO: &str = "unlisted/repo";
+const UNLISTED_REPO_ID: i32 = 7;
+
+/// Finding repos the manifest does not list by name, switched `on` for every
+/// repo.
+fn unlisted_repos_knob(on: bool) -> JustKnobsInMemory {
+    JustKnobsInMemory::new(HashMap::from([(
+        "scm/mononoke:resolve_unlisted_repos_by_name".to_string(),
+        KnobVal::Bool(on),
+    )]))
+}
+
+/// Manifest-mode configs listing only `a`, the entity of `unlisted/repo`
+/// serving this tier, and a lazy collection over a counting loader.
+fn unlisted_fixture() -> (
+    Arc<MononokeRepos<i32>>,
+    Arc<CountingLoader>,
+    Arc<MononokeConfigs>,
+) {
+    let mut manifest: TierManifest =
+        serde_json::from_str(&manifest_json(&[("a", git_path("a"))])).unwrap();
+    manifest.repos[0].repo_id = 1;
+    let mut entity: repos::RepoSpec =
+        serde_json::from_str(&spec_json(UNLISTED_REPO_ID, UNLISTED_REPO, true)).unwrap();
+    entity.tiers = vec![TIER.to_string()];
+    let source = Arc::new(TestSource::new());
+    source.insert_config(
+        MANIFEST_PATH,
+        &serde_json::to_string(&manifest).unwrap(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    source.insert_config(
+        &RepoEntityId::new(UNLISTED_REPO).config_path(),
+        &serde_json::to_string(&entity).unwrap(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    let store = ConfigStore::new(source, Duration::from_secs(3600), None);
+    let configs = Arc::new(
+        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
+            .expect("manifest mode constructs"),
+    );
+    let loader = Arc::new(CountingLoader::default());
+    let repos = Arc::new(MononokeRepos::new_lazy(loader.clone()));
+    (repos, loader, configs)
+}
+
+// FIXME: a repo the manifest does not list is unknown even while the knob is on for it and its
+// entity serves this tier, so a request can't build it without a manifest entry.
+#[mononoke::test]
+async fn test_get_or_load_repo_builds_an_unlisted_repo_from_its_entity() {
+    let (repos, loader, configs) = unlisted_fixture();
+    with_just_knobs_async(
+        unlisted_repos_knob(true),
+        async {
+            assert!(
+                get_or_load_repo_in(&repos, &configs, UNLISTED_REPO)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "FIXME: should be built from its entity",
+            );
+            assert!(
+                repos.get_by_id(UNLISTED_REPO_ID).is_none(),
+                "FIXME: should get a placeholder with the entity's repo id",
+            );
+            assert_eq!(
+                loader.loads.load(Ordering::SeqCst),
+                0,
+                "FIXME: should be built once"
+            );
+        }
+        .boxed(),
+    )
+    .await;
+}
+
+// With the knob off for it, a repo the manifest does not list stays unknown and its entity is
+// not read.
+#[mononoke::test]
+async fn test_get_or_load_repo_reads_no_entity_with_the_knob_off() {
+    let (repos, loader, configs) = unlisted_fixture();
+    with_just_knobs_async(
+        unlisted_repos_knob(false),
+        async {
+            assert!(
+                get_or_load_repo_in(&repos, &configs, UNLISTED_REPO)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                configs.live_repo_spec(UNLISTED_REPO).is_none(),
+                "its entity must not be subscribed",
+            );
+            assert!(repos.iter_names().next().is_none(), "no placeholder");
+            assert_eq!(loader.loads.load(Ordering::SeqCst), 0);
+        }
+        .boxed(),
+    )
+    .await;
+}

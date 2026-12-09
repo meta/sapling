@@ -1492,3 +1492,6 @@ async fn test_poll_traced_shows_where_a_future_waits() {
         );
     }
 }
+
+#[cfg(fbcode_build)]
+mod facebook;
