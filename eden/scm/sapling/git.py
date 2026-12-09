@@ -186,27 +186,7 @@ def clone(ui, url, destpath=None, update=True, pullnames=None, submodule=None):
             repo = initgit(repo, "git")
             if url:
                 if pullnames is None:
-                    ls_remote_args = ["ls-remote", "--symref", url, "HEAD"]
-                    symref_head_output = callgit(repo, ls_remote_args).decode("utf-8")
-                    default_branch = parse_symref_head(symref_head_output)
-                    if default_branch:
-                        pullnames = [default_branch]
-                    elif not symref_head_output:
-                        # Empty string: may be empty repo?
-                        pass
-                    else:
-                        ui.status_err(
-                            _("could not parse output of '%s': %s")
-                            % (
-                                " ".join(ls_remote_args),
-                                symref_head_output,
-                            )
-                        )
-
-                if pullnames is None:
-                    # If `git ls-remote --symref <url> HEAD` failed to yield a name,
-                    # fall back to the using the names in the config.
-                    pullnames = bookmod.selectivepullbookmarknames(repo)
+                    pullnames = default_pullnames(repo, url)
 
                 update_publicheads(repo, pullnames)
 
@@ -220,7 +200,11 @@ def clone(ui, url, destpath=None, update=True, pullnames=None, submodule=None):
                         pullnames.append(update)
 
                 pullnames = util.dedup(pullnames)
-                pull(repo, "default", names=pullnames, nodes=nodes)
+                failed = pull(repo, "default", names=pullnames, nodes=nodes)
+                # A requested commit hash that wasn't fetched is reported as
+                # unknown below, and its callers reuse the repo.
+                if failed and not nodes:
+                    raise error.Abort(_("git fetch was not successful"))
         except Exception:
             repo = None
             raise
@@ -233,6 +217,28 @@ def clone(ui, url, destpath=None, update=True, pullnames=None, submodule=None):
         if node is not None and node != nullid:
             hg.updatetotally(repo.ui, repo, node, None)
     return repo
+
+
+def default_pullnames(repo, url):
+    """Names to pull from url by default: the branch its HEAD points to, or the
+    configured names if HEAD doesn't name a branch."""
+    ls_remote_args = ["ls-remote", "--symref", "--", url, "HEAD"]
+    symref_head_output = callgit(repo, ls_remote_args).decode("utf-8")
+    default_branch = parse_symref_head(symref_head_output)
+    if default_branch:
+        return [default_branch]
+    # Empty string: may be empty repo?
+    if symref_head_output:
+        repo.ui.status_err(
+            _("could not parse output of '%s': %s")
+            % (
+                " ".join(ls_remote_args),
+                symref_head_output,
+            )
+        )
+    # If `git ls-remote --symref <url> HEAD` failed to yield a name,
+    # fall back to the using the names in the config.
+    return bookmod.selectivepullbookmarknames(repo)
 
 
 def try_get_node(maybe_hex: str) -> Optional[bytes]:

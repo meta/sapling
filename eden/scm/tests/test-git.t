@@ -304,6 +304,28 @@ Test clone using scp-like path:
   default = ssh://localhost/gitrepo2
 #endif
 
+Test clone when the fetch fails:
+
+  $ git config --global uploadpack.packObjectsHook false
+  $ sl clone -q --git "file://$TESTTMP/gitrepo" failed-clone > fetch.log 2>&1
+  [255]
+  $ grep 'git fetch was not successful' fetch.log
+  abort: git fetch was not successful
+  $ test ! -e failed-clone
+  $ sl clone -q --git -u foo "file://$TESTTMP/gitrepo" failed-clone > fetch.log 2>&1
+  [255]
+  $ git config --global --unset uploadpack.packObjectsHook
+  $ grep 'git fetch was not successful' fetch.log
+  abort: git fetch was not successful
+  $ test ! -e failed-clone
+
+Test clone when the source starts with a dash:
+
+  $ sl clone -q --git -- --upload-pack=x:y dash-clone > dash.log 2>&1
+  [255]
+  $ grep -o 'strange hostname' dash.log
+  strange hostname
+
 Test clone when destination is a file:
 
   $ touch "$TESTTMP/already_exists"
