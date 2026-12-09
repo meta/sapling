@@ -1,5 +1,3 @@
-load("@fbcode//clifoundation/cli_target/buck_defs:cli.bzl", "cli")
-load("@fbcode//clifoundation/cli_target/buck_defs:dotslash.bzl", "dotslash")
 load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
 load("@fbsource//tools/build_defs:rust_binary.bzl", "rust_binary")
 load("//registry:defs.bzl", "rpm")
@@ -120,56 +118,4 @@ rpm.builder(
         ),
     ],
     summary = "Source Control Service Client",
-)
-
-dotslash.builder(
-    name = "scsc.clideployer",
-    conveyor = cli.conveyor(
-        frequency = cli.frequency.WEEKLY,
-        holiday_countries = [
-            cli.holiday_country.UNITED_KINGDOM,
-        ],
-        timezone = "Europe/London",
-    ),
-    destinations = [
-        cli.destination(
-            branch = "master",
-            paths = [
-                "fbcode/scm/service/client/scsc",
-                "tools/scm/scsc",
-            ],
-            repository = cli.repository.FBSOURCE,
-        ),
-        cli.destination(
-            branch = "master",
-            paths = [
-                "chef/cookbooks/secure/fb_mercurial_client/files/default/scsc",
-                "chef/itchef/cookbooks/core/cpe_mercurial/files/default/scsc",
-            ],
-            repository = cli.repository.OPSFILES,
-        ),
-    ],
-    metadata = cli.metadata(
-        binary_name = "scsc",
-        criticality = cli.criticality(
-            level = cli.level.NOT_CRITICAL,
-        ),
-        description = "Mononoke Source Control Service Client",
-        executable = ":scsc",
-    ),
-    platforms = [
-        cli.platform.linux(
-            architectures = [
-                cli.architecture.AARCH64,
-                cli.architecture.X86_64,
-            ],
-        ),
-        cli.platform.macos(
-            architectures = [
-                cli.architecture.AARCH64,
-            ],
-        ),
-        cli.platform.windows(),
-    ],
-    schedule_name = "scsc",
 )
