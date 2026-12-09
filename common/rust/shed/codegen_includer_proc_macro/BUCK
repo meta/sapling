@@ -30,10 +30,10 @@ rust_library(
 rust_unittest(
     name = "tests",
     srcs = glob(["tests/**/*.rs"]),
-    crate_root = "tests/main.rs",
-    env = {
+    compile_env = {
         "OUT_DIR": "tests/fixtures/",
     },
+    crate_root = "tests/main.rs",
     deps = [
         ":codegen_includer_proc_macro",
     ],
