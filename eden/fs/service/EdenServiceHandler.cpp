@@ -3033,15 +3033,9 @@ void EdenServiceHandler::sync_changesSinceV2(
             toSequence = current.sequenceID;
           }
 
-          if (current.isPrjfsDirectoryRename) {
-            // The deltas ProjFS journals for the old and new paths already
-            // report this rename.
-            return true;
-          }
-
           // A caller without root keeps what the path filters below report.
           if (!root.empty() && current.type == dtype_t::Dir &&
-              current.isPath2Valid) {
+              (current.isPath2Valid || current.isPrjfsDirectoryRename)) {
             switch (classifyScopeMove(
                 current.path1, current.path2, root, watchedRoots)) {
               case ScopeMove::Lost:
@@ -3079,6 +3073,11 @@ void EdenServiceHandler::sync_changesSinceV2(
               case ScopeMove::None:
                 break;
             }
+          }
+          if (current.isPrjfsDirectoryRename) {
+            // The deltas ProjFS journals for the old and new paths already
+            // report this rename.
+            return true;
           }
 
           // Check if it's a notifications state event.
