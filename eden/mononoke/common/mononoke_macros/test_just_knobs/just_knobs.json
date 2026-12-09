@@ -90,6 +90,7 @@
     "scm/mononoke:path_acls_log_authorization_detail": true,
     "scm/mononoke:enable_server_side_path_acls": false,
     "scm/mononoke:enable_megarepo_bookmark_logging": true,
+    "scm/mononoke:enable_x_repo_sync_job_bookmark_logging": true,
     "scm/mononoke:megarepo_derive_remotely": false,
     "scm/mononoke:megarepo_reject_divergent_config_reinsert": false,
     "scm/mononoke:xrepo_sync_disable_all_syncs": false,

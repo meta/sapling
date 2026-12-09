@@ -16,9 +16,9 @@ use anyhow::bail;
 use anyhow::format_err;
 use blobstore::Loadable;
 use bookmarks::BookmarkKey;
+use bookmarks::BookmarkKind;
 use bookmarks::BookmarkUpdateLogEntry;
 use bookmarks::BookmarkUpdateReason;
-use bookmarks::BookmarksRef;
 use bulk_derivation::BulkDerivation;
 use commit_graph::CommitGraphRef;
 use content_manifest_derivation::RootContentManifestId;
@@ -52,6 +52,9 @@ use indicatif::ProgressStyle;
 use metaconfig_types::CommitSyncConfigVersion;
 use mononoke_types::ChangesetId;
 use mononoke_types::Timestamp;
+use repo_update_logger::BookmarkInfo;
+use repo_update_logger::BookmarkOperation;
+use repo_update_logger::log_bookmark_operation;
 use scuba_ext::FutureStatsScubaExt;
 use scuba_ext::MononokeScubaSampleBuilder;
 use tracing::trace;
@@ -952,7 +955,7 @@ async fn check_if_independent_branch_and_return(
 
 async fn delete_bookmark(
     ctx: CoreContext,
-    repo: &impl BookmarksRef,
+    repo: &impl Repo,
     bookmark: &BookmarkKey,
 ) -> Result<(), Error> {
     let mut book_txn = repo.bookmarks().create_transaction(ctx.clone());
@@ -965,6 +968,13 @@ async fn delete_bookmark(
         let res = book_txn.commit().await?.is_some();
 
         if res {
+            log_bookmark_move(
+                &ctx,
+                repo,
+                bookmark,
+                BookmarkOperation::Delete(bookmark_value),
+            )
+            .await;
             Ok(())
         } else {
             Err(format_err!("failed to delete a bookmark"))
@@ -980,7 +990,7 @@ async fn delete_bookmark(
 
 async fn move_or_create_bookmark(
     ctx: &CoreContext,
-    repo: &impl BookmarksRef,
+    repo: &impl Repo,
     bookmark: &BookmarkKey,
     cs_id: ChangesetId,
 ) -> Result<(), Error> {
@@ -990,7 +1000,7 @@ async fn move_or_create_bookmark(
         .await?;
 
     let mut book_txn = repo.bookmarks().create_transaction(ctx.clone());
-    match maybe_bookmark_val {
+    let operation = match maybe_bookmark_val {
         Some(old_bookmark_val) => {
             book_txn.update(
                 bookmark,
@@ -998,18 +1008,43 @@ async fn move_or_create_bookmark(
                 old_bookmark_val,
                 BookmarkUpdateReason::XRepoSync,
             )?;
+            BookmarkOperation::Update(old_bookmark_val, cs_id)
         }
         None => {
             book_txn.create(bookmark, cs_id, BookmarkUpdateReason::XRepoSync)?;
+            BookmarkOperation::Create(cs_id)
         }
-    }
+    };
     let res = book_txn.commit().await?.is_some();
 
     if res {
+        log_bookmark_move(ctx, repo, bookmark, operation).await;
         Ok(())
     } else {
         Err(format_err!("failed to move or create a bookmark"))
     }
+}
+
+async fn log_bookmark_move(
+    ctx: &CoreContext,
+    repo: &impl Repo,
+    bookmark: &BookmarkKey,
+    operation: BookmarkOperation,
+) {
+    if !justknobs::eval(
+        "scm/mononoke:enable_x_repo_sync_job_bookmark_logging",
+        None,
+        Some(repo.repo_identity().name()),
+    ) {
+        return;
+    }
+    let info = BookmarkInfo {
+        bookmark_name: bookmark.clone(),
+        bookmark_kind: BookmarkKind::PullDefaultPublishing,
+        operation,
+        reason: BookmarkUpdateReason::XRepoSync,
+    };
+    log_bookmark_operation(ctx, repo, &info).await;
 }
 
 async fn derive_initial_import_batch<R: Repo>(

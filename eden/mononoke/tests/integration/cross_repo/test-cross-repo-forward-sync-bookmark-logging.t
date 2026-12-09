@@ -50,7 +50,28 @@ Delete it and forward-sync the deletion.
   $ mononoke_admin bookmarks -R large-mon list | grep -c 'bookprefix/feature' || true
   0
 
-FIXME: the sync job created, moved and deleted bookmarks in the large repo, but
-none of those moves reached the bookmark Scribe category.
+Each move the sync job made in the large repo reached the bookmark Scribe
+category.
 
   $ xreposync_bookmark_log
+  large-mon	bookprefix/feature	create
+  large-mon	bookprefix/feature	update
+  large-mon	bookprefix/feature	delete
+
+With the killswitch off, forward-synced moves are not logged.
+
+  $ merge_just_knobs <<EOF
+  > {
+  >   "bools": {
+  >     "scm/mononoke:enable_x_repo_sync_job_bookmark_logging": false
+  >   }
+  > }
+  > EOF
+  $ quiet mononoke_admin bookmarks -R small-mon set feature "$S_C"
+  $ x_repo_sync_once
+  [INFO] processing log entry #* (glob)
+  $ mononoke_admin bookmarks -R large-mon get bookprefix/feature > /dev/null
+  $ xreposync_bookmark_log
+  large-mon	bookprefix/feature	create
+  large-mon	bookprefix/feature	update
+  large-mon	bookprefix/feature	delete

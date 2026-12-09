@@ -38,6 +38,7 @@ rust_binary(
         "//eden/mononoke/features/commit_rewriting/backsyncer:backsyncer",
         "//eden/mononoke/features/commit_rewriting/live_commit_sync_config:live_commit_sync_config",
         "//eden/mononoke/features/cross_repo_sync:cross_repo_sync",
+        "//eden/mononoke/features/repo_update_logger:repo_update_logger",
         "//eden/mononoke/megarepo_api:pushredirect",
         "//eden/mononoke/metaconfig:metaconfig_types",
         "//eden/mononoke/mononoke_api:mononoke_api",

@@ -39,6 +39,7 @@ mutable_counters = { version = "0.1.0", path = "../../../repo_attributes/mutable
 pushredirect = { version = "0.1.0", path = "../../../megarepo_api/pushredirect" }
 regex = "1.13.1"
 repo_identity = { version = "0.1.0", path = "../../../repo_attributes/repo_identity" }
+repo_update_logger = { version = "0.1.0", path = "../../repo_update_logger" }
 sapling-clientinfo = { version = "0.1.0", path = "../../../../scm/lib/clientinfo" }
 scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
 sharding_ext = { version = "0.1.0", path = "../../../cmdlib/sharding_ext" }
