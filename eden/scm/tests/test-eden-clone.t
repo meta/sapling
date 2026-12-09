@@ -85,6 +85,16 @@ test rust clone
   $ [ -f $TESTTMP/hemlo/.sl/config.dynamic ]
   [1]
 
+With edenfs.match-backing-repo-dot-dir, which open-source builds turn on, a
+checkout's dot dir is named after its backing repo's and not after the identity
+that the command runs as.
+
+  $ cd $TESTTMP
+  $ HGIDENTITY=hg sl clone -q eager://$TESTTMP/e1 hgident --config remotenames.selectivepulldefault='master, stable'
+  $ test -d hgident/.hg
+  $ HGIDENTITY=hg sl clone -q eager://$TESTTMP/e1 slident --config remotenames.selectivepulldefault='master, stable' --config edenfs.match-backing-repo-dot-dir=true
+  $ test -d slident/.sl
+
 test rust clone with test instead of eager
   $ cd $TESTTMP
   $ sl clone test:e1 testo1 --config remotefilelog.reponame=aname -q

@@ -169,6 +169,15 @@ pub fn eden_clone(
         working_copy.as_os_str(),
     ]);
 
+    // The EdenFS CLI names a new checkout's dot dir from this variable, and
+    // `.hg` without it, which an open source `sl` can't open.
+    if config.get_or_default::<bool>("edenfs", "match-backing-repo-dot-dir")? {
+        clone_command.env(
+            "SL_REPO_IDENTITY",
+            repo.ident().dot_dir().trim_start_matches('.'),
+        );
+    }
+
     if let Some(rev) = target {
         clone_command.args(["-r", &rev.to_hex()]);
         // `--skip-commit-resolve` requires the commit in the local changelog. Without

@@ -17,6 +17,7 @@ default-flags=user short-date
 command=edenfsctl
 legacy_command=edenfsctl
 backing-repos-dir=~/.eden-backing-repos
+match-backing-repo-dot-dir=true
 
 [fsmonitor]
 # TODO: T130638905 Update this
