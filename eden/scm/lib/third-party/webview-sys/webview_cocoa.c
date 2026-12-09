@@ -2,7 +2,9 @@
 
 #include <objc/objc-runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <dlfcn.h>
 #include <limits.h>
+#include <stdio.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wincompatible-pointer-types"
@@ -268,8 +270,29 @@ static void make_nav_policy_decision(id self, SEL cmd, id webView, id response,
   }
 }
 
+/***
+ AppKit and WebKit classes are only looked up by name, so no symbol from either
+ framework is referenced and the linker may drop them as unused dylibs. Since
+ macOS 27 nothing else loads them, so load them explicitly.
+ ***/
+static int webview_load_frameworks(void) {
+  dlopen("/System/Library/Frameworks/AppKit.framework/AppKit",
+         RTLD_LAZY | RTLD_GLOBAL);
+  dlopen("/System/Library/Frameworks/WebKit.framework/WebKit",
+         RTLD_LAZY | RTLD_GLOBAL);
+  if (objc_getClass("NSWindow") == NULL ||
+      objc_getClass("WKWebView") == NULL) {
+    fprintf(stderr, "webview: could not load AppKit/WebKit: %s\n", dlerror());
+    return -1;
+  }
+  return 0;
+}
+
 WEBVIEW_API int webview_init(webview_t w) {
   struct cocoa_webview* wv = (struct cocoa_webview*)w;
+  if (webview_load_frameworks() != 0) {
+    return -1;
+  }
   wv->priv.pool = ((id(*)(id, SEL))objc_msgSend)((id)objc_getClass("NSAutoreleasePool"),
                               sel_registerName("new"));
   ((id(*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"),

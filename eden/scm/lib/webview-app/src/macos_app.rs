@@ -100,7 +100,7 @@ fn start_webview_app(force_foreground: bool) -> anyhow::Result<()> {
     let width = 1280;
     let height = 720;
 
-    app.run_webview_sys(&server_output.url, width, height);
+    app.run_webview_sys(&server_output.url, width, height)?;
     std::process::exit(0);
 }
 
@@ -186,7 +186,7 @@ impl ISLAppBundle {
 
     /// Open a browser window using webview-sys.
     /// Block until the webview is closed.
-    pub(crate) fn run_webview_sys(&self, url: &str, width: i32, height: i32) {
+    pub(crate) fn run_webview_sys(&self, url: &str, width: i32, height: i32) -> anyhow::Result<()> {
         // Use webview-sys directly in this process.
         let url_cstr = std::ffi::CString::new(url).unwrap_or_default();
         unsafe {
@@ -212,6 +212,9 @@ impl ISLAppBundle {
                 Some(handle_webview_invoke),
                 std::ptr::null_mut(),
             );
+            if inner.is_null() {
+                anyhow::bail!("could not create native webview (is WebKit available?)");
+            }
             loop {
                 let should_exit = webview_sys::webview_loop(inner, 1);
                 if should_exit != 0 {
@@ -219,6 +222,7 @@ impl ISLAppBundle {
                 }
             }
         }
+        Ok(())
     }
 }
 
