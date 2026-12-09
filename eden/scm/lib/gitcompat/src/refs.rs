@@ -242,11 +242,7 @@ fn is_refname_component_valid(name: &str) -> bool {
 
     // - it ends with a "/"
     // - it ends with ".lock"
-    if ["/", ".lock"].iter().any(|p| name.ends_with(p)) {
-        return false;
-    }
-
-    true
+    !["/", ".lock"].iter().any(|p| name.ends_with(p))
 }
 
 // Implementation details used by list_references().
