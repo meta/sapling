@@ -308,9 +308,5 @@ async fn change_the_same_in_parent(
         return Ok(false);
     };
 
-    if child_file_change.content_id() != Some(parent_manifest_file.content_id) {
-        return Ok(false);
-    }
-
-    Ok(true)
+    Ok(child_file_change.content_id() == Some(parent_manifest_file.content_id))
 }
