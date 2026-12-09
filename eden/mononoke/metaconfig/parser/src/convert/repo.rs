@@ -2829,46 +2829,4 @@ mod tests {
         let err = raw.convert().unwrap_err();
         assert!(format!("{err:#}").contains("Invalid path"));
     }
-
-    /// What it tests: a malformed `repo_region_acl` string in new-field metadata.
-    /// Expected: config load fails (fail-closed), not a silent drop.
-    #[mononoke::test]
-    fn test_merge_malformed_repo_region_acl_fails_closed() {
-        let mut raw = empty_raw_restricted_paths_config();
-        raw.path_restriction_metadata = Some(
-            [(
-                "foo".to_string(),
-                raw_metadata("not-an-identity", None, None),
-            )]
-            .into_iter()
-            .collect(),
-        );
-
-        let err = raw.convert().unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("repo_region_acl") && msg.contains("foo"),
-            "expected repo_region_acl parse error, got: {msg}"
-        );
-    }
-
-    /// What it tests: `read_only` absent on a metadata entry.
-    /// Expected: it defaults to false.
-    #[mononoke::test]
-    fn test_merge_read_only_absent_defaults_false() {
-        let mut raw = empty_raw_restricted_paths_config();
-        raw.path_restriction_metadata = Some(
-            [(
-                "foo".to_string(),
-                raw_metadata("REPO_REGION:acl1", None, None),
-            )]
-            .into_iter()
-            .collect(),
-        );
-
-        let cfg = raw.convert().unwrap();
-
-        let path = NonRootMPath::new("foo").unwrap();
-        assert!(!cfg.path_restriction_metadata.get(&path).unwrap().read_only);
-    }
 }

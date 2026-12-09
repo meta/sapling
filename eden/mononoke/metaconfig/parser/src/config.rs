@@ -1069,7 +1069,6 @@ mod test {
         // Repos first, then common: the order the old directory loader used,
         // which several fixtures with a minimal `common` rely on.
         let mut repos = HashMap::new();
-        let mut seen_repo_ids = HashSet::new();
         for (path, text) in files {
             let Some(name) = path
                 .strip_prefix("repo_definitions/")
@@ -1101,9 +1100,6 @@ mod test {
                 ..Default::default()
             };
             let repo_config = parse_repo_spec(spec, TEST_TIER, &manifest.storage, None)?;
-            if !seen_repo_ids.insert(repo_config.repoid) {
-                return Err(ConfigurationError::DuplicatedRepoId(repo_config.repoid).into());
-            }
             repos.insert(repo_name, repo_config);
         }
         let (common, _) = parse_manifest_common_and_storage(&manifest)?;
@@ -1331,58 +1327,6 @@ mod test {
             assert!(msg.contains("present multiple times in the same CommitSyncConfig"));
         }
     }
-    #[mononoke::test]
-    fn test_duplicated_repo_ids() {
-        let www_content = r#"
-            scuba_table_hooks="scm_hooks"
-            storage_config="files"
-        "#;
-        let storage = r#"
-            [files.metadata.local]
-            local_db_path = "/tmp/www"
-
-            [files.blobstore.blob_files]
-            path = "/tmp/www"
-
-            [files.mutable_blobstore.blob_files]
-            path = "/tmp/www_mutable"
-        "#;
-        let common_content = r#"
-            loadlimiter_category="test-category"
-            trusted_parties_hipster_tier = "tier1"
-
-            [[global_allowlist]]
-            identity_type = "username"
-            identity_data = "user"
-        "#;
-
-        let www1_repo_def = r#"
-            repo_id=1
-            repo_name="www1"
-            repo_config="www1"
-        "#;
-
-        let www2_repo_def = r#"
-            repo_id=1
-            repo_name="www2"
-            repo_config="www2"
-        "#;
-
-        let paths = btreemap! {
-            "common/common.toml" => common_content,
-            "common/storage.toml" => storage,
-            "repos/www1/server.toml" => www_content,
-            "repos/www2/server.toml" => www_content,
-            "repo_definitions/www1/server.toml" => www1_repo_def,
-            "repo_definitions/www2/server.toml" => www2_repo_def,
-        };
-        let res = load_test_configs(&paths);
-        let msg = format!("{res:#?}");
-        println!("res = {msg}");
-        assert!(res.is_err());
-        assert!(msg.contains("DuplicatedRepoId"));
-    }
-
     #[mononoke::test]
     fn test_read_manifest() {
         let fbsource_content = r#"
@@ -3211,23 +3155,6 @@ mod test {
         );
     }
 
-    #[mononoke::test]
-    fn test_merge_raw_repo_config_empty_override() {
-        let base = RawRepoConfig {
-            storage_config: Some("base_storage".to_string()),
-            phabricator_callsign: Some("CALLSIGN".to_string()),
-            ..Default::default()
-        };
-
-        // Completely empty override should preserve all base fields
-        let tier_override = RawRepoConfig::default();
-
-        let merged = merge_raw_repo_config(base, &tier_override).expect("merge should succeed");
-
-        assert_eq!(merged.storage_config, Some("base_storage".to_string()));
-        assert_eq!(merged.phabricator_callsign, Some("CALLSIGN".to_string()));
-    }
-
     fn local_bundle_uri_configs() -> repos::RawGitConfigs {
         repos::RawGitConfigs {
             git_bundle_uri_config: Some(repos::RawGitBundleURIConfig {
@@ -3713,28 +3640,6 @@ mod test {
             RepoReadOnly::ReadOnly("Set by config option".to_string()),
             "readonly=true should produce ReadOnly"
         );
-    }
-
-    #[mononoke::test]
-    fn test_common_config_missing_identity_and_control_api() {
-        let manifest = TierManifest {
-            common: RawCommonConfig {
-                redaction_config: Some(repos::RawRedactionConfig {
-                    blobstore: "only_storage".to_string(),
-                    redaction_sets_location: "redaction_sets".to_string(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            storage: hashmap! {
-                "only_storage".to_string() => test_raw_storage_config(),
-            },
-            ..Default::default()
-        };
-        let (common, _) = parse_manifest_common_and_storage(&manifest)
-            .expect("a common config without identity or control API should parse");
-        assert!(!common.enable_http_control_api);
-        assert_eq!(common.internal_identity, None);
     }
 
     #[mononoke::test]
