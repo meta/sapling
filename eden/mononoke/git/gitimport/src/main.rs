@@ -324,6 +324,11 @@ struct GitimportArgs {
     /// cascade. See `GitimportPreferences::persist_partial_mappings`.
     #[clap(long)]
     persist_partial_mappings: bool,
+    /// Sign Scribe writes, such as new commit and bookmark notifications, as
+    /// `SANDCASTLE_TAG:<TAG>` instead of the process's first user or service identity.
+    /// Use when the job's tag, not its shared service identity, is granted write access.
+    #[clap(long)]
+    scribe_write_sandcastle_tag: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -476,6 +481,14 @@ async fn async_main(
 ) -> Result<(), Error> {
     let args: GitimportArgs = app.args()?;
     log_import_phase(args.log_import_phases, "startup", &mut phase_started);
+    #[cfg(fbcode_build)]
+    if let Some(tag) = &args.scribe_write_sandcastle_tag {
+        write_cat::set_signer(cryptocat::Identity {
+            id_type: cryptocat::auth_consts::SANDCASTLE_TAG.into(),
+            id_data: tag.clone(),
+            ..Default::default()
+        })?;
+    }
     if args.persistent {
         return session::run(&app, &args, phase_started, lifecycle_timing)
             .await
