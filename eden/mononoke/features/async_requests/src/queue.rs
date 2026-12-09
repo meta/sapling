@@ -233,11 +233,7 @@ impl AsyncMethodRequestQueue {
         // We need to have dequeued the new request to know its type, so
         // it will be included in the count. So this check is > rather than
         // >= to allow for this.
-        if current_count > max_concurrent {
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(current_count > max_concurrent)
     }
 
     pub async fn enqueue<P: ThriftParams>(
