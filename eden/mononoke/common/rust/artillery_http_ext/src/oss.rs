@@ -16,6 +16,16 @@ pub const LOG_TO_REQUEST_BLOCK: &str = "log_to_request_block";
 
 pub struct ArtilleryTraceGuard;
 
+impl ArtilleryTraceGuard {
+    pub fn name_request_block(&self, _name: &str) {}
+
+    pub fn take_request_block_end(&mut self) -> Option<RequestBlockEnd> {
+        None
+    }
+}
+
+pub struct RequestBlockEnd;
+
 pub fn tracing_layer<S>(_fb: FacebookInit) -> Option<Box<dyn Layer<S> + Send + Sync + 'static>>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,

@@ -9,8 +9,10 @@ use std::sync::OnceLock;
 
 use fbinit::FacebookInit;
 use trace_context::ObservabilityFlags;
+use trace_context::TraceContext;
 use trace_context::TraceContextStore;
 use trace_objects::Block;
+use trace_objects::BlockProperties;
 use trace_objects::Properties;
 use trace_objects::Timestamp;
 use tracer::ManagedTraceScopeGuard;
@@ -64,29 +66,71 @@ pub struct ArtilleryTraceGuard {
     /// last `TraceContext` reference goes. Spawned tasks inherit that context,
     /// so background work outliving the request would hold the block open and
     /// the trace would be built with its end equal to its start.
-    request_block: Option<Block>,
+    request_block: Option<RequestBlock>,
+}
+
+/// A request block and the trace context whose request block it is. The
+/// context ends the block when its last reference goes, so whoever is to end
+/// the block holds the context until then.
+struct RequestBlock {
+    block: Block,
+    _context: TraceContext,
 }
 
 impl ArtilleryTraceGuard {
     /// Must be called on the thread that started or continued the trace, while
     /// its context is still current.
-    fn new(fb: FacebookInit, trace: ManagedTraceScopeGuard) -> Self {
+    pub(crate) fn new(fb: FacebookInit, trace: ManagedTraceScopeGuard) -> Self {
         let request_block = TraceContextStore::get_default(fb)
             .get_current_trace_context()
-            .and_then(|context| context.get_request_block().upgrade());
+            .and_then(|context| {
+                let block = context.get_request_block().upgrade()?;
+                Some(RequestBlock {
+                    block,
+                    _context: context,
+                })
+            });
 
         Self {
             trace,
             request_block,
         }
     }
+
+    /// Names the request block. A continued trace's request block has no name
+    /// of its own, so trace readers fall back to the caller's edge or to the
+    /// service id.
+    pub fn name_request_block(&self, name: &str) {
+        if let Some(request_block) = &self.request_block {
+            let mut props = BlockProperties::new();
+            props.set_name(name);
+            request_block.block.annotate(&props);
+        }
+    }
+
+    /// Hands the end of the request block to the caller, so that it can end
+    /// the block when the response body is sent rather than when the guard
+    /// drops.
+    pub fn take_request_block_end(&mut self) -> Option<RequestBlockEnd> {
+        self.request_block.take().map(RequestBlockEnd)
+    }
 }
 
 impl Drop for ArtilleryTraceGuard {
     fn drop(&mut self) {
-        if let Some(block) = &self.request_block {
-            block.end_block(Timestamp::now());
+        if let Some(request_block) = &self.request_block {
+            request_block.block.end_block(Timestamp::now());
         }
+    }
+}
+
+/// The end of a request block taken from its [`ArtilleryTraceGuard`]: the
+/// block ends when this drops.
+pub struct RequestBlockEnd(RequestBlock);
+
+impl Drop for RequestBlockEnd {
+    fn drop(&mut self) {
+        self.0.block.end_block(Timestamp::now());
     }
 }
 

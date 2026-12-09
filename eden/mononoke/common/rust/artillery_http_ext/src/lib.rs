@@ -22,6 +22,8 @@ pub use facebook::ArtilleryTraceGuard;
 #[cfg(fbcode_build)]
 pub use facebook::LOG_TO_REQUEST_BLOCK;
 #[cfg(fbcode_build)]
+pub use facebook::RequestBlockEnd;
+#[cfg(fbcode_build)]
 use facebook::annotate_request_block;
 #[cfg(fbcode_build)]
 pub use facebook::continue_trace_from_context;
@@ -37,6 +39,8 @@ pub use facebook::tracing_layer;
 pub use oss::ArtilleryTraceGuard;
 #[cfg(not(fbcode_build))]
 pub use oss::LOG_TO_REQUEST_BLOCK;
+#[cfg(not(fbcode_build))]
+pub use oss::RequestBlockEnd;
 #[cfg(not(fbcode_build))]
 use oss::annotate_request_block;
 #[cfg(not(fbcode_build))]
@@ -203,6 +207,30 @@ mod tests {
             || landed_commit_hashes_enabled("repo")
         ));
         annotate_landed_commits(fb, &commits(5));
+    }
+
+    #[cfg(fbcode_build)]
+    #[mononoke::fbinit_test]
+    fn a_continued_trace_hands_over_its_request_block_end(fb: FacebookInit) {
+        let mut inbound = tracer::parse_traceparent_to_context(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .expect("a well-formed traceparent should parse");
+        tracer::add_policy_to_context(inbound.pin_mut(), "mononoke_scm");
+        let trace = tracer::Tracer::new(fb, "mononoke_scm")
+            .continue_managed_trace(&inbound)
+            .expect("continuation bypasses sampling, so it must succeed");
+        let mut guard = facebook::ArtilleryTraceGuard::new(fb, trace);
+
+        guard.name_request_block("/edenapi/repo/trees");
+        assert!(
+            guard.take_request_block_end().is_some(),
+            "a continued trace has a request block"
+        );
+        assert!(
+            guard.take_request_block_end().is_none(),
+            "the end is handed over once, so the guard no longer ends the block"
+        );
     }
 
     #[cfg(fbcode_build)]

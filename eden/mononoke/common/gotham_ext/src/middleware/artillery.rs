@@ -6,13 +6,19 @@
  */
 
 use std::env;
+use std::io;
+use std::pin::Pin;
 use std::sync::OnceLock;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
 
 use artillery_http_ext::ArtilleryTraceGuard;
 use artillery_http_ext::continue_trace_from_context;
 use artillery_http_ext::start_trace;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 #[cfg(fbcode_build)]
 use context_prop_const::ContextpropCore::ArtilleryPropagatedContext;
 use fbinit::FacebookInit;
@@ -22,7 +28,12 @@ use gotham::state::State;
 use gotham_derive::StateData;
 use http::HeaderMap;
 use http::Response;
+use http::Uri;
+use http_body::Frame;
+use http_body::SizeHint;
+use pin_project::pin_project;
 
+use crate::handler::ClientRequestPath;
 use crate::middleware::Middleware;
 
 /// Inbound HTTP header carrying a base64(compact-thrift) `ArtilleryPropagatedContext`.
@@ -43,6 +54,16 @@ pub(crate) fn artillery_http_tracing_enabled() -> bool {
     )
 }
 
+/// Whether a continued trace's request block is named after the request path
+/// and lasts until the response body is sent.
+fn request_block_covers_response() -> bool {
+    justknobs::eval(
+        "scm/artillery:request_block_covers_response",
+        None,
+        tw_job_name(),
+    )
+}
+
 /// Operation name for traces rooted here rather than continued. Distinct by
 /// design: it marks requests that arrived with no inbound context.
 const ROOT_OPERATION_NAME: &str = "mononoke_http_request_root";
@@ -56,18 +77,65 @@ pub(crate) struct ArtilleryTracingEnabled(pub(crate) bool);
 #[derive(StateData)]
 pub(crate) struct ArtilleryRootEndpoint(pub(crate) Option<&'static str>);
 
-/// Holds the continued-trace guard for the lifetime of the request.
+/// Holds the trace guard for the lifetime of the request.
 #[derive(StateData)]
-struct ArtilleryTraceGuardState(
-    #[cfg_attr(
-        fbcode_build,
-        expect(
-            dead_code,
-            reason = "RAII guard — held for its Drop impl to keep the Artillery trace alive for the request lifetime"
-        )
-    )]
-    ArtilleryTraceGuard,
-);
+struct ArtilleryTraceGuardState {
+    guard: ArtilleryTraceGuard,
+    /// End the request block when the response body is sent, not when the
+    /// handler returns: a streamed body is still being produced under the
+    /// block then.
+    end_with_body: bool,
+}
+
+/// A response body that drops `value` once its last frame has been read, or
+/// when it is dropped before that.
+#[pin_project]
+struct DropAtBodyEnd<T> {
+    #[pin]
+    body: Body,
+    value: Option<T>,
+}
+
+impl<T> http_body::Body for DropAtBodyEnd<T> {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        let this = self.project();
+        let frame = ready!(this.body.poll_frame(cx));
+        if frame.is_none() {
+            this.value.take();
+        }
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// The request path the client sent, which the caller's edge names the call
+/// with.
+fn client_request_path(state: &State) -> Option<&str> {
+    ClientRequestPath::try_borrow_from(state)
+        .map(|path| path.0.as_str())
+        .or_else(|| Uri::try_borrow_from(state).map(|uri| uri.path()))
+}
+
+fn drop_at_body_end<T: Send + 'static>(response: &mut Response<Body>, value: T) {
+    let body = std::mem::take(response.body_mut());
+    *response.body_mut() = Body::new(DropAtBodyEnd {
+        body,
+        value: Some(value),
+    });
+}
 
 /// Middleware that continues an inbound Artillery trace, and — when
 /// `scm/artillery:root_trace_when_absent` is on — roots a fresh one for
@@ -118,10 +186,17 @@ impl Middleware for ArtilleryMiddleware {
         // also bypasses the policy, so an inbound trace is continued whatever
         // the policy says about rooting.
         let root_endpoint = ArtilleryRootEndpoint::try_borrow_from(state).and_then(|e| e.0);
-        let guard = context_bytes
+        let continued = context_bytes
             .as_deref()
-            .and_then(|bytes| self.continued_trace(bytes))
-            .or_else(|| start_trace(self.fb, ROOT_OPERATION_NAME, root_endpoint?));
+            .and_then(|bytes| self.continued_trace(bytes));
+        let end_with_body = continued.is_some() && request_block_covers_response();
+        if end_with_body
+            && let Some(guard) = &continued
+            && let Some(path) = client_request_path(state)
+        {
+            guard.name_request_block(path);
+        }
+        let guard = continued.or_else(|| start_trace(self.fb, ROOT_OPERATION_NAME, root_endpoint?));
 
         #[cfg(fbcode_build)]
         if let Some(bytes) = &context_bytes
@@ -140,10 +215,22 @@ impl Middleware for ArtilleryMiddleware {
         }
 
         if let Some(guard) = guard {
-            state.put(ArtilleryTraceGuardState(guard));
+            state.put(ArtilleryTraceGuardState {
+                guard,
+                end_with_body,
+            });
         }
 
         None
+    }
+
+    async fn outbound(&self, state: &mut State, response: &mut Response<Body>) {
+        if let Some(end) = ArtilleryTraceGuardState::try_borrow_mut_from(state)
+            .filter(|s| s.end_with_body)
+            .and_then(|s| s.guard.take_request_block_end())
+        {
+            drop_at_body_end(response, end);
+        }
     }
 }
 
@@ -161,6 +248,7 @@ mod tests {
     use gotham::handler::HandlerFuture;
     use http::HeaderValue;
     use http::Request;
+    use http_body_util::BodyExt;
     use justknobs::test_helpers::JustKnobsInMemory;
     use justknobs::test_helpers::KnobVal;
     use justknobs::test_helpers::with_just_knobs;
@@ -226,10 +314,20 @@ mod tests {
     }
 
     fn knobs(on: bool) -> JustKnobsInMemory {
-        JustKnobsInMemory::new(HashMap::from([(
-            "scm/artillery:handle_http_requests_with_rctx".to_owned(),
-            KnobVal::Bool(on),
-        )]))
+        knobs_with_block_covering_response(on, false)
+    }
+
+    fn knobs_with_block_covering_response(on: bool, covers: bool) -> JustKnobsInMemory {
+        JustKnobsInMemory::new(HashMap::from([
+            (
+                "scm/artillery:handle_http_requests_with_rctx".to_owned(),
+                KnobVal::Bool(on),
+            ),
+            (
+                "scm/artillery:request_block_covers_response".to_owned(),
+                KnobVal::Bool(covers),
+            ),
+        ]))
     }
 
     fn handle(
@@ -237,12 +335,25 @@ mod tests {
         header: Option<&str>,
         builder: MononokeHttpHandlerBuilder,
     ) -> (Option<String>, bool) {
+        handle_with_knobs(fb, header, builder, knobs(true))
+    }
+
+    fn handle_with_knobs(
+        fb: FacebookInit,
+        header: Option<&str>,
+        builder: MononokeHttpHandlerBuilder,
+        knobs: JustKnobsInMemory,
+    ) -> (Option<String>, bool) {
         let handler = builder.add(ArtilleryMiddleware::new(fb)).build(Echo);
-        let Ok((_, response)) =
-            with_just_knobs(knobs(true), || block_on(handler.handle(state(header))))
+        let Ok((_, mut response)) =
+            with_just_knobs(knobs, || block_on(handler.handle(state(header))))
         else {
             panic!("handler should succeed");
         };
+        let body = block_on(response.body_mut().collect())
+            .expect("the response body should be readable")
+            .to_bytes();
+        assert!(body.is_empty(), "Echo sends an empty body");
         let agent_id = response
             .headers()
             .get("agent-id")
@@ -265,6 +376,25 @@ mod tests {
         for (header, expected) in cases {
             let builder = MononokeHttpHandler::builder();
             assert_eq!(handle(fb, header.as_deref(), builder).0, expected);
+        }
+    }
+
+    #[mononoke::fbinit_test]
+    fn a_request_block_covering_the_response_keeps_the_response(fb: FacebookInit) {
+        for (header, traced) in [(Some(apc(Some(AGENT))), true), (None, false)] {
+            for covers in [false, true] {
+                let seen = handle_with_knobs(
+                    fb,
+                    header.as_deref(),
+                    MononokeHttpHandler::builder(),
+                    knobs_with_block_covering_response(true, covers),
+                );
+                assert_eq!(
+                    seen,
+                    (header.as_ref().map(|_| AGENT.to_owned()), traced),
+                    "the knob changes only when the request block ends"
+                );
+            }
         }
     }
 
@@ -304,5 +434,71 @@ mod tests {
             assert_eq!(seen, (Some(AGENT.to_owned()), traced));
             assert_eq!(request_data::agent_id::get(), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod body_end_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use futures::executor::block_on;
+    use futures::stream;
+    use http_body_util::BodyExt;
+    use http_body_util::StreamBody;
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    struct SetOnDrop(Arc<AtomicBool>);
+
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn two_chunk_response() -> Response<Body> {
+        let chunks = stream::iter(["a", "b"].map(|chunk| Ok(Frame::data(Bytes::from(chunk)))));
+        Response::new(Body::new(StreamBody::new(chunks)))
+    }
+
+    #[mononoke::test]
+    fn value_drops_after_the_last_frame_is_read() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut response = two_chunk_response();
+        drop_at_body_end(&mut response, SetOnDrop(dropped.clone()));
+        let body = response.body_mut();
+
+        block_on(async {
+            for chunk in ["a", "b"] {
+                let frame = body.frame().await.expect("a chunk").expect("no error");
+                assert_eq!(frame.into_data().expect("data"), Bytes::from(chunk));
+                assert!(
+                    !dropped.load(Ordering::SeqCst),
+                    "the body is still being sent"
+                );
+            }
+            assert!(body.frame().await.is_none(), "two chunks only");
+        });
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the body has been sent, so the value is dropped"
+        );
+    }
+
+    #[mononoke::test]
+    fn value_drops_with_an_unsent_body() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut response = two_chunk_response();
+        drop_at_body_end(&mut response, SetOnDrop(dropped.clone()));
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        drop(response);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "a body dropped before its end still drops the value"
+        );
     }
 }

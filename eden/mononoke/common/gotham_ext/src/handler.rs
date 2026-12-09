@@ -41,6 +41,12 @@ pub enum SlapiCommitIdentityScheme {
     Git,
 }
 
+/// The request path as the client sent it, for a server that rewrites the
+/// request's URI before handing it to gotham, as SLAPI strips its flavour
+/// prefix.
+#[derive(StateData, Clone, PartialEq, Debug)]
+pub struct ClientRequestPath(pub String);
+
 /// Labels a request for Artillery trace rooting, for the case where it arrives
 /// with no inbound context to continue.
 ///
@@ -74,6 +80,7 @@ impl<H> MononokeHttpHandler<H> {
             addr,
             tls_socket_data,
             state: None,
+            client_request_path: None,
         }
     }
 
@@ -88,6 +95,7 @@ impl<H> MononokeHttpHandler<H> {
             addr,
             tls_socket_data,
             state: Some(state),
+            client_request_path: None,
         }
     }
 }
@@ -227,6 +235,7 @@ pub struct MononokeHttpHandlerAsService<H, T> {
     addr: SocketAddr,
     tls_socket_data: Option<TlsSocketData>,
     state: Option<T>,
+    client_request_path: Option<ClientRequestPath>,
 }
 
 impl<H, T> MononokeHttpHandlerAsService<H, T>
@@ -234,6 +243,13 @@ where
     H: Handler + Clone + Send + Sync + 'static + RefUnwindSafe,
     T: gotham::state::StateData + Clone,
 {
+    /// Records the path the client sent, when the server rewrote the URI of
+    /// the request it hands to [`Self::call_gotham`].
+    pub fn with_client_request_path(mut self, path: String) -> Self {
+        self.client_request_path = Some(ClientRequestPath(path));
+        self
+    }
+
     pub async fn call_gotham(self, req: Request<Body>) -> Response<Body> {
         let mut state = State::from_request(req, self.addr);
         if let Some(tls_socket_data) = self.tls_socket_data {
@@ -242,6 +258,10 @@ where
 
         if let Some(s) = self.state {
             state.put(s);
+        }
+
+        if let Some(path) = self.client_request_path {
+            state.put(path);
         }
 
         match self.handler.handle(state).await {
@@ -378,6 +398,46 @@ mod test {
         async fn outbound(&self, _state: &mut State, _response: &mut Response<Body>) {
             panic!("PanicMiddleware::outbound was called");
         }
+    }
+
+    // Handler that echoes the ClientRequestPath it was given, if any.
+
+    #[derive(Clone)]
+    struct ClientRequestPathHandler;
+
+    impl Handler for ClientRequestPathHandler {
+        fn handle(self, state: State) -> Pin<Box<HandlerFuture>> {
+            let mut response = Response::new(Body::default());
+            if let Some(path) = state.try_borrow::<ClientRequestPath>() {
+                let value = path.0.parse().expect("the test path is a header value");
+                response.headers_mut().insert("client-request-path", value);
+            }
+            future::ready(Ok((state, response))).boxed()
+        }
+    }
+
+    #[mononoke::test]
+    async fn test_client_request_path_reaches_state() {
+        let call = |path: Option<&str>| {
+            let service = MononokeHttpHandler::builder()
+                .build(ClientRequestPathHandler)
+                .into_service::<SlapiCommitIdentityScheme>("127.0.0.1:0".parse().unwrap(), None);
+            let service = match path {
+                Some(path) => service.with_client_request_path(path.to_owned()),
+                None => service,
+            };
+            let request = Request::get("/repo/trees").body(Body::default()).unwrap();
+            service.call_gotham(request)
+        };
+
+        let response = call(Some("/edenapi/repo/trees")).await;
+        assert_eq!(
+            response.headers().get("client-request-path").unwrap(),
+            "/edenapi/repo/trees",
+            "the path the client sent, not the rewritten URI"
+        );
+        let response = call(None).await;
+        assert!(response.headers().get("client-request-path").is_none());
     }
 
     #[mononoke::test]

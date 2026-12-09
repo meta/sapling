@@ -415,6 +415,7 @@ where
         body: Incoming,
         flavour: SlapiCommitIdentityScheme,
     ) -> Result<Response<UnsyncBoxBody<Bytes, io::Error>>, HttpError> {
+        let client_request_path = req.uri.path().to_owned();
         let mut uri_parts = req.uri.into_parts();
 
         uri_parts.path_and_query = Some(pq);
@@ -440,6 +441,7 @@ where
             .edenapi
             .clone()
             .into_service_with_state(self.conn.pending.addr, Some(tls_socket_data), flavour)
+            .with_client_request_path(client_request_path)
             .call_gotham(req)
             .await;
 
