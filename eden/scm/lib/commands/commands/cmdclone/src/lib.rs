@@ -196,13 +196,19 @@ fn run_eden(
             });
             try_clone_metadata(ctx, &logger, &mut config, reponame, &backing_path)?
         } else {
-            Repo::load(
+            let repo = Repo::load(
                 &backing_path,
                 &PinnedConfig::from_cli_opts(
                     &ctx.global_opts().config,
                     &ctx.global_opts().configfile,
                 ),
-            )?
+            )?;
+            abort_if!(
+                repo.store_requirements.contains("git-store"),
+                "backing repo {} is a Git repo and cannot be used for this non-Git clone (use --eden-backing-repo to pick another)",
+                repo.path().display()
+            );
+            repo
         };
 
         Ok((backing_path, backing_repo))

@@ -44,3 +44,9 @@ Submodules aren't in the checkout, and sl doesn't report them as removed.
   b
   dir
   $ sl -R checkout status
+
+A non-Git clone doesn't reuse a Git backing repo.
+
+  $ sl clone -q --eden --eden-backing-repo backing mononoke://example.invalid/server-repo hg-client
+  abort: backing repo $TESTTMP/backing is a Git repo and cannot be used for this non-Git clone (use --eden-backing-repo to pick another)
+  [255]
