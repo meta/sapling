@@ -990,12 +990,14 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
-   * When set, mounting a checkout whose overlay was shut down cleanly starts
-   * from the overlay's root directory instead of first fetching the root tree
-   * of its commit, a fetch that can need the network and a client
-   * certificate. After an unclean shutdown the root tree is still fetched,
-   * before the overlay check, and the mount fails if it cannot be. Ignored on
-   * Windows.
+   * When set, a mount creates the root inode from the overlay's root directory
+   * instead of first fetching the root tree of its commit, a fetch that can
+   * need the network and a client certificate. The tree is fetched only when
+   * it is needed: when the overlay has no root directory, and before the
+   * overlay check that runs after an unclean shutdown, where a failed fetch
+   * fails the mount. With overlay:online-fsck, an unclean shutdown that left a
+   * valid inode reservation runs no overlay check, so the mount does not need
+   * the tree. Ignored on Windows.
    */
   ConfigSetting<bool> mountWithoutRootTree{
       "mount:mount-without-root-tree",

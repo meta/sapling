@@ -57,6 +57,7 @@ if sys.platform == "win32":
         "info_test.InfoTestHg": True,
         "materialized_query_test.MaterializedQueryTestHg": True,
         "mmap_test.MmapTestHg": True,
+        "mount_root_tree_test.MountWithoutRootTreeOnlineFsckTestHg": True,  # Windows always fetches the root tree
         "mount_root_tree_test.MountWithoutRootTreeTestHg": True,  # Windows always fetches the root tree
         "mount_test.MountTestHg": True,
         "oexcl_test.OpenExclusiveTestHg": True,

@@ -54,15 +54,22 @@ class MountRootTreeTest(MountRootTreeTestBase):
         self.assert_mounted()
 
 
-@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
-class MountWithoutRootTreeTest(MountRootTreeTestBase):
+class MountWithoutRootTreeTestBase(MountRootTreeTestBase):
+    online_fsck: bool = False
+
     def edenfs_extra_config(self) -> Optional[Dict[str, List[str]]]:
         configs = dict(super().edenfs_extra_config() or {})
         configs["mount"] = list(configs.get("mount", [])) + [
             "mount-without-root-tree = true"
         ]
+        configs["overlay"] = list(configs.get("overlay", [])) + [
+            f"online-fsck = {str(self.online_fsck).lower()}"
+        ]
         return configs
 
+
+@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
+class MountWithoutRootTreeTest(MountWithoutRootTreeTestBase):
     def test_mount_after_a_clean_unmount_does_not_need_the_root_tree(
         self,
     ) -> None:
@@ -87,3 +94,27 @@ class MountWithoutRootTreeTest(MountRootTreeTestBase):
         with self.assertRaises(edenclient.EdenCommandError) as context:
             self.eden.mount(Path(self.mount))
         self.assertIn("injected root tree failure", context.exception.stderr)
+
+
+@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
+class MountWithoutRootTreeOnlineFsckTest(MountWithoutRootTreeTestBase):
+    online_fsck = True
+
+    def test_mount_after_an_unclean_shutdown_does_not_need_the_root_tree(
+        self,
+    ) -> None:
+        self.eden.unmount(Path(self.mount))
+        # What a crash leaves. The inode reservation, still in place, lets
+        # online fsck skip the overlay check, the only step of this mount that
+        # needs the root tree.
+        (
+            self.eden.overlay_dir_for_mount(Path(self.mount)) / "next-inode-number"
+        ).unlink()
+        self.make_root_tree_unavailable()
+
+        self.eden.mount(Path(self.mount))
+
+        self.assert_mounted()
+        counters = self.get_counters()
+        self.assertEqual(1, counters.get("overlay.online_fsck_startup_skip.sum", 0))
+        self.assertEqual(1, counters.get("overlay.mount_without_root_tree.sum", 0))
