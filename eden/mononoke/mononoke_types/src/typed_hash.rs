@@ -11,6 +11,8 @@ use std::fmt::Display;
 use std::hash::Hash;
 use std::result;
 use std::str::FromStr;
+use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -70,6 +72,58 @@ use crate::unode::FileUnode;
 use crate::unode::ManifestUnode;
 
 pub const SLOW_DESERIAZLIZATION_THRESHOLD_MS: u128 = 100;
+
+/// Run `decode` on the blob loaded from `blobstore_key` (`len` bytes), and
+/// warn if it took more than `SLOW_DESERIAZLIZATION_THRESHOLD_MS` of the
+/// calling thread's CPU time. Elapsed time also counts any time the thread
+/// spent descheduled on a busy host, which says nothing about the blob; it is
+/// only the measure where the platform has no thread CPU clock.
+pub fn decode_and_warn_if_slow<T>(
+    blobstore_key: &str,
+    len: usize,
+    decode: impl FnOnce() -> T,
+) -> T {
+    let start = Instant::now();
+    let cpu_start = thread_cpu_time();
+    let ret = decode();
+    let elapsed = start.elapsed();
+    let cpu = cpu_start.and_then(|cpu_start| thread_cpu_time()?.checked_sub(cpu_start));
+    match cpu {
+        Some(cpu) if cpu.as_millis() > SLOW_DESERIAZLIZATION_THRESHOLD_MS => {
+            tracing::warn!(
+                "Slow load of {} ({} bytes) took {:?} of CPU time ({:?} elapsed)",
+                blobstore_key,
+                len,
+                cpu,
+                elapsed
+            );
+        }
+        None if elapsed.as_millis() > SLOW_DESERIAZLIZATION_THRESHOLD_MS => {
+            tracing::warn!(
+                "Slow load of {} ({} bytes) took {:?}",
+                blobstore_key,
+                len,
+                elapsed
+            );
+        }
+        _ => {}
+    }
+    ret
+}
+
+/// The CPU time the calling thread has used, where the platform reports it.
+#[cfg(unix)]
+fn thread_cpu_time() -> Option<Duration> {
+    Duration::try_from(rustix::time::clock_gettime(
+        rustix::time::ClockId::ThreadCPUTime,
+    ))
+    .ok()
+}
+
+#[cfg(not(unix))]
+fn thread_cpu_time() -> Option<Duration> {
+    None
+}
 
 // There is no NULL_HASH for typed hashes. Any places that need a null hash should use an
 // Option type, or perhaps a list as desired.
@@ -500,15 +554,11 @@ macro_rules! impl_typed_hash_loadable {
 
                 let bytes = get.await?.ok_or(LoadableError::Missing(blobstore_key.clone()))?;
 
-                let now = std::time::Instant::now();
                 let blob: Blob<$typed> = Blob::new(id, bytes.into_raw_bytes());
                 let len = blob.len();
-                let ret = <Self::Value as BlobstoreValue>::from_blob(blob).map_err(LoadableError::Error);
-                let diff = now.elapsed().as_millis();
-                if diff > $crate::typed_hash::SLOW_DESERIAZLIZATION_THRESHOLD_MS {
-                    $crate::typed_hash::tracing::warn!("Slow load of {} ({} bytes) took {:?}", blobstore_key, len, now.elapsed());
-                }
-                ret
+                $crate::typed_hash::decode_and_warn_if_slow(&blobstore_key, len, || {
+                    <Self::Value as BlobstoreValue>::from_blob(blob).map_err(LoadableError::Error)
+                })
             }
         }
 
@@ -823,31 +873,24 @@ impl Loadable for FsnodeId {
             .await?
             .ok_or_else(|| LoadableError::Missing(blobstore_key.clone()))?;
 
-        let now = std::time::Instant::now();
         let blob: Blob<FsnodeId> = Blob::new(id, bytes.into_raw_bytes());
         let len = blob.len();
-
-        const LARGE_FSNODE_THRESHOLD: usize = 102_400;
-        let ret = if len > LARGE_FSNODE_THRESHOLD {
-            mononoke::spawn_blocking(move || {
+        // Timed on the thread that decodes, so a wait for a blocking thread
+        // does not count.
+        let decode = move || {
+            decode_and_warn_if_slow(&blobstore_key, len, || {
                 <Fsnode as BlobstoreValue>::from_blob(blob).map_err(LoadableError::Error)
             })
-            .await
-            .map_err(|e| LoadableError::Error(anyhow::anyhow!("spawn_blocking join error: {e}")))?
-        } else {
-            <Fsnode as BlobstoreValue>::from_blob(blob).map_err(LoadableError::Error)
         };
 
-        let diff = now.elapsed().as_millis();
-        if diff > SLOW_DESERIAZLIZATION_THRESHOLD_MS {
-            tracing::warn!(
-                "Slow load of {} ({} bytes) took {:?}",
-                blobstore_key,
-                len,
-                now.elapsed()
-            );
+        const LARGE_FSNODE_THRESHOLD: usize = 102_400;
+        if len > LARGE_FSNODE_THRESHOLD {
+            mononoke::spawn_blocking(decode).await.map_err(|e| {
+                LoadableError::Error(anyhow::anyhow!("spawn_blocking join error: {e}"))
+            })?
+        } else {
+            decode()
         }
-        ret
     }
 }
 
@@ -1050,6 +1093,31 @@ mod test {
     use quickcheck::quickcheck;
 
     use super::*;
+
+    #[mononoke::test]
+    fn thread_cpu_time_counts_work_but_not_waiting() {
+        let Some(start) = thread_cpu_time() else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let slept = thread_cpu_time().expect("clock") - start;
+        assert!(
+            slept < Duration::from_millis(50),
+            "a sleeping thread uses no CPU time, got {slept:?}"
+        );
+        let start = thread_cpu_time().expect("clock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut x = 1u64;
+        while thread_cpu_time().expect("clock") - start < Duration::from_millis(20)
+            && Instant::now() < deadline
+        {
+            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+        }
+        assert!(
+            thread_cpu_time().expect("clock") - start >= Duration::from_millis(20),
+            "busy work uses CPU time"
+        );
+    }
 
     quickcheck! {
         fn changesetid_thrift_roundtrip(h: ChangesetId) -> bool {
