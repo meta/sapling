@@ -429,11 +429,7 @@ mod test {
         }
 
         // The last chunk must smaller than the chunk size
-        if out_chunks[out_chunks.len() - 1].len() > size {
-            return false;
-        }
-
-        true
+        out_chunks[out_chunks.len() - 1].len() <= size
     }
 
     #[mononoke::quickcheck_test]
