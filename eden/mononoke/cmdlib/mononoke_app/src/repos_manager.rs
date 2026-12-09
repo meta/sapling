@@ -642,25 +642,29 @@ where
     if !repos.loads_on_demand() {
         return Ok(None);
     }
-    // Tier membership is the authorisation boundary: nothing outside the
-    // manifest is read, let alone built. Misses are rare, so no cache.
-    let Some((repo_id, enabled)) = configs.manifest().and_then(|manifest| {
+    // Tier membership is the authorisation boundary: outside the manifest,
+    // only the entity of a repo the knob finds by name is read, and only if it
+    // serves this tier. Misses are rare, so no cache.
+    let listed = configs.manifest().and_then(|manifest| {
         manifest
             .repo(repo_name)
-            .map(|entry| (entry.repo_id, entry.enabled != Some(false)))
-    }) else {
-        return Ok(None);
+            .map(|entry| entry.enabled != Some(false))
+    });
+    let repo_config = match listed {
+        // A repo the manifest marks disabled is not served, so its spec isn't read.
+        Some(false) => return Ok(None),
+        Some(true) => configs.get_or_load_repo_config(repo_name),
+        None => match configs.find_unlisted_repo(repo_name).transpose() {
+            Some(repo_config) => repo_config,
+            None => return Ok(None),
+        },
     };
-    // A repo the manifest marks disabled is not served, so its spec isn't read.
-    if !enabled {
-        return Ok(None);
-    }
-    let repo_config = match configs.get_or_load_repo_config(repo_name) {
+    let repo_config = match repo_config {
         Ok(repo_config) => repo_config,
         Err(e) => {
             STATS::repo_load_on_demand_failed.add_value(1);
             warn!(
-                "Tier repo {} is in the manifest but its config did not load: {:#}",
+                "Tier repo {} has a spec source but its config did not load: {:#}",
                 repo_name, e
             );
             return Err(e).with_context(|| format!("loading config for tier repo {repo_name}"));
@@ -670,8 +674,9 @@ where
         return Ok(None);
     }
 
-    // No-op if a concurrent request or the reconcile loop got there first.
-    repos.add_lazy_repo(repo_name, repo_id);
+    // No-op if a concurrent request or the reconcile loop got there first. A
+    // listed repo's config has its manifest entry's id.
+    repos.add_lazy_repo(repo_name, repo_config.repoid.id());
     match repos.get(repo_name).await {
         Ok(Some(repo)) => {
             STATS::repo_loaded_on_demand.add_value(1);

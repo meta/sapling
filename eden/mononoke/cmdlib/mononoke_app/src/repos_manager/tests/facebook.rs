@@ -58,30 +58,30 @@ fn unlisted_fixture() -> (
     (repos, loader, configs)
 }
 
-// FIXME: a repo the manifest does not list is unknown even while the knob is on for it and its
-// entity serves this tier, so a request can't build it without a manifest entry.
+// A repo the manifest does not list is built from its entity while the knob is on for it and
+// the entity serves this tier, under the entity's repo id, once.
 #[mononoke::test]
 async fn test_get_or_load_repo_builds_an_unlisted_repo_from_its_entity() {
     let (repos, loader, configs) = unlisted_fixture();
     with_just_knobs_async(
         unlisted_repos_knob(true),
         async {
-            assert!(
-                get_or_load_repo_in(&repos, &configs, UNLISTED_REPO)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "FIXME: should be built from its entity",
-            );
-            assert!(
-                repos.get_by_id(UNLISTED_REPO_ID).is_none(),
-                "FIXME: should get a placeholder with the entity's repo id",
-            );
+            let repo = get_or_load_repo_in(&repos, &configs, UNLISTED_REPO)
+                .await
+                .unwrap()
+                .expect("built from its entity");
+            assert_eq!(*repo, 42);
             assert_eq!(
-                loader.loads.load(Ordering::SeqCst),
-                0,
-                "FIXME: should be built once"
+                repos.get_by_id(UNLISTED_REPO_ID).as_deref(),
+                Some(&42),
+                "the placeholder carries the entity's repo id",
             );
+            let again = get_or_load_repo_in(&repos, &configs, UNLISTED_REPO)
+                .await
+                .unwrap()
+                .expect("served");
+            assert!(Arc::ptr_eq(&repo, &again), "the built repo is returned");
+            assert_eq!(loader.loads.load(Ordering::SeqCst), 1, "built once");
         }
         .boxed(),
     )

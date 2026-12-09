@@ -682,6 +682,24 @@ impl MononokeConfigs {
         RepoSpecHandle::listed(entry, config_store).map(Some)
     }
 
+    /// The config of the repo called `name`, which the manifest does not
+    /// list, if a source finds it by name: the knob is on for `name` and its
+    /// entity serves this tier. Subscribes to its spec if so. With the knob off
+    /// for `name`, nothing is read.
+    pub fn find_unlisted_repo(&self, name: &str) -> Result<Option<RepoConfig>> {
+        self.ensure_repo_config_handle(name)?;
+        let found = self
+            .repo_handles
+            .read()
+            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
+            .get(name)
+            .is_some_and(|subscription| subscription.source.decided_by_spec());
+        if !found {
+            return Ok(None);
+        }
+        self.get_or_load_repo_config(name).map(Some)
+    }
+
     /// Idempotent best-effort subscription of a per-repo `ConfigHandle`.
     /// No-op when already registered, when there is no manifest, or when no
     /// spec source has the repo (a static config). Subscription failure of a
