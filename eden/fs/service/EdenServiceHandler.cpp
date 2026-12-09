@@ -2799,12 +2799,14 @@ bool isPathIncluded(
     const std::vector<std::string>& includedSuffixes,
     const std::vector<std::string>& excludedSuffixes,
     const RelativePath& path,
-    dtype_t type) {
+    dtype_t type,
+    CaseSensitivity caseSensitivity = CaseSensitivity::Sensitive) {
   if (!includedRoots.empty()) {
     bool included = false;
     // test to see if path matches includedRoots - include the path
     for (const auto& includedRoot : includedRoots) {
-      if (includedRoot == path || includedRoot.isParentDirOf(path)) {
+      if (isPathPieceEqual(includedRoot, path, caseSensitivity) ||
+          includedRoot.isParentDirOf(path, caseSensitivity)) {
         included = true;
         break;
       }
@@ -2837,7 +2839,8 @@ bool isPathIncluded(
   if (!excludedRoots.empty()) {
     // test to see if path matches excludedRoots - exclude the path
     for (const auto& excludedRoot : excludedRoots) {
-      if (excludedRoot == path || excludedRoot.isParentDirOf(path)) {
+      if (isPathPieceEqual(excludedRoot, path, caseSensitivity) ||
+          excludedRoot.isParentDirOf(path, caseSensitivity)) {
         return false;
       }
     }
@@ -2859,22 +2862,23 @@ ScopeMove classifyScopeMove(
     RelativePathPiece from,
     RelativePathPiece to,
     RelativePathPiece root,
-    const std::vector<RelativePath>& includedRoots) {
+    const std::vector<RelativePath>& includedRoots,
+    CaseSensitivity caseSensitivity) {
   const auto movesWatchedDir = [&](RelativePathPiece dir) {
     return !dir.empty() &&
-        ((!root.empty() && dir == root) ||
+        ((!root.empty() && isPathPieceEqual(dir, root, caseSensitivity)) ||
          std::any_of(
              includedRoots.begin(),
              includedRoots.end(),
              [&](const RelativePath& includedRoot) {
-               return dir.isParentDirOf(includedRoot);
+               return dir.isParentDirOf(includedRoot, caseSensitivity);
              }));
   };
   if (!movesWatchedDir(from) && !movesWatchedDir(to)) {
     return ScopeMove::None;
   }
   const auto isUnderRoot = [&](RelativePathPiece dir) {
-    return !dir.empty() && root.isParentDirOf(dir);
+    return !dir.empty() && root.isParentDirOf(dir, caseSensitivity);
   };
   return isUnderRoot(from) && isUnderRoot(to) ? ScopeMove::WithinRoot
                                               : ScopeMove::Lost;
@@ -2992,6 +2996,7 @@ void EdenServiceHandler::sync_changesSinceV2(
 
     // excludedRoots takes precedence, so a directory rename only matters to
     // the included roots that are not excluded.
+    const auto caseSensitivity = mount.getCheckoutConfig()->getCaseSensitive();
     std::vector<RelativePath> watchedRoots;
     std::copy_if(
         includedAndExcludedRoots.first.begin(),
@@ -3004,7 +3009,8 @@ void EdenServiceHandler::sync_changesSinceV2(
               {},
               {},
               includedRoot,
-              dtype_t::Dir);
+              dtype_t::Dir,
+              caseSensitivity);
         });
 
     bool lostDirectoryRename = false;
@@ -3037,7 +3043,11 @@ void EdenServiceHandler::sync_changesSinceV2(
           if (!root.empty() && current.type == dtype_t::Dir &&
               (current.isPath2Valid || current.isPrjfsDirectoryRename)) {
             switch (classifyScopeMove(
-                current.path1, current.path2, root, watchedRoots)) {
+                current.path1,
+                current.path2,
+                root,
+                watchedRoots,
+                caseSensitivity)) {
               case ScopeMove::Lost:
                 lostDirectoryRename = true;
                 return false;

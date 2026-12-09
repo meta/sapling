@@ -786,6 +786,7 @@ ScopeMove classifyScopeMove(
     RelativePathPiece from,
     RelativePathPiece to,
     RelativePathPiece root,
-    const std::vector<RelativePath>& includedRoots);
+    const std::vector<RelativePath>& includedRoots,
+    CaseSensitivity caseSensitivity);
 
 } // namespace facebook::eden

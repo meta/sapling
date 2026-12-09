@@ -876,12 +876,50 @@ class ChangesRenameCaseTest(testBase):
         async with self.get_async_thrift_client() as client:
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
         await self.rename_async("Src", "archive")
+        expected = (
+            []
+            if self.is_case_sensitive
+            else [
+                buildLargeChange(
+                    LostChanges, lost_change_reason=LostChangesReason.UNKNOWN
+                )
+            ]
+        )
         for root in (b"src", b"src/pkg"):
             with self.subTest(root=root):
                 changes = await self.getChangesSinceV2(position=position, root=root)
-                # FIXME: On a case-insensitive mount this rename moves root, so
-                # it should return LostChanges(UNKNOWN) there.
-                self.assertEqual(changes.changes, [])
+                self.assertEqual(changes.changes, expected)
+
+    async def test_rename_excluded_ancestor_of_included_root(self) -> None:
+        await self.mkdir_async("root/src")
+        await self.mkdir_async("root/generated/pkg")
+        async with self.get_async_thrift_client() as client:
+            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
+        await self.repo_write_file("root/src/test_file", "contents", add=False)
+        before = await self.getChangesSinceV2(
+            position=position, root=b"root", included_roots=["src"]
+        )
+        self.assertIn(
+            buildSmallChange(Added, Dtype.REGULAR, path=b"src/test_file"),
+            before.changes,
+        )
+
+        await self.rename_async("root/generated", "generated")
+        lost = [
+            buildLargeChange(LostChanges, lost_change_reason=LostChangesReason.UNKNOWN)
+        ]
+        for excluded_root, expected in (
+            ("generated", before.changes),
+            ("Generated", lost if self.is_case_sensitive else before.changes),
+        ):
+            with self.subTest(excluded_root=excluded_root):
+                changes = await self.getChangesSinceV2(
+                    position=position,
+                    root=b"root",
+                    included_roots=["src", "generated/pkg"],
+                    excluded_roots=[excluded_root],
+                )
+                self.assertEqual(changes.changes, expected)
 
 
 @testcase.eden_repo_test
@@ -1209,29 +1247,6 @@ class ChangesTestNix(JournalTestBase):
                         from_bytes=b"test_folder",
                         to_bytes=b"gone_folder",
                     ),
-                ],
-            )
-
-    async def test_rename_excluded_ancestor_of_included_root(self):
-        self.eden_repo.mkdir("root/src")
-        self.eden_repo.mkdir("root/generated/pkg")
-        async with self.get_async_thrift_client() as client:
-            position = await client.getCurrentJournalPosition(self.mount_path_bytes)
-            await self.repo_write_file("root/src/test_file", "contents", add=False)
-            await self.rename_async("root/generated", "generated")
-            changes = await self.getChangesSinceV2(
-                position=position,
-                root=b"root",
-                included_roots=["src", "generated/pkg"],
-                excluded_roots=["generated"],
-            )
-            # excludedRoots takes precedence, so moving generated out of root
-            # does not lose the change under src.
-            self.assertEqual(
-                changes.changes,
-                [
-                    buildSmallChange(Added, Dtype.REGULAR, path=b"src/test_file"),
-                    buildSmallChange(Modified, Dtype.REGULAR, path=b"src/test_file"),
                 ],
             )
 

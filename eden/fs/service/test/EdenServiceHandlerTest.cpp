@@ -136,7 +136,8 @@ TEST(EdenServiceHandlerTest, classifyScopeMove) {
               RelativePathPiece{rename.from},
               RelativePathPiece{rename.to},
               RelativePathPiece{root},
-              included))
+              included,
+              CaseSensitivity::Sensitive))
           << rename.from << " -> " << rename.to << " with root " << root;
     }
   };
@@ -162,6 +163,36 @@ TEST(EdenServiceHandlerTest, classifyScopeMove) {
           {"y/a", "x/a", ScopeMove::Lost},
           {"x/a/b", "x/c", ScopeMove::None},
       });
+}
+
+TEST(EdenServiceHandlerTest, classifyScopeMoveUsesCaseSensitivity) {
+  const std::vector<RelativePath> included{RelativePath{"src"}};
+  EXPECT_EQ(
+      ScopeMove::None,
+      classifyScopeMove(
+          "Src"_relpath,
+          "archive"_relpath,
+          "src"_relpath,
+          included,
+          CaseSensitivity::Sensitive));
+  EXPECT_EQ(
+      ScopeMove::Lost,
+      classifyScopeMove(
+          "Src"_relpath,
+          "archive"_relpath,
+          "src"_relpath,
+          included,
+          CaseSensitivity::Insensitive));
+
+  const std::vector<RelativePath> includedBelow{RelativePath{"src/a/b"}};
+  EXPECT_EQ(
+      ScopeMove::WithinRoot,
+      classifyScopeMove(
+          "SRC/a"_relpath,
+          "SRC/b"_relpath,
+          "src"_relpath,
+          includedBelow,
+          CaseSensitivity::Insensitive));
 }
 
 TEST(
