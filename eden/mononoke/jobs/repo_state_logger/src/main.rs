@@ -25,6 +25,8 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -61,14 +63,16 @@ use sharding_ext::RepoShard;
 use stats::define_stats;
 use stats::prelude::*;
 use tokio::sync::watch;
+use tokio::time::Instant;
+use tokio::time::Interval;
+use tokio::time::MissedTickBehavior;
+use tokio::time::interval_at;
 
 /// Window of the exported `.avg.60` values (`define_stats!` timeseries default).
 const EXPORT_WINDOW: Duration = Duration::from_secs(60);
 
-/// Floor for the sampling interval, no matter what the config says. Two
-/// samples per export window: a sweep starts every period plus the sweep's own
-/// duration, so a period of a whole window drifts against the exporter and
-/// leaves some windows with no sample, which export as 0 for every key.
+/// Floor for the sampling interval, no matter what the config says: half an
+/// export window, so the config can still ask for two sweeps per window.
 const MIN_POLL_INTERVAL: Duration = Duration::from_secs(EXPORT_WINDOW.as_secs() / 2);
 const _: () = assert!(
     MIN_POLL_INTERVAL.as_secs() > 0 && MIN_POLL_INTERVAL.as_secs() * 2 <= EXPORT_WINDOW.as_secs()
@@ -461,12 +465,10 @@ async fn async_main(app: MononokeApp) -> Result<()> {
     };
 
     let mut repos: HashMap<RepoSelector, Repo> = HashMap::new();
-    // --once samples a single sweep and exits before the first sleep.
-    let iterations: Option<usize> = args.once.then_some(1);
-    let mut done = 0;
+    let mut schedule = SweepSchedule::default();
     loop {
         // Config and period are re-read every sweep, so edits apply to the
-        // next sweep and sleep without a restart.
+        // next sweep and slot without a restart.
         let (period, selection) = if let Some(handle) = &config_handle {
             let config = handle.get();
             (clamp_poll_interval(&config), selection_from_config(&config))
@@ -503,25 +505,77 @@ async fn async_main(app: MononokeApp) -> Result<()> {
 
         sample_all(&ctx, &repos, &selection).await;
 
-        done += 1;
-        if iterations == Some(done) {
+        // --once samples a single sweep and exits.
+        if args.once {
             return Ok(());
         }
-
-        // Sleep after sampling rather than ticking an interval: sweep starts
-        // are always at least `period` apart, so a sweep can never run twice
-        // in one window, no matter how long a sweep takes or when the period
-        // changes. No interval object, no missed-tick semantics to reason about.
-        tokio::time::sleep(period).await;
+        schedule.next_slot(period).await;
     }
 }
 
-/// Sleeps `period` unless `cancel` fires first. Returns true when cancelled
-/// (including when the sender is gone — a dropped stopper also ends the loop).
-async fn sleep_or_cancelled(period: Duration, cancel: &mut watch::Receiver<bool>) -> bool {
+/// Fixed-rate sweep schedule aligned to the wall clock. Sweeps start in the
+/// middle of each `period` counted from the Unix epoch: with a 60 s period,
+/// one sweep per wall-clock minute at :30, half a minute away from the minute
+/// boundary (a 30 s period gives two, at :15 and :45). A sweep's duration
+/// never shifts the next start. A sweep that overruns its slot is followed by
+/// one catch-up sweep straight away and the slots it missed are skipped, so
+/// an overrun can still leave a minute without a sweep.
+#[derive(Default)]
+struct SweepSchedule {
+    interval: Option<Interval>,
+}
+
+impl SweepSchedule {
+    /// Starts a new grid on the first call and whenever `period` changes, then
+    /// waits for the grid's next slot. A new grid never starts in the current
+    /// period, so its first slot comes more than half a period after the sweep
+    /// that just ran (the startup sweep, or the last one on the old period).
+    async fn next_slot(&mut self, period: Duration) {
+        let interval = match self.interval.take() {
+            Some(interval) if interval.period() == period => interval,
+            _ => {
+                // A wall clock set before the epoch only loses the alignment.
+                let since_epoch = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                slot_interval(since_epoch, period)
+            }
+        };
+        self.interval.insert(interval).tick().await;
+    }
+}
+
+/// Interval ticking `period` apart on period middles, from the first slot of a
+/// grid started at `since_epoch` (the current wall-clock time).
+fn slot_interval(since_epoch: Duration, period: Duration) -> Interval {
+    let first = Instant::now() + delay_to_first_slot(since_epoch, period);
+    let mut interval = interval_at(first, period);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    interval
+}
+
+/// Delay from `since_epoch` to the first slot of a grid started then: the
+/// middle of the period after the one holding `since_epoch`. The delay is more
+/// than half a period and at most one and a half periods.
+fn delay_to_first_slot(since_epoch: Duration, period: Duration) -> Duration {
+    let period = period.as_nanos();
+    let delay = period - since_epoch.as_nanos() % period + period / 2;
+    // Saturates only for periods of centuries.
+    Duration::from_nanos(u64::try_from(delay).unwrap_or(u64::MAX))
+}
+
+/// Returns false at `schedule`'s next slot of `period`, or true as soon as
+/// `cancel` fires or its sender is dropped; a pending cancel wins over a slot
+/// that is already due, so a stopped shard never starts another sweep.
+async fn next_slot_or_cancelled(
+    schedule: &mut SweepSchedule,
+    period: Duration,
+    cancel: &mut watch::Receiver<bool>,
+) -> bool {
     tokio::select! {
-        _ = tokio::time::sleep(period) => false,
+        biased;
         _ = cancel.changed() => true,
+        () = schedule.next_slot(period) => false,
     }
 }
 
@@ -564,9 +618,9 @@ impl RepoShardedProcess for RepoSamplerProcess {
     }
 }
 
-/// Samples one assigned repo every poll period until stopped. A repo absent
-/// from the selection idles (sleep loop, no sampling) until the shard is
-/// dropped or the selection covers it.
+/// Samples one assigned repo once per poll-period slot until stopped. A repo
+/// absent from the selection idles (waits slot to slot, no sampling) until
+/// the shard is dropped or the selection covers it.
 struct RepoSamplerExecutor {
     repo: Repo,
     repo_id: RepositoryId,
@@ -586,6 +640,7 @@ impl RepoShardedProcessExecutor for RepoSamplerExecutor {
         if *cancel.borrow() {
             return Ok(());
         }
+        let mut schedule = SweepSchedule::default();
         loop {
             let config = self.config_handle.get();
             let period = clamp_poll_interval(&config);
@@ -594,15 +649,15 @@ impl RepoShardedProcessExecutor for RepoSamplerExecutor {
                 sample_repo_sources(&self.ctx, &self.repo, &self.name, &sources).await;
                 STATS::heartbeat.add_value(1);
             }
-            if sleep_or_cancelled(period, &mut cancel).await {
+            if next_slot_or_cancelled(&mut schedule, period, &mut cancel).await {
                 return Ok(());
             }
         }
     }
 
     async fn stop(&self) -> Result<()> {
-        // Never blocks or errors: wakes the sweep sleep (or no-ops when the
-        // loop already exited).
+        // Never blocks or errors: wakes the wait for the next slot (or no-ops
+        // when the loop already exited).
         self.cancel.send_replace(true);
         Ok(())
     }
@@ -893,20 +948,219 @@ mod tests {
     }
 
     #[mononoke::test]
-    async fn sleep_or_cancelled_returns_promptly_on_cancel() {
+    async fn next_slot_or_cancelled_returns_promptly_on_cancel() {
         let (cancel, _) = watch::channel(false);
         let mut waiter = cancel.subscribe();
         cancel.send_replace(true);
-        // An hour-long sleep must still return immediately once cancelled.
-        let cancelled = sleep_or_cancelled(Duration::from_secs(3600), &mut waiter).await;
-        assert!(cancelled, "cancelled sleep must report true");
+        // An hour-long period must still return immediately once cancelled.
+        let mut schedule = SweepSchedule::default();
+        let cancelled =
+            next_slot_or_cancelled(&mut schedule, Duration::from_secs(3600), &mut waiter).await;
+        assert!(cancelled, "cancelled wait must report true");
     }
 
     #[mononoke::test]
-    async fn sleep_or_cancelled_sleeps_through_short_period() {
+    async fn next_slot_or_cancelled_waits_for_the_slot() {
+        tokio::time::pause();
         let (cancel, _) = watch::channel(false);
         let mut waiter = cancel.subscribe();
-        let cancelled = sleep_or_cancelled(Duration::from_millis(1), &mut waiter).await;
-        assert!(!cancelled, "uninterrupted sleep must report false");
+        let mut schedule = SweepSchedule::default();
+        let cancelled =
+            next_slot_or_cancelled(&mut schedule, Duration::from_secs(60), &mut waiter).await;
+        assert!(!cancelled, "uninterrupted wait must report false");
+    }
+
+    #[mononoke::test]
+    async fn cancel_wins_over_a_catch_up_slot_that_is_already_due() {
+        tokio::time::pause();
+        let period = Duration::from_secs(60);
+        // Repeated because an unbiased select would pick either branch at
+        // random when both are ready.
+        for _ in 0..32 {
+            let mut schedule = SweepSchedule::default();
+            schedule.next_slot(period).await;
+            // A sweep overran its slot, so the catch-up tick is already due...
+            tokio::time::advance(period * 2).await;
+            // ...when the shard is stopped.
+            let (cancel, _) = watch::channel(false);
+            let mut waiter = cancel.subscribe();
+            cancel.send_replace(true);
+            assert!(
+                next_slot_or_cancelled(&mut schedule, period, &mut waiter).await,
+                "a stopped shard must not run the catch-up sweep"
+            );
+        }
+    }
+
+    /// A whole number of minutes since the epoch: a period boundary for both
+    /// 30 s and 60 s periods.
+    const BOUNDARY: Duration = Duration::from_secs(60 * 1_000_000);
+
+    #[mononoke::test]
+    fn first_slot_with_60s_period_is_next_minutes_half_minute() {
+        let period = Duration::from_secs(60);
+        let secs = Duration::from_secs;
+        let ms = Duration::from_millis;
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY, period),
+            secs(90),
+            "on a minute boundary the first slot is :30 of the next minute, 90 s away"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(30) - ms(1), period),
+            secs(60) + ms(1),
+            "1 ms before :30 the first slot is not this minute's :30 but the next one's"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(30), period),
+            secs(60),
+            "exactly on :30 the first slot is the next minute's :30"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(30) + ms(120), period),
+            secs(60) - ms(120),
+            "just after :30 the first slot is the next minute's :30"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(60) - ms(1), period),
+            secs(30) + ms(1),
+            "1 ms before the next minute, its :30 is just over half a minute away"
+        );
+        assert_eq!(
+            delay_to_first_slot(Duration::ZERO, period),
+            secs(90),
+            "the grid is anchored to the epoch"
+        );
+    }
+
+    #[mononoke::test]
+    fn first_slot_with_30s_period_is_next_periods_middle() {
+        let period = Duration::from_secs(30);
+        let secs = Duration::from_secs;
+        let ms = Duration::from_millis;
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY, period),
+            secs(45),
+            "on a minute boundary the first slot is :45, not :15"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(15), period),
+            secs(30),
+            "exactly on :15 the first slot is :45"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(15) + ms(120), period),
+            secs(30) - ms(120),
+            "just after :15 the first slot is :45"
+        );
+        assert_eq!(
+            delay_to_first_slot(BOUNDARY + secs(30), period),
+            secs(45),
+            "on the half-minute boundary the first slot is :15 of the next minute"
+        );
+    }
+
+    #[mononoke::test]
+    fn first_slot_is_the_middle_of_the_next_period() {
+        for period_secs in [30, 45, 60, 300] {
+            let period = Duration::from_secs(period_secs);
+            for offset_ms in (0..period_secs * 1000).step_by(250) {
+                let now = BOUNDARY * 5 + Duration::from_millis(offset_ms);
+                let delay = delay_to_first_slot(now, period);
+                assert!(
+                    delay > period / 2 && delay <= period * 3 / 2,
+                    "period {period:?}, now {now:?}: delay {delay:?} must be in (period/2, 3*period/2]"
+                );
+                let (now, slot, period) =
+                    (now.as_nanos(), (now + delay).as_nanos(), period.as_nanos());
+                assert_eq!(
+                    slot % period,
+                    period / 2,
+                    "period {period}ns, now {now}ns: the slot must be mid-period"
+                );
+                assert_eq!(
+                    slot / period,
+                    now / period + 1,
+                    "period {period}ns, now {now}ns: the slot must be in the next period"
+                );
+            }
+        }
+    }
+
+    /// Asserts that `actual` is `expected`, give or take the timer's
+    /// millisecond resolution.
+    fn assert_elapsed(actual: Duration, expected: Duration, what: &str) {
+        assert!(
+            actual.abs_diff(expected) < Duration::from_millis(5),
+            "{what}: elapsed {actual:?}, expected {expected:?}"
+        );
+    }
+
+    #[mononoke::test]
+    async fn slow_sweep_skips_missed_slots_instead_of_replaying_them() {
+        tokio::time::pause();
+        let secs = Duration::from_secs;
+        let start = Instant::now();
+        // 40 s past a minute boundary, so the first slot (:30 of the next
+        // minute) is 50 s away.
+        let mut interval = slot_interval(BOUNDARY + secs(40), secs(60));
+
+        interval.tick().await;
+        assert_elapsed(start.elapsed(), secs(50), "the first tick lands on :30");
+
+        // A sweep from :30 to :40 two minutes later misses two slots.
+        tokio::time::advance(secs(130)).await;
+        interval.tick().await;
+        assert_elapsed(
+            start.elapsed(),
+            secs(180),
+            "one catch-up tick fires as soon as the slow sweep ends",
+        );
+
+        interval.tick().await;
+        assert_elapsed(
+            start.elapsed(),
+            secs(230),
+            "the next tick is back on :30: the second missed slot does not fire too",
+        );
+
+        interval.tick().await;
+        assert_elapsed(start.elapsed(), secs(290), "then one tick per minute");
+    }
+
+    #[mononoke::test]
+    async fn schedule_keeps_a_fixed_rate_and_realigns_when_the_period_changes() {
+        tokio::time::pause();
+        let mut schedule = SweepSchedule::default();
+        let start = Instant::now();
+        schedule.next_slot(Duration::from_secs(60)).await;
+        let first = Instant::now();
+        assert!(
+            first - start > Duration::from_secs(30),
+            "a new grid's first slot is more than half a period after the sweep that just ran"
+        );
+
+        // Time spent sweeping does not push the next slot back.
+        tokio::time::advance(Duration::from_secs(5)).await;
+        schedule.next_slot(Duration::from_secs(60)).await;
+        assert_elapsed(
+            first.elapsed(),
+            Duration::from_secs(60),
+            "slots stay one period apart however long the sweep took",
+        );
+
+        let before_change = Instant::now();
+        schedule.next_slot(Duration::from_secs(30)).await;
+        assert_eq!(
+            schedule.interval.as_ref().map(Interval::period),
+            Some(Duration::from_secs(30)),
+            "a changed period starts a new grid"
+        );
+        let wait = before_change.elapsed();
+        assert!(
+            wait > Duration::from_secs(15)
+                && wait <= Duration::from_secs(45) + Duration::from_millis(5),
+            "the new grid's first slot is between half and one and a half new periods away, got {wait:?}"
+        );
     }
 }
