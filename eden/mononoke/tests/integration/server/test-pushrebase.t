@@ -5,6 +5,11 @@
 # directory of this source tree.
 #require slow
 
+In the -mysql variant, read from the MySQL primary: every step here reads back
+what the previous step just wrote, and the ephemeral test shard's replicas can
+lag by seconds (even the schema may not have replicated yet). This test is
+about pushrebase, not replication lag. No-op for the SQLite variant.
+  $ export MYSQL_MASTER_ONLY=1
   $ . "${TEST_FIXTURES}/library.sh"
   $ setconfig ui.ignorerevnum=false
   $ setconfig push.edenapi=true
