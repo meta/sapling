@@ -2395,11 +2395,7 @@ mod test {
         let max_value = values.values().max().copied().unwrap_or_default();
         let rollup_data = map.rollup_data();
 
-        if rollup_data != MaxTestValue(max_value) {
-            return false;
-        }
-
-        true
+        rollup_data == MaxTestValue(max_value)
     }
 
     #[mononoke::quickcheck_test]
