@@ -2894,14 +2894,13 @@ class localrepository:
             # Newly committed commits should be visible.
             if targetphase > phases.public:
                 visibility.add(self, [n])
-            mutinfo = ctx.mutinfo()
+            mutinfo, loginfo = _drop_self_predecessors(n, ctx.mutinfo(), ctx.loginfo())
             if mutinfo is not None:
                 entry = mutation.createentry(n, mutinfo)
                 mutation.recordentries(self, [entry], skipexisting=False)
             tr.close()
 
             # Generate and log interesting data.
-            loginfo = ctx.loginfo()
             path = os.path.commonprefix([os.path.dirname(p) for p in files])
             if len(path) > 0:
                 loginfo.update({"common_directory_path": path})
@@ -3435,6 +3434,35 @@ def _validate_committable_ctx(ui, ctx):
             % (len(ctx.files()), file_count_limit),
             hint=hint,
         )
+
+
+def _drop_self_predecessors(node, mutinfo, loginfo):
+    """Remove ``node`` from its own mutation info and commit_info predecessors.
+
+    A rewrite that reproduces an existing commit (e.g. an unchanged commit
+    re-imported as an amend) is not a mutation of that commit. Without another
+    predecessor the commit gets no mutation entry and is logged without
+    mutation fields.
+    """
+    if mutinfo is not None:
+        preds = mutation.nodesfrominfo(mutinfo.get("mutpred")) or []
+        if node in preds:
+            others = [p for p in preds if p != node]
+            if others:
+                mutpred = ",".join(mutation.identfromnode(p) for p in others)
+                mutinfo = {**mutinfo, "mutpred": mutpred}
+            else:
+                mutinfo = None
+    loggedpreds = loginfo.get("predecessors", "").split()
+    if hex(node) in loggedpreds:
+        loginfo = dict(loginfo)
+        others = [p for p in loggedpreds if p != hex(node)]
+        if others:
+            loginfo["predecessors"] = " ".join(others)
+        else:
+            loginfo.pop("predecessors", None)
+            loginfo.pop("mutation", None)
+    return mutinfo, loginfo
 
 
 def _set_public_base_age(repo, ctx, loginfo):

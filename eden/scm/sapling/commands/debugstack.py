@@ -556,7 +556,10 @@ def _create_commits(repo, commit_infos, marks: Marks, amend=False):
         )
         node = repo.commitctx(mctx)
         for pred in pred_nodes:
-            moves[pred].append(node)
+            # Re-importing an unchanged commit reproduces the predecessor itself,
+            # which is not a move of that commit.
+            if pred != node:
+                moves[pred].append(node)
         marks.set(mark, node)
 
     # Move bookmarks and adjust visibility.
