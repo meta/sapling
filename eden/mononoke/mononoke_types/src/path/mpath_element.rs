@@ -175,11 +175,7 @@ impl MPathElement {
 
         // CON, PRN, AUX, NUL, COM[1-9] and LPT[1-9] are invalid, with or
         // without extension.
-        if INVALID_WINDOWS_FILENAME_REGEX.is_match(self.0.as_ref()) {
-            return false;
-        }
-
-        true
+        !INVALID_WINDOWS_FILENAME_REGEX.is_match(self.0.as_ref())
     }
 
     /// Returns whether potential_suffix is a suffix of this path element.
