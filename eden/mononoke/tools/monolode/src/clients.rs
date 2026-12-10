@@ -123,6 +123,33 @@ pub(crate) fn git_config_path(deployment: &LocalDeployment, identity: &str) -> P
     deployment.dir.join("client").join(name)
 }
 
+/// Generated git config for a git repo (`client/<repo>.gitconfig`),
+/// included by its clones made with `monolode clone`: while the LFS server
+/// runs, `lfs.url` points at the repo on it. Regenerated at each start, so
+/// clones follow the LFS server's port, and lose the setting when it is
+/// no longer running.
+pub(crate) fn git_repo_config(deployment: &LocalDeployment, repo: &str) -> Result<String> {
+    let Some(addr) = read_addr(deployment, Service::Lfs) else {
+        return Ok(String::new());
+    };
+    let port = parse_port(&addr).ok_or_else(|| anyhow!("could not parse port from {addr}"))?;
+    Ok(format!("[lfs]\n\turl = http://localhost:{port}/{repo}\n"))
+}
+
+pub(crate) fn git_repo_config_path(deployment: &LocalDeployment, repo: &str) -> PathBuf {
+    deployment
+        .dir
+        .join("client")
+        .join(format!("{repo}.gitconfig"))
+}
+
+/// Write the generated git config for `repo`, returning its path.
+pub(crate) fn write_git_repo_config(deployment: &LocalDeployment, repo: &str) -> Result<PathBuf> {
+    let path = git_repo_config_path(deployment, repo);
+    write_atomic(&path, &git_repo_config(deployment, repo)?)?;
+    Ok(path)
+}
+
 /// The identities git configs have been generated for besides the
 /// default: clones made `--as` them include those files.
 fn other_git_identities(deployment: &LocalDeployment) -> Vec<String> {
@@ -206,6 +233,13 @@ pub(crate) fn generate_client_configs(deployment: &LocalDeployment) -> Result<()
         write_git_config(deployment, DEFAULT_IDENTITY)?;
         for identity in other_git_identities(deployment) {
             write_git_config(deployment, &identity)?;
+        }
+    }
+    // A RepoSpec that does not deserialize is the servers' to report, not
+    // a reason to fail the start.
+    for repo in config::repo_names(&manifest) {
+        if let Ok(config::RepoScheme::Git) = config::repo_scheme(&deployment.config_dir(), &repo) {
+            write_git_repo_config(deployment, &repo)?;
         }
     }
     Ok(())
@@ -313,6 +347,34 @@ mod tests {
         assert!(
             repo_config.ends_with(&config),
             "a repo's config is the deployment's with the repo's path and name:\n{repo_config}"
+        );
+    }
+
+    #[test]
+    fn git_repo_config_points_lfs_at_the_running_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deployment = LocalDeployment {
+            dir: dir.path().to_path_buf(),
+            state: DeploymentState {
+                version: 1,
+                deployment: "test".to_owned(),
+                binary_mode: BinaryMode::BinDir,
+                buck_mode: None,
+                checkout: None,
+                ports: Default::default(),
+            },
+        };
+        assert_eq!(
+            git_repo_config(&deployment, "repo").expect("config"),
+            "",
+            "without an LFS server, the repo's config sets nothing"
+        );
+        std::fs::create_dir_all(deployment.run_dir()).expect("run dir");
+        std::fs::write(deployment.run_dir().join("lfs.addr"), "[::1]:7890\n").expect("lfs.addr");
+        assert_eq!(
+            git_repo_config(&deployment, "repo").expect("config"),
+            "[lfs]\n\turl = http://localhost:7890/repo\n",
+            "with one, lfs.url names the repo on it"
         );
     }
 

@@ -183,7 +183,9 @@ server's current port, so clones keep working when a restart has to
 pick a new port. A git clone includes `client/gitconfig`, which holds
 the certificates too; a clone made `--as NAME` presents `certs/NAME.crt`
 instead of `client0` and includes `client/gitconfig-NAME`, regenerated
-with the rest at each start. `monolode env` sets the `THRIFT_TLS_*` variables production
+with the rest at each start. A git clone also includes
+`client/<repo>.gitconfig`, which points `lfs.url` at the repo on the
+LFS server while that runs. `monolode env` sets the `THRIFT_TLS_*` variables production
 Sapling also reads, so evaluate it in a subshell rather than your
 working shell.
 

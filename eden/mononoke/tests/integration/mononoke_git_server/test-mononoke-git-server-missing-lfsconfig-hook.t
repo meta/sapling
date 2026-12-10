@@ -28,12 +28,10 @@
   $ monolode start lfs
   lfs server is up at * (pid *) (glob)
 
-# The LFS server hands out URLs for the address it listens on
-  $ LFS_URL="http://localhost:$(monolode port lfs)/repo"
   $ monolode start git
   git server is up at * (pid *) (glob)
   $ git lfs install >/dev/null
-  $ monolode clone repo repo -- --config "lfs.url=$LFS_URL" 2>/dev/null
+  $ monolode clone repo repo 2>/dev/null
 
 # Push an LFS file without .lfsconfig in the repo. This should fail.
   $ cd repo

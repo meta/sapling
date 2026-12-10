@@ -47,7 +47,7 @@
   git server is up at * (pid *) (glob)
 
   $ git lfs install > /dev/null
-  $ monolode clone repo repo -- --config "lfs.url=http://localhost:$(monolode port lfs)/repo" 2>/dev/null
+  $ monolode clone repo repo 2>/dev/null
   $ cd repo
 
 Try to push a change to non-LFS file

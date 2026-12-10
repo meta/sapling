@@ -31,14 +31,12 @@
   $ monolode start lfs
   lfs server is up at * (pid *) (glob)
 
-# The LFS server hands out URLs for the address it listens on
-  $ LFS_URL="http://localhost:$(monolode port lfs)/repo"
   $ monolode start git
   git server is up at * (pid *) (glob)
 
 # Clone with LFS enabled, uploading to the LFS server above
   $ git lfs install >/dev/null
-  $ monolode clone repo repo -- --config "lfs.url=$LFS_URL" 2>/dev/null
+  $ monolode clone repo repo 2>/dev/null
   $ cd repo
   $ echo "contents of LFS file resolved via internal filestore" > large_file
   $ git lfs track large_file
@@ -73,7 +71,7 @@
 
 # A clone without smudging keeps the pointer, whose sha256 is the filestore's
   $ cd "$TESTTMP"
-  $ GIT_LFS_SKIP_SMUDGE=1 monolode clone repo repo2 -- --config "lfs.url=$LFS_URL" 2>/dev/null
+  $ GIT_LFS_SKIP_SMUDGE=1 monolode clone repo repo2 2>/dev/null
   $ cd repo2
   $ cat large_file
   version https://git-lfs.github.com/spec/v1

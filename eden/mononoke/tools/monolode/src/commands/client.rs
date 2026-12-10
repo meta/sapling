@@ -55,17 +55,29 @@ pub(crate) fn clone(deployment: &LocalDeployment, args: CloneArgs) -> Result<Exi
     let scheme = config::repo_scheme(&deployment.config_dir(), &args.repo)?;
     if scheme == config::RepoScheme::Git {
         // Git personality: clone `monolode:<repo>.git` with the generated
-        // git config included, both for the clone itself and in the
-        // clone's own config.
+        // git configs (the identity's and the repo's) included, both for
+        // the clone itself and in the clone's own config.
         let identity = args
             .identity
             .as_deref()
             .unwrap_or(clients::DEFAULT_IDENTITY);
         clients::check_identity(deployment, identity)?;
-        let git_config = clients::write_git_config(deployment, identity)?;
-        let include = format!("include.path={}", git_config.display());
+        let includes: Vec<String> = [
+            clients::write_git_config(deployment, identity)?,
+            clients::write_git_repo_config(deployment, &args.repo)?,
+        ]
+        .iter()
+        .flat_map(|config| {
+            [
+                "-c".to_owned(),
+                format!("include.path={}", config.display()),
+            ]
+        })
+        .collect();
         let status = Command::new("git")
-            .args(["-c", &include, "clone", "-c", &include])
+            .args(&includes)
+            .arg("clone")
+            .args(&includes)
             .args(&args.client_args)
             .arg(format!("monolode:{}.git", args.repo))
             .arg(&args.dir)

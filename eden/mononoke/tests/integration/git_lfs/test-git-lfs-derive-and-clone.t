@@ -30,7 +30,7 @@ where the LFS server stores uploads.
 
 Clone the repo with the LFS server configured
   $ git lfs install > /dev/null
-  $ monolode clone repo repo -- --config "lfs.url=http://localhost:$(monolode port lfs)/repo" 2>/dev/null
+  $ monolode clone repo repo 2>/dev/null
 
 List all the objects in Git repo
   $ cd repo
