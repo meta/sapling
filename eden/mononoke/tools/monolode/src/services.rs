@@ -421,6 +421,7 @@ pub(crate) fn spawn_service(
     deployment: &LocalDeployment,
     service: Service,
     port: u16,
+    extra_args: &[String],
 ) -> Result<i32> {
     let binary = deployment.binary(service.binary())?;
     let certs = deployment.certs_dir();
@@ -480,6 +481,7 @@ pub(crate) fn spawn_service(
         }
         Service::LandService => thrift_service(&mut cmd, deployment, port),
     }
+    cmd.args(extra_args);
     let log_path = log_file(deployment, service);
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -743,13 +745,51 @@ fn record_port(deployment: &mut LocalDeployment, service: Service, addr: &str) -
     Ok(())
 }
 
+/// The extra arguments a service was last started with (`start SERVICE --
+/// ARGS`), which `restart` passes again: `run/<service>.args`, a JSON list.
+pub(crate) fn server_args(deployment: &LocalDeployment, service: Service) -> Result<Vec<String>> {
+    let path = run_file(deployment, service, "args");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn record_server_args(
+    deployment: &LocalDeployment,
+    service: Service,
+    args: &[String],
+) -> Result<()> {
+    let path = run_file(deployment, service, "args");
+    if args.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("removing {}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    }
+    write_atomic(&path, &format!("{}\n", serde_json::to_string(args)?))
+}
+
+/// Start `service` with `extra_args` appended to its command line, unless
+/// it is already running.
 pub(crate) fn start_one(
     deployment: &mut LocalDeployment,
     service: Service,
     no_wait: bool,
+    extra_args: &[String],
 ) -> Result<()> {
     if let Some(pid) = read_pid(deployment, service) {
         if is_service_pid(deployment, service, pid)? {
+            if !extra_args.is_empty() && extra_args != server_args(deployment, service)? {
+                bail!(
+                    "{service} server is already running (pid {pid}) without these arguments; restart it to change them"
+                );
+            }
             println!("{service} server already running (pid {pid})");
             return Ok(());
         }
@@ -763,11 +803,12 @@ pub(crate) fn start_one(
         }
     }
     clear_run_files(deployment, service);
+    record_server_args(deployment, service, extra_args)?;
     // Restarting on the previous port keeps generated client configs (and
     // anything that recorded the address) valid; fall back to a fresh port
     // if the old one has been taken in the meantime.
     let preferred = deployment.state.ports.get(&service).copied().unwrap_or(0);
-    let pid = spawn_service(deployment, service, preferred)?;
+    let pid = spawn_service(deployment, service, preferred, extra_args)?;
     if no_wait {
         println!("{service} server started (pid {pid}, not waiting for readiness)");
         return Ok(());
@@ -786,7 +827,7 @@ pub(crate) fn start_one(
                 "{service} server did not come up on reused port {preferred} ({e}); retrying on a fresh port"
             );
             stop_one(deployment, service)?;
-            let pid = spawn_service(deployment, service, 0)?;
+            let pid = spawn_service(deployment, service, 0, extra_args)?;
             let addr = wait_ready(deployment, service, pid, Duration::from_secs(120))?;
             record_port(deployment, service, &addr)?;
             println!("{service} server is up at {addr} (pid {pid})");
@@ -996,6 +1037,30 @@ mod tests {
             private_dir(&dir).is_err(),
             "a directory others can write to is refused"
         );
+    }
+
+    #[test]
+    fn server_args_are_kept_for_restart_until_the_next_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deployment = test_deployment(dir.path());
+        std::fs::create_dir_all(deployment.run_dir()).expect("run dir");
+        assert!(
+            server_args(&deployment, Service::Git)
+                .expect("read")
+                .is_empty(),
+            "no arguments before any start"
+        );
+        let args = vec!["--upstream-lfs-server".to_owned(), "http://x/y".to_owned()];
+        record_server_args(&deployment, Service::Git, &args).expect("record");
+        assert_eq!(server_args(&deployment, Service::Git).expect("read"), args);
+        record_server_args(&deployment, Service::Git, &[]).expect("record none");
+        assert!(
+            server_args(&deployment, Service::Git)
+                .expect("read")
+                .is_empty(),
+            "a start without arguments forgets them"
+        );
+        record_server_args(&deployment, Service::Git, &[]).expect("forgetting twice is fine");
     }
 
     #[test]

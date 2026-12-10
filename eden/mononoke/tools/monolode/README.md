@@ -39,6 +39,10 @@ for the rest) and fails with the service log tail otherwise — pass
 is recorded in `monolode.json` and reused on restart (with a fresh-port
 fallback), so client configs do not go stale.
 
+Arguments after `--` go to one service's server as extra flags, and
+`restart` passes them again until a plain `start` of that service:
+`monolode start git -- --upstream-lfs-server URL`.
+
 ## Services
 
 | Service | Started by default | Binary | Notes |

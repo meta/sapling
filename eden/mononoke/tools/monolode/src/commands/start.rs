@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 
 use crate::clients;
 use crate::deployment::DeploymentLock;
@@ -30,6 +31,10 @@ pub(crate) struct StartArgs {
     /// Also append spawned pids to this file (for the .t test runner)
     #[arg(long)]
     pub(crate) daemon_pids: Option<PathBuf>,
+    /// Extra arguments for the service's server, after `--` (one service
+    /// only); `restart` passes them again
+    #[arg(last = true)]
+    pub(crate) server_args: Vec<String>,
 }
 
 #[derive(clap::Args)]
@@ -43,8 +48,11 @@ pub(crate) fn start(deployment: &mut LocalDeployment, args: StartArgs) -> Result
     let daemon_pids = args
         .daemon_pids
         .or_else(|| std::env::var_os("DAEMON_PIDS").map(PathBuf::from));
+    if !args.server_args.is_empty() && args.services.len() != 1 {
+        bail!("extra server arguments need exactly one service to pass them to");
+    }
     for service in services::resolve_services(args.services) {
-        services::start_one(deployment, service, args.no_wait)?;
+        services::start_one(deployment, service, args.no_wait, &args.server_args)?;
         if let Some(file) = &daemon_pids {
             if let Some(pid) = services::read_pid(deployment, service) {
                 let mut f = std::fs::OpenOptions::new()
@@ -84,12 +92,15 @@ pub(crate) fn stop_services(deployment: &LocalDeployment, named: Vec<Service>) -
 
 pub(crate) fn restart(deployment: &mut LocalDeployment, args: ServicesArgs) -> Result<()> {
     let _lock = DeploymentLock::acquire(&deployment.dir)?;
-    let services = restart_targets(deployment, args.services);
-    for service in &services {
+    let services: Vec<(Service, Vec<String>)> = restart_targets(deployment, args.services)
+        .into_iter()
+        .map(|service| Ok((service, services::server_args(deployment, service)?)))
+        .collect::<Result<_>>()?;
+    for (service, _) in &services {
         services::stop_one(deployment, *service)?;
     }
-    for service in services {
-        services::start_one(deployment, service, false)?;
+    for (service, server_args) in services {
+        services::start_one(deployment, service, false, &server_args)?;
     }
     clients::generate_client_configs(deployment)?;
     Ok(())
