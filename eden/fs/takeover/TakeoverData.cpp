@@ -22,6 +22,7 @@
 #include "eden/common/utils/Bug.h"
 #include "eden/common/utils/Throw.h"
 #include "eden/common/utils/UnixSocket.h"
+#include "eden/fs/eden-config.h"
 
 using apache::thrift::CompactSerializer;
 using folly::IOBuf;
@@ -103,9 +104,16 @@ constexpr uint64_t kRequiredCapabilities = TakeoverCapabilities::FUSE |
     TakeoverCapabilities::CAPABILITY_MATCHING |
     TakeoverCapabilities::INCLUDE_HEADER_SIZE |
     TakeoverCapabilities::CHUNKED_MESSAGE;
+
+#ifdef EDEN_HAVE_FSKIT
+constexpr uint64_t kFsKitCapabilities = TakeoverCapabilities::FSKIT;
+#else
+constexpr uint64_t kFsKitCapabilities = 0;
+#endif
 } // namespace
 
-const uint64_t kSupportedCapabilities = kRequiredCapabilities;
+const uint64_t kSupportedCapabilities =
+    kRequiredCapabilities | kFsKitCapabilities;
 
 std::optional<int32_t> TakeoverData::computeCompatibleVersion(
     const std::set<int32_t>& versions,

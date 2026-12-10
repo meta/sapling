@@ -18,6 +18,7 @@ eden_add_library(eden_fs_takeover
     Folly::folly_logging_logging
     Folly::folly_network_address
     Folly::folly_range
+    eden_build_config
     eden_fs_utils_event_base_state
     fmt::fmt
   EXPORTED_DEPS

@@ -84,7 +84,7 @@ those batches on one serial queue and sends the highest-contiguous-sequence ACK
 only after every affected live item has completed `setCacheState(.revoke)`.
 `completeInvalidations()` waits for that ACK, and a disconnect fails outstanding
 fences rather than treating unsent or unobserved invalidations as complete. A
-fence left unacknowledged for the channel's peer timeout
+fence left unacknowledged for `fskit:rpc-peer-timeout` (one minute by default)
 fails with `ETIMEDOUT` and disconnects the session; otherwise a wedged
 extension would hang checkout and takeover indefinitely. The same timeout
 bounds each daemon send: a peer that accepts no bytes of a reply or
@@ -93,7 +93,9 @@ notification for that long is disconnected, which fails outstanding fences.
 ## Graceful takeover
 
 The extension takes no part in a graceful restart, and the RPC protocol has no
-message for one.
+message for one. The daemons negotiate FSKit takeover in their takeover
+capability exchange, and a receiving daemon without it is refused before
+shutdown begins.
 
 Takeover requires the extension to advertise mutation deadlines (feature bit
 2) at Hello. On requests that write file data or change metadata or names,

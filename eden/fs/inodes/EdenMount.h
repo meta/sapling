@@ -1042,6 +1042,19 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
    */
   folly::Future<folly::Unit> takeoverNfs(NfsChannelData connectedSocket);
 
+  /** Why this mount cannot be handed to a peer with these capabilities. */
+  std::optional<std::string> getTakeoverRefusal(uint64_t capabilities) const;
+
+  /**
+   * Take over an FSKit mount: rebuild the RPC channel on the transferred
+   * socket fd and resume the session at the negotiated protocol version and
+   * feature set. The FSKit extension keeps its end of the socket and never
+   * notices the daemon changed.
+   *
+   * Fails with ENOTSUP on non-macOS platforms.
+   */
+  folly::Future<folly::Unit> takeoverFsKit(FSKitChannelData takeoverData);
+
   /**
    * Obtains a future that will complete once the channel has wound down.
    *

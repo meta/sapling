@@ -4,8 +4,8 @@ The takeover directory holds the logic for the Takeover Client (the new EdenFS
 process) and Server (the old EdenFS process) which are used during a graceful
 restart process.
 
-Takeover is currently supported for NFS and FUSE mounts. Takeover does not
-support PrjFS mounts.
+Takeover is currently supported for NFS, FUSE and FSKit mounts. Takeover does
+not support PrjFS mounts.
 
 ## Overview
 
@@ -165,25 +165,29 @@ When a client connects, the server:
    computes the capabilities as the intersection of what both sides support,
    which must include every capability of version 7.
 
-4. **Initiates shutdown** - Calls `handler->startTakeoverShutdown()` to begin
+4. **Validates capabilities** - If the client lacks a capability the server
+   offers, `handler->validateTakeoverCapabilities()` checks whether a mount
+   needs it. The client receives any refusal before shutdown starts.
+
+5. **Initiates shutdown** - Calls `handler->startTakeoverShutdown()` to begin
    the graceful shutdown process. This returns a Future that completes with
    `TakeoverData` when the server is ready to transfer.
 
-5. **Pings the client** - Sends a ping message to verify the client is still
+6. **Pings the client** - Sends a ping message to verify the client is still
    connected. Waits up to 5 seconds (configurable via `pingReceiveTimeout`
    flag) for a response. If the ping fails, the server recovers and resumes
    normal operation.
 
-6. **Closes storage** - Calls `handler->closeStorage()` to release locks on
+7. **Closes storage** - Calls `handler->closeStorage()` to release locks on
    local and backing stores so the new process can acquire them.
 
-7. **Sends takeover data** - Serializes and sends the `TakeoverData`. For large
+8. **Sends takeover data** - Serializes and sends the `TakeoverData`. For large
    datasets, uses chunked transfer:
    - Sends FIRST_CHUNK marker
    - Sends data chunks (first chunk includes file descriptors)
    - Sends LAST_CHUNK marker
 
-8. **Signals completion** - Fulfills the `takeoverComplete` promise to notify
+9. **Signals completion** - Fulfills the `takeoverComplete` promise to notify
    the EdenServer that takeover is finished.
 
 **Error Handling:**
@@ -223,7 +227,10 @@ CAPABILITY_MATCHING | INCLUDE_HEADER_SIZE | CHUNKED_MESSAGE
 
 These are the capabilities of protocol version 7 and both peers must have all
 of them. Bit 0 was `CUSTOM_SERIALIZATION`, the pre-Thrift format, and is not
-reused.
+reused. A build that has FSKit (`EDEN_HAVE_FSKIT`) also offers the optional
+capabilities above; a takeover uses one only when both peers have it, and a
+mount that needs one the peer lacks fails the takeover before anything is
+handed over.
 
 **Protocol Versions:**
 
@@ -294,6 +301,10 @@ graceful takeover functionality. This is primarily implemented by the
   mount points. Returns a `Future<TakeoverData>` that will produce the takeover
   data once the edenfs process is ready to transfer its mounts.
 
+- `validateTakeoverCapabilities(capabilities)` - Called with the negotiated
+  capabilities when the peer lacks an offered capability. Throws if a mount
+  needs a missing capability. The default accepts every takeover.
+
 - `closeStorage()` - Called before sending the `TakeoverData` to the client,
   after a successful ready handshake (if applicable). This function should close
   storage used by the server (local stores, backing stores) to release locks so
@@ -311,6 +322,7 @@ Client (New EdenFS)                  Server (Old EdenFS)
         |         timeout 5 seconds             |
         |                          [Validate UID matches]
         |                          [Negotiate protocol]
+        |                          [Validate any missing capabilities]
         |                          [startTakeoverShutdown()]
         |                                       |
         |<-------------- Ping ------------------|

@@ -34,8 +34,8 @@ namespace facebook::eden {
 // serves to reject a peer that predates capability matching.
 extern const std::set<int32_t> kSupportedTakeoverVersions;
 
-// Every capability of version 7. Both peers must support all of them; a
-// capability added later may be optional.
+// Every capability this build supports: those of version 7, which both peers
+// must have, and the optional ones added since.
 extern const uint64_t kSupportedCapabilities;
 
 // TODO (T104724681): use a nicer representation for a bit set to combine these

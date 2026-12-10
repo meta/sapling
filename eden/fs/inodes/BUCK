@@ -219,6 +219,7 @@ cpp_library(
         "DEFAULT": [],
         "ovr_config//os:macos": [
             "//eden/fs/fskit:dispatcher",
+            "//eden/fs/fskit/rpc:rpc_channel",
         ],
     })
     + [

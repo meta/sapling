@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace folly {
 template <typename T>
 class Future;
@@ -41,9 +43,10 @@ class TakeoverHandler {
    * this process was in use recently. A forced takeover cancels the work in
    * progress instead.
    */
-  virtual folly::Future<TakeoverData> startTakeoverShutdown(
-      bool force,
-      bool onlyIfIdle) = 0;
+  virtual folly::Future<TakeoverData>
+  startTakeoverShutdown(bool force, bool onlyIfIdle, uint64_t capabilities) = 0;
+
+  virtual void validateTakeoverCapabilities(uint64_t /*capabilities*/) {}
 
   virtual void closeStorage() = 0;
 };

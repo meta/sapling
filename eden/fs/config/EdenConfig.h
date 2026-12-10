@@ -1427,6 +1427,19 @@ class EdenConfig : private ConfigSettingManager {
   /**
    * ========== MACOS ONLY ==========
    *
+   * How long the FSKit extension may leave a completeInvalidations() fence
+   * unacknowledged, or accept no bytes of a frame EdenFS is sending, before
+   * EdenFS disconnects its native RPC session. An expired fence fails with
+   * ETIMEDOUT. Zero disables these deadlines.
+   */
+  ConfigSetting<std::chrono::nanoseconds> fskitRpcPeerTimeout{
+      "fskit:rpc-peer-timeout",
+      std::chrono::minutes(1),
+      this};
+
+  /**
+   * ========== MACOS ONLY ==========
+   *
    * Set the maximum read-ahead count to the specified value. This may be in the
    * range of 0 - 128, and determines how many Read RPCs will be read ahead when
    * a large file is being read sequentially. Trying larger values for this is

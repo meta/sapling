@@ -282,8 +282,11 @@ class EdenServer : private TakeoverHandler {
    * A forced takeover cancels every Thrift request instead. All of them end
    * the open trace streams.
    */
-  folly::Future<TakeoverData> startTakeoverShutdown(bool force, bool onlyIfIdle)
-      override;
+  folly::Future<TakeoverData> startTakeoverShutdown(
+      bool force,
+      bool onlyIfIdle,
+      uint64_t capabilities) override;
+  void validateTakeoverCapabilities(uint64_t capabilities) override;
 
   /**
    * Record that EdenFS served a Thrift request that marks it as in use: a
@@ -469,7 +472,9 @@ class EdenServer : private TakeoverHandler {
    * The part of startTakeoverShutdown() that commits to the restart, once an
    * unforced takeover has waited for the requests in flight.
    */
-  folly::Future<TakeoverData> startTakeoverShutdownNow(bool force);
+  folly::Future<TakeoverData> startTakeoverShutdownNow(
+      bool force,
+      uint64_t capabilities);
 
   /**
    * Wait up to core:takeover-request-grace for the Thrift requests in flight

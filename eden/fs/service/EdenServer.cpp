@@ -1816,13 +1816,22 @@ Future<TakeoverData> EdenServer::stopMountsForTakeover(
                       std::get_if<FuseChannelData>(&takeover.channelInfo);
                   auto nfsChannelInfo =
                       std::get_if<NfsChannelData>(&takeover.channelInfo);
-                  if (!fuseChannelInfo && !nfsChannelInfo) {
+                  auto fskitChannelInfo =
+                      std::get_if<FSKitChannelData>(&takeover.channelInfo);
+                  if (!fuseChannelInfo && !nfsChannelInfo &&
+                      !fskitChannelInfo) {
                     return std::nullopt;
                   }
                   auto& fd = fuseChannelInfo ? fuseChannelInfo->fd
-                                             : nfsChannelInfo->nfsdSocketFd;
+                      : nfsChannelInfo       ? nfsChannelInfo->nfsdSocketFd
+                                             : fskitChannelInfo->fd;
                   if (!fd) {
                     return std::nullopt;
+                  }
+                  if (fskitChannelInfo) {
+                    // The daemon never performed an OS mount for FSKIT
+                    // mounts, so privhelper has no state to transfer.
+                    return std::make_optional(std::move(takeover));
                   }
                   return self->serverState_->getPrivHelper()
                       ->takeoverShutdown(edenMount->getPath().view())
@@ -3009,23 +3018,30 @@ Future<Unit> EdenServer::performTakeoverStart(
     [[maybe_unused]] TakeoverData::MountInfo&& info) {
 #ifndef _WIN32
   auto mountPath = std::move(info.mountPath);
+  // The daemon never performed an OS mount for FSKIT mounts, so privhelper
+  // has no state to restore for them.
+  const bool isFsKit =
+      std::holds_alternative<FSKitChannelData>(info.channelInfo);
 
   auto future = completeTakeoverStart(edenMount, std::move(info));
-  return std::move(future).thenValue(
-      [this,
-       edenMount = std::move(edenMount),
-       mountPath = std::move(mountPath)](auto&&) mutable {
-        // Daemon-managed bind mounts are vestigial, but left in the privhelper
-        // protocol in case we change our mind.
-        std::vector<std::string> bindMounts;
-        return serverState_->getPrivHelper()
-            ->takeoverStartup(mountPath.view(), bindMounts)
-            .thenValue([edenMount = std::move(edenMount)](auto&&) {
-              if (auto* channel = edenMount->getFuseChannel()) {
-                channel->maybeSetFuseReadAhead();
-              }
-            });
-      });
+  return std::move(future).thenValue([this,
+                                      edenMount = std::move(edenMount),
+                                      mountPath = std::move(mountPath),
+                                      isFsKit](auto&&) mutable {
+    if (isFsKit) {
+      return folly::makeFuture();
+    }
+    // Daemon-managed bind mounts are vestigial, but left in the privhelper
+    // protocol in case we change our mind.
+    std::vector<std::string> bindMounts;
+    return serverState_->getPrivHelper()
+        ->takeoverStartup(mountPath.view(), bindMounts)
+        .thenValue([edenMount = std::move(edenMount)](auto&&) {
+          if (auto* channel = edenMount->getFuseChannel()) {
+            channel->maybeSetFuseReadAhead();
+          }
+        });
+  });
 #else
   NOT_IMPLEMENTED();
 #endif
@@ -3040,6 +3056,9 @@ Future<Unit> EdenServer::completeTakeoverStart(
   } else if (
       auto nfsMountInfo = std::get_if<NfsChannelData>(&info.channelInfo)) {
     return edenMount->takeoverNfs(std::move(*nfsMountInfo));
+  } else if (
+      auto fskitMountInfo = std::get_if<FSKitChannelData>(&info.channelInfo)) {
+    return edenMount->takeoverFsKit(std::move(*fskitMountInfo));
   } else {
     return folly::makeFuture<Unit>(std::runtime_error(
         fmt::format(
@@ -3953,9 +3972,20 @@ std::optional<std::string> EdenServer::refuseTakeoverForRecoveryMounts(
       description);
 }
 
+void EdenServer::validateTakeoverCapabilities(uint64_t capabilities) {
+  const auto mountPoints = mountPoints_->rlock();
+  for (const auto& entry : *mountPoints) {
+    if (auto refusal =
+            entry.second.edenMount->getTakeoverRefusal(capabilities)) {
+      throw std::runtime_error(*refusal);
+    }
+  }
+}
+
 folly::Future<TakeoverData> EdenServer::startTakeoverShutdown(
     bool force,
-    bool onlyIfIdle) {
+    bool onlyIfIdle,
+    uint64_t capabilities) {
 #ifndef _WIN32
   {
     auto state = runningState_.rlock();
@@ -3970,7 +4000,7 @@ folly::Future<TakeoverData> EdenServer::startTakeoverShutdown(
   }
   auto config = serverState_->getEdenConfig();
   if (force || !config->takeoverWaitsForRequests.getValue()) {
-    return startTakeoverShutdownNow(force);
+    return startTakeoverShutdownNow(force, capabilities);
   }
   if (onlyIfIdle) {
     const auto window = config->takeoverRecentActivityWindow.getValue();
@@ -4014,7 +4044,7 @@ folly::Future<TakeoverData> EdenServer::startTakeoverShutdown(
   }
   return std::move(waited)
       .via(getMainEventBase())
-      .thenTry([this](folly::Try<folly::Unit>&& waited) {
+      .thenTry([this, capabilities](folly::Try<folly::Unit>&& waited) {
         --pendingTakeoverWaits_;
         if (waited.hasException<folly::OperationCancelled>()) {
           throw std::runtime_error(
@@ -4022,7 +4052,7 @@ folly::Future<TakeoverData> EdenServer::startTakeoverShutdown(
               "Thrift requests to finish");
         }
         waited.throwUnlessValue();
-        return startTakeoverShutdownNow(/*force=*/false);
+        return startTakeoverShutdownNow(/*force=*/false, capabilities);
       });
 #else
   NOT_IMPLEMENTED();
@@ -4107,7 +4137,9 @@ folly::coro::Task<void> EdenServer::co_waitForInFlightRequests() {
       "takeover", "after_wait");
 }
 
-folly::Future<TakeoverData> EdenServer::startTakeoverShutdownNow(bool force) {
+folly::Future<TakeoverData> EdenServer::startTakeoverShutdownNow(
+    bool force,
+    uint64_t capabilities) {
 #ifndef _WIN32
   // Track how long the takeover send takes and whether it succeeds.
   folly::stop_watch<std::chrono::microseconds> takeoverSendWatch;
@@ -4156,6 +4188,12 @@ folly::Future<TakeoverData> EdenServer::startTakeoverShutdownNow(bool force) {
           // instance) to avoid this race requires EdenFS to being able to
           // gracefully handle failures and recover in these cases by restarting
           // several components after they have been already shutdown.
+        }
+        // A mount can start between validateTakeoverCapabilities() and here:
+        // an unforced takeover waits for requests in flight first.
+        if (auto refusal = mount->getTakeoverRefusal(capabilities)) {
+          serverState_->getStats()->increment(&TakeoverStats::sendFailure);
+          return makeFuture<TakeoverData>(std::runtime_error(*refusal));
         }
       }
     }

@@ -6,6 +6,7 @@
  */
 
 #include <sysexits.h>
+#include <stdexcept>
 
 #include <folly/init/Init.h>
 #include <folly/logging/Init.h>
@@ -66,10 +67,16 @@ int main(int argc, char* argv[]) {
     if (auto fuseChannelData =
             std::get_if<facebook::eden::FuseChannelData>(&mount.channelInfo)) {
       mountFD = &fuseChannelData->fd;
+    } else if (
+        auto nfsChannelData =
+            std::get_if<facebook::eden::NfsChannelData>(&mount.channelInfo)) {
+      mountFD = &nfsChannelData->nfsdSocketFd;
+    } else if (
+        auto fskitChannelData =
+            std::get_if<facebook::eden::FSKitChannelData>(&mount.channelInfo)) {
+      mountFD = &fskitChannelData->fd;
     } else {
-      auto& nfsChannelData =
-          std::get<facebook::eden::NfsChannelData>(mount.channelInfo);
-      mountFD = &nfsChannelData.nfsdSocketFd;
+      throw std::runtime_error("Unexpected Channel Type");
     }
     XLOGF(INFO, "mount {}: fd={}", mount.mountPath, mountFD->fd());
   }

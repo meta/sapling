@@ -22,6 +22,7 @@
 #include <eden/fs/takeover/gen-cpp2/takeover_types.h>
 #include "eden/common/utils/FutureUnixSocket.h"
 #include "eden/common/utils/Pipe.h"
+#include "eden/fs/eden-config.h"
 #include "eden/fs/takeover/TakeoverClient.h"
 #include "eden/fs/takeover/TakeoverData.h"
 #include "eden/fs/takeover/TakeoverHandler.h"
@@ -51,14 +52,21 @@ class TestHandler : public TakeoverHandler {
  public:
   explicit TestHandler(TakeoverData&& data) : data_{std::move(data)} {}
 
-  Future<TakeoverData> startTakeoverShutdown(bool force, bool onlyIfIdle)
-      override {
+  Future<TakeoverData> startTakeoverShutdown(
+      bool force,
+      bool onlyIfIdle,
+      uint64_t capabilities) override {
+    capabilities_ = capabilities;
     force_ = force;
     onlyIfIdle_ = onlyIfIdle;
     return makeFuture(std::move(data_));
   }
 
   void closeStorage() override {}
+
+  uint64_t capabilities() const {
+    return capabilities_;
+  }
 
   bool wasForced() const {
     return force_;
@@ -70,6 +78,7 @@ class TestHandler : public TakeoverHandler {
 
  private:
   TakeoverData data_;
+  uint64_t capabilities_{0};
   bool force_ = false;
   bool onlyIfIdle_ = false;
 };
@@ -81,11 +90,25 @@ class ErrorHandler : public TakeoverHandler {
  public:
   Future<TakeoverData> startTakeoverShutdown(
       bool /*force*/,
-      bool /*onlyIfIdle*/) override {
+      bool /*onlyIfIdle*/,
+      uint64_t /*capabilities*/) override {
     return makeFuture<TakeoverData>(
         std::logic_error("purposely failing for testing"));
   }
   void closeStorage() override {}
+};
+
+// The FSKit mount will finish Hello during the request grace period.
+class StartingFsKitHandler : public TestHandler {
+ public:
+  using TestHandler::TestHandler;
+
+  void validateTakeoverCapabilities(uint64_t capabilities) override {
+    if ((capabilities & TakeoverCapabilities::FSKIT) == 0) {
+      throw std::runtime_error("FSKit takeover capability is required");
+    }
+    throw std::runtime_error("FSKit mount is still waiting for Hello");
+  }
 };
 
 /**
@@ -519,15 +542,18 @@ TEST(Takeover, forcedTakeoverReachesHandler) {
       folly::File{(tmpDirPath + "mountd"_pc).view(), O_RDWR | O_CREAT};
 
   TestHandler handler{std::move(serverData)};
+  const auto clientCapabilities =
+      kSupportedCapabilities & ~TakeoverCapabilities::FSKIT;
   auto result = runTakeover(
       tmpDir,
       &handler,
       kSupportedTakeoverVersions,
       kSupportedTakeoverVersions,
-      kSupportedCapabilities,
-      kSupportedCapabilities,
+      clientCapabilities,
+      kSupportedCapabilities | TakeoverCapabilities::FSKIT,
       /*force=*/true);
   EXPECT_TRUE(result.hasValue());
+  EXPECT_EQ(clientCapabilities, handler.capabilities());
   EXPECT_TRUE(handler.wasForced());
   EXPECT_FALSE(handler.wasOnlyIfIdle());
 }
@@ -1099,7 +1125,7 @@ TEST(Takeover, fskitSessionTravelsWithTheMount) {
       SerializedInodeMap{});
 
   const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
-  TestHandler handler{std::move(serverData)};
+  StartingFsKitHandler handler{std::move(serverData)};
   auto result = runTakeover(
       tmpDir,
       &handler,
@@ -1196,6 +1222,34 @@ TEST(Takeover, fskitCapabilityIsOptional) {
   EXPECT_EQ(
       TakeoverData::computeCompatibleCapabilities(withFsKit, withoutFsKit),
       withoutFsKit);
+}
+
+TEST(Takeover, offersFsKitCapabilitiesOnlyWithFsKit) {
+  const bool offersFsKit =
+      (kSupportedCapabilities & TakeoverCapabilities::FSKIT) != 0;
+#ifdef EDEN_HAVE_FSKIT
+  EXPECT_TRUE(offersFsKit);
+#else
+  EXPECT_FALSE(offersFsKit);
+#endif
+}
+
+TEST(Takeover, rejectsMissingFsKitCapabilityBeforeShutdown) {
+  TemporaryDirectory tmpDir("eden_takeover_test");
+  StartingFsKitHandler handler{TakeoverData{}};
+  auto result = runTakeover(
+      tmpDir,
+      &handler,
+      kSupportedTakeoverVersions,
+      kSupportedTakeoverVersions,
+      kSupportedCapabilities & ~TakeoverCapabilities::FSKIT,
+      kSupportedCapabilities | TakeoverCapabilities::FSKIT);
+  ASSERT_TRUE(result.hasException());
+  EXPECT_THROW_RE(
+      result.value(),
+      std::runtime_error,
+      "FSKit takeover capability is required");
+  EXPECT_EQ(0, handler.capabilities());
 }
 
 TEST(Takeover, mixedupFdOrder) {

@@ -37,6 +37,7 @@ cpp_library(
         "fbsource//xplat/folly/logging:logging",
         "//eden/common/utils:bug",
         "//eden/common/utils:throw",
+        "//eden/fs:config",
         "//eden/fs/utils:event_base_state",
         "//thrift/lib/cpp2/protocol:protocol",
     ],

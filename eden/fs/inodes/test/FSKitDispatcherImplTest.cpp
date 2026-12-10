@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <limits>
 #include <optional>
 #include <string>
@@ -169,6 +170,36 @@ class FSKitDispatcherTest : public ::testing::Test {
 };
 
 } // namespace
+
+TEST_F(FSKitDispatcherTest, unmountDuringTakeoverChannelSetup) {
+  auto& mount = *mount_.getEdenMount();
+  auto& faults = mount_.getServerState()->getFaultInjector();
+  faults.injectBlock("failMountInitialization", ".*", /*count=*/1);
+  auto takeover = std::async(std::launch::async, [&] {
+    mount.takeoverFsKit(FSKitChannelData{}).get(kWait);
+  });
+  SCOPE_EXIT {
+    faults.removeFault("failMountInitialization", ".*");
+    faults.unblock("failMountInitialization", ".*");
+  };
+  ASSERT_TRUE(faults.waitUntilBlocked("failMountInitialization", kWait));
+
+  EXPECT_TRUE(mount.getTakeoverRefusal(
+      kSupportedCapabilities & ~TakeoverCapabilities::FSKIT));
+  EXPECT_FALSE(mount.getTakeoverRefusal(
+      kSupportedCapabilities | TakeoverCapabilities::FSKIT));
+  auto unmount = mount.unmount({}).via(mount_.getServerExecutor().get());
+  mount_.drainServerExecutor();
+  EXPECT_FALSE(unmount.isReady());
+
+  faults.unblockWithError(
+      "failMountInitialization",
+      ".*",
+      folly::make_exception_wrapper<std::runtime_error>(
+          "channel setup failed"));
+  EXPECT_THROW(takeover.get(), std::runtime_error);
+  EXPECT_NO_THROW(std::move(unmount).getVia(mount_.getServerExecutor().get()));
+}
 
 TEST_F(FSKitDispatcherTest, lookupGetattrReaddir) {
   auto [dirIno, dirStat, dirName] =

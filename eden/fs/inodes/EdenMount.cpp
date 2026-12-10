@@ -9,6 +9,9 @@
 
 #include <boost/filesystem.hpp>
 #include <folly/ExceptionWrapper.h>
+#ifdef EDEN_HAVE_FSKIT
+#include "eden/fs/fskit/rpc/FSKitRpcChannel.h" // @manual
+#endif
 #include <folly/FBString.h>
 #include <folly/File.h>
 #include <folly/chrono/Conv.h>
@@ -3064,6 +3067,78 @@ folly::Future<folly::Unit> EdenMount::takeoverFuse(
   (void)takeoverData;
   return folly::makeFuture<folly::Unit>(
       std::runtime_error("FUSE not supported on this platform."));
+#endif
+}
+
+std::optional<std::string> EdenMount::getTakeoverRefusal(
+    uint64_t capabilities) const {
+  auto channel = channel_.load();
+  if (channel) {
+    if (channel->canTakeover(capabilities)) {
+      return std::nullopt;
+    }
+  } else if (
+      !isSafeForInodeAccess() || !shouldBeOrIsFSKitChannel() ||
+      (capabilities & TakeoverCapabilities::FSKIT)) {
+    return std::nullopt;
+  }
+  return fmt::format(
+      "takeover peer cannot receive {} mount {}",
+      channel ? channel->getName() : "fskit",
+      getPath());
+}
+
+folly::Future<folly::Unit> EdenMount::takeoverFsKit(
+    FSKitChannelData takeoverData) {
+#ifdef EDEN_HAVE_FSKIT
+  transitionState(State::INITIALIZED, State::STARTING);
+
+  folly::Promise<folly::Unit>* mountPromise = nullptr;
+  auto initialized = folly::makeFutureWith([&] {
+    mountPromise = &beginMount();
+    serverState_->getFaultInjector().check(
+        "failMountInitialization", getPath().view());
+    auto channel =
+        std::unique_ptr<FSKitRpcChannel, FsChannelDeleter>(new FSKitRpcChannel(
+            std::move(takeoverData.fd),
+            EdenDispatcherFactory::makeFSKitDispatcher(this),
+            serverState_->getProcessInfoCache(),
+            getEdenConfig()->fskitRpcPeerTimeout.getValue(),
+            FSKitRpcChannel::TakeoverState{
+                takeoverData.protocolVersion,
+                takeoverData.features,
+                std::move(takeoverData.unreadBytes),
+                takeoverData.invalidationSequences,
+                takeoverData.limits}));
+    auto* rpcChannel = channel.get();
+    // initialize() starts serving the requests that the old channel left
+    // unread, and they can invalidate through the mount's channel. So the
+    // mount gets the channel first. One that fails to start stays until
+    // destroy(), like any mount's channel: other threads use the mount's
+    // channel without owning it.
+    setChannel(FsChannelPtr{std::move(channel)});
+    return rpcChannel->initialize();
+  });
+  return std::move(initialized)
+      .thenValue(
+          [self = shared_from_this(), mountPromise](StopFuture stopFuture) {
+            self->fsChannelInitSuccessful(std::move(stopFuture));
+            mountPromise->setValue();
+          })
+      .thenError([self = shared_from_this(),
+                  mountPromise](folly::exception_wrapper&& ew) {
+        self->transitionToFsChannelInitializationErrorState();
+        if (mountPromise) {
+          mountPromise->setException(ew);
+        }
+        return folly::makeFuture<folly::Unit>(std::move(ew));
+      });
+#else
+  (void)takeoverData;
+  return folly::makeFuture<folly::Unit>(std::system_error(
+      ENOTSUP,
+      std::generic_category(),
+      "FSKit mounts are only supported on macOS"));
 #endif
 }
 

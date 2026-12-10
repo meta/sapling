@@ -263,9 +263,16 @@ Future<Unit> TakeoverServer::ConnHandler::start() noexcept {
             supported.value(),
             currentState.protocolCapabilities);
 
-        // Initiate the takeover shutdown.
+        // When the peer supports every capability, a mount still starting
+        // can finish its handshake during the shutdown's request grace period.
+        if (currentState.protocolCapabilities != supportedCapabilities_) {
+          takeoverHandler_->validateTakeoverCapabilities(
+              currentState.protocolCapabilities);
+        }
         return takeoverHandler_->startTakeoverShutdown(
-            query.force().value_or(false), query.onlyIfIdle().value_or(false));
+            query.force().value_or(false),
+            query.onlyIfIdle().value_or(false),
+            currentState.protocolCapabilities);
       })
       .via(eventBase_)
       .thenTry([this](folly::Try<TakeoverData>&& data) {
