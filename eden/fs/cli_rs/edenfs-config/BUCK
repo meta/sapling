@@ -5,6 +5,10 @@ oncall("scm_client_infra")
 rust_library(
     name = "edenfs-config",
     srcs = glob(["src/**/*.rs"]),
+    test_deps = [
+        "fbsource//third-party/rust:tempfile",
+        "fbsource//third-party/rust:tracing-test",
+    ],
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:serde",

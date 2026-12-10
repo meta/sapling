@@ -159,8 +159,10 @@ fn load_system_rcs(loader: &mut EdenFsConfigLoader, etc_dir: &Path) -> Result<()
     Ok(())
 }
 
-fn load_dynamic(loader: &mut EdenFsConfigLoader, etc_dir: &Path) -> Result<()> {
-    load_path(loader, &etc_dir.join("edenfs_dynamic.rc"))
+const DYNAMIC_CONFIG_FILE: &str = "edenfs_dynamic.rc";
+
+fn load_dynamic(loader: &mut EdenFsConfigLoader, dynamic_config_path: &Path) -> Result<()> {
+    load_path(loader, dynamic_config_path)
 }
 
 pub fn load_user(loader: &mut EdenFsConfigLoader, home_dir: &Path) -> Result<()> {
@@ -170,6 +172,21 @@ pub fn load_user(loader: &mut EdenFsConfigLoader, home_dir: &Path) -> Result<()>
 
 pub fn load_config(
     etc_eden_dir: &Path,
+    home_dir: Option<&Path>,
+) -> Result<EdenFsConfig, EdenFsError> {
+    load_config_with_dynamic(
+        etc_eden_dir,
+        &etc_eden_dir.join(DYNAMIC_CONFIG_FILE),
+        home_dir,
+    )
+}
+
+/// Loads the config from the system config files in `etc_eden_dir`,
+/// `dynamic_config_path` and `<home_dir>/.edenrc`. Skips a file that it cannot
+/// read or parse. Skips the user config when `home_dir` is `None`.
+fn load_config_with_dynamic(
+    etc_eden_dir: &Path,
+    dynamic_config_path: &Path,
     home_dir: Option<&Path>,
 ) -> Result<EdenFsConfig, EdenFsError> {
     let mut loader = EdenFsConfig::loader();
@@ -196,10 +213,10 @@ pub fn load_config(
         event!(Level::DEBUG, "System RC configurations loaded");
     }
 
-    if let Err(e) = load_dynamic(&mut loader, etc_eden_dir) {
+    if let Err(e) = load_dynamic(&mut loader, dynamic_config_path) {
         event!(
             Level::INFO,
-            etc_eden_dir = ?etc_eden_dir,
+            dynamic_config_path = ?dynamic_config_path,
             "Unable to load dynamic configuration, skipped: {:?}",
             e
         );
@@ -225,7 +242,146 @@ pub fn load_config(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use tempfile::TempDir;
+    use tracing_test::traced_test;
+
     use super::*;
+
+    /// An etc eden directory and a home directory in a temporary directory.
+    struct ConfigDirs {
+        _temp: TempDir,
+        etc_eden_dir: PathBuf,
+        home_dir: PathBuf,
+    }
+
+    impl ConfigDirs {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().expect("should create a temp dir");
+            let etc_eden_dir = temp.path().join("etc_eden");
+            let home_dir = temp.path().join("home");
+            std::fs::create_dir_all(&etc_eden_dir).expect("should create the etc eden dir");
+            std::fs::create_dir_all(&home_dir).expect("should create the home dir");
+            Self {
+                _temp: temp,
+                etc_eden_dir,
+                home_dir,
+            }
+        }
+
+        fn write_system_file(&self, content: &str) {
+            std::fs::write(self.etc_eden_dir.join("edenfs.rc"), content)
+                .expect("should write the system config");
+        }
+
+        fn write_etc_dynamic_file(&self, content: &str) {
+            std::fs::write(self.etc_eden_dir.join(DYNAMIC_CONFIG_FILE), content)
+                .expect("should write the etc eden file");
+        }
+
+        fn load(&self) -> EdenFsConfig {
+            load_config(&self.etc_eden_dir, Some(&self.home_dir)).expect("should load the config")
+        }
+    }
+
+    /// Returns `test.source` of `config`.
+    fn source(config: &EdenFsConfig) -> Option<&str> {
+        config
+            .other
+            .get("test")
+            .and_then(|table| table.get("source"))
+            .and_then(|value| value.as_str())
+    }
+
+    #[test]
+    fn test_load_config_reads_etc_dynamic_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file("[test]\nsource = 'etc-eden'\n");
+        assert_eq!(
+            source(&dirs.load()),
+            Some("etc-eden"),
+            "the config should have the value of the etc eden file"
+        );
+    }
+
+    #[test]
+    fn test_load_config_reads_user_file_last() {
+        let dirs = ConfigDirs::new();
+        dirs.write_system_file("[test]\nsource = 'system'\n");
+        dirs.write_etc_dynamic_file("[test]\nsource = 'etc-eden'\n");
+        std::fs::write(dirs.home_dir.join(".edenrc"), "[test]\nsource = 'user'\n")
+            .expect("should write the user config");
+
+        assert_eq!(
+            source(&dirs.load()),
+            Some("user"),
+            "the user file should override the system file and the etc eden file"
+        );
+        let config = load_config(&dirs.etc_eden_dir, None).expect("should load the config");
+        assert_eq!(
+            source(&config),
+            Some("etc-eden"),
+            "the user file should be skipped when home_dir is None"
+        );
+    }
+
+    #[test]
+    #[traced_test]
+    fn test_load_config_with_dynamic_logs_the_given_path_when_it_fails() {
+        let dirs = ConfigDirs::new();
+        dirs.write_system_file("[test]\nsource = 'system'\n");
+        let given = dirs.home_dir.join("given.rc");
+        load_config_with_dynamic(&dirs.etc_eden_dir, &given, Some(&dirs.home_dir))
+            .expect("should load the config");
+
+        let expected_field = format!("dynamic_config_path={given:?}");
+        logs_assert(|lines: &[&str]| {
+            let line = lines
+                .iter()
+                .find(|line| line.contains("Unable to load dynamic configuration"))
+                .ok_or_else(|| "no log line for the dynamic config file".to_string())?;
+            if !line.contains("INFO") || !line.contains(&expected_field) {
+                return Err(format!(
+                    "expected an INFO line with {expected_field}: {line}"
+                ));
+            }
+            if line.contains("etc_eden_dir") {
+                return Err(format!("the line should not have etc_eden_dir: {line}"));
+            }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn test_load_config_with_dynamic_reads_the_given_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_system_file("[test]\nsource = 'system'\n");
+        dirs.write_etc_dynamic_file("[test]\nsource = 'etc-eden'\n");
+        let given = dirs.home_dir.join("given.rc");
+        let load = || {
+            load_config_with_dynamic(&dirs.etc_eden_dir, &given, Some(&dirs.home_dir))
+                .expect("should load the config")
+        };
+
+        assert_eq!(
+            source(&load()),
+            Some("system"),
+            "a missing dynamic file should be skipped"
+        );
+        std::fs::write(&given, "[test\n").expect("should write the given file");
+        assert_eq!(
+            source(&load()),
+            Some("system"),
+            "a dynamic file that does not parse should be skipped"
+        );
+        std::fs::write(&given, "[test]\nsource = 'given'\n").expect("should write the given file");
+        assert_eq!(
+            source(&load()),
+            Some("given"),
+            "the config should have the value of the given file"
+        );
+    }
 
     #[test]
     fn test_unknown_telemetry_settings_are_preserved_and_merged() {
