@@ -41,11 +41,11 @@ sl_rust_library(
         "fbsource//third-party/rust:quickcheck",
         "//eden/scm/lib/dev-logger:dev-logger",
     ],
+    test_labels = ["tpx-rust-no-backtrace-workaround"],
     # A test inside this target is using #[should_panic], setting the backtrace
     # to false here, otherwise the test binary will try to extract the backtrace
     # and the test will fail with leak sanitizer.
-    test_env = {"RUST_BACKTRACE": "0"},
-    test_labels = ["tpx-rust-no-backtrace-workaround"],
+    test_run_env = {"RUST_BACKTRACE": "0"},
     deps = [
         "fbsource//third-party/rust:byteorder",
         "fbsource//third-party/rust:memmap2",
