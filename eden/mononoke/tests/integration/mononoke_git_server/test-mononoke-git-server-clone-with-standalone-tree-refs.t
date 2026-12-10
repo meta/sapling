@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -40,12 +44,12 @@
 # Capture the standalone blob hash
   $ blob_hash=$(git rev-parse HEAD:alone_blob)
 
-# Move the master bookmark back two commits so that the refs to tree and blob are not covered by it
+# Move main back two commits so that the refs to tree and blob are not covered by it
   $ git reset --hard HEAD~2
   HEAD is now at 8ce3eae Add file1
 
 # Create an annotated tag pointing to the root tree of the repo
-  $ git tag -a tag_to_tree $root_tree_hash -m "Tag pointing to root tree"  
+  $ git tag -a tag_to_tree $root_tree_hash -m "Tag pointing to root tree"
 # Create a branch pointing to the root tree of the repo
   $ echo $root_tree_hash > .git/refs/heads/branch_to_root_tree
 # Create a simple tag pointing to the root tree of the repo
@@ -66,16 +70,17 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --concurrency 100 --generate-bookmarks --allow-content-refs full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --concurrency 100 --generate-bookmarks --allow-content-refs full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # List the known refs for the repo from Mononoke
-  $ git_client ls-remote $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ git -c include.path="$MONOLODE_DIR/client/gitconfig" ls-remote monolode:repo.git
   8ce3eae44760b500bf3f2c3922a95dcd3c908e9e	HEAD
   4fc57ab40b2792507fa920b2ffc730eedd9d8bce	refs/heads/branch_to_blob
   e6ebdbd95192b452cf0ff0535f22812630a8bc5e	refs/heads/branch_to_root_tree
-  8ce3eae44760b500bf3f2c3922a95dcd3c908e9e	refs/heads/master_bookmark
+  8ce3eae44760b500bf3f2c3922a95dcd3c908e9e	refs/heads/main
   81d07e582d75e193b263d0d5778927339dcdce03	refs/tags/recursive_tag
   e6ebdbd95192b452cf0ff0535f22812630a8bc5e	refs/tags/recursive_tag^{}
   e6ebdbd95192b452cf0ff0535f22812630a8bc5e	refs/tags/simple_tag_to_tree
@@ -83,7 +88,7 @@
   e6ebdbd95192b452cf0ff0535f22812630a8bc5e	refs/tags/tag_to_tree^{}
 
 # Clone the repo from Mononoke. Because we do not support refs to trees and blobs in Mononoke Git, the clone fails
-  $ git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git  
+  $ monolode clone repo repo
   Cloning into 'repo'...
   remote: Client correlator: * (glob)
   remote: Converting HAVE Git commits to Bonsais        

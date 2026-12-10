@@ -4,12 +4,16 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git jq
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ SCUBA="$TESTTMP/scuba.json"
+  $ SCUBA="$MONOLODE_DIR/logs/git_scuba.json"
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -34,18 +38,18 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Before cloning from Mononoke, let's delete some required object
-  $ cd $TESTTMP/blobstore/blobs
-  $ find . -type f -regex ".*git_packfile_base_item.*" -delete
-  $ find . -type f -regex ".*git_object.*" -delete
+  $ cd $MONOLODE_DIR/data/blobs/blobs
+  $ rm *git_packfile_base_item* *git_object*
   $ cd "$TESTTMP"
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke. This should fail
-  $ git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo
   Cloning into 'repo'...
   remote: Client correlator: * (glob)
   remote: Converting HAVE Git commits to Bonsais        

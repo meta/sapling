@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
 
 # Setup git repository
@@ -29,21 +33,22 @@ Create commit in detached state so its not tracked by any branch
   $ git commit -qam "Add file3"
 Create a tag which becomes the only pointer to this commit
   $ git tag -a -m "tag in detached state" detached_tag
-Go back to the master_bookmark branch
-  $ git checkout master_bookmark -q
+Go back to the main branch
+  $ git checkout main -q
 
 # Capture all the known Git objects from the repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 # Verify that we get the same Git repo back that we started with
-  $ cd $REPONAME  
+  $ cd repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list  
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

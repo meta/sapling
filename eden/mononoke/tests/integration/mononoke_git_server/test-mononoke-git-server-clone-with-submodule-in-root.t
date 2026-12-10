@@ -4,13 +4,18 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
+#require git
+
+Git repos derive no Mercurial types, which do not support git submodules.
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO_SUBMODULE="${TESTTMP}/origin/repo-submodule"
   $ GIT_REPO="${TESTTMP}/repo-git"
-
-Disable Mercurial types as they do not support git submodules
-  $ DISABLED_DERIVED_DATA="filenodes hgchangesets hg_augmented_manifests" setup_common_config blob_files
 
 # Setup submodule git repository
   $ mkdir -p "$GIT_REPO_SUBMODULE"
@@ -53,13 +58,14 @@ Disable Mercurial types as they do not support git submodules
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git 
+  $ monolode clone repo repo 2>/dev/null
 # Verify that we get the same Git repo back that we started with
-  $ cd $REPONAME  
+  $ cd repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list  
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

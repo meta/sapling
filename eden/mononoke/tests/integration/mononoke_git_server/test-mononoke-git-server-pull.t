@@ -4,10 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ export ENABLE_BOOKMARK_CACHE=1
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -31,22 +34,22 @@
 
 # Capture all the known Git objects from the repo
   $ cd $GIT_REPO
-  $ current_head=$(git rev-parse HEAD)
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 
 # Verify that we get the same Git repo back that we started with
-  $ cd $REPONAME  
+  $ cd repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list
 
 # Add more commits to the original git repo
   $ cd $GIT_REPO_ORIGIN
@@ -59,20 +62,18 @@
   $ git tag -a -m "last tag" last_tag
 
   $ cd "$GIT_REPO"
-  $ quiet git pull "$GIT_REPO_ORIGIN"
+  $ git pull -q "$GIT_REPO_ORIGIN"
 # Capture all the known Git objects from the repo
   $ cd $GIT_REPO_ORIGIN
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
 
 # Import the newly added commits to Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Pull the Git repo from Mononoke
-  $ cd $REPONAME
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ wait_for_git_bookmark_create refs/tags/last_tag
-  $ git_client pull
+  $ cd repo
+  $ git pull
   remote: Client correlator: * (glob)
   remote: Converting HAVE Git commits to Bonsais        
   remote: Converting WANT Git commits to Bonsais        
@@ -83,8 +84,8 @@
   remote: Generating tags stream        
   remote: Sending packfile stream        
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
-     db39b4c..356883f  master_bookmark -> origin/master_bookmark
-   * [new tag]         last_tag        -> last_tag
+     db39b4c..356883f  main       -> origin/main
+   * [new tag]         last_tag   -> last_tag
   Updating db39b4c..356883f
   Fast-forward
    fileC | 1 +
@@ -94,5 +95,5 @@
    create mode 100644 fileD
 # Verify that we get the same Git repo back that we started with
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
- 
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list
+

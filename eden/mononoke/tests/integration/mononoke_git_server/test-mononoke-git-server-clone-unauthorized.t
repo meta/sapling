@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -27,18 +31,15 @@
   Cloning into 'repo-git'...
   done.
 
-# Capture all the known Git objects from the repo
-  $ cd $GIT_REPO
-  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
-
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Attempt to Clone the Git repo from Mononoke as "localhost" who does NOT have read access. This should fail with 403 unauthorized error
-  $ git_client_as localhost clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone --as localhost repo repo
   Cloning into 'repo'...
   remote: Operation not permitted: identities [*] do not have 'read' access on ACL REPO:default. To request access, visit https://www.internalfb.com/amp/ACL/REPO:default (glob)
   fatal: unable to access 'https://*/repos/git/ro/repo.git/': The requested URL returned error: 403 (glob)

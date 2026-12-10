@@ -4,20 +4,19 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
 # Enable v1 protocol support
-  $ merge_just_knobs <<EOF
-  > {
-  >   "bools": {
-  >     "scm/mononoke:git_server_enable_v1_protocol": true
-  >   }
-  > }
-  > EOF
+  $ monolode knobs set scm/mononoke:git_server_enable_v1_protocol true
+  set scm/mononoke:git_server_enable_v1_protocol (bools)
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -42,31 +41,31 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
-
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Test ls-remote with v1 protocol — should return all refs
-# Verify the correct ref names are present (use awk to extract ref names for stable comparison)
-  $ git_client -c protocol.version=1 ls-remote $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git | awk '{print $2}' | sort
+# Verify the correct ref names are present (use sed to extract ref names for stable comparison)
+  $ git -c include.path="$MONOLODE_DIR/client/gitconfig" -c protocol.version=1 ls-remote monolode:repo.git | sed 's/^.*\t//' | sort
   HEAD
-  refs/heads/master_bookmark
+  refs/heads/main
   refs/remotes/origin/HEAD
-  refs/remotes/origin/master_bookmark
+  refs/remotes/origin/main
   refs/tags/empty_tag
   refs/tags/first_tag
 
 # Delete the HEAD symref to test v1 protocol without HEAD configured
-  $ mononoke_admin git-symref -R repo delete --symref-names HEAD
+  $ admin git-symref -R repo delete --symref-names HEAD
   Successfully deleted symrefs ["HEAD"]
 
 # Test ls-remote with v1 protocol when HEAD symref is missing — should still return all branch/tag refs without error
 # HEAD still appears because it exists as a regular bookmark from gitimport, but without the symref capability
-  $ git_client -c protocol.version=1 ls-remote $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git | awk '{print $2}' | sort
+  $ git -c include.path="$MONOLODE_DIR/client/gitconfig" -c protocol.version=1 ls-remote monolode:repo.git | sed 's/^.*\t//' | sort
   HEAD
-  refs/heads/master_bookmark
+  refs/heads/main
   refs/remotes/origin/HEAD
-  refs/remotes/origin/master_bookmark
+  refs/remotes/origin/main
   refs/tags/empty_tag
   refs/tags/first_tag

@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -16,7 +20,7 @@
   $ git init -q
   $ echo "this is root level README file. this is root level README file. this is root level README file" > README.md
   $ echo "assume that this is root level bootstrap script. assume that this is root level bootstrap script. assume that this is root level bootstrap script" > bootstrap.sh
-  $ echo "this is the license file, everyone can use this code. this is the license file, everyone can use this code. this is the license file, everyone can use this code" > LICENSE.md  
+  $ echo "this is the license file, everyone can use this code. this is the license file, everyone can use this code. this is the license file, everyone can use this code" > LICENSE.md
   $ git add .
   $ git commit -qam "Added root level information"
   $ git tag -a -m "new tag" first_tag
@@ -62,14 +66,14 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
-
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Perform a sparse clone of the repo with server side sparse filtering
   $ cd "$TESTTMP"
-  $ git clone --filter=sparse:oid=master_bookmark:sparse_profile --no-checkout file://"$GIT_REPO_ORIGIN"
+  $ git clone --filter=sparse:oid=main:sparse_profile --no-checkout file://"$GIT_REPO_ORIGIN"
   Cloning into 'repo-git'...
   $ cd $GIT_REPO
 # Validate that we got a subset of objects
@@ -79,8 +83,8 @@
 # Attempt to perform a sparse clone of the repo with server side sparse filtering in Mononoke
 # Since Mononoke doesn't support server-side sparse filtering, it will treat it as regular clone and return
 # full-clone objects
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --filter=sparse:oid=master_bookmark:sparse_profile --no-checkout
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --filter=sparse:oid=main:sparse_profile --no-checkout 2>/dev/null
+  $ cd repo
 # Validate that we aren't missing any objects since the server gave us a full clone
   $ git rev-list --all --quiet --objects --missing=print | wc -l
   0

@@ -4,12 +4,16 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git jq
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ SCUBA="$TESTTMP/scuba.json"
+  $ SCUBA="$MONOLODE_DIR/logs/git_scuba.json"
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -30,12 +34,13 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 
 # A single Git clone involves three requests to the Git server. Check if we
 # have 3 scuba records corresponding to the request
@@ -108,7 +113,7 @@
   ]
 
 # Verify the timed futures logged with log tags and msgs show up in scuba logs
-  $ jq .normal "$SCUBA" | grep -e "Converted" -e "Counted" -e "Generated" -e "Collected" -e "Read" | sort
+  $ jq .normal "$SCUBA" | grep -E "Converted|Counted|Generated|Collected|Read" | sort
     "log_tag": "Collected Bonsai commits to send to client",
     "log_tag": "Converted HAVE Git commits to Bonsais",
     "log_tag": "Converted WANT Git commits to Bonsais",

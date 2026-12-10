@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -31,18 +35,19 @@
   $ cd $GIT_REPO_ORIGIN
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
   $ git show-ref -d
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/main
   6f5d55eb96433995aca8f272263ae2ea50e40ec7 refs/incorrect_tag
   8ce3eae44760b500bf3f2c3922a95dcd3c908e9e refs/incorrect_tag^{}
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ git_client clone --mirror $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git repo
+  $ monolode clone repo repo -- --mirror
   Cloning into bare repository 'repo'...
   remote: Client correlator: * (glob)
   remote: Converting HAVE Git commits to Bonsais        
@@ -54,13 +59,14 @@
   remote: Generating tags stream        
   remote: Sending packfile stream        
 # Verify that we get the same Git repo back that we started with
-  $ cd $REPONAME  
+  $ cd repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list
 
 # List the set of refs known by the server. Even here the server doesn't return incorrect_tag as an annotated tag
-  $ git_client ls-remote $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ git ls-remote
+  From https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
   e8615d6f149b876be0a2f30a1c5bf0c42bf8e136	HEAD
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136	refs/heads/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136	refs/heads/main
   6f5d55eb96433995aca8f272263ae2ea50e40ec7	refs/incorrect_tag
   8ce3eae44760b500bf3f2c3922a95dcd3c908e9e	refs/incorrect_tag^{}

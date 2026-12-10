@@ -4,13 +4,17 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+#require git
+
 # Test that `git read-tree --reset -u HEAD` works correctly after a
 # --filter=blob:none partial clone from Mononoke Git server.  This validates
 # the lazy blob fetch path that promisor remotes rely on.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -37,11 +41,11 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
-
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # --- Test 1: Baseline with file:// origin ---
 # Clone with filter from the origin to establish expected behavior
   $ cd "$TESTTMP"
@@ -53,7 +57,7 @@
   $ git read-tree --reset -u HEAD
 
 # Count the files materialized on disk
-  $ find . -path "./.git" -prune -o -type f -print | sort
+  $ find . -type f | grep -v "^./.git/" | sort
   ./LICENSE
   ./README.md
   ./docs/api.md
@@ -72,14 +76,14 @@
 # --- Test 2: Same flow from Mononoke ---
 # Partial clone from Mononoke with blob:none filter
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --filter=blob:none --no-checkout
+  $ monolode clone repo repo -- --filter=blob:none --no-checkout 2>/dev/null
 
 # Use read-tree to populate the working tree (triggers lazy blob fetch from Mononoke)
-  $ cd "$REPONAME"
-  $ git_client read-tree --reset -u HEAD 2>/dev/null
+  $ cd repo
+  $ git read-tree --reset -u HEAD 2>/dev/null
 
 # Verify same files are materialized
-  $ find . -path "./.git" -prune -o -type f -print | sort
+  $ find . -type f | grep -v "^./.git/" | sort
   ./LICENSE
   ./README.md
   ./docs/api.md
@@ -96,9 +100,6 @@
   this is the API reference guide
 
 # --- Test 3: Fetch new commit and read-tree again ---
-# Capture the current HEAD before importing new commits
-  $ current_head=$(git rev-parse HEAD)
-
 # Push a new commit to the origin
   $ cd "$GIT_REPO_ORIGIN"
   $ echo "this is a new configuration file" > config.toml
@@ -108,22 +109,20 @@
 
 # Import the new commit into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ cd "$TESTTMP/$REPONAME"
-  $ wait_for_git_bookmark_move HEAD $current_head
+  $ cd "$TESTTMP/repo"
 
 # Fetch the new commit from Mononoke in the partial clone
-  $ git_client fetch origin 2>/dev/null
-  $ git log --oneline origin/master_bookmark -1
+  $ git fetch origin 2>/dev/null
+  $ git log --oneline origin/main -1
   * Add config and update main (glob)
 
 # Read-tree the fetched commit to trigger lazy fetch for new/updated blobs
-  $ git_client read-tree --reset -u origin/master_bookmark 2>/dev/null
+  $ git read-tree --reset -u origin/main 2>/dev/null
 
 # Verify the updated files are present
-  $ find . -path "./.git" -prune -o -type f -print | sort
+  $ find . -type f | grep -v "^./.git/" | sort
   ./LICENSE
   ./README.md
   ./config.toml
