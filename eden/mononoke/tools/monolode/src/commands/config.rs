@@ -72,6 +72,12 @@ pub(crate) struct SetArgs {
     /// Repo to modify; the Deployment when omitted
     #[arg(short = 'R', long)]
     repo: Option<String>,
+    /// Wait until running services have applied the RepoSpec change
+    #[arg(long)]
+    wait: bool,
+    /// Seconds to wait with --wait
+    #[arg(long, default_value_t = 60, requires = "wait")]
+    timeout: u64,
     /// key=value pairs; values are JSON, bare words are strings
     #[arg(required = true, value_name = "KEY=VALUE")]
     pairs: Vec<String>,
@@ -717,9 +723,15 @@ pub(crate) fn run(
             Ok(())
         }
         Commands::Set(args) => {
+            // Held through `--wait` too, so no other command changes the
+            // config or restarts a service before the services report
+            // applying this edit.
             let _lock = DeploymentLock::acquire(&deployment.dir)?;
             let manifest = read_manifest()?;
             let target = Target::of(&args.repo, &manifest)?;
+            if args.wait && matches!(target, Target::Deployment) {
+                bail!("services read the Deployment at startup; restart them instead of --wait");
+            }
             let path = target.path(deployment);
             let mut doc = config::read_json(&path)?;
             let applied = apply_pairs(&target, &mut doc, &args.pairs)?;
@@ -747,6 +759,16 @@ pub(crate) fn run(
                     config::write_json_atomic(&path, &doc)?;
                     for key in &applied {
                         println!("set {key} in the RepoSpec for {repo}");
+                    }
+                    if args.wait {
+                        let reloaded = crate::reload::reload_running(
+                            deployment,
+                            &["config".to_owned()],
+                            std::time::Duration::from_secs(args.timeout),
+                        )?;
+                        for line in crate::reload::summary(&reloaded) {
+                            println!("{line}");
+                        }
                     }
                 }
             }

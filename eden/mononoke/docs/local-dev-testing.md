@@ -158,8 +158,9 @@ The Deployment is at `$MONOLODE_DIR/config/deployments/<name>.json`
 and each repo's `RepoSpec` is at
 `$MONOLODE_DIR/config/repos/local/<repo>.json`. These are the
 production config formats, and running servers pick RepoSpec changes
-up live through the repos-manager reconcile loop. JustKnobs edits
-take effect on the next start.
+up live through the repos-manager reconcile loop; JustKnobs edits reach running servers within
+about a second. `monolode config set --wait` returns once the running
+servers have applied a RepoSpec change.
 
 ### 7. Starting fresh
 

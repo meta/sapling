@@ -33,6 +33,14 @@ Start the SLAPI and SCS servers:
   $ monolode start scs
   scs server is up at * (pid *) (glob)
 
+A RepoSpec change reaches the running servers before `config set --wait`
+returns:
+
+  $ monolode config set -R repo repo_config.pushrebase.rewritedates=false --wait
+  set repo_config.pushrebase.rewritedates in the RepoSpec for repo
+  slapi: reloaded config
+  scs: reloaded config
+
 Derive everything: catches derived-data preset drift.
 
   $ monolode testtool drawdag -R repo --derive-all <<'EOF'
@@ -120,6 +128,35 @@ LFS and the land service start on request:
 
   $ monolode start lfs
   lfs server is up at * (pid *) (glob)
+  $ monolode debug reload config
+  slapi: reloaded config
+  scs: reloaded config
+  git: reloaded config
+  lfs: reloaded config
+
+While its killswitch is on, the LFS server applies no config changes, and a
+reload says so:
+
+  $ monolode knobs set scm/mononoke:lfs_server_disable_config_reconcile true --wait
+  set scm/mononoke:lfs_server_disable_config_reconcile (bools)
+  slapi: reloaded knobs
+  scs: reloaded knobs
+  git: reloaded knobs
+  lfs: reloaded knobs
+  $ monolode debug reload config
+  Error: lfs: config: Repo config reloading is switched off by scm/mononoke:lfs_server_disable_config_reconcile
+  [1]
+  $ monolode knobs set scm/mononoke:lfs_server_disable_config_reconcile false --wait
+  set scm/mononoke:lfs_server_disable_config_reconcile (bools)
+  slapi: reloaded knobs
+  scs: reloaded knobs
+  git: reloaded knobs
+  lfs: reloaded knobs
+  $ monolode debug reload config
+  slapi: reloaded config
+  scs: reloaded config
+  git: reloaded config
+  lfs: reloaded config
 
   $ monolode start land_service
   land_service server is up at * (pid *) (glob)

@@ -122,9 +122,21 @@ values passed to `set` and in `edit` saves.
 
 Edits are validated (parsed as the generated thrift types and through
 the metaconfig parser) before anything is written. Running servers
-pick up RepoSpec edits live through the repos-manager reconcile loop;
-Deployment edits and knobs in `configerator/just_knobs.json` take
-effect on the next start.
+pick up RepoSpec edits live through the repos-manager reconcile loop,
+and knob edits in `configerator/just_knobs.json` within about a second
+(knobs a server reads only at startup still need a restart); Deployment
+edits take effect on the next start. `config set --wait` and
+`knobs set --wait` return once every running service has applied the
+change.
+
+Each service serves a debug socket at `run/<service>.sock`: one request
+line, one JSON reply line. `monolode debug reload [NAME...]` asks every
+running service to re-read and apply its `config`, `acls`, `knobs`,
+`bookmarks` and `redaction` (or the named ones) and waits until nothing
+is outstanding; tests that edit `acls.json` or other files directly use
+it instead of sleeping or restarting. Services started from binaries
+that predate `--debug-socket`, such as older production packages, have
+no socket, so `--wait` and `debug reload` fail while one runs.
 
 ## Clients and one-shot tools
 
@@ -138,6 +150,7 @@ monolode testtool drawdag -R repo --derive-all
 monolode logs [-f] SERVICE
 monolode port SERVICE        # the port SERVICE is bound to
 monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
+monolode debug reload [NAME...]   # wait for running services to apply changes
 ```
 
 Arguments after `--` go to the client or tool untouched: `monolode clone

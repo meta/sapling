@@ -24,6 +24,7 @@ mod commands;
 mod config;
 mod deployment;
 mod facebook;
+mod reload;
 mod services;
 #[cfg(test)]
 mod test_util;
@@ -108,6 +109,9 @@ enum Commands {
 enum DebugCommand {
     /// SCS debug interfaces
     Scs(commands::debug::ScsArgs),
+    /// Wait until running services have applied changes to their config,
+    /// ACLs or knobs (every reload when no NAME is given)
+    Reload(commands::debug::ReloadArgs),
 }
 
 fn main() -> Result<ExitCode> {
@@ -159,6 +163,9 @@ fn main() -> Result<ExitCode> {
         Commands::Debug { command } => match command {
             DebugCommand::Scs(args) => {
                 commands::debug::scs(&find_deployment(cli.deployment_dir)?, args)
+            }
+            DebugCommand::Reload(args) => {
+                commands::debug::reload(&find_deployment(cli.deployment_dir)?, args, cli.json)
             }
         },
     };

@@ -247,3 +247,35 @@ mod tests {
         );
     }
 }
+
+#[derive(clap::Args)]
+pub(crate) struct ReloadArgs {
+    /// Reloads to run (config, acls, knobs, bookmarks); all when omitted
+    names: Vec<String>,
+    /// Seconds to wait before failing
+    #[arg(long, default_value_t = 60)]
+    timeout: u64,
+}
+
+/// Reload the named changes (or everything) on every running service.
+pub(crate) fn reload(deployment: &LocalDeployment, args: ReloadArgs, json: bool) -> Result<()> {
+    let reloaded =
+        crate::reload::reload_running(deployment, &args.names, Duration::from_secs(args.timeout))?;
+    if json {
+        let by_service: serde_json::Map<String, serde_json::Value> = reloaded
+            .iter()
+            .map(|s| {
+                (
+                    s.service.to_string(),
+                    serde_json::json!({"reloads": s.reloads, "missing": s.missing}),
+                )
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&by_service)?);
+    } else {
+        for line in crate::reload::summary(&reloaded) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}

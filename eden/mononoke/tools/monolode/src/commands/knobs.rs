@@ -29,7 +29,13 @@ pub(crate) enum Commands {
     Get { name: String },
     /// Set a knob; the section is inferred from the value (true/false,
     /// integer, else string) or from where the knob already lives
-    Set { name: String, value: String },
+    Set {
+        name: String,
+        value: String,
+        /// Wait until running services have applied the change
+        #[arg(long)]
+        wait: bool,
+    },
 }
 
 fn knobs_path(deployment: &LocalDeployment) -> std::path::PathBuf {
@@ -75,7 +81,10 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
             println!("{}", knobs[section][&name]);
             Ok(())
         }
-        Commands::Set { name, value } => {
+        Commands::Set { name, value, wait } => {
+            // Held through `--wait` too, so no other command changes the
+            // knobs or restarts a service before the services report
+            // applying this change.
             let _lock = DeploymentLock::acquire(&deployment.dir)?;
             let mut knobs = config::read_json(&path)?;
             let parsed_bool = value.parse::<bool>();
@@ -101,6 +110,16 @@ pub(crate) fn run(deployment: &LocalDeployment, command: Commands) -> Result<()>
             section_mut(&mut knobs, section)?.insert(name.clone(), parsed);
             config::write_json_atomic(&path, &knobs)?;
             println!("set {name} ({section})");
+            if wait {
+                let reloaded = crate::reload::reload_running(
+                    deployment,
+                    &["knobs".to_owned()],
+                    std::time::Duration::from_secs(60),
+                )?;
+                for line in crate::reload::summary(&reloaded) {
+                    println!("{line}");
+                }
+            }
             Ok(())
         }
     }

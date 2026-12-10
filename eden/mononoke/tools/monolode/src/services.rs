@@ -8,7 +8,12 @@
 //! Service definitions and process management: spawning, readiness
 //! probes, port reuse, stopping and status primitives.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::net::TcpStream;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -21,6 +26,7 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use anyhow::ensure;
 use fbthrift::ThriftEnum;
 use repos::MononokeService;
 use serde::Deserialize;
@@ -32,7 +38,7 @@ use crate::deployment::LocalDeployment;
 use crate::deployment::write_atomic;
 
 /// A service a local deployment runs. Its name also names its files:
-/// `run/<service>.{pid,addr}` and `logs/<service>.log`.
+/// `run/<service>.{pid,addr,sock,socket}` and `logs/<service>.log`.
 #[derive(
     Clone,
     Copy,
@@ -125,6 +131,146 @@ fn run_file(deployment: &LocalDeployment, service: Service, ext: &str) -> PathBu
 
 fn log_file(deployment: &LocalDeployment, service: Service) -> PathBuf {
     deployment.dir.join("logs").join(format!("{service}.log"))
+}
+
+/// Longest Unix socket path to use: Linux socket addresses hold 108 bytes,
+/// including the terminating NUL.
+const SOCKET_PATH_MAX: usize = 100;
+
+/// Where a service starting now serves `list` and `reload` requests:
+/// `run/<service>.sock`, or, when that path is too long for a socket
+/// address, a short one under the temp directory (or `/tmp`) named after
+/// the deployment directory. `prepare_debug_socket` records the choice in
+/// `run/<service>.socket`, which clients read with `debug_socket`.
+fn choose_debug_socket(deployment: &LocalDeployment, service: Service) -> PathBuf {
+    let path = run_file(deployment, service, "sock");
+    if path.as_os_str().len() <= SOCKET_PATH_MAX {
+        return path;
+    }
+    let mut hasher = DefaultHasher::new();
+    deployment.dir.hash(&mut hasher);
+    let name =
+        Path::new(&format!("monolode-{:016x}", hasher.finish())).join(format!("{service}.sock"));
+    // The temp directory can itself be deep (a test runner's TMPDIR);
+    // /tmp always leaves room.
+    let short = std::env::temp_dir().join(&name);
+    if short.as_os_str().len() <= SOCKET_PATH_MAX {
+        short
+    } else {
+        Path::new("/tmp").join(name)
+    }
+}
+
+/// Creates `dir` readable only by this user, or checks that an existing
+/// one is: a socket directory in a shared temp directory must not be one
+/// another user prepared.
+fn private_dir(dir: &Path) -> Result<()> {
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+    }
+    let metadata =
+        std::fs::symlink_metadata(dir).with_context(|| format!("checking {}", dir.display()))?;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    ensure!(
+        metadata.is_dir() && metadata.uid() == uid && metadata.mode() & 0o077 == 0,
+        "{} must be a directory owned by this user and private to it",
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Whether `binary` takes `--debug-socket`. Production packages built
+/// before the flag existed refuse it and exit at start. The answer is kept
+/// in `run/debug-socket-support`, keyed by the binary's path, size and
+/// modification time, so a start does not run `--help` each time.
+fn supports_debug_socket_cached(deployment: &LocalDeployment, binary: &Path) -> Result<bool> {
+    let metadata =
+        std::fs::metadata(binary).with_context(|| format!("checking {}", binary.display()))?;
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let key = format!("{}\t{}\t{}", binary.display(), metadata.len(), mtime);
+    let cache = deployment.run_dir().join("debug-socket-support");
+    let cached = std::fs::read_to_string(&cache).unwrap_or_default();
+    if let Some(answer) = cached
+        .lines()
+        .find_map(|line| line.strip_prefix(&key)?.strip_prefix('\t'))
+    {
+        return Ok(answer == "yes");
+    }
+    let supported = supports_debug_socket(binary)?;
+    let kept = cached
+        .lines()
+        .filter(|line| !line.starts_with(&format!("{}\t", binary.display())));
+    let answer = format!("{key}\t{}", if supported { "yes" } else { "no" });
+    let content: String = kept
+        .chain(std::iter::once(answer.as_str()))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    write_atomic(&cache, &content)?;
+    Ok(supported)
+}
+
+/// Whether `binary` takes `--debug-socket`, from its `--help`.
+fn supports_debug_socket(binary: &Path) -> Result<bool> {
+    let help = Command::new(binary)
+        .arg("--help")
+        .env("GLOG_minloglevel", "5")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("running {} --help", binary.display()))?;
+    ensure!(
+        help.status.success(),
+        "{} --help failed ({})",
+        binary.display(),
+        help.status
+    );
+    Ok(String::from_utf8_lossy(&help.stdout).contains("--debug-socket"))
+}
+
+/// Prepares the debug socket for a service starting now from `binary` and
+/// records it in `run/<service>.socket`. None, with no record, when the
+/// binary does not take `--debug-socket`: the service starts without one.
+fn prepare_debug_socket(
+    deployment: &LocalDeployment,
+    service: Service,
+    binary: &Path,
+) -> Result<Option<PathBuf>> {
+    let record = run_file(deployment, service, "socket");
+    if !supports_debug_socket_cached(deployment, binary)? {
+        std::fs::remove_file(&record).ok();
+        return Ok(None);
+    }
+    let socket = choose_debug_socket(deployment, service);
+    if let Some(dir) = socket.parent() {
+        if dir.starts_with(&deployment.dir) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        } else {
+            private_dir(dir)?;
+        }
+    }
+    write_atomic(&record, &format!("{}\n", socket.display()))?;
+    Ok(Some(socket))
+}
+
+/// The debug socket a running service was started with.
+/// None when it has none: its binary predates `--debug-socket`.
+pub(crate) fn debug_socket(
+    deployment: &LocalDeployment,
+    service: Service,
+) -> Result<Option<PathBuf>> {
+    let record = run_file(deployment, service, "socket");
+    match std::fs::read_to_string(&record) {
+        Ok(path) => Ok(Some(PathBuf::from(path.trim_end()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", record.display())),
+    }
 }
 
 pub(crate) fn read_addr(deployment: &LocalDeployment, service: Service) -> Option<String> {
@@ -260,6 +406,7 @@ pub(crate) fn spawn_service(
 ) -> Result<i32> {
     let binary = deployment.binary(service.binary())?;
     let certs = deployment.certs_dir();
+    let socket = prepare_debug_socket(deployment, service, &binary)?;
     let mut cmd = Command::new(&binary);
     cmd.args(common_args(deployment))
         .arg("--service")
@@ -274,6 +421,9 @@ pub(crate) fn spawn_service(
         .arg("--bound-address-file")
         .arg(run_file(deployment, service, "addr"))
         .env("GLOG_minloglevel", "5");
+    if let Some(socket) = &socket {
+        cmd.arg("--debug-socket").arg(socket);
+    }
     match service {
         Service::Slapi => {
             cmd.args(tls_args(&certs))
@@ -743,6 +893,91 @@ mod tests {
             } else {
                 vec!["--cache-mode=disabled"]
             }
+        );
+    }
+
+    fn test_deployment(dir: &Path) -> LocalDeployment {
+        LocalDeployment {
+            dir: dir.to_path_buf(),
+            state: crate::deployment::DeploymentState {
+                version: 1,
+                deployment: "test".to_owned(),
+                binary_mode: crate::deployment::BinaryMode::BinDir,
+                buck_mode: None,
+                checkout: None,
+                ports: Default::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn debug_socket_paths_fit_a_socket_address() {
+        let short = tempfile::tempdir().expect("tempdir");
+        let deployment = test_deployment(short.path());
+        assert_eq!(
+            choose_debug_socket(&deployment, Service::Slapi),
+            short.path().join("run/slapi.sock"),
+            "a short deployment path keeps the socket in run/"
+        );
+        let long = short.path().join("d".repeat(120));
+        let deployment = test_deployment(&long);
+        let socket = choose_debug_socket(&deployment, Service::Slapi);
+        assert!(
+            socket.as_os_str().len() <= SOCKET_PATH_MAX,
+            "{}",
+            socket.display()
+        );
+        assert_eq!(
+            socket,
+            choose_debug_socket(&deployment, Service::Slapi),
+            "the path is stable"
+        );
+    }
+
+    #[test]
+    fn debug_sockets_only_for_binaries_that_take_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake_binary = |name: &str, help: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho '{help}'\n")).expect("write");
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .expect("chmod");
+            path
+        };
+        assert!(
+            supports_debug_socket(&fake_binary("new", "      --debug-socket <PATH>"))
+                .expect("runs"),
+            "a binary whose help lists the flag gets a debug socket"
+        );
+        assert!(
+            !supports_debug_socket(&fake_binary("old", "      --debug")).expect("runs"),
+            "an older binary without the flag starts without one"
+        );
+
+        let deployment = test_deployment(dir.path());
+        std::fs::create_dir_all(deployment.run_dir()).expect("run dir");
+        let binary = fake_binary("cached", "      --debug-socket <PATH>");
+        assert!(supports_debug_socket_cached(&deployment, &binary).expect("runs"));
+        // Same path, size and time: the cached answer, without running it.
+        std::fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .expect("chmod");
+        assert!(
+            supports_debug_socket_cached(&deployment, &binary).expect("cached"),
+            "an unchanged binary is not run again"
+        );
+    }
+
+    #[test]
+    fn private_socket_dirs_refuse_shared_ones() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let dir = base.path().join("sockets");
+        private_dir(&dir).expect("creates a private directory");
+        private_dir(&dir).expect("accepts its own private directory");
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o777))
+            .expect("chmod");
+        assert!(
+            private_dir(&dir).is_err(),
+            "a directory others can write to is refused"
         );
     }
 
