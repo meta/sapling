@@ -59,16 +59,18 @@ first component:
 
 Only the compiled families can be selected:
   $ AAAA=$(printf 'a%.0s' $(seq 64))
-  $ blob_type_annihilator check-key "repo0000.historymf.file.blake2.$AAAA.pack" "repo0000.fsnode.blake2.$AAAA" "repo0000.blame_v3.v1.historymf.file.blake2.$AAAA"
+  $ blob_type_annihilator check-key "repo0000.historymf.file.blake2.$AAAA.pack" "repo0000.manifestunode.blake2.$AAAA" "repo0000.blame_v3.v1.historymf.file.blake2.$AAAA"
   selected repo0000.historymf.file.blake2.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pack: repo 0 recipe historymf.file hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (PackEnvelope)
-  not selected repo0000.fsnode.blake2.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: matches no recipe
+  not selected repo0000.manifestunode.blake2.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: matches no recipe
   not selected repo0000.blame_v3.v1.historymf.file.blake2.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: matches no recipe
   $ blob_type_annihilator check-key --retired-type history-manifests "repo0000.historymf.file.blake2.$AAAA" "repo0000.blame_v3.v2.historymf.file.blake2.$AAAA"
   selected repo0000.historymf.file.blake2.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: repo 0 recipe historymf.file hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (Plain)
   not selected repo0000.blame_v3.v2.historymf.file.blake2.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: recipe blame_v3.v2 of an unselected type
-  $ blob_type_annihilator plan --state-dir "$TESTTMP/bta" --all-repos --retired-type fsnodes
-  error: invalid value 'fsnodes' for '--retired-type <RETIRED_TYPES>'
-    [possible values: history-manifests, fastlog-v2, blame-v3]
+  $ blob_type_annihilator plan --state-dir "$TESTTMP/bta" --all-repos --retired-type unodes
+  error: invalid value 'unodes' for '--retired-type <RETIRED_TYPES>'
+    [possible values: history-manifests, fastlog-v2, blame-v3, fsnodes]
+  
+    tip: a similar value exists: 'fsnodes'
   
   For more information, try '--help'.
   [2]

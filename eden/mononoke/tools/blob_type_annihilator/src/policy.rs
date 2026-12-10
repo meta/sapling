@@ -51,6 +51,7 @@ pub enum RetiredBlobType {
     HistoryManifests,
     FastlogV2,
     BlameV3,
+    Fsnodes,
 }
 
 impl RetiredBlobType {
@@ -63,6 +64,7 @@ impl RetiredBlobType {
             RetiredBlobType::HistoryManifests => DerivableType::HistoryManifests,
             RetiredBlobType::FastlogV2 => DerivableType::FastlogV2,
             RetiredBlobType::BlameV3 => DerivableType::BlameV3,
+            RetiredBlobType::Fsnodes => DerivableType::Fsnodes,
         }
     }
 
@@ -74,6 +76,9 @@ impl RetiredBlobType {
             RetiredBlobType::FastlogV2 => &[1],
             // Version 2 also moved the version into the blob key.
             RetiredBlobType::BlameV3 => &[1, 2],
+            // Fsnode root mappings are blobs, matched by the
+            // `derived_root_fsnode` recipe; no writer used `commit_derived_data`.
+            RetiredBlobType::Fsnodes => &[],
         }
     }
 
@@ -85,6 +90,7 @@ impl RetiredBlobType {
             RetiredBlobType::HistoryManifests => &["historymf.", "derived_root_history_manifest."],
             RetiredBlobType::FastlogV2 => &["fastlogbatchv2."],
             RetiredBlobType::BlameV3 => &["blame_v3."],
+            RetiredBlobType::Fsnodes => &["fsnode.", "derived_root_fsnode."],
         }
     }
 
@@ -95,7 +101,7 @@ impl RetiredBlobType {
             RetiredBlobType::HistoryManifests => {
                 &[RetiredBlobType::FastlogV2, RetiredBlobType::BlameV3]
             }
-            RetiredBlobType::FastlogV2 | RetiredBlobType::BlameV3 => &[],
+            RetiredBlobType::FastlogV2 | RetiredBlobType::BlameV3 | RetiredBlobType::Fsnodes => &[],
         }
     }
 
@@ -182,6 +188,20 @@ pub static RECIPES: &[KeyRecipe] = &[
         blob_type: RetiredBlobType::BlameV3,
         stem: "blame_v3.historymf.file.blake2.",
         status: RecipeStatus::Legacy,
+    },
+    KeyRecipe {
+        id: "fsnode",
+        blob_type: RetiredBlobType::Fsnodes,
+        stem: "fsnode.blake2.",
+        status: RecipeStatus::Current,
+    },
+    // Root mappings, keyed by changeset id.  A configured mapping key prefix
+    // would sit between the stem and the hash; such keys match no recipe.
+    KeyRecipe {
+        id: "derived_root_fsnode",
+        blob_type: RetiredBlobType::Fsnodes,
+        stem: "derived_root_fsnode.",
+        status: RecipeStatus::Current,
     },
 ];
 
@@ -344,6 +364,10 @@ mod tests {
             .expect("32 bytes is a valid blake2 hash");
         let hm_dir = mononoke_types::HistoryManifestDirectoryId::from_bytes([0xa5; 32])
             .expect("32 bytes is a valid blake2 hash");
+        let fsnode = mononoke_types::FsnodeId::from_bytes([0x3c; 32])
+            .expect("32 bytes is a valid blake2 hash");
+        let cs_id = mononoke_types::ChangesetId::from_bytes([0xc3; 32])
+            .expect("32 bytes is a valid blake2 hash");
         let repo = RepositoryId::new(2100);
         let cases = [
             (
@@ -365,6 +389,16 @@ mod tests {
             (
                 format!("fastlogbatchv2.hmdir.{hm_dir}"),
                 "fastlogbatchv2.hmdir",
+            ),
+            (
+                mononoke_types::BlobstoreKey::blobstore_key(&fsnode),
+                "fsnode",
+            ),
+            // As the fsnode mapping's `format_key` builds it, with no mapping key
+            // prefix.  The fsnodes integration test checks the real writer.
+            (
+                format!("derived_root_fsnode.{cs_id}"),
+                "derived_root_fsnode",
             ),
         ];
         for (logical, recipe_id) in cases {
@@ -466,13 +500,17 @@ mod tests {
             key("repo0001.", "fastlogbatch.blake2."),
             key("repo0001.", "fileunode.blake2."),
             key("repo0001.", "manifestunode.blake2."),
-            key("repo0001.", "fsnode.blake2."),
             key("repo0001.", "content.blake2."),
+            key("repo0001.", "contentmf.blake2."),
             key("repo0001.", "contentmf.map2node.blake2."),
+            key("repo0001.", "skeletonmanifest.blake2."),
             key("repo0001.", "blame_v2."),
-            key("repo0001.", "derived_root_fsnode."),
             key("repo0001.", "derived_root_contentmf."),
+            key("repo0001.", "derived_root_unode_v2."),
+            key("repo0001.", "derived_root_skeletonmanifest."),
             key("repo0001.", "derived_root_blame_v2."),
+            // Shared by every type derived through the derivation pipeline.
+            key("repo0001.", "derivation_pipeline.children.v1."),
             // Unregistered variants inside retired families.
             key("repo0001.", "blame_v3.v1.historymf.file.blake2."),
             key("repo0001.", "blame_v3.v20.historymf.file.blake2."),
@@ -480,6 +518,11 @@ mod tests {
             key("repo0001.", "historymf.file.sha1."),
             key("repo0001.", "derived_root_history_manifest.v2."),
             key("repo0001.", "fastlogbatchv2.blake2."),
+            key("repo0001.", "fsnodes.blake2."),
+            key("repo0001.", "fsnode.sha1."),
+            key("repo0001.", "fsnode.map2node.blake2."),
+            key("repo0001.", "derived_root_fsnodes."),
+            key("repo0001.", "derived_root_fsnode.r5."),
             // Malformed hashes and suffixes.
             format!("repo0001.historymf.file.blake2.{upper}"),
             format!("repo0001.historymf.file.blake2.{}", &H[1..]),
@@ -502,15 +545,54 @@ mod tests {
     }
 
     #[mononoke::test]
+    fn fsnode_keys_match_only_their_exact_grammar() {
+        let upper = H.to_uppercase();
+        for stem in ["fsnode.blake2.", "derived_root_fsnode."] {
+            let k = key("repo2100.", stem);
+            let parsed =
+                parse_logical_key(&k).unwrap_or_else(|| panic!("{k} should match a recipe"));
+            assert_eq!(parsed.recipe.blob_type, RetiredBlobType::Fsnodes);
+            assert_eq!(parsed.repo_id, RepositoryId::new(2100));
+
+            let not_selected = [
+                // Malformed hashes and suffixes.
+                format!("repo0001.{stem}{upper}"),
+                format!("repo0001.{stem}{}", &H[1..]),
+                format!("repo0001.{stem}{H}0"),
+                format!("repo0001.{stem}{H}.extra"),
+                format!("repo0001.{stem}{H}.pack.pack"),
+                format!("repo0001.{stem}{}g", &H[1..]),
+                format!("repo0001.{stem}"),
+                // Non-canonical or foreign scopes.
+                key("repo1.", stem),
+                key("repo00001.", stem),
+                key("eph12.repo0001.", stem),
+                key("flat/repo0001.", stem),
+                key("", stem),
+            ];
+            for k in &not_selected {
+                assert_eq!(parse_logical_key(k), None, "{k} must not match");
+                assert_eq!(parse_physical_key(k), None, "{k} must not match");
+            }
+        }
+    }
+
+    #[mononoke::test]
     fn only_the_compiled_types_can_be_selected() {
-        for name in ["history-manifests", "fastlog-v2", "blame-v3"] {
+        for name in ["history-manifests", "fastlog-v2", "blame-v3", "fsnodes"] {
             let blob_type =
                 RetiredBlobType::from_str(name, false).expect("compiled types are selectable");
             assert_eq!(blob_type.to_string(), name, "displayed by its flag name");
         }
-        assert_eq!(RetiredBlobType::all().count(), 3);
+        assert_eq!(RetiredBlobType::all().count(), 4);
         for name in [
-            "fsnodes", "unodes", "blame", "fastlog", "blame-v2", "content",
+            "fsnode",
+            "unodes",
+            "blame",
+            "fastlog",
+            "blame-v2",
+            "content",
+            "content-manifests",
         ] {
             assert!(
                 RetiredBlobType::from_str(name, true).is_err(),
@@ -539,6 +621,15 @@ mod tests {
         assert!(blame.selects(RepositoryId::new(1), &blame_key));
         assert!(!blame.selects(RepositoryId::new(2), &blame_key));
         assert!(!blame.selects(RepositoryId::new(1), &hm_key));
+
+        let fsnodes = Selection::new([RetiredBlobType::Fsnodes])
+            .expect("no retired type refers to fsnodes, so they stand alone");
+        let fsnode_key = key("repo0001.", "fsnode.blake2.");
+        let root_key = key("repo0001.", "derived_root_fsnode.");
+        assert!(fsnodes.selects(RepositoryId::new(1), &fsnode_key));
+        assert!(fsnodes.selects(RepositoryId::new(1), &root_key));
+        assert!(!fsnodes.selects(RepositoryId::new(1), &hm_key));
+        assert!(!blame.selects(RepositoryId::new(1), &fsnode_key));
     }
 
     #[mononoke::test]
@@ -548,7 +639,12 @@ mod tests {
             Some(&mononoke_types::blame_v3::BLAME_V3_VERSION)
         );
         for blob_type in RetiredBlobType::all() {
-            assert!(!blob_type.mapping_versions().is_empty());
+            // Fsnodes keep their root mappings in blobs, not `commit_derived_data`.
+            assert_eq!(
+                blob_type.mapping_versions().is_empty(),
+                blob_type == RetiredBlobType::Fsnodes,
+                "{blob_type}"
+            );
             assert!(blob_type.recipes().count() > 0);
         }
     }
