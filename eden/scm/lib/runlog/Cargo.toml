@@ -24,7 +24,7 @@ sapling-progress-model = { version = "0.1.0", path = "../progress/model" }
 sapling-repo = { version = "0.1.0", path = "../repo" }
 sapling-util = { version = "0.2.0", path = "../util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

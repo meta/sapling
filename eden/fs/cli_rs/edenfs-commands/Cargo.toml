@@ -38,7 +38,7 @@ sapling-termlogger = { version = "0.1.0", path = "../../../scm/lib/io/term/logge
 sapling-thrift-types = { version = "0.1.0", path = "../../../scm/lib/thrift-types" }
 sapling-virtual-repo = { version = "0.1.0", path = "../../../scm/lib/virtual-repo" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 strum = { version = "0.28.0", features = ["derive"] }
 subprocess = "1.2.3"
 sysinfo = "0.40.1"

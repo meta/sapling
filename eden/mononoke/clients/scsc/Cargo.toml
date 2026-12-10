@@ -30,7 +30,7 @@ maplit = "1.0"
 num = "0.4.3"
 scs_client_raw = { version = "0.1.0", path = "raw_client_lib" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 source_control = { version = "0.1.0", path = "../../scs/if" }
 source_control_clients = { version = "0.1.0", path = "../../scs/if/clients" }
 strum = { version = "0.28.0", features = ["derive"] }

@@ -9,4 +9,4 @@ edition = "2024"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 sapling-cpython-ext = { version = "0.1.0", path = "../../../../lib/cpython-ext" }
 sapling-nodeipc = { version = "0.1.0", path = "../../../../lib/util/nodeipc" }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }

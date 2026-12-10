@@ -27,7 +27,7 @@ sapling-repo-minimal-info = { version = "0.1.0", path = "../repo/repo-minimal-in
 sapling-repolock = { version = "0.1.0", path = "../repolock" }
 sapling-util = { version = "0.2.0", path = "../util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

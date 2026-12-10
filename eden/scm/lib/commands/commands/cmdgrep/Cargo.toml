@@ -24,7 +24,7 @@ sapling-repo = { version = "0.1.0", path = "../../../repo" }
 sapling-termstyle = { version = "0.1.0", path = "../../../io/term/style" }
 sapling-types = { version = "0.1.0", path = "../../../types" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 
 [features]
 default = []

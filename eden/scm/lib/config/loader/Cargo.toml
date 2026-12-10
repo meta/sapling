@@ -48,7 +48,7 @@ sapling-unionconfig = { version = "0.1.0", path = "../union" }
 sapling-util = { version = "0.2.0", path = "../../util" }
 sapling-version = { version = "0.1.0", path = "../../version" }
 serde = { version = "1.0.229", features = ["derive", "rc"], optional = true }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"], optional = true }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"], optional = true }
 serde_urlencoded = { version = "0.7", optional = true }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 url = "2.5.8"

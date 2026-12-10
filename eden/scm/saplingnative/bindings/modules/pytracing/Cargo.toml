@@ -14,5 +14,5 @@ sapling-mincode = { version = "0.2.0", path = "../../../../lib/mincode" }
 sapling-tracing-collector = { version = "0.1.0", path = "../../../../lib/tracing-collector" }
 sapling-tracing-reload-states = { version = "0.1.0", path = "../../../../lib/tracing-reload/tracing-reload-states" }
 sapling-tracing-runtime-callsite = { version = "0.1.0", path = "../../../../lib/tracing-runtime-callsite" }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }

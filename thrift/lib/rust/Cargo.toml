@@ -25,7 +25,7 @@ num-traits = { version = "0.2.19", default-features = false }
 ordered-float = { version = "5.5.1", features = ["serde"] }
 panic-message = "0.3"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 thiserror = "2.0.21"
 unicase = "2.10.0"
 

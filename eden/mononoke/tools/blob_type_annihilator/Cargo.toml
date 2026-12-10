@@ -27,7 +27,7 @@ mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 packblob = { version = "0.1.0", path = "../../blobstore/packblob" }
 readonlyblob = { version = "0.1.0", path = "../../blobstore/readonlyblob" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 sqlblob = { version = "0.1.0", path = "../../blobstore/sqlblob" }
 strum = { version = "0.28.0", features = ["derive"] }
 throttledblob = { version = "0.1.0", path = "../../blobstore/throttledblob" }

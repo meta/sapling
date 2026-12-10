@@ -25,7 +25,7 @@ sapling-refencode = { version = "0.1.0", path = "../refencode" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-zstore = { version = "0.1.0", path = "../zstore" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

@@ -35,7 +35,7 @@ thiserror = "2.0.21"
 quickcheck = "1.1"
 rand = "0.10.3"
 serde_cbor = "0.11.2"
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 
 [features]
 default = ["for-tests"]

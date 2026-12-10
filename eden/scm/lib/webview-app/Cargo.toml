@@ -17,7 +17,7 @@ name = "webview_app"
 anyhow = "1.0.104"
 dirs = "7.0"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 base64 = { version = "0.23.1", features = ["alloc"] }
