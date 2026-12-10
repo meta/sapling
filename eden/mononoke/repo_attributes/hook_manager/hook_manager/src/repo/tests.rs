@@ -52,6 +52,7 @@ use crate::FileChangeType;
 use crate::HookExecution;
 use crate::HookExecutionPurpose;
 use crate::HookManager;
+use crate::HookOutcome;
 use crate::HookRejectionInfo;
 use crate::HookRepo;
 use crate::LogOnlyRejections;
@@ -386,7 +387,7 @@ async fn run_changeset_hooks_with_mgr(
 
     let changeset = changeset.unwrap_or_else(default_changeset);
     let res = hook_manager
-        .run_changesets_hooks_for_bookmark(
+        .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
             &ctx,
             &[changeset],
             &BookmarkKey::new(bookmark_name).unwrap(),

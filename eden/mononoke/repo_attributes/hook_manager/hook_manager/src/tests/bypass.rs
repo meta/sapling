@@ -206,17 +206,19 @@ async fn test_unauthorized_bypass_file_hook_annotates_each_path(fb: FacebookInit
     let changesets = [default_changeset()];
     let res = justknobs::test_helpers::with_just_knobs_async(
         bypass_permission_groups_jk(true),
-        Box::pin(hook_manager.run_changesets_hooks_for_bookmark(
-            &ctx,
-            &changesets,
-            &bm,
-            Some(&bypass_pushvars()),
-            CrossRepoPushSource::NativeToThisRepo,
-            PushAuthoredBy::User,
-            HookExecutionPurpose::LandAttempt,
-            None,
-            LogOnlyRejections::Suppress,
-        )),
+        Box::pin(
+            hook_manager.run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
+                &ctx,
+                &changesets,
+                &bm,
+                Some(&bypass_pushvars()),
+                CrossRepoPushSource::NativeToThisRepo,
+                PushAuthoredBy::User,
+                HookExecutionPurpose::LandAttempt,
+                None,
+                LogOnlyRejections::Suppress,
+            ),
+        ),
     )
     .await
     .unwrap();
@@ -500,17 +502,19 @@ impl BypassScenario {
         let changesets = [self.changeset];
         justknobs::test_helpers::with_just_knobs_async(
             bypass_permission_groups_jk(self.jk_use_client_identities),
-            Box::pin(hook_manager.run_changesets_hooks_for_bookmark(
-                &ctx,
-                &changesets,
-                &bm,
-                self.pushvars.as_ref(),
-                CrossRepoPushSource::NativeToThisRepo,
-                PushAuthoredBy::User,
-                HookExecutionPurpose::LandAttempt,
-                None,
-                LogOnlyRejections::Suppress,
-            )),
+            Box::pin(
+                hook_manager.run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
+                    &ctx,
+                    &changesets,
+                    &bm,
+                    self.pushvars.as_ref(),
+                    CrossRepoPushSource::NativeToThisRepo,
+                    PushAuthoredBy::User,
+                    HookExecutionPurpose::LandAttempt,
+                    None,
+                    LogOnlyRejections::Suppress,
+                ),
+            ),
         )
         .await
         .unwrap()
@@ -984,17 +988,19 @@ async fn test_bypass_resolves_author_email_to_group_unixname(fb: FacebookInit) {
     let changesets = [changeset];
     let outcomes = justknobs::test_helpers::with_just_knobs_async(
         jk,
-        Box::pin(hook_manager.run_changesets_hooks_for_bookmark(
-            &ctx,
-            &changesets,
-            &bm,
-            None,
-            CrossRepoPushSource::NativeToThisRepo,
-            PushAuthoredBy::User,
-            HookExecutionPurpose::LandAttempt,
-            None,
-            LogOnlyRejections::Suppress,
-        )),
+        Box::pin(
+            hook_manager.run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
+                &ctx,
+                &changesets,
+                &bm,
+                None,
+                CrossRepoPushSource::NativeToThisRepo,
+                PushAuthoredBy::User,
+                HookExecutionPurpose::LandAttempt,
+                None,
+                LogOnlyRejections::Suppress,
+            ),
+        ),
     )
     .await
     .unwrap();

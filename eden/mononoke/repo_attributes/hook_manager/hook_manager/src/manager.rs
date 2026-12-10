@@ -57,6 +57,7 @@ use crate::CrossRepoPushSource;
 use crate::FileHook;
 use crate::HookExecutionPurpose;
 use crate::HookOutcome;
+use crate::HookOutcomeSink;
 use crate::HookRepo;
 use crate::LogOnlyRejections;
 use crate::PushAuthoredBy;
@@ -405,7 +406,10 @@ impl HookManager {
         Ok(outcomes)
     }
 
-    pub async fn run_changesets_hooks_for_bookmark(
+    /// Runs the hooks for `bookmark` on `changesets`, adding each outcome to
+    /// an `S` as its run finishes. Push paths use `HookRunSummary`, whose size
+    /// does not depend on the number of files.
+    pub async fn run_changesets_hooks_for_bookmark<S: HookOutcomeSink>(
         &self,
         ctx: &CoreContext,
         changesets: &[BonsaiChangeset],
@@ -419,7 +423,7 @@ impl HookManager {
         // caller's real identities for audit logging. `None` for real pushes.
         run_as_original_identities: Option<&MononokeIdentitySet>,
         log_only_rejections: LogOnlyRejections,
-    ) -> Result<Vec<HookOutcome>, Error> {
+    ) -> Result<S, Error> {
         debug!("Running hooks for bookmark {:?}", bookmark);
 
         let hooks = self.hooks_for_bookmark(bookmark);
@@ -567,20 +571,20 @@ impl HookManager {
         //   Such futures should be lightweight enough that we can run 100 of them concurrently
         // * One that runs slow futures that process multiple changesets at once.
         //   Such futures may take longer waiting for IO, so we only run 10 of them concurrently
-        let individual_fut =
+        let individual =
             futures::stream::iter(individual.into_iter().flat_map(HooksOutcome::into_inner))
                 .boxed()
-                .buffer_unordered(individual_concurrency)
-                .try_collect::<Vec<_>>();
-        let batched_fut =
-            futures::stream::iter(batched.into_iter().flat_map(HooksOutcome::into_inner))
-                .boxed()
-                .buffer_unordered(batched_concurrency)
-                .try_collect::<Vec<_>>();
+                .buffer_unordered(individual_concurrency);
+        let batched = futures::stream::iter(batched.into_iter().flat_map(HooksOutcome::into_inner))
+            .boxed()
+            .buffer_unordered(batched_concurrency);
 
-        let (individual_res, batched_res) = futures::try_join!(individual_fut, batched_fut)?;
-        let outcomes: Vec<HookOutcome> = individual_res.into_iter().chain(batched_res).collect();
-        Ok(outcomes)
+        futures::stream::select(individual, batched)
+            .try_fold(S::default(), |mut outcomes, outcome| async move {
+                outcomes.add(outcome);
+                Ok(outcomes)
+            })
+            .await
     }
 }
 

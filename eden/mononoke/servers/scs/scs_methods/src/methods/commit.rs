@@ -25,8 +25,7 @@ use futures::stream::StreamExt;
 use futures::stream::TryStreamExt;
 use futures::try_join;
 use futures_watchdog::WatchdogExt;
-use hooks::HookOutcome;
-use hooks::HookResult;
+use hooks::HookRejection;
 use hooks::LogOnlyRejections;
 use itertools::Either;
 use mononoke_api::BookmarkKey;
@@ -1658,7 +1657,7 @@ impl SourceControlServiceImpl {
             );
             scuba.log_with_msg("commit_run_hooks dry-run overrides", None);
         }
-        let outcomes = changeset
+        let summary = changeset
             .run_hooks(
                 params.bookmark,
                 pushvars.as_ref(),
@@ -1668,42 +1667,37 @@ impl SourceControlServiceImpl {
             )
             .await?;
 
-        let mut outcomes_map = BTreeMap::new();
+        let mut outcomes_map: BTreeMap<String, thrift::HookOutcome> = summary
+            .accepted()
+            .keys()
+            .map(|name| {
+                let accepted = thrift::HookOutcome::accepted(thrift::HookOutcomeAccepted {
+                    ..Default::default()
+                });
+                (name.clone(), accepted)
+            })
+            .collect();
 
-        for outcome in outcomes {
-            let (name, execution) = match outcome {
-                HookOutcome::FileHook(id, exec) => (id.hook_name, exec),
-                HookOutcome::BookmarkHook(id, exec) => (id.hook_name, exec),
-                HookOutcome::ChangesetHook(id, exec) => (id.hook_name, exec),
+        for HookRejection {
+            hook_name, reason, ..
+        } in summary.into_rejections()
+        {
+            let rejection = thrift::HookOutcomeRejected {
+                description: reason.description.to_string(),
+                long_description: reason.long_description,
+                message_name: reason.message.as_ref().map(|message| message.name.clone()),
+                message_params: reason
+                    .message
+                    .map(|message| message.params.into_iter().collect()),
+                ..Default::default()
             };
 
-            match execution.result {
-                HookResult::Accepted => {
-                    outcomes_map.entry(name).or_insert_with(|| {
-                        thrift::HookOutcome::accepted(thrift::HookOutcomeAccepted {
-                            ..Default::default()
-                        })
-                    });
-                }
-                HookResult::Rejected(rej) => {
-                    let rejection = thrift::HookOutcomeRejected {
-                        description: rej.description.to_string(),
-                        long_description: rej.long_description,
-                        message_name: rej.message.as_ref().map(|message| message.name.clone()),
-                        message_params: rej
-                            .message
-                            .map(|message| message.params.into_iter().collect()),
-                        ..Default::default()
-                    };
-
-                    match outcomes_map
-                        .entry(name)
-                        .or_insert_with(|| thrift::HookOutcome::rejections(vec![]))
-                    {
-                        thrift::HookOutcome::rejections(rejs) => rejs.push(rejection),
-                        obj => *obj = thrift::HookOutcome::rejections(vec![rejection]),
-                    }
-                }
+            match outcomes_map
+                .entry(hook_name)
+                .or_insert_with(|| thrift::HookOutcome::rejections(vec![]))
+            {
+                thrift::HookOutcome::rejections(rejs) => rejs.push(rejection),
+                obj => *obj = thrift::HookOutcome::rejections(vec![rejection]),
             }
         }
 

@@ -60,7 +60,7 @@ use futures_watchdog::WatchdogExt;
 use git_types::MappedGitCommitId;
 use hooks::CrossRepoPushSource;
 use hooks::HookExecutionPurpose;
-use hooks::HookOutcome;
+use hooks::HookRunSummary;
 use hooks::LogOnlyRejections;
 use hooks::PushAuthoredBy;
 use itertools::Itertools;
@@ -2586,7 +2586,7 @@ impl<R: MononokeRepo> ChangesetContext<R> {
         run_as: Option<MononokeIdentitySet>,
         override_commit_message: Option<String>,
         log_only_rejections: LogOnlyRejections,
-    ) -> Result<Vec<HookOutcome>, MononokeError> {
+    ) -> Result<HookRunSummary, MononokeError> {
         // When `run_as` is provided, run the hooks against a context derived from
         // the caller's session with only the metadata identities swapped for the
         // `run_as` set (via `with_overridden_metadata`, which shares the rest of

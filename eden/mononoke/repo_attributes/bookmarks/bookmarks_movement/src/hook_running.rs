@@ -18,6 +18,7 @@ use hooks::CrossRepoPushSource;
 use hooks::HookExecutionPurpose;
 use hooks::HookManager;
 use hooks::HookOutcome;
+use hooks::HookRunSummary;
 use hooks::LogOnlyRejections;
 use hooks::PushAuthoredBy;
 use mononoke_types::BonsaiChangeset;
@@ -225,8 +226,8 @@ pub async fn run_changeset_hooks(
         return Ok(());
     }
 
-    let (stats, outcomes) = hook_manager
-        .run_changesets_hooks_for_bookmark(
+    let (stats, summary) = hook_manager
+        .run_changesets_hooks_for_bookmark::<HookRunSummary>(
             ctx,
             changesets,
             bookmark,
@@ -239,18 +240,15 @@ pub async fn run_changeset_hooks(
         )
         .timed()
         .await;
-    let outcomes = outcomes.with_context(|| format!("Failed to run hooks for {bookmark}"))?;
-
-    let rejections: Vec<_> = outcomes
-        .into_iter()
-        .filter_map(HookOutcome::into_rejection)
-        .collect();
+    let summary = summary.with_context(|| format!("Failed to run hooks for {bookmark}"))?;
 
     ctx.scuba()
         .clone()
         .add_future_stats(&stats)
-        .add("hook_rejections", rejections.len())
+        .add("hook_rejections", summary.rejection_count())
         .log_with_msg("Executed hooks", None);
+
+    let rejections = summary.into_rejections();
 
     if rejections.is_empty() {
         Ok(())

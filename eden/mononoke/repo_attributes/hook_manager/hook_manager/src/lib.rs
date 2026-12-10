@@ -710,6 +710,115 @@ pub struct HookRejection {
     pub reason: HookRejectionInfo,
 }
 
+/// Most rejections a [`HookRunSummary`] keeps for one hook; it counts the rest.
+pub const MAX_REJECTIONS_PER_HOOK: u64 = 1000;
+
+/// Receives hook outcomes as hook runs finish.
+pub trait HookOutcomeSink: Default + Send {
+    fn add(&mut self, outcome: HookOutcome);
+}
+
+/// Keeps every outcome. Only for tests and small commits: it grows with the
+/// number of files checked.
+impl HookOutcomeSink for Vec<HookOutcome> {
+    fn add(&mut self, outcome: HookOutcome) {
+        self.push(outcome);
+    }
+}
+
+/// What a hook run found. Its size depends on the rejections, not on the
+/// number of files checked.
+#[derive(Debug, Default)]
+pub struct HookRunSummary {
+    /// Rejections, at most `MAX_REJECTIONS_PER_HOOK` for each hook.
+    rejections: Vec<HookOutcome>,
+    /// Accepted runs, by hook name.
+    accepted: BTreeMap<String, u64>,
+    /// All rejections, including those not kept, by hook name.
+    rejected: BTreeMap<String, u64>,
+}
+
+impl HookOutcomeSink for HookRunSummary {
+    fn add(&mut self, outcome: HookOutcome) {
+        if outcome.is_accept() {
+            increment(&mut self.accepted, outcome.get_hook_name());
+        } else if increment(&mut self.rejected, outcome.get_hook_name()) <= MAX_REJECTIONS_PER_HOOK
+        {
+            self.rejections.push(outcome);
+        }
+    }
+}
+
+fn increment(counts: &mut BTreeMap<String, u64>, hook_name: &str) -> u64 {
+    match counts.get_mut(hook_name) {
+        Some(count) => {
+            *count += 1;
+            *count
+        }
+        None => {
+            counts.insert(hook_name.to_string(), 1);
+            1
+        }
+    }
+}
+
+impl HookRunSummary {
+    /// The rejections kept, at most `MAX_REJECTIONS_PER_HOOK` for each hook.
+    pub fn rejections(&self) -> &[HookOutcome] {
+        &self.rejections
+    }
+
+    /// Accepted runs, by hook name.
+    pub fn accepted(&self) -> &BTreeMap<String, u64> {
+        &self.accepted
+    }
+
+    /// How many rejections there were in all, including those not kept.
+    pub fn rejection_count(&self) -> u64 {
+        self.rejected.values().sum()
+    }
+
+    /// Rejections not kept, by hook name, for the hooks that had any.
+    pub fn omitted_rejections(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.rejected.iter().filter_map(|(hook_name, count)| {
+            let omitted = count.saturating_sub(MAX_REJECTIONS_PER_HOOK);
+            (omitted > 0).then_some((hook_name.as_str(), omitted))
+        })
+    }
+
+    /// The rejections kept, then one for each hook with omitted rejections
+    /// saying how many, against the changeset of its last kept rejection.
+    pub fn into_rejections(self) -> Vec<HookRejection> {
+        let notes: Vec<HookRejection> = self
+            .omitted_rejections()
+            .filter_map(|(hook_name, omitted)| {
+                let last = self
+                    .rejections
+                    .iter()
+                    .rfind(|outcome| outcome.get_hook_name() == hook_name)?;
+                Some(HookRejection {
+                    hook_name: hook_name.to_string(),
+                    cs_id: last.get_changeset_id(),
+                    reason: omitted_rejections_reason(omitted),
+                })
+            })
+            .collect();
+        self.rejections
+            .into_iter()
+            .filter_map(HookOutcome::into_rejection)
+            .chain(notes)
+            .collect()
+    }
+}
+
+/// The reason given in place of rejections a [`HookRunSummary`] did not keep.
+pub fn omitted_rejections_reason(omitted: u64) -> HookRejectionInfo {
+    HookRejectionInfo::new_long(
+        "Rejections not shown",
+        format!("{omitted} more rejections from this hook are not shown."),
+    )
+}
+
 /// Result of executing a hook.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HookResult {

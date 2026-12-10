@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use bookmarks_types::BookmarkKey;
 use context::CoreContext;
 use fbinit::FacebookInit;
+use maplit::btreemap;
 use maplit::hashmap;
 use maplit::hashset;
 use metaconfig_types::BookmarkOrRegex;
@@ -72,7 +73,9 @@ use crate::HookManager;
 use crate::HookOutcome;
 use crate::HookRejectionInfo;
 use crate::HookRepo;
+use crate::HookRunSummary;
 use crate::LogOnlyRejections;
+use crate::MAX_REJECTIONS_PER_HOOK;
 use crate::PushAuthoredBy;
 use crate::Pushvars;
 
@@ -426,7 +429,7 @@ async fn run_changeset_hooks(
 
     let changeset = default_changeset();
     let res = hook_manager
-        .run_changesets_hooks_for_bookmark(
+        .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
             &ctx,
             &[changeset],
             &BookmarkKey::new(bookmark_name).unwrap(),
@@ -465,7 +468,7 @@ async fn run_file_hooks(
         );
     }
     let res = hook_manager
-        .run_changesets_hooks_for_bookmark(
+        .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
             &ctx,
             &[cs],
             &BookmarkKey::new(bookmark_name).unwrap(),
@@ -550,7 +553,7 @@ async fn test_changeset_hook_receives_execution_purpose(fb: FacebookInit) {
     hook_manager.set_hooks_for_bookmark(bookmark.clone().into(), vec!["hook1".to_string()]);
 
     let outcomes = hook_manager
-        .run_changesets_hooks_for_bookmark(
+        .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
             &ctx,
             &[default_changeset()],
             &bookmark,
@@ -606,7 +609,7 @@ async fn test_log_only_rejection_reported_per_mode(fb: FacebookInit) {
     let bookmark = BookmarkKey::new("bm1").unwrap();
 
     let outcomes = hook_manager
-        .run_changesets_hooks_for_bookmark(
+        .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
             &ctx,
             std::slice::from_ref(&changeset),
             &bookmark,
@@ -625,7 +628,7 @@ async fn test_log_only_rejection_reported_per_mode(fb: FacebookInit) {
     );
 
     let outcomes = hook_manager
-        .run_changesets_hooks_for_bookmark(
+        .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
             &ctx,
             std::slice::from_ref(&changeset),
             &bookmark,
@@ -931,10 +934,10 @@ async fn test_file_hook_runs_created_as_needed(fb: FacebookInit) {
     );
 
     let runs = Arc::new(LiveRuns::default());
-    let outcomes = LIVE_RUNS
+    let summary = LIVE_RUNS
         .scope(
             runs.clone(),
-            hook_manager.run_changesets_hooks_for_bookmark(
+            hook_manager.run_changesets_hooks_for_bookmark::<HookRunSummary>(
                 &ctx,
                 &[changeset_with_files(20_000)],
                 &BookmarkKey::new("bm1").unwrap(),
@@ -949,10 +952,78 @@ async fn test_file_hook_runs_created_as_needed(fb: FacebookInit) {
         .await
         .unwrap();
 
-    assert_eq!(outcomes.len(), 60_000);
+    assert_eq!(
+        summary.accepted(),
+        &btreemap! {
+            "hook1".to_string() => 20_000,
+            "hook2".to_string() => 20_000,
+            "hook3".to_string() => 20_000,
+        }
+    );
+    assert!(summary.rejections().is_empty());
     let peak = runs.peak.load(Ordering::SeqCst);
     assert!(
         peak <= concurrency,
         "{peak} file-hook runs existed at once; the runner polls {concurrency}"
+    );
+}
+
+#[mononoke::fbinit_test]
+async fn test_summary_keeps_rejections_up_to_the_limit(fb: FacebookInit) {
+    let ctx = CoreContext::test_mock(fb);
+    let bookmarks = hashmap! {
+        "bm1".to_string() => vec!["rejects".to_string(), "accepts".to_string()],
+    };
+    let mut hook_manager = setup_hook_manager(ctx.fb, bookmarks, hashmap! {}).await;
+    hook_manager.register_file_hook(
+        "rejects",
+        always_rejecting_file_hook(),
+        Default::default(),
+        BypassCheckers::new(),
+    );
+    hook_manager.register_file_hook(
+        "accepts",
+        always_accepting_file_hook(),
+        Default::default(),
+        BypassCheckers::new(),
+    );
+    let files = MAX_REJECTIONS_PER_HOOK + 500;
+    let changeset = changeset_with_files(files as usize);
+    let cs_id = changeset.get_changeset_id();
+
+    let summary = hook_manager
+        .run_changesets_hooks_for_bookmark::<HookRunSummary>(
+            &ctx,
+            &[changeset],
+            &BookmarkKey::new("bm1").unwrap(),
+            None,
+            CrossRepoPushSource::NativeToThisRepo,
+            PushAuthoredBy::User,
+            HookExecutionPurpose::LandAttempt,
+            None,
+            LogOnlyRejections::Suppress,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        summary.accepted(),
+        &btreemap! {"accepts".to_string() => files}
+    );
+    assert_eq!(summary.rejection_count(), files);
+    assert_eq!(summary.rejections().len() as u64, MAX_REJECTIONS_PER_HOOK);
+    assert_eq!(
+        summary.omitted_rejections().collect::<Vec<_>>(),
+        vec![("rejects", 500)]
+    );
+
+    let rejections = summary.into_rejections();
+    assert_eq!(rejections.len() as u64, MAX_REJECTIONS_PER_HOOK + 1);
+    let note = rejections.last().unwrap();
+    assert_eq!(note.hook_name, "rejects");
+    assert_eq!(note.cs_id, cs_id);
+    assert_eq!(
+        note.reason.long_description,
+        "500 more rejections from this hook are not shown."
     );
 }
