@@ -51,6 +51,13 @@ MONOLODE_ENVVARS = [
     "MONONOKE_GITEXPORT",
 ]
 
+# Staged binaries that tests run directly, as Monolode has no command for
+# them: the runner's variable for each, and the command it becomes.
+TOOL_BINARIES = {
+    "GIT_PUSHREBASE": "git-pushrebase",
+    "GIT_BUNDLE_GENERATOR": "git_bundle_generator",
+}
+
 # Monolode subcommands that run a tool, which takes the rest of the
 # command line after `--`.
 TOOLS = ("admin", "testtool", "scsc", "gitimport", "gitexport")
@@ -72,6 +79,9 @@ def setup_monolode(t: TestTmp):
     for name in MONOLODE_ENVVARS + PASSTHROUGH_ENVVARS:
         if value := os.environ.get(name):
             t.setenv(name, value)
+    for name, command in TOOL_BINARIES.items():
+        if path := os.environ.get(name):
+            t.requireexe(command, path)
     # Tests create their deployment as $TESTTMP/deployment.
     deployment = t.path / "deployment"
     t.setenv("MONOLODE_DIR", str(deployment))
