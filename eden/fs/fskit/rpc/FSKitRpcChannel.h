@@ -52,11 +52,17 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
     FSKitRpcLimits limits{};
   };
 
+  /**
+   * At maximumInFlightRequests (at least 80), the reader still handles
+   * acknowledgements and one-way reclaims. It holds the next ordinary
+   * request and reads nothing behind it until an outstanding request finishes.
+   */
   FSKitRpcChannel(
       folly::File socket,
       std::unique_ptr<FSKitDispatcher> dispatcher,
       std::shared_ptr<ProcessInfoCache> processInfoCache,
       std::chrono::nanoseconds peerTimeout,
+      size_t maximumInFlightRequests,
       std::optional<TakeoverState> takeoverState = std::nullopt);
 
   void destroy() override;
@@ -84,7 +90,16 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
 
   class SessionReader;
 
+  struct InFlightFinished {
+    void operator()(FSKitRpcChannel* channel) const noexcept;
+  };
+  // Counts a request in requestsInFlight_ until it is destroyed.
+  using InFlight = std::unique_ptr<FSKitRpcChannel, InFlightFinished>;
+
   struct Request {
+    // Held from the read of the frame until the request is destroyed.
+    // Declared first, so that it is given back last.
+    InFlight inFlight;
     fskit::rpc::FrameHeader header;
     std::vector<uint8_t> payload;
     std::vector<uint8_t> raw;
@@ -116,6 +131,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   };
 
   void processSession();
+  void waitForRequestsInFlight(size_t count);
   void dispatchRequest(Request request);
   void handleHello(const Request& request);
   void handlePing(const Request& request);
@@ -185,6 +201,15 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   // Created by initialize() before the threads start. The session thread
   // reads through it, and takeoverStop() interrupts it.
   std::unique_ptr<SessionReader> reader_;
+  // Requests read and not yet destroyed, and the limit on them. The count is
+  // over the limit only while the reader waits with a request in hand.
+  // TODO: use FsChannel's limiter instead to share code with FUSE and NFS.
+  std::atomic<size_t> requestsInFlight_{0};
+  size_t maximumRequestsInFlight_{0};
+  // Set while the session thread waits in waitForRequestsInFlight().
+  std::atomic<bool> inFlightWaiter_{false};
+  std::mutex inFlightMutex_;
+  std::condition_variable inFlightCondition_;
   std::mutex writeMutex_;
   std::mutex invalidationSendMutex_;
   folly::Synchronized<InvalidationState> invalidations_;

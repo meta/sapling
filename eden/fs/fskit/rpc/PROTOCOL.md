@@ -64,8 +64,10 @@ three size limits. The mount fails when this exchange cannot complete.
 ## Session core
 
 `FSKitRpcChannel` owns one connected stream socket, a single framing reader,
-and a bounded 64-slot executor with sixteen dispatch workers, the same count
-as FuseChannel. Replies are written under one lock and may complete out of
+and sixteen dispatch workers, the same count as FuseChannel. Once
+`fschannel:max-inflight-requests` requests (80 or more) are unanswered, it
+holds the next request it reads and reads nothing behind it until one of them
+finishes. Replies are written under one lock and may complete out of
 request order. A valid opcode that the channel does not serve returns
 `EOPNOTSUPP`. Malformed frames close the session.
 

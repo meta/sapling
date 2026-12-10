@@ -579,7 +579,8 @@ class FSKitRpcChannelTest : public ::testing::Test {
         folly::File{sockets[0], true},
         std::move(dispatcher),
         std::make_shared<ProcessInfoCache>(),
-        peerTimeout_));
+        peerTimeout_,
+        maximumInFlightRequests_));
     clientSocket_ = folly::File{sockets[1], true};
     stopFuture_.emplace(channel_->initialize().get());
   }
@@ -617,6 +618,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
         std::move(dispatcher),
         std::make_shared<ProcessInfoCache>(),
         peerTimeout_,
+        maximumInFlightRequests_,
         FSKitRpcChannel::TakeoverState{
             takeoverData.protocolVersion,
             takeoverData.features,
@@ -734,6 +736,8 @@ class FSKitRpcChannelTest : public ::testing::Test {
   }
 
   std::chrono::nanoseconds peerTimeout_{1min};
+  // More than any test keeps in flight, unless its fixture lowers it.
+  size_t maximumInFlightRequests_{128};
   folly::File clientSocket_;
   // The channel's end of the socket; the channel owns it.
   int daemonFd_{-1};
@@ -748,6 +752,14 @@ class FSKitRpcChannelTimeoutTest : public FSKitRpcChannelTest {
  protected:
   FSKitRpcChannelTimeoutTest() {
     peerTimeout_ = 250ms;
+  }
+};
+
+// A configured limit of zero selects the 80-request minimum.
+class FSKitRpcChannelLimitTest : public FSKitRpcChannelTest {
+ protected:
+  FSKitRpcChannelLimitTest() {
+    maximumInFlightRequests_ = 0;
   }
 };
 
@@ -1093,14 +1105,15 @@ TEST_F(FSKitRpcChannelTest, metadataOperationsAndBatchedReclaim) {
   EXPECT_TRUE(dispatcher_->waitForReclaim(42, 1));
 }
 
-TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchPoolIsFull) {
+TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchThreadsAreBusy) {
   completeHello();
-  // Fill the 16 dispatch threads and the 64-slot queue behind them.
-  constexpr uint64_t kPoolCapacity = 16 + 64;
+  // Hold the 16 dispatch threads and queue 84 requests behind them. That is
+  // under the fixture's limit, so the reader keeps reading.
+  constexpr uint64_t kRequests = 100;
   fskit::rpc::v1::GetAttributesRequest getattrRequest;
   getattrRequest.set_inode(kBlockedInode);
   const auto getattrPayload = getattrRequest.SerializeAsString();
-  for (uint64_t requestId = 1; requestId <= kPoolCapacity; ++requestId) {
+  for (uint64_t requestId = 1; requestId <= kRequests; ++requestId) {
     writeAll(
         clientSocket_.fd(),
         makeFrame(
@@ -1117,7 +1130,7 @@ TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchPoolIsFull) {
 
   EXPECT_TRUE(dispatcher_->waitForReclaim(42, 1));
   dispatcher_->releaseBlockedGetattrs();
-  for (uint64_t requestId = 1; requestId <= kPoolCapacity; ++requestId) {
+  for (uint64_t requestId = 1; requestId <= kRequests; ++requestId) {
     EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
   }
 }
@@ -1156,6 +1169,65 @@ TEST_F(FSKitRpcChannelTest, queueWaitIsRecorded) {
       1, counter(*dispatcher_, "fskit.rpc.queue_us.count") - countBeforePing);
   EXPECT_GE(
       counter(*dispatcher_, "fskit.rpc.queue_us.sum") - sumBeforePing, 50'000);
+}
+
+TEST_F(FSKitRpcChannelLimitTest, readerStopsAtTheInFlightLimit) {
+  completeHello();
+  constexpr uint64_t kLimit = 80;
+  constexpr uint64_t kPingId = 100;
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kBlockedInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  std::set<uint64_t> expectedReplies{kPingId};
+  for (uint64_t requestId = 1; requestId <= kLimit; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+    expectedReplies.insert(requestId);
+  }
+  const auto sendReclaim = [&](uint64_t count) {
+    fskit::rpc::v1::ReclaimRequest reclaimRequest;
+    auto* reference = reclaimRequest.add_references();
+    reference->set_inode(42);
+    reference->set_count(count);
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::Reclaim,
+            0,
+            reclaimRequest.SerializeAsString()));
+  };
+  // The reader gets to this Reclaim, so 80 requests in flight do not stop it.
+  sendReclaim(1);
+  ASSERT_TRUE(dispatcher_->waitForReclaim(42, 1));
+
+  // The Ping is the 81st request. The reader holds it and reads nothing
+  // behind it.
+  constexpr std::string_view kLimitWaits = "fskit.rpc.inflight_limit_waits.sum";
+  const auto waitsBefore = counter(*dispatcher_, kLimitWaits);
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, kPingId));
+  sendReclaim(2);
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (counter(*dispatcher_, kLimitWaits) == waitsBefore) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+        << "reader did not reach the in-flight limit";
+    ASSERT_FALSE(dispatcher_->waitForReclaim(42, 2, 10ms));
+  }
+  EXPECT_FALSE(dispatcher_->waitForReclaim(42, 2, 250ms));
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 0ms));
+
+  dispatcher_->releaseBlockedGetattrs();
+  std::set<uint64_t> replies;
+  for (size_t reply = 0; reply < expectedReplies.size(); ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    const auto response = readResponse(clientSocket_.fd());
+    EXPECT_EQ(0, response.header.error);
+    replies.insert(response.header.requestId);
+  }
+  EXPECT_EQ(expectedReplies, replies);
+  EXPECT_TRUE(dispatcher_->waitForReclaim(42, 2));
+  EXPECT_EQ(1, counter(*dispatcher_, kLimitWaits) - waitsBefore);
 }
 
 TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {

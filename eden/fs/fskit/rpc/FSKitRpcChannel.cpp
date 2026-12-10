@@ -10,7 +10,6 @@
 #include <folly/Exception.h>
 #include <folly/chrono/Conv.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
-#include <folly/executors/task_queue/LifoSemMPMCQueue.h>
 #include <folly/executors/thread_factory/InitThreadFactory.h>
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
 #include <folly/io/IOBuf.h>
@@ -51,7 +50,12 @@ namespace {
 // Each dispatch thread blocks on one request, so this bounds the mount's
 // operation concurrency. FuseChannel uses the same worker count.
 constexpr size_t kDispatchThreadCount = 16;
-constexpr size_t kDispatchQueueCapacity = 64;
+// The smallest limit on requests in flight. The extension keeps a few dozen
+// requests outstanding when its background queues are full, and each request
+// it timed out still counts here. Below that the reader would stop on a
+// healthy extension, and a reader that has stopped reads no acknowledgement
+// either.
+constexpr size_t kMinimumRequestsInFlight = 80;
 // Refuse peers that negotiate frames too small to carry a readdir page or an
 // invalidation batch.
 constexpr uint32_t kMinimumNegotiatedFrameBytes = 64 << 10;
@@ -90,10 +94,6 @@ class QueueWaitObserver : public folly::ThreadPoolExecutor::TaskObserver {
  private:
   EdenStatsPtr stats_;
 };
-
-using DispatchQueue = folly::LifoSemMPMCQueue<
-    folly::CPUThreadPoolExecutor::CPUTask,
-    folly::QueueBehaviorIfFull::BLOCK>;
 
 template <typename Message>
 Message parseMessage(const std::vector<uint8_t>& payload) {
@@ -710,6 +710,7 @@ FSKitRpcChannel::FSKitRpcChannel(
     std::unique_ptr<FSKitDispatcher> dispatcher,
     std::shared_ptr<ProcessInfoCache> processInfoCache,
     std::chrono::nanoseconds peerTimeout,
+    size_t maximumInFlightRequests,
     std::optional<TakeoverState> takeoverState)
     : socket_{std::move(socket)},
       dispatcher_{std::move(dispatcher)},
@@ -717,6 +718,10 @@ FSKitRpcChannel::FSKitRpcChannel(
           std::make_shared<ProcessAccessLog>(std::move(processInfoCache))},
       peerTimeout_{peerTimeout},
       takeoverState_{std::move(takeoverState)} {
+  // FSKit always has a limit: the dispatch queue is unbounded, so nothing
+  // else bounds the requests that were read and not answered.
+  maximumRequestsInFlight_ =
+      std::max(maximumInFlightRequests, kMinimumRequestsInFlight);
 #ifdef SO_NOSIGPIPE
   int enabled = 1;
   setsockopt(socket_.fd(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
@@ -807,7 +812,7 @@ folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
   }
   dispatchPool_ = std::make_unique<folly::CPUThreadPoolExecutor>(
       kDispatchThreadCount,
-      std::make_unique<DispatchQueue>(kDispatchQueueCapacity),
+      folly::CPUThreadPoolExecutor::makeLifoSemQueue(),
       std::make_shared<folly::InitThreadFactory>(
           std::make_shared<folly::NamedThreadFactory>("FSKitRpcDispatch"),
           [] { markServiceThread(); }));
@@ -857,6 +862,29 @@ bool FSKitRpcChannel::canTakeover(uint64_t protocolCapabilities) const {
       (negotiatedFeatures_.load(std::memory_order_acquire) &
        fskit::rpc::kFeatureMutationDeadlines) != 0 &&
       (protocolCapabilities & TakeoverCapabilities::FSKIT) != 0;
+}
+
+void FSKitRpcChannel::InFlightFinished::operator()(
+    FSKitRpcChannel* channel) const noexcept {
+  channel->requestsInFlight_.fetch_sub(1, std::memory_order_seq_cst);
+  if (channel->inFlightWaiter_.load(std::memory_order_seq_cst)) {
+    std::lock_guard guard{channel->inFlightMutex_};
+    channel->inFlightCondition_.notify_one();
+  }
+}
+
+/**
+ * Returns once at most `count` requests are in flight. A request that
+ * finishes after the check below has seen the count sees the flag, because
+ * all four operations are sequentially consistent, and wakes this thread.
+ */
+void FSKitRpcChannel::waitForRequestsInFlight(size_t count) {
+  inFlightWaiter_.store(true, std::memory_order_seq_cst);
+  std::unique_lock lock{inFlightMutex_};
+  inFlightCondition_.wait(lock, [&] {
+    return requestsInFlight_.load(std::memory_order_seq_cst) <= count;
+  });
+  inFlightWaiter_.store(false, std::memory_order_relaxed);
 }
 
 const std::shared_ptr<ProcessAccessLog>&
@@ -949,7 +977,7 @@ void FSKitRpcChannel::wakeInvalidationFlush() {
  * Deliver queued invalidations promptly instead of only at
  * completeInvalidations() fences: the extension trusts its caches between
  * pushes, so delivery latency is its staleness window. Runs on a dedicated
- * thread because callers hold inode locks and the bounded dispatch pool may
+ * thread because callers hold inode locks and the dispatch pool may
  * be saturated by blocked requests.
  */
 void FSKitRpcChannel::invalidationFlushLoop() {
@@ -1091,12 +1119,12 @@ void FSKitRpcChannel::processSession() {
         request.raw.resize(decoded.header.rawLength);
         reader_->readFully(request.raw, false);
       }
-      // These run on this thread. Queued on the bounded dispatch pool they
-      // would wait behind unrelated slow requests, and block this reader once
-      // the queue fills. They are mostly in-memory work, but a reclaim that
-      // returns the last reference to an unlinked inode can destroy the inode
-      // and remove its overlay data. The overlay does that on its background
-      // thread unless that thread's queue is full (4,096 entries) or
+      // These run on this thread and don't count against the request limit.
+      // On the dispatch pool they would wait behind unrelated slow requests.
+      // They are mostly in-memory work, but a reclaim that returns the last
+      // reference to an unlinked inode can destroy the inode and remove its
+      // overlay data. The overlay does that on its background thread unless
+      // that thread's queue is full (4,096 entries) or
       // `overlay:background-inode-removal` is off, and then on this thread.
       //
       // TODO: keep that inline removal off this thread. After a mass delete of
@@ -1109,6 +1137,21 @@ void FSKitRpcChannel::processSession() {
       if (isAcknowledgement || isOneWayReclaim) {
         dispatchRequest(std::move(request));
         continue;
+      }
+      const auto inFlight =
+          requestsInFlight_.fetch_add(1, std::memory_order_acq_rel);
+      request.inFlight.reset(this);
+      if (inFlight >= maximumRequestsInFlight_) {
+        // At the limit this reader stops reading. Frames behind it, writes
+        // and acknowledgements included, are unread until a request
+        // finishes.
+        dispatcher_->getStats()->increment(&FSKitStats::rpcInflightLimitWaits);
+        XLOGF_EVERY_MS(
+            WARN,
+            60000,
+            "FSKit RPC reader is waiting: {} requests are in flight",
+            maximumRequestsInFlight_);
+        waitForRequestsInFlight(maximumRequestsInFlight_);
       }
       dispatchPool_->add([this, request = std::move(request)]() mutable {
         try {
