@@ -561,6 +561,9 @@ uint32_t replyError(const folly::exception_wrapper& error) {
   if (const auto* systemError = error.get_exception<std::system_error>()) {
     return static_cast<uint32_t>(systemError->code().value());
   }
+  if (error.is_compatible_with<PathComponentNotUtf8>()) {
+    return EILSEQ;
+  }
   XLOGF(WARN, "FSKit RPC request failed: {}", error.what());
   return EIO;
 }

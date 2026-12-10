@@ -1798,6 +1798,21 @@ TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {
   EXPECT_EQ(EINVAL, response.header.error);
 }
 
+TEST_F(FSKitRpcChannelTest, nonUtf8NameReturnsEILSEQ) {
+  completeHello();
+  fskit::rpc::v1::LookupRequest request;
+  request.set_parent_inode(1);
+  request.set_name("\xff");
+
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Lookup, 10, request.SerializeAsString()));
+
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(10, response.header.requestId);
+  EXPECT_EQ(EILSEQ, response.header.error);
+}
+
 TEST_F(FSKitRpcChannelTest, readdirStopsAtMaximumBytesAndResumesFromCookie) {
   completeHello();
   uint64_t requestId = 10;
