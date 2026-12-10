@@ -4,10 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ export ONLY_FAST_FORWARD_BOOKMARK_REGEX=".*ffonly"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
+  $ monolode config set -R repo 'repo_config.bookmark_rules={"ffonly": {"includes": [{"regex": ".*ffonly.*"}], "only_fast_forward": true}}'
+  set repo_config.bookmark_rules in the RepoSpec for repo
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -22,7 +27,6 @@
   $ echo "this is file2" > file2
   $ git add file2
   $ git commit -qam "Add file2"
-  $ master_commit=$(git rev-parse HEAD)
 # Create another branch which will be fast-forward only and add a few commits to it
   $ git checkout -b branch_ffonly
   Switched to a new branch 'branch_ffonly'
@@ -46,8 +50,8 @@
   $ echo "nonfwd file2" > nonfwdfile2
   $ git add nonfwdfile2
   $ git commit -qam "Add nonfwdfile2"
-  $ git checkout master_bookmark
-  Switched to branch 'master_bookmark'
+  $ git checkout main
+  Switched to branch 'main'
 
   $ cd "$TESTTMP"
   $ git clone --mirror "$GIT_REPO_ORIGIN" repo-git
@@ -55,30 +59,27 @@
   done.
 
 # Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 # List all the known refs
   $ cd repo
   $ git show-ref | sort
   33f84db74b1f57fe45ae0fc29edc65ae984b979d refs/remotes/origin/non_ffwd_branch
   8963e1f55d1346a07c3aec8c8fc72bf87d0452b1 refs/tags/first_tag
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/main
   e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/HEAD
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/main
   eb95862bb5d5c295844706cbb0d0e56fee405f5c refs/remotes/origin/branch_ffonly
 
-# Add some new commits to the master_bookmark branch
+# Add some new commits to the main branch
   $ echo "Just another file" > another_file
   $ git add .
-  $ git commit -qam "Another commit on master_bookmark"
+  $ git commit -qam "Another commit on main"
 # Try to do a non-ffwd push on branch_ffonly which should fail
   $ git checkout branch_ffonly
   Switched to a new branch 'branch_ffonly'
@@ -92,15 +93,14 @@
   $ git reset --hard $initial_nonffwd_commit
   HEAD is now at 676bc3c Add nonfwdfile1
 
-
-# Push all the changes made so far ATOMICALLY. Only non_ffwd_branch should have failed, but since we use atomic mode
+# Push all the changes made so far ATOMICALLY. Only branch_ffonly should have failed, but since we use atomic mode
 # all the ref updates should fail
-  $ git_client push origin master_bookmark branch_ffonly non_ffwd_branch --force --atomic
+  $ git push origin main branch_ffonly non_ffwd_branch --force --atomic
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
    ! [remote rejected] branch_ffonly -> branch_ffonly (Atomic bookmark update failed with error: Non fast-forward bookmark move of 'heads/branch_ffonly' from eb95862bb5d5c295844706cbb0d0e56fee405f5c to 3ea0687e31d7b65429c774526728dba90cbaabc0
   
   For more information about hooks and bypassing, refer https://fburl.com/wiki/mb4wtk1j)
-   ! [remote rejected] master_bookmark -> master_bookmark (Atomic bookmark update failed with error: Non fast-forward bookmark move of 'heads/branch_ffonly' from eb95862bb5d5c295844706cbb0d0e56fee405f5c to 3ea0687e31d7b65429c774526728dba90cbaabc0
+   ! [remote rejected] main -> main (Atomic bookmark update failed with error: Non fast-forward bookmark move of 'heads/branch_ffonly' from eb95862bb5d5c295844706cbb0d0e56fee405f5c to 3ea0687e31d7b65429c774526728dba90cbaabc0
   
   For more information about hooks and bypassing, refer https://fburl.com/wiki/mb4wtk1j)
    ! [remote rejected] non_ffwd_branch -> non_ffwd_branch (Atomic bookmark update failed with error: Non fast-forward bookmark move of 'heads/branch_ffonly' from eb95862bb5d5c295844706cbb0d0e56fee405f5c to 3ea0687e31d7b65429c774526728dba90cbaabc0
@@ -109,24 +109,21 @@
   error: failed to push some refs to 'https://localhost:$LOCAL_PORT/repos/git/ro/repo.git'
   [1]
 
-# Just push the master_bookmark branch which should succeed
-  $ git_client push origin master_bookmark --atomic
+# Just push the main branch which should succeed
+  $ git push origin main --atomic
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
-     e8615d6..60fb9c7  master_bookmark -> master_bookmark
-
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ wait_for_git_bookmark_move HEAD $master_commit
+     e8615d6..eb1ada2  main -> main
 
 # Clone the repo in a new folder
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git new_repo  
+  $ monolode clone repo new_repo 2>/dev/null
   $ cd new_repo
 
-# List all the known refs. Ensure that only master_bookmark reflect a change
+# List all the known refs. Ensure that only main reflects a change
   $ git show-ref | sort
   33f84db74b1f57fe45ae0fc29edc65ae984b979d refs/remotes/origin/non_ffwd_branch
-  60fb9c7880e62a34d49662147f9af7ad50de3e99 refs/heads/master_bookmark
-  60fb9c7880e62a34d49662147f9af7ad50de3e99 refs/remotes/origin/HEAD
-  60fb9c7880e62a34d49662147f9af7ad50de3e99 refs/remotes/origin/master_bookmark
   8963e1f55d1346a07c3aec8c8fc72bf87d0452b1 refs/tags/first_tag
+  eb1ada2f0ed43ddb86311a0f02192cc0aa1ff1cd refs/heads/main
+  eb1ada2f0ed43ddb86311a0f02192cc0aa1ff1cd refs/remotes/origin/HEAD
+  eb1ada2f0ed43ddb86311a0f02192cc0aa1ff1cd refs/remotes/origin/main
   eb95862bb5d5c295844706cbb0d0e56fee405f5c refs/remotes/origin/branch_ffonly

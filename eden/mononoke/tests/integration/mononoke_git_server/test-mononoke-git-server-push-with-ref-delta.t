@@ -4,23 +4,28 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
-# Setup git repository
+# Setup git repository, with a file large enough for git to push a change to
+# it as a delta against the version the server has
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
   $ echo "this is file1" > file1
   $ git add file1
   $ git commit -qam "Add file1"
-  $ old_head=$(git rev-parse HEAD)
   $ git tag -a -m "new tag" first_tag
   $ echo "this is file2" > file2
-  $ fallocate -l 500K large_file 
+  >>> import pathlib
+  >>> pathlib.Path(getenv("GIT_REPO_ORIGIN"), "large_file").write_bytes(bytes(500 * 1024)) and None
   $ git add .
   $ git commit -qam "Add file2 and large_file"
   $ git tag -a empty_tag -m ""
@@ -30,25 +35,20 @@
   done.
 
 # Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 
-# Add some new commits to the cloned repo and push it to remote
+# Drop the first 20 bytes of large_file and push the change
   $ cd repo
-  $ current_head=$(git rev-parse HEAD)
-  $ sed -Ez 's/^.{20}//' large_file > large_file
+  >>> large_file = pathlib.Path(getenv("TESTTMP"), "repo", "large_file")
+  >>> large_file.write_bytes(large_file.read_bytes()[20:]) and None
   $ git add .
   $ git commit -qam "Commit with modified large_file"
-
-# Push all the changes made so far
-  $ git_client push origin --all --follow-tags
+  $ git push origin --all --follow-tags
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
-     611de34..3b75f0b  master_bookmark -> master_bookmark
+     611de34..3e30cbc  main -> main

@@ -4,34 +4,16 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ export COMMIT_SCRIBE_CATEGORY=mononoke_commits
-  $ export BOOKMARK_SCRIBE_CATEGORY=mononoke_bookmark
-  $ export WBC_SCRIBE_CATEGORY=mononoke_bookmark
-  $ export TAGS_SCRIBE_CATEGORY=mononoke_bookmark
-  $ export MONONOKE_TEST_SCRIBE_LOGGING_DIRECTORY=$TESTTMP/scribe_logs/
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ export ENABLE_BOOKMARK_CACHE=1
-  $ REPOTYPE="blob_files"
-  $ export ONLY_FAST_FORWARD_BOOKMARK_REGEX=".*ffonly"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git jq
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ SCUBA="$TESTTMP/scuba.json"
-
-  $ merge_just_knobs <<EOF
-  > {
-  >   "bools": {
-  >     "scm/mononoke:wbc_update_by_scribe_tailer": true
-  >   }
-  > }
-  > EOF
-  $ merge_just_knobs <<EOF
-  > {
-  >   "bools": {
-  >     "scm/mononoke:enable_bonsai_tag_mapping_caching": true
-  >   }
-  > }
-  > EOF
+  $ SCUBA="$MONOLODE_DIR/logs/git_scuba.json"
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -40,9 +22,9 @@
   $ echo "this is file1" > file1
   $ git add file1
   $ git commit -qam "Add file1"
+  $ old_head=$(git rev-parse HEAD)
 # Create a tag pointing to the first commit
   $ git tag -a -m "new tag" first_tag
-  $ current_first_tag=$(git rev-parse HEAD)
   $ echo "this is file2" > file2
   $ git add file2
   $ git commit -qam "Add file2"
@@ -54,26 +36,17 @@
   Cloning into 'repo-git'...
   done.
 
-# Enable logging of bookmark updates
-  $ mkdir -p $TESTTMP/scribe_logs
-  $ touch $TESTTMP/scribe_logs/$BOOKMARK_SCRIBE_CATEGORY
-
 # Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git  
+  $ monolode clone repo repo 2>/dev/null
   $ cd repo
 
-
 # Add some new commits to the cloned repo and push it to remote
-  $ current_head=$(git rev-parse HEAD)
   $ echo "newly added file" > new_file
   $ git add .
   $ git commit -qam "Commit with newly added file"
@@ -86,25 +59,19 @@
   $ git tag -a -m "Tag pointing in the past" past_tag $old_head
 
 # Push all the changes made so far
-  $ git_client push origin --all --follow-tags
+  $ git push origin --all --follow-tags
   To https://*/repos/git/ro/repo.git (glob)
-     e8615d6..e8b927e  master_bookmark -> master_bookmark
+     e8615d6..e8b927e  main -> main
    * [new branch]      new_branch -> new_branch
    * [new tag]         past_tag -> past_tag
    * [new tag]         push_tag -> push_tag
 
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ wait_for_git_bookmark_move HEAD $current_head
-  $ wait_for_git_bookmark_create refs/heads/new_branch
-  $ wait_for_git_bookmark_create refs/tags/push_tag
-  $ wait_for_git_bookmark_create refs/tags/past_tag
-
-# Verify that we log the size of the packfile used in push (value is non-deterministic; only assert the field is logged with a positive integer)
-  $ jq -S .int "$SCUBA" | grep -qE '"packfile_size": [1-9][0-9]*,' && echo "packfile_size logged"
-  packfile_size logged
+# Verify that we log the size of the packfile used in push (the value is non-deterministic)
+  $ jq -s 'any(.[]; .int.packfile_size > 0)' "$SCUBA"
+  true
 
 # Verify the timed futures logged with log tags show up in scuba logs
-  $ jq .normal "$SCUBA" | grep -e "Packfile" -e "GitImport" -e "Bookmark movement" -e "Prerequisite" -e "Objects" -e "Prefetched" -e "Content Blob" -e "Bonsai Changeset" -e "Finalize Batch" -e "Push" -e "Import" | sort
+  $ jq .normal "$SCUBA" | grep -E "Packfile|GitImport|Bookmark movement|Prerequisite|Objects|Prefetched|Content Blob|Bonsai Changeset|Finalize Batch|Push|Import" | sort
     "log_tag": "Bookmark movement completed",
     "log_tag": "Completed Bonsai Changeset creation for all commits",
     "log_tag": "Completed Finalize Batch for all commits",

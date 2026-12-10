@@ -4,12 +4,16 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git jq
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ SCUBA="$TESTTMP/scuba.json"
+  $ SCUBA="$MONOLODE_DIR/logs/git_scuba.json"
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -22,7 +26,6 @@
   $ echo "this is file2" > file2
   $ git add file2
   $ git commit -qam "Add file2"
-  $ master_commit=$(git rev-parse HEAD)
 
   $ cd "$TESTTMP"
   $ git clone --mirror "$GIT_REPO_ORIGIN" repo-git
@@ -30,31 +33,25 @@
   done.
 
 # Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client -c http.extraHeader="x-fb-product-log: git:123:pid1234_1234" clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
   $ cd repo
 
-# Add some new commits to the master_bookmark branch
+# Add some new commits to the main branch
   $ echo "Just another file" > another_file
   $ git add .
-  $ git commit -qam "Another commit on master_bookmark"
+  $ git commit -qam "Another commit on main"
 
 # Push all the changes made so far
-  $ git_client -c http.extraHeader="x-fb-product-log: git:123:pid1234_5678" push origin master_bookmark
+  $ git -c http.extraHeader="x-fb-product-log: git:123:pid1234_5678" push origin main
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
-     e8615d6..60fb9c7  master_bookmark -> master_bookmark
+     e8615d6..eb1ada2  main -> main
 
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ wait_for_git_bookmark_move HEAD $master_commit
-
-# Verify the product log header got recorded in scuba
-  $ jq 'select(.normal.log_tag == "MononokeGit Request Processed" and .normal.x_fb_product_log != null)' "$SCUBA" | head -1
-  * (glob)
+# Verify the push's product log header got recorded in scuba
+  $ jq -r 'select(.normal.log_tag == "MononokeGit Request Processed") | .normal.x_fb_product_log // empty' "$SCUBA" | sort -u
+  git:123:pid1234_5678

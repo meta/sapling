@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -33,9 +37,8 @@
   $ echo "another newly added file" > another_new_file
   $ git add .
   $ git commit -qam "Commit with another newly added file"
-  $ current_another_branch=$(git rev-parse HEAD)
-  $ git checkout master_bookmark
-  Switched to branch 'master_bookmark'
+  $ git checkout main
+  Switched to branch 'main'
 
   $ cd "$TESTTMP"
   $ git clone --mirror "$GIT_REPO_ORIGIN" repo-git
@@ -43,43 +46,37 @@
   done.
 
 # Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 # Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 # List all the known refs
   $ cd repo
   $ git show-ref | sort
   65383a43aea4926032857fa6b08e45736b98ef61 refs/remotes/origin/another_branch
   8963e1f55d1346a07c3aec8c8fc72bf87d0452b1 refs/tags/first_tag
   b714f035ffaef456213df2667c59fd48911854a8 refs/remotes/origin/new_branch
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/main
   e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/HEAD
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/main
 
 # Delete some branches and push to remote
-  $ git_client push origin --delete new_branch another_branch
+  $ git push origin --delete new_branch another_branch
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
    - [deleted]         *_branch (glob)
    - [deleted]         *_branch (glob)
 
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ wait_for_git_bookmark_move refs/heads/another_branch $current_another_branch
-
 # Clone the repo in a new folder
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git new_repo
+  $ monolode clone repo new_repo 2>/dev/null
   $ cd new_repo
 
 # List all the known refs. Ensure that the deleted branches do not show up anymore
   $ git show-ref | sort
   8963e1f55d1346a07c3aec8c8fc72bf87d0452b1 refs/tags/first_tag
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/heads/main
   e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/HEAD
-  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/master_bookmark
+  e8615d6f149b876be0a2f30a1c5bf0c42bf8e136 refs/remotes/origin/main
