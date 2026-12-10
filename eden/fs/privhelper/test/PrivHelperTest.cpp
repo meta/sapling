@@ -48,8 +48,10 @@
 #include <linux/securebits.h>
 #include <sched.h>
 #include <sys/mount.h>
+#include <sys/personality.h>
 #include <sys/prctl.h>
 #include <sys/statvfs.h>
+#include <sys/utsname.h>
 #include "eden/fs/privhelper/priority/LinuxMemoryPriority.h"
 #include "eden/fs/utils/MountInfoTable.h"
 #include "eden/fs/utils/Statmount.h"
@@ -87,6 +89,31 @@ using testing::UnorderedElementsAre;
 
 #ifdef __linux__
 namespace {
+void runInRollbackTestChild(const std::function<void()>& test) {
+  const auto pid = fork();
+  if (pid < 0) {
+    FAIL() << folly::errnoStr(errno);
+  }
+  if (pid == 0) {
+    try {
+      test();
+    } catch (const std::exception& ex) {
+      ADD_FAILURE() << ex.what();
+    }
+    _exit(
+        ::testing::Test::HasFailure()
+            ? 1
+            : (::testing::Test::IsSkipped() ? 77 : 0));
+  }
+  int status;
+  ASSERT_EQ(pid, waitpid(pid, &status, 0));
+  ASSERT_TRUE(WIFEXITED(status));
+  if (WEXITSTATUS(status) == 77) {
+    GTEST_SKIP() << "child cannot exercise the required kernel behavior";
+  }
+  EXPECT_EQ(0, WEXITSTATUS(status));
+}
+
 void runInMountNamespace(
     const std::function<void()>& test,
     uid_t mappedUid = 0) {
@@ -169,6 +196,46 @@ TEST(PrivHelperOwnerTest, rollbackPreservesTheRealOwner) {
       EXPECT_EQ(claimed.uid, root.uid);
       EXPECT_EQ(claimed.gid, root.gid);
     }
+  });
+}
+TEST(PrivHelperRollbackTest, uname26SelectsLegacyBehavior) {
+  runInRollbackTestChild([] {
+    const auto original = personality(0xffffffffUL);
+    if (original == -1 &&
+        (errno == EPERM || errno == EACCES || errno == EINVAL ||
+         errno == ENOSYS)) {
+      GTEST_SKIP() << "personality query is unavailable";
+    }
+    ASSERT_NE(-1, original) << folly::errnoStr(errno);
+    const auto baseline = static_cast<unsigned long>(original) &
+        ~static_cast<unsigned long>(UNAME26);
+    const auto reset = personality(baseline);
+    if (reset == -1 &&
+        (errno == EPERM || errno == EACCES || errno == EINVAL ||
+         errno == ENOSYS)) {
+      GTEST_SKIP() << "personality changes are unavailable";
+    }
+    ASSERT_NE(-1, reset) << folly::errnoStr(errno);
+    if (disablePrivHelperHardening()) {
+      GTEST_SKIP() << "requires an enabled hardening baseline";
+    }
+
+    const auto changed = personality(baseline | UNAME26);
+    if (changed == -1 &&
+        (errno == EPERM || errno == EACCES || errno == EINVAL ||
+         errno == ENOSYS)) {
+      GTEST_SKIP() << "UNAME26 is unavailable";
+    }
+    ASSERT_NE(-1, changed) << folly::errnoStr(errno);
+    struct utsname info{};
+    ASSERT_EQ(0, uname(&info));
+    ASSERT_TRUE(StringPiece{info.release}.startsWith("2.6."));
+    // FIXME: An unprivileged personality flag must not disable helper
+    // hardening.
+    EXPECT_TRUE(disablePrivHelperHardening());
+
+    ASSERT_NE(-1, personality(baseline));
+    EXPECT_FALSE(disablePrivHelperHardening());
   });
 }
 #endif
