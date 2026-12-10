@@ -209,7 +209,6 @@ impl<'a> FetchState<'a> {
 
                 match res {
                     Ok(Some(entry)) => {
-                        self.metrics.indexedlog.store(loc).hit(1);
                         found += 1;
 
                         if entry.metadata().is_lfs() && self.lfs_enabled {
@@ -218,11 +217,8 @@ impl<'a> FetchState<'a> {
                             return Some(LazyFile::IndexedLog(entry, format).into());
                         }
                     }
-                    Ok(None) => {
-                        self.metrics.indexedlog.store(loc).miss(1);
-                    }
+                    Ok(None) => {}
                     Err(err) => {
-                        self.metrics.indexedlog.store(loc).err(1);
                         errors += 1;
                         if error.is_none() {
                             error.replace(format!("{key}: {err}"));
@@ -250,13 +246,12 @@ impl<'a> FetchState<'a> {
             );
         }
 
-        self.metrics.indexedlog.store(loc).fetch(count);
-
-        self.metrics
-            .indexedlog
-            .store(loc)
-            .time_from_duration(fetch_start.elapsed())
-            .ok();
+        let metrics = self.metrics.indexedlog.store(loc);
+        metrics.fetch(count);
+        metrics.hit(found);
+        metrics.miss(count - found - errors);
+        metrics.err(errors);
+        metrics.time_from_duration(fetch_start.elapsed()).ok();
 
         if found != 0 {
             debug!(
@@ -324,15 +319,11 @@ impl<'a> FetchState<'a> {
                 };
                 match res {
                     Ok(Some(aux)) => {
-                        self.metrics.aux.store(loc).hit(1);
                         found += 1;
                         return Some(aux.into());
                     }
-                    Ok(None) => {
-                        self.metrics.aux.store(loc).miss(1);
-                    }
+                    Ok(None) => {}
                     Err(err) => {
-                        self.metrics.aux.store(loc).err(1);
                         errors += 1;
                         if error.is_none() {
                             error.replace(format!("{key}: {err}"));
@@ -356,13 +347,12 @@ impl<'a> FetchState<'a> {
             },
         );
 
-        self.metrics.aux.store(loc).fetch(count);
-
-        self.metrics
-            .aux
-            .store(loc)
-            .time_from_duration(fetch_start.elapsed())
-            .ok();
+        let metrics = self.metrics.aux.store(loc);
+        metrics.fetch(count);
+        metrics.hit(found);
+        metrics.miss(count - found - errors);
+        metrics.err(errors);
+        metrics.time_from_duration(fetch_start.elapsed()).ok();
 
         if found != 0 {
             debug!("    Found = {found}", found = found);
@@ -401,8 +391,6 @@ impl<'a> FetchState<'a> {
                     Ok(Some(entry)) => {
                         bar.increase_position(1);
                         // TODO(meyer): Make found behavior w/r/t LFS pointers and content consistent
-                        self.metrics.lfs.store(loc).hit(1);
-
                         match entry {
                             LfsStoreEntry::PointerAndBlob(ptr, blob) => {
                                 found += 1;
@@ -417,12 +405,10 @@ impl<'a> FetchState<'a> {
                     }
                     Ok(None) => {
                         bar.increase_position(1);
-                        self.metrics.lfs.store(loc).miss(1);
                         None
                     }
                     Err(err) => {
                         bar.increase_position(1);
-                        self.metrics.lfs.store(loc).err(1);
                         error_count += 1;
                         if first_error.is_none() {
                             first_error.replace(format!("{key}: {err}"));
@@ -433,7 +419,11 @@ impl<'a> FetchState<'a> {
                 }
             });
 
-        self.metrics.lfs.store(loc).fetch(count);
+        let metrics = self.metrics.lfs.store(loc);
+        metrics.fetch(count);
+        metrics.hit(found + pointers);
+        metrics.miss(count - found - pointers - error_count);
+        metrics.err(error_count);
 
         debug!(
             "Checked store LFS ({cache}) - Count = {count}",
@@ -444,11 +434,7 @@ impl<'a> FetchState<'a> {
             count = count,
         );
 
-        self.metrics
-            .lfs
-            .store(loc)
-            .time_from_duration(fetch_start.elapsed())
-            .ok();
+        metrics.time_from_duration(fetch_start.elapsed()).ok();
 
         if found != 0 {
             debug!("    Found = {found}", found = found);
