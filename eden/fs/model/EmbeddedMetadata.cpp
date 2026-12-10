@@ -158,8 +158,8 @@ EmbeddedMetadataView::EmbeddedMetadataView(folly::ByteRange bytes) noexcept {
   if (prefix & kReservedBit) {
     return;
   }
-  type_ = prefix & kTypeMask;
   if (!(prefix & kMetadataBit)) {
+    type_ = prefix & kTypeMask;
     return;
   }
 
@@ -172,6 +172,7 @@ EmbeddedMetadataView::EmbeddedMetadataView(folly::ByteRange bytes) noexcept {
   if (!flags || fieldsLength(*flags) > block.size()) {
     return;
   }
+  type_ = prefix & kTypeMask;
   flags_ = *flags;
   fields_ = block.data();
   storeBytes_ = bytes.subpiece(*length);

@@ -11,6 +11,7 @@
 #include <folly/logging/xlog.h>
 
 #include "eden/common/utils/Throw.h"
+#include "eden/fs/model/EmbeddedMetadata.h"
 
 using folly::ByteRange;
 using folly::Endian;
@@ -43,6 +44,33 @@ ObjectId makeOid(
       p = std::copy_n(piece.data(), piece.size(), p);
     }
   });
+}
+
+/**
+ * The path of a valid SaplingObjectId, which follows its node.
+ */
+RelativePathPiece pathOf(folly::ByteRange value) noexcept {
+  const EmbeddedMetadataView view{value};
+  if (view.type() != SaplingObjectId::TYPE_HG_ID_WITH_PATH) {
+    return RelativePathPiece{};
+  }
+  // The id was built with a known good RelativePath, or validated on
+  // construction. We can skip the sanity check here.
+  return RelativePathPiece{
+      folly::StringPiece{view.storeBytes().subpiece(Hash20::RAW_SIZE)},
+      detail::SkipPathSanityCheck{}};
+}
+
+/**
+ * The node of a valid SaplingObjectId: it follows the type byte, or the
+ * metadata of an id that carries some.
+ */
+const Hash20& nodeOf(folly::ByteRange value) noexcept {
+  if (value.empty()) {
+    return kZeroHash;
+  }
+  return *reinterpret_cast<const Hash20*>(
+      EmbeddedMetadataView{value}.storeBytes().data());
 }
 
 } // namespace
@@ -81,33 +109,26 @@ SaplingObjectId::SaplingObjectId(const ObjectId& oid) : value_{oid} {
 }
 
 bool SaplingObjectId::hasValidType(const ObjectId& oid) {
-  folly::ByteRange bytes = oid.getBytes();
-  // A type byte, then the 20 byte node.
-  return bytes.size() >= 21 &&
-      (bytes[0] == TYPE_HG_ID_WITH_PATH || bytes[0] == TYPE_HG_ID_NO_PATH);
+  const EmbeddedMetadataView view{oid};
+  // A type, then the 20 byte node.
+  return (view.type() == TYPE_HG_ID_WITH_PATH ||
+          view.type() == TYPE_HG_ID_NO_PATH) &&
+      view.storeBytes().size() >= Hash20::RAW_SIZE;
+}
+
+ObjectId SaplingObjectId::nodeOnly(const ObjectId& oid) {
+  XDCHECK(hasValidType(oid));
+  return makeOid(TYPE_HG_ID_NO_PATH, nodeOf(oid.getBytes()), {});
 }
 
 RelativePathPiece SaplingObjectId::path() const noexcept {
-  const auto value = folly::StringPiece{value_.getBytes()};
-  XDCHECK((validateSlOid(value), true));
-  if (value.empty() || value[0] == TYPE_HG_ID_NO_PATH) {
-    return RelativePathPiece{};
-  } else {
-    // value_ was built with a known good RelativePath, or validated on
-    // construction. We can skip the sanity check here.
-    return RelativePathPiece{
-        value.subpiece(slOidLenSansPath), detail::SkipPathSanityCheck{}};
-  }
+  XDCHECK((validateSlOid(folly::StringPiece{value_.getBytes()}), true));
+  return pathOf(value_.getBytes());
 }
 
 const Hash20& SaplingObjectId::node() const noexcept {
-  const auto value = value_.getBytes();
-  XDCHECK((validateSlOid(folly::StringPiece{value}), true));
-  if (value.empty()) {
-    return kZeroHash;
-  } else {
-    return *reinterpret_cast<const Hash20*>(value.data() + 1);
-  }
+  XDCHECK((validateSlOid(folly::StringPiece{value_.getBytes()}), true));
+  return nodeOf(value_.getBytes());
 }
 
 SaplingObjectIdView SaplingObjectId::view() const {
@@ -128,27 +149,29 @@ void validateSlOid(folly::StringPiece value) {
     return;
   }
 
-  auto type = value[0];
-  switch (type) {
-    case SaplingObjectId::TYPE_HG_ID_WITH_PATH:
-      if (value.size() < slOidLenSansPath) {
-        throwf<std::invalid_argument>(
-            "Invalid SaplingObjectId size for TYPE_HG_ID_WITH_PATH: size {}",
-            value.size());
-      }
-      // Validate the path.
-      (void)RelativePathPiece{std::string_view{value}.substr(slOidLenSansPath)};
-      break;
-    case SaplingObjectId::TYPE_HG_ID_NO_PATH:
-      if (value.size() != slOidLenSansPath) {
-        throwf<std::invalid_argument>(
-            "Invalid SaplingObjectId size for TYPE_HG_ID_NO_PATH: size {}",
-            value.size());
-      }
-      break;
-    default:
+  const EmbeddedMetadataView view{folly::ByteRange{value}};
+  // The node, then the path.
+  const auto storeBytes = folly::StringPiece{view.storeBytes()};
+  if (view.type() == SaplingObjectId::TYPE_HG_ID_WITH_PATH) {
+    if (storeBytes.size() < Hash20::RAW_SIZE) {
       throwf<std::invalid_argument>(
-          "Unknown SaplingObjectId type: size {}, type {}", value.size(), type);
+          "Invalid SaplingObjectId size for TYPE_HG_ID_WITH_PATH: size {}",
+          value.size());
+    }
+    // Validate the path.
+    (void)RelativePathPiece{
+        std::string_view{storeBytes}.substr(Hash20::RAW_SIZE)};
+  } else if (view.type() == SaplingObjectId::TYPE_HG_ID_NO_PATH) {
+    if (storeBytes.size() != Hash20::RAW_SIZE) {
+      throwf<std::invalid_argument>(
+          "Invalid SaplingObjectId size for TYPE_HG_ID_NO_PATH: size {}",
+          value.size());
+    }
+  } else {
+    throwf<std::invalid_argument>(
+        "Unknown SaplingObjectId type: size {}, type {}",
+        value.size(),
+        value[0]);
   }
 }
 
@@ -164,22 +187,17 @@ SaplingObjectIdView::SaplingObjectIdView(folly::ByteRange data) : value_{data} {
   validateSlOid(folly::StringPiece(value_));
 }
 
+bool SaplingObjectIdView::hasPath() const noexcept {
+  return EmbeddedMetadataView{value_}.type() ==
+      SaplingObjectId::TYPE_HG_ID_WITH_PATH;
+}
+
 RelativePathPiece SaplingObjectIdView::path() const noexcept {
-  if (value_.empty() || value_[0] == SaplingObjectId::TYPE_HG_ID_NO_PATH) {
-    return RelativePathPiece{};
-  } else {
-    // value_ was validated on construction. We can skip the sanity check here.
-    return RelativePathPiece{
-        folly::StringPiece(value_).subpiece(21), detail::SkipPathSanityCheck{}};
-  }
+  return pathOf(value_);
 }
 
 const Hash20& SaplingObjectIdView::node() const noexcept {
-  if (value_.empty()) {
-    return kZeroHash;
-  } else {
-    return *reinterpret_cast<const Hash20*>(value_.data() + 1);
-  }
+  return nodeOf(value_);
 }
 
 } // namespace facebook::eden

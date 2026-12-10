@@ -578,6 +578,7 @@ void SaplingBackingStore::getTreeBatch(
   for (auto& request : requests) {
     raw_requests.emplace_back(
         sapling::Request{
+            request.oid.rustNode(),
             request.oid.rustData(),
             request.cause,
         });
@@ -859,6 +860,7 @@ void SaplingBackingStore::getTreeMetadataBatch(
   for (auto& request : requests) {
     raw_requests.push_back(
         sapling::Request{
+            request.oid.rustNode(),
             request.oid.rustData(),
             request.cause,
         });
@@ -946,6 +948,7 @@ void SaplingBackingStore::getBlobMetadataBatch(
   for (auto& request : requests) {
     raw_requests.push_back(
         sapling::Request{
+            request.oid.rustNode(),
             request.oid.rustData(),
             request.cause,
         });
@@ -2096,6 +2099,7 @@ sapling::BatchFetchStats SaplingBackingStore::nativeGetBlobBatch(
   for (auto& request : requests) {
     raw_requests.push_back(
         sapling::Request{
+            request.oid.rustNode(),
             request.oid.rustData(),
             request.cause,
         });
@@ -2438,13 +2442,12 @@ int64_t SaplingBackingStore::dropAllPendingRequestsFromQueue() {
 }
 
 ObjectId SaplingBackingStore::stripObjectId(const ObjectId& id) const {
-  if (id.getBytes().size() < 21) {
+  if (!SlOid::hasValidType(id)) {
     // An empty id has nothing to strip.
     return id;
   }
-  // Strip the path from the object id.
-  // TODO(muirdm): replace with SlOid once I land D87098195.
-  return ObjectId{id.getBytes().subpiece(0, 21)};
+  // Strip the metadata and the path from the object id.
+  return SlOid::nodeOnly(id);
 }
 
 void SaplingBackingStore::flush() {

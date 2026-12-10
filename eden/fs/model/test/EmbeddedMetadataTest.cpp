@@ -212,12 +212,21 @@ TEST(EmbeddedMetadata, idsWithoutABlockCarryNothing) {
 }
 
 TEST(EmbeddedMetadata, malformedBlockCarriesNothing) {
-  // The length says 9 bytes follow, and there is 1.
-  expectNoMetadata(idOf(std::string{"\x45\x09\x01", 3}));
-  // The flags promise a SHA-1, and the block has room for the flags only.
-  expectNoMetadata(idOf(std::string{"\x45\x01\x02rest", 7}));
-  // The length is cut off: its only byte says another one follows.
-  expectNoMetadata(idOf(std::string{"\x45\x80", 2}));
+  for (const auto& bytes : {
+           // The length says 9 bytes follow, and there is 1.
+           std::string{"\x45\x09\x01", 3},
+           // The flags promise a SHA-1, and the block has room for the flags
+           // only.
+           std::string{"\x45\x01\x02rest", 7},
+           // The length is cut off: its only byte says another one follows.
+           std::string{"\x45\x80", 2},
+       }) {
+    const auto id = idOf(bytes);
+    expectNoMetadata(id);
+    // Where the store's bytes start is not known, so the id has no type that
+    // a store could accept.
+    EXPECT_FALSE(EmbeddedMetadataView{id}.type().has_value());
+  }
 }
 
 TEST(EmbeddedMetadata, fieldsThisVersionDoesNotKnowAreSkipped) {

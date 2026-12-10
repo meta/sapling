@@ -27,6 +27,7 @@
 #include "eden/common/utils/FaultInjector.h"
 #include "eden/fs/config/EdenConfig.h"
 #include "eden/fs/config/ReloadableConfig.h"
+#include "eden/fs/model/EmbeddedMetadata.h"
 #include "eden/fs/model/TestOps.h"
 #include "eden/fs/store/BackingStoreLogger.h"
 #include "eden/fs/store/ObjectStore.h"
@@ -84,6 +85,21 @@ struct TestRepo {
     manifest1 = repo.getManifestForCommit(commit1);
   }
 };
+
+// The id of the same object as `id`, carrying a size.
+ObjectId withSize(const ObjectId& id, uint64_t size) {
+  const SlOidView slOid{id};
+  const auto node = slOid.node().getBytes();
+  std::string nodeAndPath{
+      reinterpret_cast<const char*>(node.data()), node.size()};
+  nodeAndPath += slOid.path().view();
+  EmbeddedMetadata metadata;
+  metadata.size = size;
+  return makeObjectId(
+      SlOid::TYPE_HG_ID_WITH_PATH,
+      metadata,
+      folly::ByteRange{folly::StringPiece{nodeAndPath}});
+}
 
 std::vector<PathComponent> getTreeNames(
     const std::shared_ptr<const Tree>& tree) {
@@ -292,6 +308,47 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, getBlob) {
               .get(kTestTimeout);
 
       EXPECT_EQ(blob->getContents().cloneAsValue().moveToFbString(), "bar\n");
+    }
+  }
+}
+
+TEST_F(
+    SaplingBackingStoreNoFaultInjectorTest,
+    anIdWithMetadataNamesTheSameObject) {
+  auto root = folly::coro::blockingWait(
+      folly::coro::timeout(
+          queuedBackingStore->co_getRootTree(
+              commit1, ObjectFetchContext::getNullContext()),
+          kTestTimeout));
+
+  for (auto& [name, entry] : *root.tree) {
+    const auto& plain = entry.getObjectId();
+    const auto id = withSize(plain, 4);
+    EXPECT_NE(plain, id);
+    EXPECT_EQ(
+        ObjectComparison::Identical,
+        queuedBackingStore->compareObjectsById(plain, id));
+    EXPECT_EQ(
+        SlOid{SlOidView{plain}.node()}.oid(),
+        queuedBackingStore->stripObjectId(id));
+
+    if (name == "foo.txt") {
+      auto [blob, origin] =
+          queuedBackingStore->getBlob(id, ObjectFetchContext::getNullContext())
+              .get(kTestTimeout);
+      EXPECT_EQ(blob->getContents().cloneAsValue().moveToFbString(), "foo\n");
+    } else if (name == "src") {
+      auto [tree, origin] = folly::coro::blockingWait(
+          folly::coro::timeout(
+              queuedBackingStore->co_getTree(
+                  id, ObjectFetchContext::getNullContext()),
+              kTestTimeout));
+      ASSERT_EQ(1, tree->size());
+      EXPECT_EQ("hello.txt"_pc, tree->begin()->first);
+      // The tree builds the paths of its entries from the path in its id.
+      EXPECT_EQ(
+          RelativePathPiece{"src/hello.txt"},
+          SlOidView{tree->begin()->second.getObjectId()}.path());
     }
   }
 }
@@ -622,6 +679,15 @@ TEST(SaplingBackingStoreObjectId, round_trip_object_IDs) {
         with_path,
         SaplingBackingStore::staticParseObjectId(
             SaplingBackingStore::staticRenderObjectId(with_path)));
+  }
+
+  {
+    // Metadata an id carries is not part of its rendered form.
+    const auto with_metadata =
+        withSize(SlOid{testId, RelativePathPiece{"foo/bar/baz"}}.oid(), 42);
+    EXPECT_EQ(
+        "0123456789abcdef0123456789abcdef01234567:foo/bar/baz",
+        SaplingBackingStore::staticRenderObjectId(with_metadata));
   }
 
   {

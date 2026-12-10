@@ -11,16 +11,11 @@ use types::RepoPathBuf;
 
 use crate::ffi::ffi::Request;
 
-// Number of bytes of a node.
-const NODE_LENGTH: usize = 20;
-
 impl Request<'_> {
     pub fn key(&self) -> Key {
-        if self.oid.len() < 1 + NODE_LENGTH {
-            Key::default()
-        } else {
-            let node = &self.oid[1..1 + NODE_LENGTH];
-            Key::new(RepoPathBuf::new(), Node::from_slice(node).unwrap())
+        match Node::from_slice(self.node) {
+            Ok(node) => Key::new(RepoPathBuf::new(), node),
+            Err(_) => Key::default(),
         }
     }
 }

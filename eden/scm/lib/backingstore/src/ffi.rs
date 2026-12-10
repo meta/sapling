@@ -102,6 +102,9 @@ pub(crate) mod ffi {
     }
 
     pub struct Request<'a> {
+        // The 20 byte node of the object.
+        node: &'a [u8],
+        // The SaplingObjectId of the object.
         oid: &'a [u8],
         cause: FetchCause,
         // TODO: mode: FetchMode

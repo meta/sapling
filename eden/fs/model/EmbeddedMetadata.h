@@ -114,7 +114,9 @@ class EmbeddedMetadataView {
 
   /**
    * The type in the prefix byte. An empty id has none, and neither has an id
-   * with the reserved bit set, whose other bits mean nothing yet.
+   * with the reserved bit set, whose other bits mean nothing yet, nor an id
+   * whose metadata block is not well formed: where the bytes of its store
+   * start is not known, so no store can read it.
    */
   std::optional<uint8_t> type() const noexcept {
     return type_;

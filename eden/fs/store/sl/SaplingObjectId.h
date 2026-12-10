@@ -97,6 +97,11 @@ class SaplingObjectId {
     return rust::Slice<const uint8_t>{bytes.data(), bytes.size()};
   }
 
+  rust::Slice<const uint8_t> rustNode() const {
+    return rust::Slice<const uint8_t>{
+        node().getBytes().data(), Hash20::RAW_SIZE};
+  }
+
   bool operator==(const SaplingObjectId&) const;
   bool operator<(const SaplingObjectId&) const;
 
@@ -109,14 +114,25 @@ class SaplingObjectId {
    */
   static bool hasValidType(const ObjectId& oid);
 
+  /**
+   * The TYPE_HG_ID_NO_PATH id of the object that oid names: its node, without
+   * its path and its metadata. oid has to pass hasValidType.
+   */
+  static ObjectId nodeOnly(const ObjectId& oid);
+
+  /**
+   * The type in the first byte of the Object ID. An Object ID of either type
+   * can carry metadata between that byte and the manifest ID: see
+   * EmbeddedMetadata.h.
+   */
   enum Type : uint8_t {
     // If the Object ID's type is 1, then it contains a 20-byte manifest ID
     // followed by the path. This is a temporary scheme until HgImporter is
     // gone.
     TYPE_HG_ID_WITH_PATH = 0x01,
 
-    // If the Object ID's type is 2, its length is 21, and the remaining bytes
-    // are the manifest ID. This scheme requires use of EdenSCM/EdenAPI fetches
+    // If the Object ID's type is 2, it contains a 20-byte manifest ID and
+    // nothing after it. This scheme requires use of EdenSCM/EdenAPI fetches
     // that do not take a path parameter.
     TYPE_HG_ID_NO_PATH = 0x02,
   };
@@ -160,6 +176,11 @@ class SaplingObjectIdView {
 
   explicit SaplingObjectIdView(folly::ByteRange data);
 
+  /**
+   * Whether the id is of the type that has a path, which can be empty.
+   */
+  bool hasPath() const noexcept;
+
   RelativePathPiece path() const noexcept;
 
   const Hash20& node() const noexcept;
@@ -170,6 +191,11 @@ class SaplingObjectIdView {
 
   rust::Slice<const uint8_t> rustData() const {
     return rust::Slice<const uint8_t>{value_.data(), value_.size()};
+  }
+
+  rust::Slice<const uint8_t> rustNode() const {
+    return rust::Slice<const uint8_t>{
+        node().getBytes().data(), Hash20::RAW_SIZE};
   }
 
  private:
@@ -217,9 +243,7 @@ struct fmt::formatter<facebook::eden::SaplingObjectIdView> {
       const {
     auto out = ctx.out();
     out = fmt::format_to(out, "node={}", oid.node());
-    auto bytes = oid.data();
-    if (!bytes.empty() &&
-        bytes[0] == facebook::eden::SaplingObjectId::TYPE_HG_ID_WITH_PATH) {
+    if (oid.hasPath()) {
       out = fmt::format_to(out, " path={}", oid.path());
     }
     return std::move(out);

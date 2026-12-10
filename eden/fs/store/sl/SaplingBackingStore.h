@@ -350,6 +350,9 @@ class SaplingBackingStore final
   FOLLY_GTEST_FRIEND_TEST(SaplingBackingStoreNoFaultInjectorTest, getTree);
   FOLLY_GTEST_FRIEND_TEST(SaplingBackingStoreWithFaultInjectorTest, getTree);
   FOLLY_GTEST_FRIEND_TEST(SaplingBackingStoreNoFaultInjectorTest, getBlob);
+  FOLLY_GTEST_FRIEND_TEST(
+      SaplingBackingStoreNoFaultInjectorTest,
+      anIdWithMetadataNamesTheSameObject);
   FOLLY_GTEST_FRIEND_TEST(SaplingBackingStoreWithFaultInjectorTest, getBlob);
   FOLLY_GTEST_FRIEND_TEST(
       SaplingBackingStoreNoFaultInjectorTest,
