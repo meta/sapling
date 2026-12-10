@@ -660,7 +660,18 @@ class ChangesTestCommon(testBase):
             )
             # Without root, a rename of an ancestor of an included root is not
             # reported.
-            self.assertEqual(changes.changes, [])
+            if sys.platform == "win32":
+                # prjfs:journal-removed-children journals the removals under the
+                # old path.
+                self.assertCountEqual(
+                    changes.changes,
+                    [
+                        buildSmallChange(Removed, Dtype.REGULAR, path=b"x/a/b/file"),
+                        buildSmallChange(Removed, Dtype.DIR, path=b"x/a/b"),
+                    ],
+                )
+            else:
+                self.assertEqual(changes.changes, [])
 
             rooted_changes = await self.getChangesSinceV2(
                 position=position, root=b"x", included_roots=["a/b"]
@@ -900,8 +911,11 @@ class ChangesRenameCaseTest(testBase):
         async with self.get_async_thrift_client() as client:
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
         await self.repo_write_file("root/src/test_file", "contents", add=False)
+        await self.repo_write_file("root/generated/pkg/ignored", "contents", add=False)
         before = await self.getChangesSinceV2(
-            position=position, root=b"root", included_roots=["src"]
+            position=position,
+            root=b"root" if self.is_case_sensitive else b"Root",
+            included_roots=["src"],
         )
         self.assertIn(
             buildSmallChange(Added, Dtype.REGULAR, path=b"src/test_file"),
@@ -1407,9 +1421,13 @@ class ChangesTestNix(JournalTestBase):
             self.assertTrue(self.check_changes(changes.changes, expected_changes))
 
     async def test_too_many_changes(self):
-        self.mkdir("test_folder")
+        self.mkdir("old_name")
         expected_changes1 = []
         async with self.get_async_thrift_client() as client:
+            before_rename = await client.getCurrentJournalPosition(
+                self.mount_path_bytes
+            )
+            await self.rename_async("old_name", "test_folder")
             position = await client.getCurrentJournalPosition(self.mount_path_bytes)
             # usually the max changes is 10k but for test speed reasons we set it to 100
             # Each file add creates 2 changes, one for the add and one for the modify
@@ -1431,6 +1449,20 @@ class ChangesTestNix(JournalTestBase):
             self.assertTrue(len(changes2.changes) == 1)
             self.assertTrue(self.check_changes(changes1.changes, expected_changes1))
             self.assertTrue(self.check_changes(changes2.changes, expected_changes2))
+
+            # The journal is read newest first, so the root rename is seen after
+            # more than 100 matching changes.
+            rooted = await self.getChangesSinceV2(
+                position=before_rename, root=b"test_folder"
+            )
+            self.assertEqual(
+                rooted.changes,
+                [
+                    buildLargeChange(
+                        LostChanges, lost_change_reason=LostChangesReason.UNKNOWN
+                    )
+                ],
+            )
 
     async def test_too_many_changes_filtering(self):
         self.mkdir("test_folder1")
@@ -1894,20 +1926,15 @@ class ChangesTestWin(WindowsJournalTestBase):
             position2 = await client.getCurrentJournalPosition(self.mount_path_bytes)
             await self.syncProjFS(position2)
             changes = await self.getChangesSinceV2(position=position, root=b"root")
-            # FIXME: The removal of test_file is not reported, so this should
-            # also return Removed for it.
             expected_changes = [
+                buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
                 buildSmallChange(
                     Removed,
                     Dtype.DIR,
                     path=b"test_folder",
-                )
+                ),
             ]
             self.assertTrue(self.check_changes(changes.changes, expected_changes))
-            self.assertNotIn(
-                buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
-                changes.changes,
-            )
 
     async def test_rename_folder_root_out_to_in(self):
         self.mkdir("out/test_folder")
@@ -1971,12 +1998,19 @@ class ChangesTestWin(WindowsJournalTestBase):
             os.rename(self.get_path("x/a"), outside)
             await self.syncProjFS(position)
 
-            # FIXME: Moving an ancestor of includedRoots out of the mount is
-            # silently dropped instead of returning LostChanges(UNKNOWN).
+            # Without root, a move of an ancestor of an included root is not
+            # reported. prjfs:journal-removed-children journals the removals
+            # under the old path.
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["x/a/b"]
             )
-            self.assertEqual(changes.changes, [])
+            self.assertCountEqual(
+                changes.changes,
+                [
+                    buildSmallChange(Removed, Dtype.REGULAR, path=b"x/a/b/file"),
+                    buildSmallChange(Removed, Dtype.DIR, path=b"x/a/b"),
+                ],
+            )
 
             rooted_changes = await self.getChangesSinceV2(
                 position=position, root=b"x/a/b"
@@ -1987,8 +2021,7 @@ class ChangesTestWin(WindowsJournalTestBase):
             os.rename(outside, self.get_path("x/a"))
             await self.syncProjFS(position)
 
-            # FIXME: Moving an ancestor of includedRoots into the mount does not
-            # report LostChanges(UNKNOWN).
+            # ProjFS journals the additions under the new path.
             changes = await self.getChangesSinceV2(
                 position=position, included_roots=["x/a/b"]
             )
@@ -2019,12 +2052,18 @@ class ChangesTestWin(WindowsJournalTestBase):
             )
 
     def assert_test_folder_removed(self, changes) -> None:
-        # FIXME: Nothing reports that the files and the folder under
-        # test_folder are gone, so this should also return Removed for each of
-        # them.
-        self.assertEqual(
+        self.assertCountEqual(
             changes.changes,
-            [buildSmallChange(Removed, Dtype.DIR, path=b"test_folder")],
+            [
+                buildSmallChange(
+                    Removed,
+                    Dtype.REGULAR,
+                    path=b"test_folder/sub_folder/sub_file",
+                ),
+                buildSmallChange(Removed, Dtype.DIR, path=b"test_folder/sub_folder"),
+                buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
+                buildSmallChange(Removed, Dtype.DIR, path=b"test_folder"),
+            ],
         )
 
     async def test_remove_folder_with_files(self) -> None:
@@ -2095,9 +2134,6 @@ class ChangesTestWin(WindowsJournalTestBase):
                 buildSmallChange(Added, Dtype.REGULAR, path=b"test_folder"),
                 changes.changes,
             )
-            # FIXME: Nothing reports that the files and the folder that were
-            # under test_folder are gone, so this should also return Removed
-            # for them.
             for expected in (
                 buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
                 buildSmallChange(Removed, Dtype.DIR, path=b"test_folder/sub_folder"),
@@ -2105,7 +2141,7 @@ class ChangesTestWin(WindowsJournalTestBase):
                     Removed, Dtype.REGULAR, path=b"test_folder/sub_folder/sub_file"
                 ),
             ):
-                self.assertNotIn(expected, changes.changes)
+                self.assertIn(expected, changes.changes)
 
     async def move_test_folder_out_of_mount(self):
         outside = os.path.join(self.tmp_dir, "outside_test_folder")
@@ -2155,10 +2191,9 @@ class ChangesTestWin(WindowsJournalTestBase):
             await self.syncProjFS(position2)
             changes = await self.getChangesSinceV2(position=position)
             expected_changes = [
+                buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
                 buildSmallChange(Removed, Dtype.DIR, path=b"test_folder"),
                 buildSmallChange(Added, Dtype.DIR, path=b"best_folder"),
-                # No REMOVED for test_file, on ProjFS, there's no change reported
-                # for subfolders and files if the parent folder gets moved
                 buildSmallChange(
                     Added,
                     Dtype.REGULAR,
@@ -2166,12 +2201,6 @@ class ChangesTestWin(WindowsJournalTestBase):
                 ),
             ]
             self.assertTrue(self.check_changes(changes.changes, expected_changes))
-            # FIXME: Nothing reports that test_folder/test_file is gone, so
-            # this should also return Removed for it.
-            self.assertNotIn(
-                buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
-                changes.changes,
-            )
 
     # A committed folder can be renamed until a checkout rewrites it
     async def test_rename_folder_after_commit(self):
@@ -2192,9 +2221,7 @@ class ChangesTestWin(WindowsJournalTestBase):
                 buildSmallChange(Removed, Dtype.DIR, path=b"test_folder"),
                 changes.changes,
             )
-            # FIXME: Nothing reports that test_folder/test_file is gone, so
-            # this should also return Removed for it.
-            self.assertNotIn(
+            self.assertIn(
                 buildSmallChange(Removed, Dtype.REGULAR, path=b"test_folder/test_file"),
                 changes.changes,
             )

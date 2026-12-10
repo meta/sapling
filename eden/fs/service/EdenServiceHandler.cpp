@@ -2800,7 +2800,7 @@ bool isPathIncluded(
     const std::vector<std::string>& excludedSuffixes,
     const RelativePath& path,
     dtype_t type,
-    CaseSensitivity caseSensitivity = CaseSensitivity::Sensitive) {
+    CaseSensitivity caseSensitivity) {
   if (!includedRoots.empty()) {
     bool included = false;
     // test to see if path matches includedRoots - include the path
@@ -3013,6 +3013,14 @@ void EdenServiceHandler::sync_changesSinceV2(
               caseSensitivity);
         });
 
+    uint64_t numChanges = 0;
+    // Keep classifying after overflow: an older directory rename can still
+    // determine the loss reason. Only build notifications that fit.
+    const auto countChange = [&](uint64_t& count) {
+      ++count;
+      ++numChanges;
+      return numChanges <= maxNumberOfChanges;
+    };
     bool lostDirectoryRename = false;
     const auto relativeToRoot = [root](RelativePathPiece path) {
       return path.substr(root.view().size() + 1);
@@ -3039,6 +3047,17 @@ void EdenServiceHandler::sync_changesSinceV2(
             toSequence = current.sequenceID;
           }
 
+          const auto passesFilters = [&](const RelativePath& path) {
+            return isPathIncluded(
+                includedAndExcludedRoots.first,
+                includedAndExcludedRoots.second,
+                includedAndExcludedSuffixes.first,
+                includedAndExcludedSuffixes.second,
+                path,
+                current.type,
+                caseSensitivity);
+          };
+
           // A caller without root keeps what the path filters below report.
           if (!root.empty() && current.type == dtype_t::Dir &&
               (current.isPath2Valid || current.isPrjfsDirectoryRename)) {
@@ -3052,20 +3071,14 @@ void EdenServiceHandler::sync_changesSinceV2(
                 lostDirectoryRename = true;
                 return false;
               case ScopeMove::WithinRoot: {
-                const auto passesFilters = [&](const RelativePath& path) {
-                  return isPathIncluded(
-                      includedAndExcludedRoots.first,
-                      includedAndExcludedRoots.second,
-                      includedAndExcludedSuffixes.first,
-                      includedAndExcludedSuffixes.second,
-                      path,
-                      current.type);
-                };
                 if (current.info2.existedBefore &&
                     (passesFilters(current.path1) ||
                      passesFilters(current.path2))) {
                   // The path filters below report this as Replaced.
                   break;
+                }
+                if (!countChange(numRenamedDirectory)) {
+                  return true;
                 }
                 DirectoryRenamed directoryRenamed;
                 directoryRenamed.from() =
@@ -3077,7 +3090,6 @@ void EdenServiceHandler::sync_changesSinceV2(
                 ChangeNotification change;
                 change.largeChange() = std::move(largeChange);
                 result.changes()->push_back(std::move(change));
-                numRenamedDirectory += 1;
                 return true;
               }
               case ScopeMove::None:
@@ -3099,73 +3111,38 @@ void EdenServiceHandler::sync_changesSinceV2(
                 "Eden notifications file event at path {}",
                 current.path1.asString());
             const auto& info = current.info1;
-            ChangeNotification change;
-            StateChangeNotification stateChange;
-            if (ends_with(current.path1.asString(), ".notify")) {
-              if (!info.existedBefore) {
-                StateEntered stateEntered;
-                XLOGF(
-                    DBG3,
-                    "Entered notifications state {}",
-                    current.path1.stem().asString());
-                stateEntered.name() = current.path1.stem().asString();
-                stateChange.stateEntered() = std::move(stateEntered);
-              } else if (!info.existedAfter) {
-                StateLeft stateLeft;
-                XLOGF(
-                    DBG3,
-                    "Left notifications state {}",
-                    current.path1.stem().asString());
-                stateLeft.name() = current.path1.stem().asString();
-                stateChange.stateLeft() = std::move(stateLeft);
-              } else {
-                // Modified state file happens on linux platforms immediately
-                // after creation. Ignore it, since it doesn't change the state
-                return true;
-              }
-            } else {
-              // Other changes caused by the locking mechanism. Ignored
-              // Return value = Should continue
+            if (!ends_with(current.path1.asString(), ".notify") ||
+                (info.existedBefore && info.existedAfter)) {
               return true;
             }
-            if (includeStateChanges) {
-              StateChangeNotification stateChangeCopy =
-                  StateChangeNotification(stateChange);
-              change.stateChange() = std::move(stateChange);
-              result.changes()->push_back(std::move(change));
-              numStateChanges += 1;
+            XLOGF(
+                DBG3,
+                "{} notifications state {}",
+                info.existedBefore ? "Left" : "Entered",
+                current.path1.stem().asString());
+            if (includeStateChanges && countChange(numStateChanges)) {
+              auto& stateChange =
+                  result.changes()->emplace_back().stateChange().emplace();
+              if (!info.existedBefore) {
+                stateChange.stateEntered().emplace().name() =
+                    current.path1.stem().asString();
+              } else {
+                stateChange.stateLeft().emplace().name() =
+                    current.path1.stem().asString();
+              }
             }
-            // Return value = Should continue
             return true;
           }
 
           // Changes can effect either path1 or both paths
           // Determine if path1 pass the filters and default path2 to not
-          bool includePath1 = isPathIncluded(
-              includedAndExcludedRoots.first,
-              includedAndExcludedRoots.second,
-              includedAndExcludedSuffixes.first,
-              includedAndExcludedSuffixes.second,
-              current.path1,
-              current.type);
+          bool includePath1 = passesFilters(current.path1);
           bool includePath2 = false;
-
-          ChangeNotification change;
-          LargeChangeNotification largeChange;
-          SmallChangeNotification smallChange;
 
           if (current.isPath2Valid) {
             // Determine if path2 passes filters, but only if path1 one
             // doesn't to avoid an extra lookup
-            includePath2 = includePath1
-                ? false
-                : isPathIncluded(
-                      includedAndExcludedRoots.first,
-                      includedAndExcludedRoots.second,
-                      includedAndExcludedSuffixes.first,
-                      includedAndExcludedSuffixes.second,
-                      current.path2,
-                      current.type);
+            includePath2 = !includePath1 && passesFilters(current.path2);
 
             if (includePath1 || includePath2) {
               const auto& info = current.info2;
@@ -3179,8 +3156,8 @@ void EdenServiceHandler::sync_changesSinceV2(
               RelativePathPiece pathString2 = current.path2;
 
               // If root is empty, returns true if pathString is not also empty
-              bool path1InRoot = pathString1.isSubDirOf(root);
-              bool path2InRoot = pathString2.isSubDirOf(root);
+              bool path1InRoot = pathString1.isSubDirOf(root, caseSensitivity);
+              bool path2InRoot = pathString2.isSubDirOf(root, caseSensitivity);
 
               // if state change, skip over root handling
               if (!root.empty()) {
@@ -3188,7 +3165,8 @@ void EdenServiceHandler::sync_changesSinceV2(
                 // to exclude it from a root
                 // This is to match watchman's behavior regarding
                 // relative roots.
-                if (pathString1 == root || pathString2 == root) {
+                if (isPathPieceEqual(pathString1, root, caseSensitivity) ||
+                    isPathPieceEqual(pathString2, root, caseSensitivity)) {
                   // Return value ignored here
                   return true;
                 }
@@ -3205,46 +3183,43 @@ void EdenServiceHandler::sync_changesSinceV2(
               // rename inside of root does not need more than that.
               const bool bothInRoot = path1InRoot && path2InRoot;
               const bool path2Included = includePath2 ||
-                  (includePath1 && !bothInRoot &&
-                   isPathIncluded(
-                       includedAndExcludedRoots.first,
-                       includedAndExcludedRoots.second,
-                       includedAndExcludedSuffixes.first,
-                       includedAndExcludedSuffixes.second,
-                       current.path2,
-                       current.type));
+                  (includePath1 && !bothInRoot && passesFilters(current.path2));
               // Outside of root, the caller only sees a rename when both paths
               // pass the filters.
               const bool bothIncludedOutsideRoot =
                   !path1InRoot && !path2InRoot && includePath1 && path2Included;
               if (bothInRoot || bothIncludedOutsideRoot) {
+                const bool isDirectoryRename =
+                    current.type == dtype_t::Dir && !info.existedBefore;
+                if (!countChange(
+                        isDirectoryRename ? numRenamedDirectory
+                                          : numSmallChanges)) {
+                  return true;
+                }
+                auto& change = result.changes()->emplace_back();
                 if (info.existedBefore) {
                   // Replaced
                   Replaced replaced;
                   replaced.from() = pathString1.asString();
                   replaced.to() = pathString2.asString();
                   replaced.fileType() = static_cast<Dtype>(current.type);
-                  smallChange.replaced() = std::move(replaced);
-                  change.smallChange() = std::move(smallChange);
-                  numSmallChanges += 1;
+                  change.smallChange().emplace().replaced() =
+                      std::move(replaced);
                 } else {
                   // Renamed
-                  if (current.type == dtype_t::Dir) {
+                  if (isDirectoryRename) {
                     DirectoryRenamed directoryRenamed;
                     directoryRenamed.from() = pathString1.asString();
                     directoryRenamed.to() = pathString2.asString();
-                    largeChange.directoryRenamed() =
+                    change.largeChange().emplace().directoryRenamed() =
                         std::move(directoryRenamed);
-                    change.largeChange() = std::move(largeChange);
-                    numRenamedDirectory += 1;
                   } else {
                     Renamed renamed;
                     renamed.from() = pathString1.asString();
                     renamed.to() = pathString2.asString();
                     renamed.fileType() = static_cast<Dtype>(current.type);
-                    smallChange.renamed() = std::move(renamed);
-                    change.smallChange() = std::move(smallChange);
-                    numSmallChanges += 1;
+                    change.smallChange().emplace().renamed() =
+                        std::move(renamed);
                   }
                 }
               } else {
@@ -3259,7 +3234,7 @@ void EdenServiceHandler::sync_changesSinceV2(
                 }
                 // Report each path that passes the filters on its own.
                 // Changes are collected newest first, so path2 goes first.
-                if (path2Included) {
+                if (path2Included && countChange(numSmallChanges)) {
                   // File was renamed or replaced to a path the caller
                   // watches. Report change as added (if renamed) or modified
                   // (if replaced).
@@ -3279,18 +3254,18 @@ void EdenServiceHandler::sync_changesSinceV2(
                   ChangeNotification path2Notification;
                   path2Notification.smallChange() = std::move(path2Change);
                   result.changes()->push_back(std::move(path2Notification));
-                  numSmallChanges += 1;
                 }
-                if (includePath1) {
+                if (includePath1 && countChange(numSmallChanges)) {
                   // File was renamed or replaced from a path the caller
                   // watches. Report change as removed.
                   Removed removed;
                   removed.path() = pathString1.asString();
                   removed.fileType() = static_cast<Dtype>(current.type);
-                  smallChange.removed() = std::move(removed);
-                  change.smallChange() = std::move(smallChange);
-                  result.changes()->push_back(std::move(change));
-                  numSmallChanges += 1;
+                  result.changes()
+                      ->emplace_back()
+                      .smallChange()
+                      .emplace()
+                      .removed() = std::move(removed);
                 }
                 // Return value ignored here
                 return true;
@@ -3305,10 +3280,16 @@ void EdenServiceHandler::sync_changesSinceV2(
             // to exclude it from a root
             // This is to match watchman's behavior regarding
             // relative roots.
-            if (!root.empty() && current.path1 == root) {
+            if (!root.empty() &&
+                isPathPieceEqual(current.path1, root, caseSensitivity)) {
               // Return value ignored here
               return true;
             }
+            if (!countChange(numSmallChanges)) {
+              return true;
+            }
+            auto& smallChange =
+                result.changes()->emplace_back().smallChange().emplace();
 
             // If a root is specified, it should be present due to being added
             // to includedRoots. Strip it and the first '/' out
@@ -3318,7 +3299,7 @@ void EdenServiceHandler::sync_changesSinceV2(
             RelativePathPiece pathString = current.path1;
 
             // if state change, or VCS entry, skip over roots truncation
-            if (!root.empty() && pathString.isSubDirOf(root)) {
+            if (!root.empty() && pathString.isSubDirOf(root, caseSensitivity)) {
               pathString = pathString.substr(root.view().size());
             }
             if (!info.existedBefore) {
@@ -3327,32 +3308,22 @@ void EdenServiceHandler::sync_changesSinceV2(
               added.path() = pathString.asString();
               added.fileType() = static_cast<Dtype>(current.type);
               smallChange.added() = std::move(added);
-              change.smallChange() = std::move(smallChange);
-              numSmallChanges += 1;
             } else if (!info.existedAfter) {
               // Removed
               Removed removed;
               removed.path() = pathString.asString();
               removed.fileType() = static_cast<Dtype>(current.type);
               smallChange.removed() = std::move(removed);
-              change.smallChange() = std::move(smallChange);
-              numSmallChanges += 1;
             } else {
               // Modified
               Modified modified;
               modified.path() = pathString.asString();
               modified.fileType() = static_cast<Dtype>(current.type);
               smallChange.modified() = std::move(modified);
-              change.smallChange() = std::move(smallChange);
-              numSmallChanges += 1;
             }
           }
 
-          // Include a change if either path passes the filters or is a dir, and
-          // the dir rename is in the roots
-          if (includePath1 || includePath2) {
-            result.changes()->push_back(std::move(change));
-          } else {
+          if (!includePath1 && !includePath2) {
             numFilteredResults += 1;
           }
           // Return value ignored here
@@ -3364,6 +3335,9 @@ void EdenServiceHandler::sync_changesSinceV2(
             toSequence = current.sequenceID;
           }
 
+          if (!countChange(numCommitTransition)) {
+            return true;
+          }
           CommitTransition commitTransition;
           commitTransition.from() = rootIdCodec.renderRootId(current.fromRoot);
           commitTransition.to() = rootIdCodec.renderRootId(currentRoot);
@@ -3376,13 +3350,11 @@ void EdenServiceHandler::sync_changesSinceV2(
           change.largeChange() = std::move(largeChange);
 
           result.changes()->push_back(std::move(change));
-          numCommitTransition += 1;
           // Return value ignored here
           return true;
         });
 
-    if (isTruncated || lostDirectoryRename ||
-        result.changes()->size() > maxNumberOfChanges) {
+    if (isTruncated || lostDirectoryRename || numChanges > maxNumberOfChanges) {
       LostChanges lostChanges;
       if (isTruncated) {
         lostChanges.reason() = LostChangesReason::JOURNAL_TRUNCATED;

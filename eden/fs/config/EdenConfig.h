@@ -1718,6 +1718,17 @@ class EdenConfig : private ConfigSettingManager {
       std::chrono::seconds{1},
       this};
 
+  /**
+   * Whether removing a directory that a ProjFS notification found missing on
+   * disk or replaced by a file, such as the old path of a renamed directory,
+   * journals the removal of everything that the overlay has under it. When
+   * false, only the removal of the directory itself is journaled.
+   */
+  ConfigSetting<bool> prjfsJournalRemovedChildren{
+      "prjfs:journal-removed-children",
+      false,
+      this};
+
   // [fschannel]
 
   /**

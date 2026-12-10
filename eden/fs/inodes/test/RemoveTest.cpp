@@ -283,15 +283,51 @@ class RemoveRecursivelyTest : public ::testing::Test {
     mount_.initialize(builder);
   }
 
-  void removeRecursively(const TreeInodePtr& dir, PathComponentPiece name) {
+  void removeRecursively(
+      const TreeInodePtr& dir,
+      PathComponentPiece name,
+      bool journalChildren = false) {
     auto future = dir->removeRecursively(
                          name,
                          InvalidationRequired::No,
-                         ObjectFetchContext::getNullContext())
+                         ObjectFetchContext::getNullContext(),
+                         journalChildren)
                       .semi()
                       .via(mount_.getServerExecutor().get());
     mount_.drainServerExecutor();
     std::move(future).get(0ms);
+  }
+
+  // The paths whose removal the journal recorded after `since`, oldest first.
+  std::vector<std::string> journaledRemovals(
+      JournalDelta::SequenceNumber since) {
+    std::vector<std::string> removals;
+    mount_.getEdenMount()->getJournal().forEachDelta(
+        since + 1,
+        std::nullopt,
+        [&](const FileChangeJournalDelta& delta) {
+          if (delta.info1.existedBefore && !delta.info1.existedAfter) {
+            removals.push_back(delta.path1.asString());
+          }
+          return true;
+        },
+        [](const RootUpdateJournalDelta&) { return true; });
+    std::reverse(removals.begin(), removals.end());
+    return removals;
+  }
+
+  // Creates a directory that is not in source control, with a file and a
+  // subdirectory, and returns the journal position after that.
+  JournalDelta::SequenceNumber addNewDirectory() {
+    mount_.mkdir("new");
+    mount_.addFile("new/a.txt", "This is a.txt.\n");
+    mount_.mkdir("new/sub");
+    mount_.addFile("new/sub/b.txt", "This is b.txt.\n");
+    return mount_.getEdenMount()
+        ->getJournal()
+        .observeLatest()
+        .value()
+        .sequenceID;
   }
 
   bool journalRecordsRemoval(
@@ -361,6 +397,84 @@ TEST_F(RemoveRecursivelyTest, unloadedDirInUnmaterializedDir) {
                   .rlock()
                   ->isMaterialized());
 #endif
+}
+
+TEST_F(RemoveRecursivelyTest, journalsOnlyTheDirectoryByDefault) {
+  auto testStart = addNewDirectory();
+
+  removeRecursively(mount_.getEdenMount()->getRootInode(), "new"_pc);
+  EXPECT_EQ(journaledRemovals(testStart), std::vector<std::string>{"new"});
+}
+
+TEST_F(RemoveRecursivelyTest, journalsChildrenOfUnloadedDir) {
+  auto testStart = addNewDirectory();
+  auto root = mount_.getEdenMount()->getRootInode();
+  root->unloadChildrenNow();
+
+  removeRecursively(root, "new"_pc, /*journalChildren=*/true);
+  EXPECT_EQ(
+      journaledRemovals(testStart),
+      (std::vector<std::string>{
+          "new/a.txt", "new/sub/b.txt", "new/sub", "new"}));
+}
+
+// other/sub matches source control, so it is a single removal.
+TEST_F(RemoveRecursivelyTest, journalsChildrenOfLoadedDir) {
+  mount_.addFile("other/new.txt", "This is new.txt.\n");
+  mount_.mkdir("other/made");
+  mount_.addFile("other/made/c.txt", "This is c.txt.\n");
+  mount_.mkdir("other/unloaded");
+  mount_.addFile("other/unloaded/d.txt", "This is d.txt.\n");
+  auto other = mount_.getTreeInode("other");
+  auto made = mount_.getTreeInode("other/made");
+  other->unloadChildrenNow();
+  ASSERT_EQ(
+      other->getContentsUnchecked()
+          .rlock()
+          ->entries.find("unloaded"_pc)
+          ->second.getInode(),
+      nullptr);
+  auto testStart =
+      mount_.getEdenMount()->getJournal().observeLatest().value().sequenceID;
+
+  removeRecursively(
+      mount_.getEdenMount()->getRootInode(),
+      "other"_pc,
+      /*journalChildren=*/true);
+  EXPECT_EQ(
+      journaledRemovals(testStart),
+      (std::vector<std::string>{
+          "other/made/c.txt",
+          "other/made",
+          "other/new.txt",
+          "other/sub",
+          "other/unloaded/d.txt",
+          "other/unloaded",
+          "other"}));
+}
+
+TEST_F(RemoveRecursivelyTest, journalsUnmaterializedDirAsSingleRemoval) {
+  auto root = mount_.getEdenMount()->getRootInode();
+  ASSERT_EQ(
+      root->getContentsUnchecked()
+          .rlock()
+          ->entries.find("dir"_pc)
+          ->second.getInode(),
+      nullptr);
+  auto testStart =
+      mount_.getEdenMount()->getJournal().observeLatest().value().sequenceID;
+
+  removeRecursively(root, "dir"_pc, /*journalChildren=*/true);
+  EXPECT_EQ(journaledRemovals(testStart), std::vector<std::string>{"dir"});
+
+  auto other = mount_.getTreeInode("other");
+  auto sub = mount_.getTreeInode("other/sub");
+  ASSERT_FALSE(other->getContentsUnchecked().rlock()->isMaterialized());
+  testStart =
+      mount_.getEdenMount()->getJournal().observeLatest().value().sequenceID;
+
+  removeRecursively(root, "other"_pc, /*journalChildren=*/true);
+  EXPECT_EQ(journaledRemovals(testStart), std::vector<std::string>{"other"});
 }
 
 // Removing an unloaded child can race with an in-flight load of that same

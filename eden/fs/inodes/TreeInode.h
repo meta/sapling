@@ -567,11 +567,17 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    * Note that this may fail if a concurrent file/directory creation is being
    * performed in that hierarchy. The caller is responsible for handling this
    * and potentially calling this function again.
+   *
+   * The journal gets the removal of name itself. With journalChildren it also
+   * gets, before that, the removal of everything removed under name. A
+   * directory that matches source control is still a single removal, because
+   * listing it would read its tree from the backing store.
    */
   ImmediateFuture<folly::Unit> removeRecursively(
       PathComponentPiece name,
       InvalidationRequired invalidate,
-      const ObjectFetchContextPtr& context);
+      const ObjectFetchContextPtr& context,
+      bool journalChildren = false);
 
   /**
    * Internal method intended for removeRecursively to use. This method does
@@ -582,17 +588,27 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
   ImmediateFuture<folly::Unit> removeRecursivelyNoFlushInvalidation(
       PathComponentPiece name,
       InvalidationRequired invalidate,
-      const ObjectFetchContextPtr& context);
+      const ObjectFetchContextPtr& context,
+      bool journalChildren = false);
+
+  /**
+   * A path that was removed, and the type of what was there.
+   */
+  using RemovedPath = std::pair<RelativePath, dtype_t>;
 
   /**
    * Attempts to remove and unlink children of this inode. Under concurrent
    * modification, it is not guaranteed that TreeInode is empty after this
    * function returns.
+   *
+   * When removed is set, what was removed is appended to it, children before
+   * their directory, for the caller to journal.
    */
   void removeAllChildrenRecursively(
       InvalidationRequired invalidate,
       const ObjectFetchContextPtr& context,
-      const RenameLock& renameLock);
+      const RenameLock& renameLock,
+      std::vector<RemovedPath>* FOLLY_NULLABLE removed = nullptr);
 
   /**
    * For unloaded nodes, the removal should be simpler: materialize this
@@ -603,7 +619,8 @@ class TreeInode final : public InodeBaseMetadata<DirContents> {
    */
   InodePtr tryRemoveUnloadedChild(
       PathComponentPiece name,
-      InvalidationRequired invalidate);
+      InvalidationRequired invalidate,
+      bool journalChildren = false);
 
   /**
    * Create a filesystem node.

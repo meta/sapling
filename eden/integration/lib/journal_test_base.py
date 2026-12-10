@@ -33,6 +33,7 @@ class JournalTestBase(testcase.EdenRepoTest):
         if configs is None:
             configs = {}
         configs.setdefault("notify", []).append('max-num-changes = "100"')
+        configs.setdefault("prjfs", []).append("journal-removed-children = true")
         return configs
 
     def edenfs_logging_settings(self) -> Dict[str, str]:

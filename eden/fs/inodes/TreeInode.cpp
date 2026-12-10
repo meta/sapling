@@ -2773,16 +2773,51 @@ ImmediateFuture<folly::Unit> TreeInode::rmdir(
       });
 }
 
+namespace {
+/**
+ * Appends what the overlay has under the materialized directory `inodeNumber`,
+ * whose path is `path`, children before their directory. The directory is not
+ * loaded, so nothing under it is loaded either.
+ */
+void appendOverlayDescendants(
+    Overlay& overlay,
+    InodeNumber inodeNumber,
+    RelativePathPiece path,
+    std::vector<TreeInode::RemovedPath>& removed) {
+  for (const auto& [name, entry] : overlay.loadOverlayDir(inodeNumber)) {
+    auto childPath = path + name;
+    if (entry.isDirectory() && entry.isMaterialized()) {
+      appendOverlayDescendants(
+          overlay, entry.getInodeNumber(), childPath, removed);
+    }
+    removed.emplace_back(std::move(childPath), entry.getDtype());
+  }
+}
+} // namespace
+
 void TreeInode::removeAllChildrenRecursively(
     InvalidationRequired invalidate,
     const ObjectFetchContextPtr& context,
-    const RenameLock& renameLock) {
-  // If this tree is not materialized and has no entries, we can return early
-  // without materializing, since there's nothing to remove.
+    const RenameLock& renameLock,
+    std::vector<RemovedPath>* FOLLY_NULLABLE removed) {
   {
     auto contents = lockContentsRead();
-    if (!contents->isMaterialized() && contents->entries.empty()) {
-      return;
+    if (!contents->isMaterialized()) {
+      // If this tree is not materialized and has no entries, we can return
+      // early without materializing, since there's nothing to remove.
+      if (contents->entries.empty()) {
+        return;
+      }
+      // A directory that matches source control is a single removal.
+      removed = nullptr;
+    }
+  }
+
+  std::optional<RelativePath> path;
+  if (removed) {
+    path = getPath();
+    if (!path.has_value()) {
+      removed = nullptr;
     }
   }
 
@@ -2806,7 +2841,8 @@ void TreeInode::removeAllChildrenRecursively(
 
   // Step 2, Clear contents in the child folders
   for (auto& treeNode : loadedTreeNodes) {
-    treeNode->removeAllChildrenRecursively(invalidate, context, renameLock);
+    treeNode->removeAllChildrenRecursively(
+        invalidate, context, renameLock, removed);
   }
 
   loadedTreeNodes.clear();
@@ -2819,6 +2855,19 @@ void TreeInode::removeAllChildrenRecursively(
     auto inodeNum = it->second.getInodeNumber();
     bool isDir = it->second.isDirectory();
     bool isLoaded = it->second.getInode() != nullptr;
+    const auto dtype = it->second.getDtype();
+    std::optional<RelativePath> removedPath;
+    if (removed) {
+      auto& out = *removed;
+      removedPath = *path + it->first;
+      if (!isLoaded && isDir && it->second.isMaterialized()) {
+        const auto savedSize = out.size();
+        SCOPE_FAIL {
+          out.resize(savedSize);
+        };
+        appendOverlayDescendants(*getOverlay(), inodeNum, *removedPath, out);
+      }
+    }
     if (isLoaded) {
       // If a treeInode is not empty, i.e. files were added to the tree
       // between step2 and step3, an exception will be thrown.
@@ -2848,6 +2897,9 @@ void TreeInode::removeAllChildrenRecursively(
     }
     // Erase from contents must happen right after markUnlink
     it = contents->entries.erase(it);
+    if (removed && removedPath.has_value()) {
+      removed->emplace_back(std::move(*removedPath), dtype);
+    }
 
     // A loaded child frees its own overlay state when it is unloaded, which
     // may not happen until the kernel drops its references to it. Freeing it
@@ -2870,7 +2922,8 @@ void TreeInode::removeAllChildrenRecursively(
 
 InodePtr TreeInode::tryRemoveUnloadedChild(
     PathComponentPiece name,
-    InvalidationRequired invalidate) {
+    InvalidationRequired invalidate,
+    bool journalChildren) {
 #ifndef _WIN32
   if (getNodeId() == getMount()->getDotEdenInodeNumber()) {
     throw InodeError(EPERM, inodePtrFromThis());
@@ -2901,6 +2954,7 @@ InodePtr TreeInode::tryRemoveUnloadedChild(
 
   std::optional<PathComponent> inodeName;
   dtype_t dtype;
+  std::vector<RemovedPath> removedChildren;
   {
     auto contents = lockContentsWrite();
 
@@ -2921,6 +2975,13 @@ InodePtr TreeInode::tryRemoveUnloadedChild(
     // erase() invalidates the iterator.
     bool isDir = it->second.isDirectory();
     dtype = it->second.getDtype();
+    if (journalChildren && isDir && it->second.isMaterialized()) {
+      appendOverlayDescendants(
+          *getOverlay(),
+          inodeNumber,
+          myPath.value() + inodeName->piece(),
+          removedChildren);
+    }
 
     contents->entries.erase(it);
     if (InvalidationRequired::Yes == invalidate) {
@@ -2939,17 +3000,21 @@ InodePtr TreeInode::tryRemoveUnloadedChild(
         getNodeId(), inodeName->piece(), contents->entries);
   }
 
-  getMount()->getJournal().recordRemoved(
-      myPath.value() + inodeName->piece(), dtype);
+  auto& journal = getMount()->getJournal();
+  for (const auto& [path, type] : removedChildren) {
+    journal.recordRemoved(path, type);
+  }
+  journal.recordRemoved(myPath.value() + inodeName->piece(), dtype);
   return nullptr;
 }
 
 ImmediateFuture<folly::Unit> TreeInode::removeRecursivelyNoFlushInvalidation(
     PathComponentPiece name,
     InvalidationRequired invalidate,
-    const ObjectFetchContextPtr& context) {
+    const ObjectFetchContextPtr& context,
+    bool journalChildren) {
   // Fast return if the node is unloaded and removed
-  auto child = tryRemoveUnloadedChild(name, invalidate);
+  auto child = tryRemoveUnloadedChild(name, invalidate, journalChildren);
   if (!child) {
     return folly::unit;
   }
@@ -2960,8 +3025,19 @@ ImmediateFuture<folly::Unit> TreeInode::removeRecursivelyNoFlushInvalidation(
   } else {
     {
       auto renameLock = inodePtrFromThis()->getMount()->acquireRenameLock();
+      std::vector<RemovedPath> removed;
+      SCOPE_EXIT {
+        // The children that were removed stay removed when the rest fails.
+        auto& journal = getMount()->getJournal();
+        for (const auto& [path, type] : removed) {
+          journal.recordRemoved(path, type);
+        }
+      };
       child.asTreePtr()->removeAllChildrenRecursively(
-          invalidate, context, renameLock);
+          invalidate,
+          context,
+          renameLock,
+          journalChildren ? &removed : nullptr);
     }
     return inodePtrFromThis()->removeImpl<TreeInodePtr>(
         PathComponent{name}, std::move(child), invalidate, 1, context);
@@ -2971,8 +3047,11 @@ ImmediateFuture<folly::Unit> TreeInode::removeRecursivelyNoFlushInvalidation(
 ImmediateFuture<folly::Unit> TreeInode::removeRecursively(
     PathComponentPiece name,
     InvalidationRequired invalidate,
-    const ObjectFetchContextPtr& context) {
-  return this->removeRecursivelyNoFlushInvalidation(name, invalidate, context)
+    const ObjectFetchContextPtr& context,
+    bool journalChildren) {
+  return this
+      ->removeRecursivelyNoFlushInvalidation(
+          name, invalidate, context, journalChildren)
       .thenValue(
           [self = inodePtrFromThis(),
            invalidate](folly::Unit&&) -> ImmediateFuture<folly::Unit> {
