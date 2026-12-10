@@ -291,6 +291,10 @@ def pipedown_envvars(t: TestTmp):
         "GET_FREE_SOCKET",
         "URLENCODE",
         "HGTEST_DUMMYSSH",
+        # The Meta-built git client and its HTTP transport, for the tests
+        # that need its predecessor tracking.
+        "META_GIT_CLIENT",
+        "META_GIT_REMOTE_HTTP",
     ]
     for m in monoenvs:
         if em := os.environ.get(m):
