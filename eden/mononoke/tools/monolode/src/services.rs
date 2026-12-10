@@ -133,6 +133,24 @@ fn log_file(deployment: &LocalDeployment, service: Service) -> PathBuf {
     deployment.dir.join("logs").join(format!("{service}.log"))
 }
 
+/// Where a service writes its scuba samples, one JSON object per line.
+pub(crate) fn scuba_log_file(deployment: &LocalDeployment, service: Service) -> PathBuf {
+    deployment
+        .dir
+        .join("logs")
+        .join(format!("{service}_scuba.json"))
+}
+
+/// The variable that sends Mononoke's scribe writes to files, one per
+/// category, in the deployment's `scribe` directory instead of Scribe.
+/// Code that logs to scribe outside the apps' `--scribe-logging-directory`
+/// (bookmark and repo-event logging) reads only this variable.
+pub(crate) const SCRIBE_DIR_VAR: &str = "MONONOKE_TEST_SCRIBE_LOGGING_DIRECTORY";
+
+pub(crate) fn scribe_dir(deployment: &LocalDeployment) -> PathBuf {
+    deployment.dir.join("scribe")
+}
+
 /// Longest Unix socket path to use: Linux socket addresses hold 108 bytes,
 /// including the terminating NUL.
 const SOCKET_PATH_MAX: usize = 100;
@@ -395,7 +413,7 @@ fn thrift_service(cmd: &mut Command, deployment: &LocalDeployment, port: u16) {
         .args(["--host", "::1", "--port", &port.to_string()])
         .args(["--log-level", "DEBUG"])
         .arg("--scribe-logging-directory")
-        .arg(deployment.dir.join("scribe"))
+        .arg(scribe_dir(deployment))
         .args(boh_opt_out_args());
 }
 
@@ -420,6 +438,11 @@ pub(crate) fn spawn_service(
         .args(["--runtime-threads", "6"])
         .arg("--bound-address-file")
         .arg(run_file(deployment, service, "addr"))
+        // Local samples and scribe writes go to files, never to the
+        // production datasets and categories.
+        .arg("--scuba-log-file")
+        .arg(scuba_log_file(deployment, service))
+        .env(SCRIBE_DIR_VAR, scribe_dir(deployment))
         .env("GLOG_minloglevel", "5");
     if let Some(socket) = &socket {
         cmd.arg("--debug-socket").arg(socket);
@@ -432,13 +455,9 @@ pub(crate) fn spawn_service(
                 .arg("--land-service-client-private-key")
                 .arg(certs.join("proxy.key"))
                 .arg("--scribe-logging-directory")
-                .arg(deployment.dir.join("scribe"))
+                .arg(scribe_dir(deployment))
                 .args(["--listening-host-port", &format!("[::1]:{port}")])
-                .args([
-                    "--debug",
-                    "--no-default-scuba-dataset",
-                    "--disable-bookmark-cache-warming",
-                ]);
+                .args(["--debug", "--disable-bookmark-cache-warming"]);
         }
         Service::Scs => {
             thrift_service(&mut cmd, deployment, port);
@@ -452,8 +471,6 @@ pub(crate) fn spawn_service(
                 .args(tls_args(&certs))
                 .args(["--listen-port", &port.to_string()])
                 .args(["--log-level", "DEBUG"])
-                .arg("--scuba-log-file")
-                .arg(deployment.dir.join("logs/git_scuba.json"))
                 // External admin/testtool writes must be visible immediately.
                 .arg("--disable-bookmark-cache-warming");
         }

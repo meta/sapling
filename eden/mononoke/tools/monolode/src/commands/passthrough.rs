@@ -64,6 +64,7 @@ pub(crate) fn tool_command(
     }
     cmd.args(services::common_args(deployment));
     cmd.args(services::cache_args());
+    cmd.env(services::SCRIBE_DIR_VAR, services::scribe_dir(deployment));
     if binary == Binary::Gitimport {
         cmd.args(gitimport_args(deployment, args, &search_path()));
     }

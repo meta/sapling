@@ -15,7 +15,6 @@
   created repo repo (id 1)
   $ monolode config set -R repo 'repo_config.update_logging_config.bookmark_logging_destination={"scribe": {"scribe_category": "mononoke_bookmark"}}'
   set repo_config.update_logging_config.bookmark_logging_destination in the RepoSpec for repo
-  $ export MONONOKE_TEST_SCRIBE_LOGGING_DIRECTORY="$MONOLODE_DIR/scribe"
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 

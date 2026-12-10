@@ -49,6 +49,12 @@ fallback), so client configs do not go stale.
 | `lfs` | on request | `lfs_server` | Git LFS, plain HTTP |
 | `land_service` | on request | `land_service` | Land service (fbcode builds only) |
 
+Each service logs to `logs/<service>.log` and writes its scuba samples,
+one JSON object per line, to `logs/<service>_scuba.json`. Services and
+one-shot tools write scribe logs to files in `scribe/`, one per
+category. Nothing goes to the production scuba datasets or scribe
+categories.
+
 ## Where the binaries come from
 
 One of these at `init` time, recorded in `binaries.txt`:
