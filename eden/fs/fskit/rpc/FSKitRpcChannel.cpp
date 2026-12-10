@@ -541,6 +541,13 @@ bool returnsReply(fskit::rpc::Opcode opcode) {
     case fskit::rpc::Opcode::Read:
     case fskit::rpc::Opcode::Write:
     case fskit::rpc::Opcode::Fsync:
+    case fskit::rpc::Opcode::Create:
+    case fskit::rpc::Opcode::Mkdir:
+    case fskit::rpc::Opcode::Symlink:
+    case fskit::rpc::Opcode::MakeSocket:
+    case fskit::rpc::Opcode::Remove:
+    case fskit::rpc::Opcode::Rmdir:
+    case fskit::rpc::Opcode::Rename:
       return true;
     default:
       return false;
@@ -1322,6 +1329,20 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleOperation(
       return handleWrite(request);
     case fskit::rpc::Opcode::Fsync:
       return handleFsync(request);
+    case fskit::rpc::Opcode::Create:
+      return handleCreate(request);
+    case fskit::rpc::Opcode::Mkdir:
+      return handleMkdir(request);
+    case fskit::rpc::Opcode::Symlink:
+      return handleSymlink(request);
+    case fskit::rpc::Opcode::MakeSocket:
+      return handleMakeSocket(request);
+    case fskit::rpc::Opcode::Remove:
+      return handleRemove(request, false);
+    case fskit::rpc::Opcode::Rmdir:
+      return handleRemove(request, true);
+    case fskit::rpc::Opcode::Rename:
+      return handleRename(request);
     default:
       return Reply{.error = EOPNOTSUPP};
   }
@@ -1380,27 +1401,6 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
         return;
       case fskit::rpc::Opcode::Ping:
         handlePing(request);
-        return;
-      case fskit::rpc::Opcode::Create:
-        handleCreate(request);
-        return;
-      case fskit::rpc::Opcode::Mkdir:
-        handleMkdir(request);
-        return;
-      case fskit::rpc::Opcode::Symlink:
-        handleSymlink(request);
-        return;
-      case fskit::rpc::Opcode::MakeSocket:
-        handleMakeSocket(request);
-        return;
-      case fskit::rpc::Opcode::Remove:
-        handleRemove(request, false);
-        return;
-      case fskit::rpc::Opcode::Rmdir:
-        handleRemove(request, true);
-        return;
-      case fskit::rpc::Opcode::Rename:
-        handleRename(request);
         return;
       case fskit::rpc::Opcode::Reclaim:
         handleReclaim(request);
@@ -1732,77 +1732,72 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleFsync(
       });
 }
 
-void FSKitRpcChannel::handleCreate(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleCreate(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::CreateRequest>(request.payload);
   const auto parent = requireInode(message.parent_inode());
-  const auto created = std::move(dispatcher_->create(
-                                     parent,
-                                     PathComponent{message.name()},
-                                     message.mode(),
-                                     ObjectFetchContext::getNullContext()))
-                           .get();
-  sendCreateResponse(request, created.ino, created.attr, created.parent);
+  return dispatcher_
+      ->create(
+          parent,
+          PathComponent{message.name()},
+          message.mode(),
+          ObjectFetchContext::getNullContext())
+      .thenValue([this](FSKitDispatcher::CreateRes&& created) {
+        return createReply(created.ino, created.attr, created.parent);
+      });
 }
 
-void FSKitRpcChannel::handleMkdir(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleMkdir(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::CreateRequest>(request.payload);
   const auto parent = requireInode(message.parent_inode());
-  const auto created = std::move(dispatcher_->mkdir(
-                                     parent,
-                                     PathComponent{message.name()},
-                                     message.mode(),
-                                     ObjectFetchContext::getNullContext()))
-                           .get();
-  sendCreateResponse(request, created.ino, created.attr, created.parent);
+  return dispatcher_
+      ->mkdir(
+          parent,
+          PathComponent{message.name()},
+          message.mode(),
+          ObjectFetchContext::getNullContext())
+      .thenValue([this](FSKitDispatcher::CreateRes&& created) {
+        return createReply(created.ino, created.attr, created.parent);
+      });
 }
 
-void FSKitRpcChannel::handleSymlink(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleSymlink(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::SymlinkRequest>(request.payload);
   const auto parent = requireInode(message.parent_inode());
-  const auto created = std::move(dispatcher_->symlink(
-                                     parent,
-                                     PathComponent{message.name()},
-                                     message.target(),
-                                     ObjectFetchContext::getNullContext()))
-                           .get();
-  sendCreateResponse(request, created.ino, created.attr, created.parent);
+  return dispatcher_
+      ->symlink(
+          parent,
+          PathComponent{message.name()},
+          message.target(),
+          ObjectFetchContext::getNullContext())
+      .thenValue([this](FSKitDispatcher::CreateRes&& created) {
+        return createReply(created.ino, created.attr, created.parent);
+      });
 }
 
-void FSKitRpcChannel::handleMakeSocket(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleMakeSocket(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::CreateRequest>(request.payload);
   const auto parent = requireInode(message.parent_inode());
-  const auto created = std::move(dispatcher_->mknod(
-                                     parent,
-                                     PathComponent{message.name()},
-                                     S_IFSOCK | (message.mode() & 07777),
-                                     0,
-                                     ObjectFetchContext::getNullContext()))
-                           .get();
-  sendCreateResponse(request, created.ino, created.attr, created.parent);
+  return dispatcher_
+      ->mknod(
+          parent,
+          PathComponent{message.name()},
+          S_IFSOCK | (message.mode() & 07777),
+          0,
+          ObjectFetchContext::getNullContext())
+      .thenValue([this](FSKitDispatcher::CreateRes&& created) {
+        return createReply(created.ino, created.attr, created.parent);
+      });
 }
 
-void FSKitRpcChannel::sendCreateResponse(
-    const Request& request,
+FSKitRpcChannel::Reply FSKitRpcChannel::createReply(
     InodeNumber child,
     const struct stat& childAttributes,
     const struct stat& parentAttributes) {
@@ -1812,18 +1807,16 @@ void FSKitRpcChannel::sendCreateResponse(
     response.mutable_child_attributes()->set_inode(child.get());
     *response.mutable_parent_attributes() = makeAttributes(parentAttributes);
     response.set_child_reference_count(1);
-    sendResponse(request.header, response.SerializeAsString());
+    return Reply{.payload = response.SerializeAsString(), .reference = child};
   } catch (...) {
     dispatcher_->reclaim(child, 1);
     throw;
   }
 }
 
-void FSKitRpcChannel::handleRemove(const Request& request, bool directory) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleRemove(
+    const Request& request,
+    bool directory) {
   const auto message =
       parseMessage<fskit::rpc::v1::RemoveRequest>(request.payload);
   const auto parent = requireInode(message.parent_inode());
@@ -1835,42 +1828,41 @@ void FSKitRpcChannel::handleRemove(const Request& request, bool directory) {
                                  parent,
                                  PathComponent{message.name()},
                                  ObjectFetchContext::getNullContext());
-  const auto removed = std::move(removal).get();
-  fskit::rpc::v1::RemoveResponse response;
-  *response.mutable_removed_attributes() = makeAttributes(removed.removed);
-  *response.mutable_parent_attributes() = makeAttributes(removed.dir);
-  sendResponse(request.header, response.SerializeAsString());
+  return std::move(removal).thenValue([](FSKitDispatcher::RemoveRes&& removed) {
+    fskit::rpc::v1::RemoveResponse response;
+    *response.mutable_removed_attributes() = makeAttributes(removed.removed);
+    *response.mutable_parent_attributes() = makeAttributes(removed.dir);
+    return Reply{.payload = response.SerializeAsString()};
+  });
 }
 
-void FSKitRpcChannel::handleRename(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleRename(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::RenameRequest>(request.payload);
   const auto sourceParent = requireInode(message.source_parent_inode());
   const auto destinationParent =
       requireInode(message.destination_parent_inode());
-  const auto renamed = std::move(dispatcher_->rename(
-                                     sourceParent,
-                                     PathComponent{message.source_name()},
-                                     destinationParent,
-                                     PathComponent{message.destination_name()},
-                                     ObjectFetchContext::getNullContext()))
-                           .get();
-
-  fskit::rpc::v1::RenameResponse response;
-  *response.mutable_moved_attributes() = makeAttributes(renamed.moved);
-  *response.mutable_source_parent_attributes() =
-      makeAttributes(renamed.fromDir);
-  *response.mutable_destination_parent_attributes() =
-      makeAttributes(renamed.toDir);
-  if (renamed.replaced) {
-    *response.mutable_overwritten_attributes() =
-        makeAttributes(*renamed.replaced);
-  }
-  sendResponse(request.header, response.SerializeAsString());
+  return dispatcher_
+      ->rename(
+          sourceParent,
+          PathComponent{message.source_name()},
+          destinationParent,
+          PathComponent{message.destination_name()},
+          ObjectFetchContext::getNullContext())
+      .thenValue([](FSKitDispatcher::RenameRes&& renamed) {
+        fskit::rpc::v1::RenameResponse response;
+        *response.mutable_moved_attributes() = makeAttributes(renamed.moved);
+        *response.mutable_source_parent_attributes() =
+            makeAttributes(renamed.fromDir);
+        *response.mutable_destination_parent_attributes() =
+            makeAttributes(renamed.toDir);
+        if (renamed.replaced) {
+          *response.mutable_overwritten_attributes() =
+              makeAttributes(*renamed.replaced);
+        }
+        return Reply{.payload = response.SerializeAsString()};
+      });
 }
 
 void FSKitRpcChannel::handleReclaim(const Request& request) {

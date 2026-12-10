@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -88,18 +89,19 @@ class MetadataDispatcher final : public FSKitDispatcher {
           lock, [this] { return blockedGetattrsReleased_; });
       return child_;
     }
-    if (ino == InodeNumber{kPendingInode}) {
-      auto attributes = child_;
-      lock.unlock();
-      return pending(attributes);
-    }
+    struct stat attributes{};
     if (ino == InodeNumber{1}) {
-      return root_;
+      attributes = root_;
+    } else if (ino == InodeNumber{42} || ino == InodeNumber{kPendingInode}) {
+      attributes = child_;
+    } else {
+      throw std::system_error(ENOENT, std::generic_category());
     }
-    if (ino == InodeNumber{42}) {
-      return child_;
+    lock.unlock();
+    if (!pends(ino)) {
+      return attributes;
     }
-    throw std::system_error(ENOENT, std::generic_category());
+    return pending(attributes);
   }
 
   ImmediateFuture<struct stat> setattr(
@@ -229,7 +231,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
       PathComponent,
       mode_t mode,
       const ObjectFetchContextPtr&) override {
-    return createChild(parent, S_IFREG | (mode & 07777));
+    ++creates_;
+    auto created = createChild(parent, S_IFREG | (mode & 07777));
+    if (pends(parent)) {
+      return pending(std::move(created));
+    }
+    return created;
   }
 
   ImmediateFuture<CreateRes> mkdir(
@@ -261,7 +268,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
       InodeNumber parent,
       PathComponent name,
       const ObjectFetchContextPtr&) override {
-    return removeChild(parent, name);
+    ++unlinks_;
+    auto removed = removeChild(parent, name);
+    if (pends(InodeNumber{42})) {
+      return pending(removed);
+    }
+    return removed;
   }
 
   ImmediateFuture<RemoveRes> rmdir(
@@ -285,7 +297,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
         sourceName == PathComponent{"missing"}) {
       throw std::system_error(ENOENT, std::generic_category());
     }
-    std::lock_guard guard{mutex_};
+    std::unique_lock lock{mutex_};
     ++renames_;
     RenameRes result{
         child_,
@@ -297,6 +309,10 @@ class MetadataDispatcher final : public FSKitDispatcher {
     // Lets a test tell the destination directory's attributes from the
     // source directory's, which is the same directory here.
     ++result.toDir.st_nlink;
+    lock.unlock();
+    if (pends(InodeNumber{42})) {
+      return pending(std::move(result));
+    }
     return result;
   }
 
@@ -456,6 +472,23 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return reclaimed_;
   }
 
+  // The number of reclaim() calls for `ino`.
+  int reclaims(uint64_t ino) {
+    std::lock_guard guard{mutex_};
+    return static_cast<int>(std::count_if(
+        reclaimed_.begin(), reclaimed_.end(), [&](const auto& reclaimed) {
+          return reclaimed.first == ino;
+        }));
+  }
+
+  int creates() const {
+    return creates_;
+  }
+
+  int unlinks() const {
+    return unlinks_;
+  }
+
   void releaseBlockedGetattrs() {
     {
       std::lock_guard guard{mutex_};
@@ -468,6 +501,15 @@ class MetadataDispatcher final : public FSKitDispatcher {
   // lookup() of "pending" in the root, are pending calls. A call's
   // index is its position in the order the calls were made, from 0. It keeps
   // that index after it is completed.
+  //
+  // After pendInode(ino), these are pending calls too: getattr() of ino, a
+  // create() in ino, and for inode 42 an unlink() or rename() of "child".
+  // Call it after the Hello exchange.
+  void pendInode(uint64_t ino) {
+    std::lock_guard guard{mutex_};
+    pendedInodes_.insert(ino);
+  }
+
   bool waitForPendingCalls(
       size_t count,
       std::chrono::milliseconds timeout = 10s) {
@@ -501,6 +543,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
   }
 
  private:
+  bool pends(InodeNumber ino) {
+    std::lock_guard guard{mutex_};
+    return ino == InodeNumber{kPendingInode} ||
+        pendedInodes_.contains(ino.get());
+  }
+
   // Answers `value` once the test completes the call.
   template <typename T>
   ImmediateFuture<T> pending(T value) {
@@ -527,7 +575,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return promise;
   }
 
-  ImmediateFuture<CreateRes> createChild(InodeNumber parent, mode_t mode) {
+  CreateRes createChild(InodeNumber parent, mode_t mode) {
     if (parent != InodeNumber{1}) {
       throw std::system_error(ENOENT, std::generic_category());
     }
@@ -536,9 +584,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return CreateRes{InodeNumber{42}, child_, root_};
   }
 
-  ImmediateFuture<RemoveRes> removeChild(
-      InodeNumber parent,
-      const PathComponent& name) {
+  RemoveRes removeChild(InodeNumber parent, const PathComponent& name) {
     if (parent != InodeNumber{1} || name == PathComponent{"missing"}) {
       throw std::system_error(ENOENT, std::generic_category());
     }
@@ -579,6 +625,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
   std::condition_variable pendingCallsCondition_;
   std::vector<std::optional<folly::Promise<folly::Unit>>> pendingCalls_;
   bool pendingCallsDropped_{false};
+  std::set<uint64_t> pendedInodes_;
   struct stat root_{};
   struct stat child_{};
   struct stat overwritten_{};
@@ -586,6 +633,8 @@ class MetadataDispatcher final : public FSKitDispatcher {
   int rmdirs_{0};
   std::string contents_{"hello fskit\n"};
   std::vector<std::pair<uint64_t, uint64_t>> reclaimed_;
+  std::atomic<int> creates_{0};
+  std::atomic<int> unlinks_{0};
 };
 
 void writeAll(int fd, std::span<const uint8_t> bytes) {
@@ -2547,6 +2596,105 @@ TEST_F(FSKitRpcChannelTest, removeOfAMissingNameFails) {
 
   const auto response = readResponse(clientSocket_.fd());
   EXPECT_EQ(ENOENT, response.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, pendingCreateRepliesWithTheDispatchersAttributes) {
+  completeHello();
+  dispatcher_->pendInode(1);
+  fskit::rpc::v1::CreateRequest create;
+  create.set_parent_inode(1);
+  create.set_name("file");
+  create.set_mode(0644);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Create, 10, create.SerializeAsString()));
+
+  // The create is one call, which creates before its result pends.
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  EXPECT_EQ(1, dispatcher_->creates());
+  dispatcher_->completePendingCall(0);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::CreateResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(42, response.child_attributes().inode());
+  EXPECT_EQ(1, response.parent_attributes().inode());
+  EXPECT_EQ(1, response.child_reference_count());
+  EXPECT_EQ(0, dispatcher_->reclaims(42));
+}
+
+TEST_F(FSKitRpcChannelTest, undeliveredCreateReplyReturnsItsReference) {
+  completeHello();
+  dispatcher_->pendInode(1);
+  fskit::rpc::v1::CreateRequest create;
+  create.set_parent_inode(1);
+  create.set_name("file");
+  create.set_mode(0644);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Create, 10, create.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+
+  clientSocket_.close();
+  dispatcher_->completePendingCall(0);
+  waitForStop();
+
+  const std::vector<std::pair<uint64_t, uint64_t>> expected{{42, 1}};
+  EXPECT_EQ(expected, dispatcher_->reclaims());
+}
+
+TEST_F(FSKitRpcChannelTest, pendingRemoveRepliesWithTheDispatchersAttributes) {
+  completeHello();
+  dispatcher_->pendInode(42);
+  fskit::rpc::v1::RemoveRequest remove;
+  remove.set_parent_inode(1);
+  remove.set_name("child");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Remove, 10, remove.SerializeAsString()));
+
+  // The remove is one call, which unlinks before its result pends.
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  EXPECT_EQ(1, dispatcher_->unlinks());
+  dispatcher_->completePendingCall(0);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::RemoveResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(42, response.removed_attributes().inode());
+  EXPECT_EQ(1, response.parent_attributes().inode());
+}
+
+TEST_F(FSKitRpcChannelTest, pendingRenameRepliesWithTheDispatchersAttributes) {
+  completeHello();
+  dispatcher_->pendInode(42);
+  fskit::rpc::v1::RenameRequest rename;
+  rename.set_source_parent_inode(1);
+  rename.set_source_name("child");
+  rename.set_destination_parent_inode(1);
+  rename.set_destination_name("renamed");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rename, 10, rename.SerializeAsString()));
+
+  // The rename is one call, which renames before its result pends.
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  EXPECT_EQ(1, dispatcher_->renames());
+  dispatcher_->completePendingCall(0);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto frame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, frame.header.error);
+  fskit::rpc::v1::RenameResponse response;
+  ASSERT_TRUE(response.ParseFromString(frame.payload));
+  EXPECT_EQ(42, response.moved_attributes().inode());
+  EXPECT_EQ(2, response.source_parent_attributes().link_count());
+  EXPECT_EQ(3, response.destination_parent_attributes().link_count());
+  EXPECT_FALSE(response.has_overwritten_attributes());
 }
 
 TEST_F(FSKitRpcChannelTest, invalidationsFailWhenPeerDisconnects) {

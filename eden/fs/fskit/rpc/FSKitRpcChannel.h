@@ -161,18 +161,17 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   ImmediateFuture<Reply> handleRead(const Request& request);
   ImmediateFuture<Reply> handleWrite(Request& request);
   ImmediateFuture<Reply> handleFsync(const Request& request);
-  void handleCreate(const Request& request);
-  void handleMkdir(const Request& request);
-  void handleSymlink(const Request& request);
-  void handleMakeSocket(const Request& request);
-  void handleRemove(const Request& request, bool directory);
-  void handleRename(const Request& request);
+  ImmediateFuture<Reply> handleCreate(const Request& request);
+  ImmediateFuture<Reply> handleMkdir(const Request& request);
+  ImmediateFuture<Reply> handleSymlink(const Request& request);
+  ImmediateFuture<Reply> handleMakeSocket(const Request& request);
+  ImmediateFuture<Reply> handleRemove(const Request& request, bool directory);
+  ImmediateFuture<Reply> handleRename(const Request& request);
   void handleReclaim(const Request& request);
   void handleInvalidationAck(const Request& request);
   void closeFences();
   std::optional<FSKitInvalidationSequences> stopInvalidationsForHandOver();
-  void sendCreateResponse(
-      const Request& request,
+  Reply createReply(
       InodeNumber child,
       const struct stat& childAttributes,
       const struct stat& parentAttributes);
