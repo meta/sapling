@@ -371,6 +371,12 @@ mod tests {
                 .expect("should write the system config");
         }
 
+        fn write_config_d_file(&self, name: &str, content: &str) {
+            let config_d = self.etc_eden_dir.join("config.d");
+            std::fs::create_dir_all(&config_d).expect("should create the config.d dir");
+            std::fs::write(config_d.join(name), content).expect("should write the config.d file");
+        }
+
         fn write_state_dir_file(&self) {
             self.write_state_dir_file_with(&reader_switch(true, false, "state-dir"));
         }
@@ -675,6 +681,17 @@ mod tests {
             Some("etc-eden"),
             "the user file should be skipped when home_dir is None"
         );
+    }
+
+    #[test]
+    fn test_load_config_reads_system_file_after_config_d_files() {
+        let dirs = ConfigDirs::new();
+        dirs.write_system_file("[test]\nsource = 'system'\n");
+        dirs.write_config_d_file("b.toml", "[test]\nsource = 'config.d'\n");
+
+        // FIXME: After the fix, this is `Some("system")`. The system file
+        // must override the config.d files, as in the Python CLI.
+        assert_eq!(source(&dirs.load()), Some("config.d"));
     }
 
     #[test]
