@@ -11,7 +11,6 @@ dott_test(
         ["*.t"],
     ),
     deps = [
-        "//eden/mononoke:mononoke",
         "//eden/mononoke/git/gitexport:gitexport",
         "//eden/mononoke/tools/testtool:testtool",
     ],

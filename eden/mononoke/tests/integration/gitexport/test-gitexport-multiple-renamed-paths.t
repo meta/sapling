@@ -4,13 +4,10 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-Setup configuration
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ . "${TEST_FIXTURES}/gitexport_library.sh"
-  $ cd $TESTTMP
+#debugruntest-compatible
+#require git
 
-
-Set some env vars that will be used frequently
+#include "lib-gitexport.t"
 
   $ OLD_BAR="old_bar/file.txt"
   $ NEW_BAR="bar/file.txt"
@@ -29,52 +26,25 @@ Set some env vars that will be used frequently
   > # modify: C "$OLD_FOO" "first foo"
   > # copy: D "$NEW_FOO" "first foo" C "$OLD_FOO"
   > # delete: D "$OLD_FOO"
-  > # bookmark: D master_bookmark
+  > # bookmark: D main
   > EOF
   A=4611de5cc4c4aebb12fe004b72e4bfb4fe3f6f92ecf4e7e13101aa21ee63f376
   B=4aefc65541bed48aa05912520e72886dc187846900552521fd609684b13bac29
   C=fe89c567605a899a5e59edf16eec50e70085fb989e5c799701285436c723fb0f
   D=3d2e1991a96782483be8a1437ad4e38849152d097c39cc4ec1bfdb5c371b7c79
 
-  $ start_and_wait_for_mononoke_server
-  $ hg clone -q mono:repo repo
-  $ cd repo
-  $ hg -q co master_bookmark
-
-# -------------------- Use the gitexport tool --------------------
-
-
-
-
 Run the tool without passing the old name as an export path
-
-  $ test_gitexport --log-level WARN -p "bar" -p "foo"
+  $ export_paths -B main --log-level WARN -p "bar" -p "foo"
   [WARN] Changeset 4aefc65541bed48aa05912520e72886dc187846900552521fd609684b13bac29 might have created the exported path bar by moving/copying files from a commit that might not be exported (id 4611de5cc4c4aebb12fe004b72e4bfb4fe3f6f92ecf4e7e13101aa21ee63f376).
   [WARN] pre move/copy path: old_bar/file.txt
   [WARN] Changeset 3d2e1991a96782483be8a1437ad4e38849152d097c39cc4ec1bfdb5c371b7c79 might have created the exported path foo by moving/copying files from a commit that might not be exported (id fe89c567605a899a5e59edf16eec50e70085fb989e5c799701285436c723fb0f).
   [WARN] pre move/copy path: old_foo/file.txt
-
-  $ git clone $GIT_BUNDLE_OUTPUT $GIT_REPO
-  Cloning into '$TESTTMP/git_repo'...
-
-  $ diff_hg_and_git_repos
+  $ exported_history
   D
-   foo/file.txt | 1
-  -  old_foo/file.txt | 1
-  -  2 files changed, 1 insertions(+), 1 deletions(-)
-  - 
-  - C
-  -  old_foo/file.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   foo/file.txt | 1 +
+   1 file changed, 1 insertion(+)
   B
-   bar/file.txt | 1
-  -  old_bar/file.txt | 1
-  -  2 files changed, 1 insertions(+), 1 deletions(-)
-  - 
-  - A
-  -  old_bar/file.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  +  1 file changed, 1 insertion(+)
+  
+   bar/file.txt | 1 +
+   1 file changed, 1 insertion(+)

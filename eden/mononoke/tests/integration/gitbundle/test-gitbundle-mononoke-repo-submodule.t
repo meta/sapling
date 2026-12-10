@@ -4,15 +4,20 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+Git repos derive no Mercurial types, which do not support git submodules
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO_SUBMODULE="${TESTTMP}/origin/repo-submodule"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ HG_REPO="${TESTTMP}/repo"
   $ BUNDLE_PATH="${TESTTMP}/repo_bundle.bundle"
 
 Disable Mercurial types as they do not support git submodules
-  $ DISABLED_DERIVED_DATA="filenodes hgchangesets hg_augmented_manifests" setup_common_config blob_files
 
 # Setup submodule git repository
   $ mkdir -p "$GIT_REPO_SUBMODULE"
@@ -58,21 +63,10 @@ Disable Mercurial types as they do not support git submodules
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --generate-bookmarks full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
-  [INFO] GitRepo:$TESTTMP/repo-git commit 3 of 3 - Oid:* => Bid:* (glob)
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(*))) (glob)
-  [INFO] Ref: "refs/tags/empty_tag": Some(ChangesetId(Blake2(da93dc81badd8d407db0f3219ec0ec78f1ef750ebfa95735bb483310371af80c)))
-  [INFO] Ref: "refs/tags/first_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
-  [INFO] Initializing repo: repo
-  [INFO] Initialized repo: repo (1/1)
-  [INFO] All repos initialized. It took: * seconds (glob)
-  [INFO] Bookmark: "heads/master_bookmark": ChangesetId(Blake2(*)) (created) (glob)
-  [INFO] Bookmark: "tags/empty_tag": ChangesetId(Blake2(da93dc81badd8d407db0f3219ec0ec78f1ef750ebfa95735bb483310371af80c)) (created)
-  [INFO] Bookmark: "tags/first_tag": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Regenerate the Git repo out of the Mononoke repo
-  $ mononoke_admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
+  $ admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
 # Ensure that Git considers this a valid bundle
   $ cd $GIT_REPO
   $ git bundle verify -q $BUNDLE_PATH
@@ -87,10 +81,10 @@ Disable Mercurial types as they do not support git submodules
 
 # Get the repository log and verify if its the same as earlier
   $ git log --pretty=format:"%h %an %s %D" > $TESTTMP/new_repo_log
-  $ diff -w $TESTTMP/new_repo_log $TESTTMP/repo_log
+  $ diff -u $TESTTMP/new_repo_log $TESTTMP/repo_log
 
 # Dump all the known Git objects into a file
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
 
 # Ensure that there are no differences between the set of objects by diffing both object list files
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

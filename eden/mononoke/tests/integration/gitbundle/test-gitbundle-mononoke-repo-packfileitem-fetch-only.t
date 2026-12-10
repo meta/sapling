@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
   $ BUNDLE_PATH="${TESTTMP}/repo_bundle.bundle"
@@ -60,7 +64,7 @@
   $ git commit -q -m "Added helper methods for testing"
   $ git tag -a -m "Tag for commit for latest version of tag branch" tag_version
 
-  $ git checkout -q master_bookmark
+  $ git checkout -q main
   $ git merge -q dev_branch test_branch
 
   $ cd "$TESTTMP"
@@ -77,31 +81,10 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --generate-bookmarks full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
-  [INFO] GitRepo:$TESTTMP/repo-git commit 7 of 7 - Oid:e460783b => Bid:73a90516
-  [INFO] Ref: "refs/heads/dev_branch": Some(ChangesetId(Blake2(a2cfb9ade953e1c8f39e4f6d6eca07eb7bf628f25862e13a0c62c6620944e8fd)))
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(73a90516c7d6cc1076e5ef7f51cf7f614a217922d90b45a5e72f196f894c32f8)))
-  [INFO] Ref: "refs/heads/test_branch": Some(ChangesetId(Blake2(73a90516c7d6cc1076e5ef7f51cf7f614a217922d90b45a5e72f196f894c32f8)))
-  [INFO] Ref: "refs/tags/dev_version": Some(ChangesetId(Blake2(a2cfb9ade953e1c8f39e4f6d6eca07eb7bf628f25862e13a0c62c6620944e8fd)))
-  [INFO] Ref: "refs/tags/first_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
-  [INFO] Ref: "refs/tags/release_v1.0": Some(ChangesetId(Blake2(148f9770bac5e4b44df2bf2f551e2e711fb0cecaa6869fce968c6f57dce0987a)))
-  [INFO] Ref: "refs/tags/simple_tag": Some(ChangesetId(Blake2(70d4bcfdbd65ba98d371ca4f117ee64146e342c993e0c753b6e2aab2c1b4c6c2)))
-  [INFO] Ref: "refs/tags/tag_version": Some(ChangesetId(Blake2(73a90516c7d6cc1076e5ef7f51cf7f614a217922d90b45a5e72f196f894c32f8)))
-  [INFO] Initializing repo: repo
-  [INFO] Initialized repo: repo (1/1)
-  [INFO] All repos initialized. It took: * seconds (glob)
-  [INFO] Bookmark: "heads/dev_branch": ChangesetId(Blake2(a2cfb9ade953e1c8f39e4f6d6eca07eb7bf628f25862e13a0c62c6620944e8fd)) (created)
-  [INFO] Bookmark: "heads/master_bookmark": ChangesetId(Blake2(73a90516c7d6cc1076e5ef7f51cf7f614a217922d90b45a5e72f196f894c32f8)) (created)
-  [INFO] Bookmark: "heads/test_branch": ChangesetId(Blake2(73a90516c7d6cc1076e5ef7f51cf7f614a217922d90b45a5e72f196f894c32f8)) (created)
-  [INFO] Bookmark: "tags/dev_version": ChangesetId(Blake2(a2cfb9ade953e1c8f39e4f6d6eca07eb7bf628f25862e13a0c62c6620944e8fd)) (created)
-  [INFO] Bookmark: "tags/first_tag": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
-  [INFO] Bookmark: "tags/release_v1.0": ChangesetId(Blake2(148f9770bac5e4b44df2bf2f551e2e711fb0cecaa6869fce968c6f57dce0987a)) (created)
-  [INFO] Bookmark: "tags/simple_tag": ChangesetId(Blake2(70d4bcfdbd65ba98d371ca4f117ee64146e342c993e0c753b6e2aab2c1b4c6c2)) (created)
-  [INFO] Bookmark: "tags/tag_version": ChangesetId(Blake2(73a90516c7d6cc1076e5ef7f51cf7f614a217922d90b45a5e72f196f894c32f8)) (created)
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Regenerate the Git repo out of the Mononoke repo using stored packfile items and verify that it works
-  $ mononoke_admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH" --packfile-item-inclusion fetch-only
+  $ admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH" --packfile-item-inclusion fetch-only
 # Ensure that Git considers this a valid bundle
   $ cd $GIT_REPO
   $ git bundle verify -q $BUNDLE_PATH
@@ -116,10 +99,10 @@
 
 # Get the repository log and verify if its the same as earlier
   $ git log --pretty=format:"%h %an %s %D" > $TESTTMP/new_repo_log
-  $ diff -w $TESTTMP/new_repo_log $TESTTMP/repo_log
+  $ diff -u $TESTTMP/new_repo_log $TESTTMP/repo_log
 
 # Dump all the known Git objects into a file
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
 
 # Ensure that there are no differences between the set of objects by diffing both object list files
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

@@ -4,12 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ HG_REPO="${TESTTMP}/repo"
   $ BUNDLE_PATH="${TESTTMP}/repo_bundle.bundle"
 
 # Setup git repository
@@ -37,21 +40,10 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
-  [INFO] GitRepo:$TESTTMP/repo-git commit 2 of 2 - Oid:d46416c1 => Bid:fa44539f
-  [INFO] Hg: Sha1(65d52395d5907d3d7db131ac3a8d9e9e2a564009): HgManifestId(HgNodeHash(Sha1(6f475e77c1b34e29046bb4d7bbf8d181bb1db1a8)))
-  [INFO] Hg: Sha1(d46416c10751191818e93a023d9d44db9ffd2513): HgManifestId(HgNodeHash(Sha1(f84a41aa4398ec5494ba1cdfbe1bdc65f29cd8ca)))
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(fa44539fc506e5752424e2a05f43bccff5994cb860ac7a94351fb25baf2079ae)))
-  [INFO] Ref: "refs/tags/empty_tag": Some(ChangesetId(Blake2(fa44539fc506e5752424e2a05f43bccff5994cb860ac7a94351fb25baf2079ae)))
-  [INFO] Initializing repo: repo
-  [INFO] Initialized repo: repo (1/1)
-  [INFO] All repos initialized. It took: * seconds (glob)
-  [INFO] Bookmark: "heads/master_bookmark": ChangesetId(Blake2(fa44539fc506e5752424e2a05f43bccff5994cb860ac7a94351fb25baf2079ae)) (created)
-  [INFO] Bookmark: "tags/empty_tag": ChangesetId(Blake2(fa44539fc506e5752424e2a05f43bccff5994cb860ac7a94351fb25baf2079ae)) (created)
+  $ gitimport -R repo --log-level WARN "$GIT_REPO" --generate-bookmarks full-repo
 
 # Regenerate the Git repo out of the Mononoke repo
-  $ mononoke_admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
+  $ admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
 
 # Ensure that Git considers this a valid bundle
   $ cd $GIT_REPO
@@ -67,18 +59,15 @@
 
 # Get the repository log and verify if its the same as earlier
   $ git log --pretty=format:"%h %an %s %D" > $TESTTMP/new_repo_log
-  $ diff -w $TESTTMP/new_repo_log $TESTTMP/repo_log
-  > d46416c mononoke यह एक और परीक्षा है HEAD -> master_bookmark, tag: empty_tag
-  $TESTTMP.sh: line *: d46416c: command not found (glob)
-  [127]
+  $ diff -u $TESTTMP/new_repo_log $TESTTMP/repo_log
 
 # Print out the log to ensure the commit messages have carried over without data loss
   $ git log --pretty=format:"%h %an %s %D"
-  d46416c mononoke यह एक और परीक्षा है HEAD -> master_bookmark, tag: empty_tag
+  d46416c mononoke यह एक और परीक्षा है HEAD -> main, tag: empty_tag
   65d5239 mononoke मैं परीक्षण कर रहा हूँ  (no-eol)
 
 # Dump all the known Git objects into a file
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
 
 # Ensure that there are no differences between the set of objects by diffing both object list files
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

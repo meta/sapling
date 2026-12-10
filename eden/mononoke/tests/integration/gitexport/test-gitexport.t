@@ -4,14 +4,10 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-Setup configuration
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ . "${TEST_FIXTURES}/gitexport_library.sh"
-  $ cd $TESTTMP
+#debugruntest-compatible
+#require git
 
-
-
-Set some env vars that will be used frequently
+#include "lib-gitexport.t"
 
   $ EXPORT_DIR="export_dir"
   $ EXPORT_SUBDIR="$EXPORT_DIR/subdir_to_export"
@@ -19,8 +15,6 @@ Set some env vars that will be used frequently
   $ INTERNAL_DIR="internal_dir"
   $ SECOND_EXPORT_DIR="second_export_dir"
 
-
-# -------------------------- Create commits --------------------------
   $ testtool_drawdag -R repo --derive-all --no-default-files <<EOF
   > A-B-C-D-E-F-G-H-I-J-K
   > # modify: A "$EXPORT_DIR/B.txt" "File to export"
@@ -50,7 +44,7 @@ Set some env vars that will be used frequently
   > # message: J "Delete internal and exported files"
   > # modify: K "root_file.txt" "Root file"
   > # message: K "Add file to repo root"
-  > # bookmark: K master_bookmark
+  > # bookmark: K main
   > EOF
   A=2b45b0cac2615a6b5f1808161f96eb56376f313b45744ce83fd60931dee1e02b
   B=db859048f5ffc6d47dddd3bbe01e223654e9992537421e4ba13b87a7e0dbcc3c
@@ -64,91 +58,46 @@ Set some env vars that will be used frequently
   J=56abf334447e5deb10163335caf2477aa105a8bee096627de06222f01d45c65d
   K=ca1b7e33632b3b9a89abe7f820b590f1185cf7e187386e9bddf4c1cbe62dc324
 
-  $ start_and_wait_for_mononoke_server
-  $ hg clone -q mono:repo repo
-  $ cd repo
-  $ hg -q co master_bookmark
-
-# -------------------- Use the gitexport tool --------------------
-
-Set location of binary, resources and options (e.g. output path, directories)
-# Path that should be exported to the git repo
-  $ EXPORT_PATHS=($EXPORT_DIR $SECOND_EXPORT_DIR)
-
-
-  $ START_DATE="2023-01-01"
-  $ END_DATE="2023-02-01"
-
-Test the unhappy path: what happens if we provide a bookmark that does not exist?
-We fail with a helpful error message.
-  $ GLOG_minloglevel=5 gitexport -R "repo" -p $EXPORT_DIR --git-output $GIT_BUNDLE_OUTPUT -B i_made_this_up_would_you_believe_it
-  * Starting session with id * (glob)
-  * Execution error: Expected the repo to contain the bookmark: i_made_this_up_would_you_believe_it. It didn't (glob)
+A bookmark that does not exist fails with a helpful error message.
+  $ export_paths -B i_made_this_up_would_you_believe_it --log-level ERROR -p $EXPORT_DIR
+  [ERROR] Execution error: Expected the repo to contain the bookmark: i_made_this_up_would_you_believe_it. It didn't
   Error: Execution failed
   [1]
 
-Run the tool
-  $ test_gitexport --log-level ERROR $(printf -- '-p %s ' "${EXPORT_PATHS[@]}")
-
-
-  $ git clone "$GIT_BUNDLE_OUTPUT" "$GIT_REPO"
-  Cloning into '$TESTTMP/git_repo'...
- 
-  $ diff_hg_and_git_repos
-  - Add file to repo root
-  -  root_file.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
+Export two of the directories.
+  $ export_paths -B main --log-level ERROR -p $EXPORT_DIR -p $SECOND_EXPORT_DIR
+  $ exported_history
   Delete internal and exported files
-   export_dir/subdir_to_export/second_subdir_export.txt | 1
-  -  internal_dir/another_internal.txt | 1
-  -  2 files changed, 0 insertions(+), 2 deletions(-)
-  - 
-  - Modify only file in internal root
-  -  internal_dir/another_internal.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 deletion(-)
   
+   export_dir/subdir_to_export/second_subdir_export.txt | 1 -
+   1 file changed, 1 deletion(-)
   Modify only file in export subdirectory
-   export_dir/subdir_to_export/second_subdir_export.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 insertion(+), 1 deletion(-)
   
+   export_dir/subdir_to_export/second_subdir_export.txt | 2 +-
+   1 file changed, 1 insertion(+), 1 deletion(-)
   Modify only exported file
-   export_dir/B.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 insertion(+), 1 deletion(-)
   
+   export_dir/B.txt | 2 +-
+   1 file changed, 1 insertion(+), 1 deletion(-)
   Modify internal and exported files
-   export_dir/A.txt | 1
-   export_dir/subdir_to_export/exception_from_export_dir.txt | 1
-  -  internal_dir/internal.txt | 2
-  -  3 files changed, 3 insertions(+), 1 deletions(-)
-  +  2 files changed, 2 insertions(+)
   
+   export_dir/A.txt                                          | 1 +
+   export_dir/subdir_to_export/exception_from_export_dir.txt | 1 +
+   2 files changed, 2 insertions(+)
   Create another export directory
-   second_export_dir/another_file.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   second_export_dir/another_file.txt | 1 +
+   1 file changed, 1 insertion(+)
   Add files to all directories
-   export_dir/C.txt | 1
-   export_dir/subdir_to_export/second_subdir_export.txt | 1
-  -  internal_dir/another_internal.txt | 1
-  -  3 files changed, 3 insertions(+), 0 deletions(-)
-  +  2 files changed, 2 insertions(+)
   
+   export_dir/C.txt                                     | 1 +
+   export_dir/subdir_to_export/second_subdir_export.txt | 1 +
+   2 files changed, 2 insertions(+)
   Add subdirectory to export dir
-   export_dir/subdir_to_export/export_file_in_subdir.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  - Add file to internal_dir
-  -  internal_dir/internal.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   export_dir/subdir_to_export/export_file_in_subdir.txt | 1 +
+   1 file changed, 1 insertion(+)
   Add files to export dir
-   export_dir/B.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  +  1 file changed, 1 insertion(+)
+  
+   export_dir/B.txt | 1 +
+   1 file changed, 1 insertion(+)

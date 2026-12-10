@@ -4,12 +4,10 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-Setting up a simple scenario for the gitexport tool
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ . "${TEST_FIXTURES}/gitexport_library.sh"
-  $ cd $TESTTMP
+#debugruntest-compatible
+#require git
 
-Set some env vars that will be used frequently
+#include "lib-gitexport.t"
 
   $ OLD_EXPORT_DIR="old_export_dir"
   $ EXPORT_DIR="export_dir"
@@ -32,7 +30,6 @@ Set some env vars that will be used frequently
 #   **Expectation:** no warning is printed (because the export path is not being created) and `copy_from` field **is set and references the new parent**.
 # Commit K: source is exported and destination is **NOT**.
 #   **Expectation:** nothing happens because destination is not exported, so this file change will be ignored by the multi mover.
-
 
 # NOTE: Creating a history where there's an irrelevant commit (commit D)
 # between one that modifies files in the old export path name (commit C) and
@@ -67,7 +64,7 @@ Set some env vars that will be used frequently
   > # message: J "Delete internal and exported files"
   > # copy: K "root_file.txt" "Copied from export file" J "$EXPORT_DIR/B.txt"
   > # message: K "Add file to repo root"
-  > # bookmark: K master_bookmark
+  > # bookmark: K main
   > EOF
   A=e954e5fb1ffc69119df10c1ed3218c1f28a32a1951d77367c868a57eb0ae8f53
   B=396a68afccbbf0d39c9be52eff16b3e87026de18468d15ee0e7dca9b33b97c2c
@@ -81,148 +78,69 @@ Set some env vars that will be used frequently
   J=4dd08e820f8c8ad0ba3acc01018ba53d98e98b99da1d40f5767f3185657212c5
   K=5281096a3beb73fb6530c3fe4f25e7ae184822df90bc91942b33987103bf192f
 
-  $ start_and_wait_for_mononoke_server
-  $ hg clone -q mono:repo repo
-  $ cd repo
-  $ hg -q co master_bookmark
-
-# -------------------- Use the gitexport tool --------------------
-
-
 Run the tool without passing the old name as an export path
-
-  $ test_gitexport --log-level WARN -p "$EXPORT_DIR"
+  $ export_paths -B main --log-level WARN -p "$EXPORT_DIR"
   [WARN] Changeset 6fc3f51f797aecf2a419fb70362d7da614bf5a7c1fc7ca067af0bdccff817493 might have created the exported path export_dir by moving/copying files from a commit that might not be exported (id 659ed19d0148b13710d4d466e39a5d86d52e6dabfe3becd8dbfb7e02fe327abc).
   [WARN] pre move/copy path: old_export_dir/B.txt
-
-  $ git clone $GIT_BUNDLE_OUTPUT $GIT_REPO
-  Cloning into '$TESTTMP/git_repo'...
- 
-  $ diff_hg_and_git_repos
-  - Add file to repo root
-  -  root_file.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
+  $ exported_history
   Delete internal and exported files
-   export_dir/second_subdir_export.txt | 1
-  -  internal_dir/another_internal.txt | 1
-  -  2 files changed, 0 insertions(+), 2 deletions(-)
-  - 
-  - Modify only file in internal root
-  -  internal_dir/another_internal.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 deletion(-)
   
+   export_dir/second_subdir_export.txt | 1 -
+   1 file changed, 1 deletion(-)
   Modify only file in export directory
-   export_dir/second_subdir_export.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   export_dir/second_subdir_export.txt | 1 +
+   1 file changed, 1 insertion(+)
   Modify only exported file
-   export_dir/B.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 insertion(+), 1 deletion(-)
   
+   export_dir/B.txt | 2 +-
+   1 file changed, 1 insertion(+), 1 deletion(-)
   Modify internal and exported files
-   export_dir/A.txt | 1
-  -  internal_dir/copied_internal.txt | 1
-  -  2 files changed, 2 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   export_dir/A.txt | 1 +
+   1 file changed, 1 insertion(+)
   Rename export directory
-   export_dir/B.txt | 1
-   export_dir/C.txt | 1
-  -  old_export_dir/B.txt | 1
-  -  old_export_dir/C.txt | 1
-  -  4 files changed, 2 insertions(+), 2 deletions(-)
-  - 
-  - Add file to internal_dir
-  -  internal_dir/internal.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  - Modify files in both directories
-  -  internal_dir/another_internal.txt | 1
-  -  old_export_dir/C.txt | 2
-  -  2 files changed, 2 insertions(+), 1 deletions(-)
-  - 
-  - Add another export file
-  -  old_export_dir/C.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  - Add files to export dir before rename
-  -  old_export_dir/B.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  +  2 files changed, 2 insertions(+)
-
+  
+   export_dir/B.txt | 1 +
+   export_dir/C.txt | 1 +
+   2 files changed, 2 insertions(+)
 
 Run the tool and pass the old name manually as an export path using the bounded export paths file arg
-
-  $ BOUNDED_EXPORT_PATHS_FILE=$TESTTMP/bounded_export_paths.json
-  $ echo '[ { "paths": '["\"$OLD_EXPORT_DIR\""]', "head": { "ID": '"\"$E\""' }  } ]' > $BOUNDED_EXPORT_PATHS_FILE
-
-  $ test_gitexport --log-level ERROR -p $EXPORT_DIR -f "$BOUNDED_EXPORT_PATHS_FILE"
-
-  $ git clone $GIT_BUNDLE_OUTPUT $GIT_REPO
-  Cloning into '$TESTTMP/git_repo'...
-  $ diff_hg_and_git_repos
-  - Add file to repo root
-  -  root_file.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
+  $ cat > bounded_export_paths.json <<EOF
+  > [{"paths": ["$OLD_EXPORT_DIR"], "head": {"ID": "$E"}}]
+  > EOF
+  $ export_paths -B main --log-level ERROR -p $EXPORT_DIR -f bounded_export_paths.json
+  $ exported_history
   Delete internal and exported files
-   export_dir/second_subdir_export.txt | 1
-  -  internal_dir/another_internal.txt | 1
-  -  2 files changed, 0 insertions(+), 2 deletions(-)
-  - 
-  - Modify only file in internal root
-  -  internal_dir/another_internal.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 deletion(-)
   
+   export_dir/second_subdir_export.txt | 1 -
+   1 file changed, 1 deletion(-)
   Modify only file in export directory
-   export_dir/second_subdir_export.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   export_dir/second_subdir_export.txt | 1 +
+   1 file changed, 1 insertion(+)
   Modify only exported file
-   export_dir/B.txt | 2
-  -  1 files changed, 1 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 insertion(+), 1 deletion(-)
   
+   export_dir/B.txt | 2 +-
+   1 file changed, 1 insertion(+), 1 deletion(-)
   Modify internal and exported files
-   export_dir/A.txt | 1
-  -  internal_dir/copied_internal.txt | 1
-  -  2 files changed, 2 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   export_dir/A.txt | 1 +
+   1 file changed, 1 insertion(+)
   Rename export directory
-  -  export_dir/B.txt | 1
-  -  export_dir/C.txt | 1
-  -  old_export_dir/B.txt | 1
-  -  old_export_dir/C.txt | 1
-  -  4 files changed, 2 insertions(+), 2 deletions(-)
-  - 
-  - Add file to internal_dir
-  -  internal_dir/internal.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  {old_export_dir => export_dir}/B.txt | 0
-  +  {old_export_dir => export_dir}/C.txt | 0
-  +  2 files changed, 0 insertions(+), 0 deletions(-)
   
+   {old_export_dir => export_dir}/B.txt | 0
+   {old_export_dir => export_dir}/C.txt | 0
+   2 files changed, 0 insertions(+), 0 deletions(-)
   Modify files in both directories
-  -  internal_dir/another_internal.txt | 1
-   old_export_dir/C.txt | 2
-  -  2 files changed, 2 insertions(+), 1 deletions(-)
-  +  1 file changed, 1 insertion(+), 1 deletion(-)
   
+   old_export_dir/C.txt | 2 +-
+   1 file changed, 1 insertion(+), 1 deletion(-)
   Add another export file
-   old_export_dir/C.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  +  1 file changed, 1 insertion(+)
   
+   old_export_dir/C.txt | 1 +
+   1 file changed, 1 insertion(+)
   Add files to export dir before rename
-   old_export_dir/B.txt | 1
-  -  1 files changed, 1 insertions(+), 0 deletions(-)
-  - 
-  +  1 file changed, 1 insertion(+)
+  
+   old_export_dir/B.txt | 1 +
+   1 file changed, 1 insertion(+)
