@@ -1349,6 +1349,10 @@ pub struct HookConfig {
     pub options: Option<String>,
     /// Whether this hook is log-only
     pub log_only: bool,
+    /// Whether the other hooks only check changesets this hook accepts. It
+    /// runs before them, and when it rejects a changeset and is not log-only,
+    /// they skip that changeset.
+    pub prerequisite: bool,
     /// The hook's name, as configured.
     pub name: String,
     /// Replacement text for the hook's messages, keyed by message name

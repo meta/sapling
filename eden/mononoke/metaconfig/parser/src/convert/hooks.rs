@@ -99,6 +99,7 @@ fn convert_hook_definition(name: &str, definition: RawHookDefinition) -> Result<
             bypasses,
             options: definition.options_json,
             log_only: definition.log_only.unwrap_or_default(),
+            prerequisite: definition.prerequisite.unwrap_or_default(),
             name: name.to_owned(),
             messages: definition
                 .messages
@@ -233,6 +234,7 @@ mod tests {
                         commit_message: Some("@allow-large-files".to_owned()),
                         ..Default::default()
                     }]),
+                    prerequisite: Some(true),
                     ..Default::default()
                 },
                 "off".to_owned() => RawHookDefinition {
@@ -256,6 +258,7 @@ mod tests {
         assert_eq!(hooks[0].name, "limit");
         assert_eq!(hooks[0].implementation, "limit_filesize");
         assert_eq!(hooks[0].config.bypasses.len(), 1);
+        assert!(hooks[0].config.prerequisite);
 
         let [all, protected, master] = &bookmarks[..] else {
             panic!("expected two rules and the old entry, got {bookmarks:?}");

@@ -320,6 +320,7 @@ impl Convert for RawHookConfig {
             bypasses,
             options: self.config_json,
             log_only: self.log_only.unwrap_or_default(),
+            prerequisite: self.prerequisite.unwrap_or_default(),
             name: self.name.clone(),
             messages: self.messages.unwrap_or_default(),
             strings: self.config_strings.unwrap_or_default(),

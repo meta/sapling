@@ -462,6 +462,7 @@ fn hook_definition(hook: RawHookConfig) -> Result<RawHookDefinition> {
             .filter(|implementation| *implementation != hook.name),
         options_json,
         log_only: hook.log_only.filter(|log_only| *log_only),
+        prerequisite: hook.prerequisite.filter(|prerequisite| *prerequisite),
         messages: hook
             .messages
             .map(|messages| messages.into_iter().collect())
@@ -1176,6 +1177,7 @@ fn normalised_hook(hook: &HookParams) -> (String, Option<Value>, HookConfig) {
     let rest = HookConfig {
         bypasses: hook.config.bypasses.clone(),
         log_only: hook.config.log_only,
+        prerequisite: hook.config.prerequisite,
         name: hook.config.name.clone(),
         messages: hook.config.messages.clone(),
         ..Default::default()

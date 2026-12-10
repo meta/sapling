@@ -1375,6 +1375,7 @@ mod test {
             name="hook1"
             bypass_commit_string="@allow_hook1"
             config_json = "{\"test\": \"abcde\"}"
+            prerequisite=true
             messages = { rejected = "Rejected ${path}" }
 
             [[hooks]]
@@ -1702,6 +1703,7 @@ mod test {
                             ],
                             options: Some(r#"{"test": "abcde"}"#.to_string()),
                             log_only: false,
+                            prerequisite: true,
                             name: "hook1".to_string(),
                             messages: hashmap! {
                                 "rejected".into() => "Rejected ${path}".into(),
@@ -1721,6 +1723,7 @@ mod test {
                             bypasses: vec![],
                             options: None,
                             log_only: true,
+                            prerequisite: false,
                             name: "hook2a".to_string(),
                             messages: hashmap! {},
                             strings: hashmap! {},
