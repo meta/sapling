@@ -10,6 +10,7 @@
 mod app;
 pub mod args;
 mod builder;
+mod debug_socket;
 mod extension;
 pub mod monitoring;
 mod pager;
@@ -19,6 +20,9 @@ mod server_status;
 
 pub use app::MononokeApp;
 pub use builder::MononokeAppBuilder;
+pub use debug_socket::DebugCommands;
+pub use debug_socket::DebugRegistration;
+pub use debug_socket::ReloadError;
 pub use extension::AppExtension;
 pub use repos::MononokeService;
 pub use repos_manager::MononokeReposManager;

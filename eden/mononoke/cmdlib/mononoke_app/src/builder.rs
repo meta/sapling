@@ -64,6 +64,7 @@ use tokio::runtime::Runtime;
 use crate::app::MononokeApp;
 use crate::args::AclArgs;
 use crate::args::ConfigArgs;
+use crate::args::DebugSocketArgs;
 use crate::args::GFlagsArgs;
 use crate::args::JustKnobsArgs;
 use crate::args::MysqlArgs;
@@ -286,6 +287,7 @@ impl MononokeAppBuilder {
             let long_about = app.get_long_about().cloned();
 
             app = RuntimeArgs::augment_args_for_update(app);
+            app = DebugSocketArgs::augment_args_for_update(app);
             app = EnvironmentArgs::augment_args_for_update(app);
             for (_type_id, ext) in self.extensions.iter() {
                 app = ext.augment_args(app);
@@ -328,6 +330,7 @@ impl MononokeAppBuilder {
 
         let runtime_args = RuntimeArgs::from_arg_matches(&args)?;
         let runtime = create_runtime(&runtime_args)?;
+        let debug_socket_args = DebugSocketArgs::from_arg_matches(&args)?;
 
         let env_args = EnvironmentArgs::from_arg_matches(&args)?;
         let config_mode = env_args.config_args.mode();
@@ -342,7 +345,7 @@ impl MononokeAppBuilder {
             "A repo filter can't be used on a sharded job: ShardManager decides its repos"
         );
 
-        MononokeApp::new(
+        let app = MononokeApp::new(
             self.fb,
             config_mode,
             self.default_service,
@@ -350,7 +353,11 @@ impl MononokeAppBuilder {
             runtime,
             env,
             extension_args.into_iter().collect(),
-        )
+        )?;
+        if let Some(path) = &debug_socket_args.debug_socket {
+            app.serve_debug_commands(path)?;
+        }
+        Ok(app)
     }
 
     fn build_environment(

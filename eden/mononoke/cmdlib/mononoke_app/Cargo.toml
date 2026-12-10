@@ -59,6 +59,7 @@ request_context_ext = { version = "0.1.0", path = "../../common/rust/request_con
 running = { version = "0.1.0", path = "../../common/running" }
 sapling-clientinfo = { version = "0.1.0", path = "../../../scm/lib/clientinfo" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
+serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 services = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 shutdown_timeout = { version = "0.1.0", path = "shutdown_timeout" }
 sql_ext = { version = "0.1.0", path = "../../common/rust/sql_ext" }
@@ -70,7 +71,7 @@ tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

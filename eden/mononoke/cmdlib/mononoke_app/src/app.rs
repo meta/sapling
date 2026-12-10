@@ -84,6 +84,8 @@ use crate::args::MultiRepoArgs;
 use crate::args::RepoArg;
 use crate::args::RepoBlobstoreArgs;
 use crate::args::SourceAndTargetRepoArgs;
+use crate::debug_socket;
+use crate::debug_socket::DebugCommands;
 use crate::extension::AppExtension;
 use crate::extension::AppExtensionArgsBox;
 use crate::extension::BoxedAppExtensionArgs;
@@ -108,6 +110,7 @@ pub struct MononokeApp {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     quiescing: Arc<AtomicBool>,
+    debug_commands: DebugCommands,
 }
 
 impl BaseApp for MononokeApp {
@@ -146,6 +149,7 @@ impl MononokeApp {
             configs,
             repo_factory,
             quiescing: Arc::new(AtomicBool::new(false)),
+            debug_commands: DebugCommands::default(),
         })
     }
 
@@ -162,6 +166,17 @@ impl MononokeApp {
             "Extension {} arguments not found (was it registered with MononokeApp?)",
             std::any::type_name::<Ext>(),
         ))
+    }
+
+    /// The debug commands this app serves on `--debug-socket`. Components
+    /// extend them by registering reloads.
+    pub fn debug_commands(&self) -> &DebugCommands {
+        &self.debug_commands
+    }
+
+    /// Serves this app's debug commands on a Unix domain socket at `path`.
+    pub(crate) fn serve_debug_commands(&self, path: &Path) -> Result<()> {
+        debug_socket::serve(path, self.debug_commands.clone(), &self.env.runtime)
     }
 
     /// Start the monitoring server for the provided service.

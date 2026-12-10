@@ -10,6 +10,7 @@ use anyhow::format_err;
 
 mod acl;
 mod changeset;
+mod debug_socket;
 mod derived_data;
 mod diff;
 mod gflags;
@@ -28,6 +29,7 @@ pub use acl::AclArgs;
 pub use changeset::ChangesetArgs;
 pub use config_args::ConfigArgs;
 pub use config_args::ConfigMode;
+pub use debug_socket::DebugSocketArgs;
 pub use derived_data::DerivedDataArgs;
 pub use derived_data::MultiDerivedDataArgs;
 pub use diff::RemoteDiffArgs;
