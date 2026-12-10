@@ -14,11 +14,12 @@ constexpr const char* kDisablePrivHelperHardeningPath{
 
 /**
  * Check the root-controlled rollback marker and minimum supported kernel.
- * The marker restores legacy mount operations, cleanup, mount flags, request
- * validation, and startup owner selection. It intentionally disables security
- * checks; ordinary syscall errors never enable rollback.
- * Stop EdenFS and wait for its helper to exit before changing the marker, then
- * start EdenFS again. Owner IDs and existing mount flags cannot change live.
+ * The marker restores legacy mount operations, cleanup, request validation,
+ * and startup owner selection. FUSE/NFS mount creation retains nodev and
+ * nosuid. It intentionally disables security checks; ordinary syscall errors
+ * never enable rollback. Stop EdenFS and wait for its helper to exit before
+ * changing the marker, then start EdenFS again. Owner IDs and existing mount
+ * flags cannot change live.
  */
 bool disablePrivHelperHardening();
 

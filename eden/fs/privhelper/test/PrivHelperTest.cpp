@@ -1086,7 +1086,7 @@ TEST(PrivHelperMountFlagsTest, initialFuseMountHasAnExplicitNodevFlag) {
   });
 }
 
-TEST(PrivHelperRollbackTest, legacyFuseMountOmitsNodevAndForwardsTheType) {
+TEST(PrivHelperRollbackTest, legacyFuseMountKeepsNodevAndForwardsTheType) {
   if (access("/dev/fuse", R_OK | W_OK) != 0) {
     GTEST_SKIP() << "/dev/fuse is unavailable";
   }
@@ -1116,8 +1116,7 @@ TEST(PrivHelperRollbackTest, legacyFuseMountOmitsNodevAndForwardsTheType) {
       checkUnixError(statvfs(dir.path().c_str(), &flags));
       EXPECT_NE(0, flags.f_flag & ST_NOSUID);
       EXPECT_EQ(readOnly, (flags.f_flag & ST_RDONLY) != 0);
-      // FIXME: Rollback must not allow device nodes in caller-served mounts.
-      EXPECT_EQ(0, flags.f_flag & ST_NODEV);
+      EXPECT_NE(0, flags.f_flag & ST_NODEV);
       response = client.sendAndRecv(
           PrivHelperConn::serializeUnmountRequest(2, dir.path().string(), {}));
       PrivHelperConn::parseEmptyResponse(
