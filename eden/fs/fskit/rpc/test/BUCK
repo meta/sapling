@@ -31,6 +31,7 @@ cpp_unittest(
         "fbsource//xplat/folly:portability",
         "fbsource//xplat/folly/futures:core",
         "fbsource//xplat/folly/io:iobuf",
+        "fbsource//xplat/folly/system:thread_name",
         "//eden/common/utils:process_info_cache",
         "//eden/fs/fskit:dispatcher",
         "//eden/fs/fskit/rpc:fskit_rpc_proto-cpp",

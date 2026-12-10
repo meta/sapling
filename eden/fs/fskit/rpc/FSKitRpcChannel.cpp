@@ -13,6 +13,7 @@
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/thread_factory/InitThreadFactory.h>
 #include <folly/executors/thread_factory/NamedThreadFactory.h>
+#include <folly/futures/Future.h>
 #include <folly/io/IOBuf.h>
 #include <folly/logging/xlog.h>
 #include <folly/small_vector.h>
@@ -48,8 +49,9 @@
 namespace facebook::eden {
 namespace {
 
-// Each dispatch thread blocks on one request, so this bounds the mount's
-// operation concurrency. FuseChannel uses the same worker count.
+// A dispatch thread serves a request until its result is ready or pending,
+// and writes the replies of pending ones later. FuseChannel uses the same
+// worker count.
 constexpr size_t kDispatchThreadCount = 16;
 // The smallest limit on requests in flight. The extension keeps a few dozen
 // requests outstanding when its background queues are full, and each request
@@ -809,7 +811,8 @@ FSKitRpcChannel::FSKitRpcChannel(
       peerTimeout_{peerTimeout},
       takeoverState_{std::move(takeoverState)} {
   // FSKit always has a limit: the dispatch queue is unbounded, so nothing
-  // else bounds the requests that were read and not answered.
+  // else bounds the requests that were read and not answered. The session
+  // end also waits for those requests.
   maximumRequestsInFlight_ =
       std::max(maximumInFlightRequests, kMinimumRequestsInFlight);
 #ifdef SO_NOSIGPIPE
@@ -1264,12 +1267,18 @@ void FSKitRpcChannel::processSession() {
     closeFences();
   } else {
     requestStop();
-    // The peer can't acknowledge anything anymore, and the join below can wait
-    // for a request that waits on a fetch. Failing here also stops the queue,
-    // so a request that is still running queues nothing and its fence fails
-    // at once.
+    // The peer can't acknowledge anything anymore, and the wait below can
+    // last as long as a request that waits on a fetch. Failing here also
+    // stops the queue, so a request that is still running queues nothing and
+    // its fence fails at once.
     failInvalidations();
   }
+  // A request that is still queued here could go pending while the pool is
+  // joined, when the pool no longer hands out keep-alive tokens. So the
+  // requests go first, on every path: after a takeover too, so that none
+  // queues an invalidation after the queue stops below or writes on a socket
+  // that has moved.
+  waitForRequests();
   dispatchPool_->join();
   dispatchPool_.reset();
   std::optional<FSKitInvalidationSequences> handOver;
@@ -1280,6 +1289,21 @@ void FSKitRpcChannel::processSession() {
     }
   }
   finishSession(handOver);
+}
+
+/**
+ * Returns once no request is left. Each one counts in requestsInFlight_ from
+ * the read of its frame until it is destroyed, and only this thread reads
+ * frames.
+ */
+void FSKitRpcChannel::waitForRequests() {
+  const auto inFlight = requestsInFlight_.load(std::memory_order_acquire);
+  if (inFlight == 0) {
+    return;
+  }
+  XLOGF(
+      INFO, "FSKit RPC session is waiting for {} requests to finish", inFlight);
+  waitForRequestsInFlight(0);
 }
 
 void FSKitRpcChannel::serveRequest(std::unique_ptr<Request> request) {
@@ -1296,13 +1320,26 @@ void FSKitRpcChannel::serveRequest(std::unique_ptr<Request> request) {
   }
   auto reply =
       makeImmediateFutureWith([&] { return handleOperation(*request); });
+  const bool ready = reply.isReady();
   if (dispatcher_) {
     dispatcher_->getStats()->increment(
-        reply.isReady() ? &FSKitStats::rpcDispatchImmediate
-                        : &FSKitStats::rpcDispatchDeferred);
+        ready ? &FSKitStats::rpcDispatchImmediate
+              : &FSKitStats::rpcDispatchDeferred);
   }
-  // Waits on this thread for a result that is not ready.
-  finishRequest(*request, std::move(reply).getTry());
+  if (ready) {
+    finishRequest(*request, std::move(reply).getTry());
+    return;
+  }
+  // The rest of the handler and the reply run on the dispatch pool and not
+  // on the thread that completes the fetch: the reply write can block on
+  // the peer.
+  // TODO: a small executor before the pool if the rig shows these tasks matter.
+  folly::futures::detachOn(
+      dispatchPool_.get(),
+      std::move(reply).semi().defer(
+          [this, request = std::move(request)](folly::Try<Reply>&& result) {
+            finishRequest(*request, std::move(result));
+          }));
 }
 
 ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleOperation(

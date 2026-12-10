@@ -972,7 +972,8 @@ struct ConfigManagerStats : StatsGroup<ConfigManagerStats> {
  * Requests that FSKit mounts serve over the RPC channel (see FSKitRpcChannel).
  */
 struct FSKitStats : StatsGroup<FSKitStats> {
-  // How long a request waited in the RPC dispatch queue for a thread.
+  // How long a task waited in the RPC dispatch queue for a thread: a request,
+  // or a step of one that waited on a fetch.
   Counter rpcQueueWait{"fskit.rpc.queue_us"};
   // Times the RPC reader stopped reading because the request limit was
   // reached (fschannel:max-inflight-requests).

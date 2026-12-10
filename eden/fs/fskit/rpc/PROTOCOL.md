@@ -67,9 +67,10 @@ three size limits. The mount fails when this exchange cannot complete.
 and sixteen dispatch workers, the same count as FuseChannel. Once
 `fschannel:max-inflight-requests` requests (80 or more) are unanswered, it
 holds the next request it reads and reads nothing behind it until one of them
-finishes. Replies are written under one lock and may complete out of
-request order. A valid opcode that the channel does not serve returns
-`EOPNOTSUPP`. Malformed frames close the session.
+finishes. A request that waits on a fetch holds no worker. Its reply is
+written from a continuation. Replies are written under one lock and may
+complete out of request order. A valid opcode that the channel does not serve
+returns `EOPNOTSUPP`. Malformed frames close the session.
 
 The Swift `FSKitRpcClient` performs the Hello exchange during connection,
 matches replies by request ID, uses a 120-second default timeout, and wakes all

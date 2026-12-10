@@ -87,6 +87,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   void invalidateEntry(InodeNumber parent, PathComponentPiece name) override;
 
  private:
+  friend class FSKitRpcChannelTest;
+
   ~FSKitRpcChannel() override;
 
   class SessionReader;
@@ -145,6 +147,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   };
 
   void processSession();
+  void waitForRequests();
   void waitForRequestsInFlight(size_t count);
   void serveRequest(std::unique_ptr<Request> request);
   ImmediateFuture<Reply> handleOperation(Request& request);

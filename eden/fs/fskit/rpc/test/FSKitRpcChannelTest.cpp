@@ -11,6 +11,7 @@
 #include <folly/Portability.h>
 #include <folly/futures/Future.h>
 #include <folly/io/IOBuf.h>
+#include <folly/system/ThreadName.h>
 #include <gtest/gtest.h>
 
 #include <dirent.h>
@@ -82,9 +83,8 @@ class MetadataDispatcher final : public FSKitDispatcher {
       InodeNumber ino,
       const ObjectFetchContextPtr& /*context*/) override {
     std::unique_lock lock{mutex_};
+    getattrThreads_.push_back(folly::getCurrentThreadName().value_or(""));
     if (ino == InodeNumber{kBlockedInode}) {
-      ++blockedGetattrsStarted_;
-      blockedGetattrsCondition_.notify_all();
       blockedGetattrsCondition_.wait(
           lock, [this] { return blockedGetattrsReleased_; });
       return child_;
@@ -425,7 +425,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
     {
       std::unique_lock lock{mutex_};
       if (ino == InodeNumber{kBlockedReclaimInode}) {
-        reclaimBlocked_ = true;
+        ++blockedReclaimsStarted_;
         blockedReclaimsCondition_.notify_all();
         blockedReclaimsCondition_.wait(
             lock, [this] { return blockedReclaimsReleased_; });
@@ -435,10 +435,10 @@ class MetadataDispatcher final : public FSKitDispatcher {
     reclaimedCondition_.notify_all();
   }
 
-  bool waitForBlockedReclaim(std::chrono::milliseconds timeout = 10s) {
+  bool waitForBlockedReclaim(size_t count = 1) {
     std::unique_lock lock{mutex_};
     return blockedReclaimsCondition_.wait_for(
-        lock, timeout, [this] { return reclaimBlocked_; });
+        lock, 10s, [&] { return blockedReclaimsStarted_ >= count; });
   }
 
   void releaseBlockedReclaims() {
@@ -461,12 +461,6 @@ class MetadataDispatcher final : public FSKitDispatcher {
     });
   }
 
-  bool waitForBlockedGetattrs(size_t count) {
-    std::unique_lock lock{mutex_};
-    return blockedGetattrsCondition_.wait_for(
-        lock, 10s, [&] { return blockedGetattrsStarted_ >= count; });
-  }
-
   std::vector<std::pair<uint64_t, uint64_t>> reclaims() {
     std::lock_guard guard{mutex_};
     return reclaimed_;
@@ -487,6 +481,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
 
   int unlinks() const {
     return unlinks_;
+  }
+
+  // The name of the thread that made each getattr() call, in order.
+  std::vector<std::string> getattrThreads() {
+    std::lock_guard guard{mutex_};
+    return getattrThreads_;
   }
 
   void releaseBlockedGetattrs() {
@@ -520,6 +520,23 @@ class MetadataDispatcher final : public FSKitDispatcher {
 
   void completePendingCall(size_t index) {
     takePendingCall(index).setValue();
+  }
+
+  // Fulfils every open call, oldest first.
+  void completePendingCalls() {
+    std::vector<folly::Promise<folly::Unit>> calls;
+    {
+      std::lock_guard guard{mutex_};
+      for (auto& call : pendingCalls_) {
+        if (call) {
+          calls.push_back(std::move(*call));
+          call.reset();
+        }
+      }
+    }
+    for (auto& call : calls) {
+      call.setValue();
+    }
   }
 
   void failPendingCall(size_t index, folly::exception_wrapper error) {
@@ -615,12 +632,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
   ReaddirRes lastReaddirPage_{{}, 0, false};
   size_t lastReaddirPageSize_{0};
   std::mutex mutex_;
+  std::vector<std::string> getattrThreads_;
   std::condition_variable reclaimedCondition_;
   std::condition_variable blockedGetattrsCondition_;
-  size_t blockedGetattrsStarted_{0};
   bool blockedGetattrsReleased_{false};
   std::condition_variable blockedReclaimsCondition_;
-  bool reclaimBlocked_{false};
+  size_t blockedReclaimsStarted_{0};
   bool blockedReclaimsReleased_{false};
   std::condition_variable pendingCallsCondition_;
   std::vector<std::optional<folly::Promise<folly::Unit>>> pendingCalls_;
@@ -717,6 +734,8 @@ Response readResponse(int fd) {
   }
   return Response{decoded.header, std::move(payload), std::move(raw)};
 }
+
+} // namespace
 
 class FSKitRpcChannelTest : public ::testing::Test {
  protected:
@@ -852,6 +871,15 @@ class FSKitRpcChannelTest : public ::testing::Test {
     ASSERT_TRUE(dispatcher_->waitForReclaim(kReadMarkInode, readMarks_));
   }
 
+  void waitForInFlightWaiter() {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!channel_->inFlightWaiter_.load()) {
+      ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+          << "session did not start waiting for in-flight requests";
+      /* sleep override */ std::this_thread::sleep_for(1ms);
+    }
+  }
+
   std::string helloPayload() {
     fskit::rpc::v1::HelloRequest hello;
     hello.set_minimum_version(1);
@@ -903,6 +931,8 @@ class FSKitRpcChannelTest : public ::testing::Test {
   std::unique_ptr<FSKitRpcChannel, FsChannelDeleter> channel_;
   std::optional<FsChannel::StopFuture> stopFuture_;
 };
+
+namespace {
 
 class FSKitRpcChannelTimeoutTest : public FSKitRpcChannelTest {
  protected:
@@ -1315,18 +1345,20 @@ TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchThreadsAreBusy) {
 TEST_F(FSKitRpcChannelTest, queueWaitIsRecorded) {
   completeHello();
   const auto countBefore = counter(*dispatcher_, "fskit.rpc.queue_us.count");
-  // Busy every dispatch thread so the Ping waits in the queue.
+  // Reclaims with request IDs run on the dispatch pool and reply without
+  // queuing continuations, so only the Ping adds a sample after release.
   constexpr uint64_t kDispatchThreads = 16;
-  fskit::rpc::v1::GetAttributesRequest getattrRequest;
-  getattrRequest.set_inode(kBlockedInode);
-  const auto getattrPayload = getattrRequest.SerializeAsString();
+  fskit::rpc::v1::ReclaimRequest reclaim;
+  auto* reference = reclaim.add_references();
+  reference->set_inode(kBlockedReclaimInode);
+  reference->set_count(1);
+  const auto payload = reclaim.SerializeAsString();
   for (uint64_t requestId = 1; requestId <= kDispatchThreads; ++requestId) {
     writeAll(
         clientSocket_.fd(),
-        makeFrame(
-            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+        makeFrame(fskit::rpc::Opcode::Reclaim, requestId, payload));
   }
-  ASSERT_TRUE(dispatcher_->waitForBlockedGetattrs(kDispatchThreads));
+  ASSERT_TRUE(dispatcher_->waitForBlockedReclaim(kDispatchThreads));
   const auto countBeforePing =
       counter(*dispatcher_, "fskit.rpc.queue_us.count");
   ASSERT_EQ(kDispatchThreads, countBeforePing - countBefore);
@@ -1336,7 +1368,7 @@ TEST_F(FSKitRpcChannelTest, queueWaitIsRecorded) {
   ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
 
   /* sleep override */ std::this_thread::sleep_for(250ms);
-  dispatcher_->releaseBlockedGetattrs();
+  dispatcher_->releaseBlockedReclaims();
   for (uint64_t reply = 0; reply < kDispatchThreads + 1; ++reply) {
     ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
     EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
@@ -1552,6 +1584,204 @@ TEST_F(FSKitRpcChannelTest, pendingReadLinkStatsAfterTheTarget) {
   ASSERT_TRUE(readLinkResponse.ParseFromString(readLinkFrame.payload));
   EXPECT_EQ("target", readLinkResponse.target());
   EXPECT_TRUE(readLinkResponse.has_attributes());
+}
+
+TEST_F(FSKitRpcChannelTest, pendingRequestsHoldNoDispatchThread) {
+  completeHello();
+  // Twice as many as there are dispatch threads.
+  constexpr uint64_t kRequests = 32;
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kPendingInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  std::set<uint64_t> expectedReplies;
+  for (uint64_t requestId = 1; requestId <= kRequests; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+    expectedReplies.insert(requestId);
+  }
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(kRequests));
+
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 100));
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto ping = readResponse(clientSocket_.fd());
+  EXPECT_EQ(100, ping.header.requestId);
+  EXPECT_EQ(0, ping.header.error);
+
+  for (size_t call = kRequests; call > 0; --call) {
+    dispatcher_->completePendingCall(call - 1);
+  }
+  std::set<uint64_t> replies;
+  for (uint64_t reply = 0; reply < kRequests; ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    const auto response = readResponse(clientSocket_.fd());
+    EXPECT_EQ(0, response.header.error);
+    replies.insert(response.header.requestId);
+  }
+  EXPECT_EQ(expectedReplies, replies);
+}
+
+TEST_F(FSKitRpcChannelLimitTest, pendingRequestsCountAgainstTheLimit) {
+  completeHello();
+  constexpr uint64_t kLimit = 80;
+  constexpr uint64_t kPingId = 100;
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kPendingInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  std::set<uint64_t> expectedReplies;
+  for (uint64_t requestId = 1; requestId <= kLimit; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+    expectedReplies.insert(requestId);
+  }
+  // Every request is pending, so every dispatch thread is idle.
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(kLimit));
+
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+  const auto waitsBefore =
+      counter(*dispatcher_, "fskit.rpc.inflight_limit_waits.sum");
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, kPingId));
+  // The Ping is the 81st request. The reader holds it while the pending
+  // requests still count against the limit.
+  ASSERT_NO_FATAL_FAILURE(waitForInFlightWaiter());
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 0ms));
+
+  // The completed request stops counting after its reply.
+  dispatcher_->completePendingCall(0);
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto first = readResponse(clientSocket_.fd());
+  EXPECT_EQ(fskit::rpc::Opcode::GetAttributes, first.header.opcode);
+  EXPECT_EQ(0, first.header.error);
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto ping = readResponse(clientSocket_.fd());
+  EXPECT_EQ(kPingId, ping.header.requestId);
+  EXPECT_EQ(
+      1,
+      counter(*dispatcher_, "fskit.rpc.inflight_limit_waits.sum") -
+          waitsBefore);
+
+  dispatcher_->completePendingCalls();
+  std::set<uint64_t> replies{first.header.requestId};
+  for (uint64_t reply = 1; reply < kLimit; ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    const auto response = readResponse(clientSocket_.fd());
+    EXPECT_EQ(0, response.header.error);
+    replies.insert(response.header.requestId);
+  }
+  EXPECT_EQ(expectedReplies, replies);
+}
+
+TEST_F(FSKitRpcChannelTest, fenceCompletesWhileManyRequestsArePending) {
+  completeHello();
+  // Under the fixture's limit, so the reader still reads the acknowledgement.
+  constexpr uint64_t kRequests = 100;
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kPendingInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  for (uint64_t requestId = 1; requestId <= kRequests; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+  }
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(kRequests));
+
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto completion = channel_->completeInvalidations();
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(1, 1));
+  sendInvalidationAck(1);
+  std::move(completion).get(10s);
+
+  dispatcher_->completePendingCalls();
+  for (uint64_t reply = 0; reply < kRequests; ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  }
+}
+
+TEST_F(FSKitRpcChannelTest, continuationsRunOnDispatchThreads) {
+  completeHello();
+  fskit::rpc::v1::ReadLinkRequest readLinkRequest;
+  readLinkRequest.set_inode(kPendingInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::ReadLink,
+          10,
+          readLinkRequest.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+
+  // Completes the readlink the way a store thread completes a fetch.
+  std::thread store{[this] {
+    folly::setThreadName("store");
+    dispatcher_->completePendingCall(0);
+  }};
+  store.join();
+  // The getattr after the readlink is pending call 1.
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(2));
+  const auto threads = dispatcher_->getattrThreads();
+  ASSERT_EQ(1u, threads.size());
+  // folly keeps the first 15 characters of a thread name.
+  EXPECT_TRUE(threads[0].starts_with("FSKitRpcDispatc")) << threads[0];
+  dispatcher_->completePendingCall(1);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, sessionEndWaitsForPendingRequests) {
+  completeHello();
+  // Holds every dispatch thread, so that the pending getattr waits in the
+  // queue until the session has stopped.
+  fskit::rpc::v1::GetAttributesRequest blocked;
+  blocked.set_inode(kBlockedInode);
+  const auto blockedPayload = blocked.SerializeAsString();
+  for (uint64_t requestId = 1; requestId <= 16; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, blockedPayload));
+  }
+  fskit::rpc::v1::GetAttributesRequest pending;
+  pending.set_inode(kPendingInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 17, pending.SerializeAsString()));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+
+  std::move(channel_->unmount(UnmountOptions{})).get(10s);
+  clientSocket_.close();
+  ASSERT_NO_FATAL_FAILURE(waitForInFlightWaiter());
+  dispatcher_->releaseBlockedGetattrs();
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  EXPECT_FALSE(stopFuture_->isReady());
+
+  dispatcher_->completePendingCall(0);
+  EXPECT_TRUE(waitForStop() != nullptr);
+}
+
+TEST_F(FSKitRpcChannelTest, sessionLossReturnsTheReferenceOfAPendingLookup) {
+  completeHello();
+  fskit::rpc::v1::LookupRequest lookupRequest;
+  lookupRequest.set_parent_inode(1);
+  lookupRequest.set_name("pending");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Lookup, 11, lookupRequest.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+
+  clientSocket_.close();
+  /* sleep override */ std::this_thread::sleep_for(250ms);
+  EXPECT_FALSE(stopFuture_->isReady());
+
+  dispatcher_->completePendingCall(0);
+  waitForStop();
+  EXPECT_EQ(1, dispatcher_->reclaims(42));
 }
 
 TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {
@@ -2739,6 +2969,38 @@ TEST_F(
   dispatcher_->releaseBlockedGetattrs();
 }
 
+TEST_F(
+    FSKitRpcChannelTest,
+    invalidationsFailOnDisconnectWhileARequestIsPending) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kPendingInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 2, getattr.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto completion = channel_->completeInvalidations();
+  EXPECT_EQ(
+      fskit::rpc::Opcode::InvalidationBatch,
+      readResponse(clientSocket_.fd()).header.opcode);
+
+  clientSocket_.close();
+
+  // The getattr is pending until it is completed below, so the session can't
+  // finish before these fences fail.
+  EXPECT_EQ(EIO, systemErrorCode(folly::makeTryWith([&] {
+              return std::move(completion).get(10s);
+            })));
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  EXPECT_EQ(
+      EIO, systemErrorCode(channel_->completeInvalidations().getTry(10s)));
+  EXPECT_FALSE(stopFuture_->isReady());
+  dispatcher_->completePendingCall(0);
+  waitForStop();
+}
+
 TEST_F(FSKitRpcChannelTest, invalidationsCompleteAfterAcknowledgement) {
   completeHello();
   FsChannel& fsChannel = *channel_;
@@ -3390,6 +3652,57 @@ TEST_F(FSKitRpcChannelTest, takeoverWithoutAPeerTimeoutClearsTheSendDeadline) {
   const auto cleared = sendTimeout();
   EXPECT_EQ(0, cleared.tv_sec);
   EXPECT_EQ(0, cleared.tv_usec);
+}
+
+TEST_F(FSKitRpcChannelTest, takeoverWaitsForPendingRequest) {
+  completeHello();
+  // Holds every dispatch thread, so that the pending getattr is still queued
+  // when the reader stops.
+  fskit::rpc::v1::GetAttributesRequest blocked;
+  blocked.set_inode(kBlockedInode);
+  const auto blockedPayload = blocked.SerializeAsString();
+  for (uint64_t requestId = 1; requestId <= 16; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, blockedPayload));
+  }
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kPendingInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 17, getattr.SerializeAsString()));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+  ASSERT_TRUE(channel_->takeoverStop());
+  ASSERT_NO_FATAL_FAILURE(waitForInFlightWaiter());
+  dispatcher_->releaseBlockedGetattrs();
+  for (int reply = 0; reply < 16; ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  }
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  // The request holds no thread, and the session still waits for it.
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 0ms));
+  EXPECT_FALSE(stopFuture_->isReady());
+  // Stands in for an invalidation that the request queues.
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  dispatcher_->completePendingCall(0);
+
+  // Both are written before the socket is handed over.
+  std::set<fskit::rpc::Opcode> opcodes;
+  for (int frame = 0; frame < 2; ++frame) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    opcodes.insert(readResponse(clientSocket_.fd()).header.opcode);
+  }
+  EXPECT_EQ(
+      (std::set{
+          fskit::rpc::Opcode::GetAttributes,
+          fskit::rpc::Opcode::InvalidationBatch}),
+      opcodes);
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  EXPECT_EQ(1, takeoverData.invalidationSequences.lastSent);
 }
 
 } // namespace
