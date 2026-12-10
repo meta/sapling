@@ -88,6 +88,7 @@ use crate::args::RepoArg;
 use crate::args::RepoBlobstoreArgs;
 use crate::args::SourceAndTargetRepoArgs;
 use crate::args::WarmBookmarksCacheExtension;
+use crate::builder::JustKnobsReloader;
 use crate::debug_socket;
 use crate::debug_socket::DebugCommands;
 use crate::debug_socket::DebugRegistration;
@@ -208,6 +209,23 @@ impl MononokeApp {
                     None => Ok(hash),
                     Some(error) => Err(ReloadError::with_state(error, hash)),
                 }
+            }
+        })?;
+        self.reloads.push(reload);
+        Ok(())
+    }
+
+    /// Serves the `knobs` reload, which re-reads the JustKnobs config and
+    /// reports the hash of the version it applied, for the life of the app.
+    pub(crate) fn serve_knobs_reload(&mut self, reloader: JustKnobsReloader) -> Result<()> {
+        let reloader = Arc::new(reloader);
+        let reload = self.debug_commands.register_reload("knobs", move || {
+            let reloader = reloader.clone();
+            async move {
+                let hash = mononoke::spawn_blocking(move || reloader.reload())
+                    .await
+                    .context("The JustKnobs reload stopped")??;
+                Ok(json!({ "hash": hash }))
             }
         })?;
         self.reloads.push(reload);

@@ -56,6 +56,8 @@ use permission_checker::InternalAclProvider;
 use rendezvous::RendezVousArgs;
 use repo_derivation_queues::DerivationQueueArgs;
 use repos::MononokeService;
+use sha2::Digest;
+use sha2::Sha256;
 use sql_ext::facebook::MysqlOptions;
 use sql_ext::facebook::PoolConfig;
 use sql_ext::facebook::ReadConnectionType;
@@ -361,6 +363,9 @@ impl MononokeAppBuilder {
                 app.serve_acl_reload(acl_file)?;
             }
             app.serve_bookmarks_reload()?;
+            if let Some(just_knobs) = reloaders.just_knobs {
+                app.serve_knobs_reload(just_knobs)?;
+            }
             app.serve_debug_commands(path)?;
         }
         Ok(app)
@@ -455,7 +460,7 @@ impl MononokeAppBuilder {
 
         let commit_graph_options = commit_graph_args.into();
 
-        init_just_knobs_worker(
+        let just_knobs = init_just_knobs_worker(
             &just_knobs_args,
             &config_store,
             (),
@@ -487,7 +492,13 @@ impl MononokeAppBuilder {
             use_pipeline_zelos_config: derivation_queue_args.use_pipeline_zelos_config,
             redaction_disabled: disable_redaction,
         };
-        Ok((env, Reloaders { acl_file }))
+        Ok((
+            env,
+            Reloaders {
+                acl_file,
+                just_knobs,
+            },
+        ))
     }
 }
 
@@ -495,6 +506,19 @@ impl MononokeAppBuilder {
 struct Reloaders {
     /// The ACL file, when ACLs come from one.
     acl_file: Option<AclFileReloader>,
+    /// The JustKnobs config, when knobs come from one.
+    just_knobs: Option<JustKnobsReloader>,
+}
+
+/// Re-reads the JustKnobs config now and applies it, returning the SHA-256 of
+/// the version applied: for a local configerator directory, its content.
+/// Blocks on file I/O.
+pub(crate) struct JustKnobsReloader(Box<dyn Fn() -> Result<String> + Send + Sync>);
+
+impl JustKnobsReloader {
+    pub(crate) fn reload(&self) -> Result<String> {
+        (self.0)()
+    }
 }
 
 /// Whether ShardManager or a local shard file assigns the job's repos: the flags
@@ -637,12 +661,14 @@ fn create_blobstore_options(
     Ok(blobstore_options)
 }
 
+/// Starts updating the knobs as their config changes, when they come from a
+/// config, returning a reloader for it.
 fn init_just_knobs_worker(
     just_knobs_args: &JustKnobsArgs,
     config_store: &ConfigStore,
     logger: impl justknobs::cached_config::IntoLogger,
     handle: Handle,
-) -> Result<()> {
+) -> Result<Option<JustKnobsReloader>> {
     if !just_knobs_args.just_knob_overrides.is_empty() {
         let overrides = just_knobs_args
             .just_knob_overrides
@@ -654,13 +680,32 @@ fn init_just_knobs_worker(
             tracing::warn!("JustKnobs pinned by --just-knob: {:?}", overrides);
         }
     }
-    if let Some(just_knobs_config_path) = &just_knobs_args.just_knobs_config_path {
-        let config_handle =
-            config_store.get_config_handle(parse_config_spec_to_path(just_knobs_config_path)?)?;
-        justknobs::cached_config::init_just_knobs_worker(logger, config_handle, handle)
-    } else {
-        Ok(())
-    }
+    let Some(just_knobs_config_path) = &just_knobs_args.just_knobs_config_path else {
+        return Ok(None);
+    };
+    let config_handle =
+        config_store.get_config_handle(parse_config_spec_to_path(just_knobs_config_path)?)?;
+    justknobs::cached_config::init_just_knobs_worker(logger, config_handle.clone(), handle)?;
+    let store = config_store.clone();
+    Ok(Some(JustKnobsReloader(Box::new(move || {
+        // The store holds the knobs' handle, so the update never waits for a
+        // first handle to be registered.
+        store.force_update_configs();
+        // Applies the snapshot at once instead of waiting for the worker to.
+        // Every refresh installs a new snapshot, and holding `before` keeps
+        // its allocation from being reused, so the same snapshot on both
+        // sides means it is the one applied. Versions can repeat: a local
+        // file's version is its content.
+        loop {
+            let (before, _) = config_handle.get_with_version();
+            justknobs::cached_config::init_just_knobs(&(), &config_handle)?;
+            let (after, version) = config_handle.get_with_version();
+            if Arc::ptr_eq(&before, &after) {
+                let version = version.context("Knobs read from a config store have a version")?;
+                return Ok(hex::encode(Sha256::digest(version.version.as_bytes())));
+            }
+        }
+    }))))
 }
 
 /// The ACL provider, and a reloader for the ACL file when ACLs come from one.
