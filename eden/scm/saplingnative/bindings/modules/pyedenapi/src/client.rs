@@ -14,6 +14,7 @@ use anyhow::Context;
 use anyhow::format_err;
 use async_runtime::block_on;
 use configmodel::Config;
+use configmodel::ConfigExt;
 use cpython::*;
 use cpython_async::PyFuture;
 use cpython_async::TStream;
@@ -128,13 +129,24 @@ py_class!(pub class client |py| {
         path: Option<String> = None,
     ) -> PyResult<client> {
         let mut config = config.get_cfg(py);
-        let repo_url = path
+        let path_url = path
             .as_deref()
             .and_then(|path| RepoUrl::from_str(&config, path).ok());
         // The repo name of an explicit path wins over `remotefilelog.reponame`, which
         // belongs to `paths.default`.
         let reponame = reponame
-            .or_else(|| repo_url.as_ref()?.repo_name().map(ToString::to_string));
+            .or_else(|| path_url.as_ref()?.repo_name().map(ToString::to_string));
+        // Only without a path does the server come from `paths.default`, as for the repo's
+        // own client, so a `reponame` names another repo on that server. A path that does not
+        // parse names no server.
+        let repo_url = if path.is_some() {
+            path_url
+        } else {
+            config
+                .get_nonempty_opt::<RepoUrl>("paths", "default")
+                .ok()
+                .flatten()
+        };
 
         if let Some(path) = path {
             // This is required for eager:// URLs.
