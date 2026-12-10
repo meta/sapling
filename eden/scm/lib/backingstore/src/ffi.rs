@@ -142,6 +142,7 @@ pub(crate) mod ffi {
         IO,
         DataCorruption,
         PermissionDenied,
+        Credentials,
     }
 
     unsafe extern "C++" {

@@ -86,7 +86,10 @@ EdenError newEdenDataCorruptionError(std::string_view msg) {
 
 EdenError newEdenError(const sapling::SaplingBackingStoreError& ex) {
   const auto kind = ex.kind();
-  if (kind == sapling::BackingStoreErrorKind::Network) {
+  // Thrift clients see a certificate problem as a network error, as they did
+  // before Credentials existed.
+  if (kind == sapling::BackingStoreErrorKind::Network ||
+      kind == sapling::BackingStoreErrorKind::Credentials) {
     return newEdenNetworkError(
         ex.code(), folly::exceptionStr(ex).toStdString());
   } else if (kind == sapling::BackingStoreErrorKind::DataCorruption) {
@@ -94,6 +97,11 @@ EdenError newEdenError(const sapling::SaplingBackingStoreError& ex) {
   }
 
   return newEdenError(static_cast<const std::exception&>(ex));
+}
+
+bool isRetryableBackingStoreError(const folly::exception_wrapper& ew) {
+  const auto* error = ew.get_exception<sapling::SaplingBackingStoreError>();
+  return error && error->isRetryable();
 }
 
 } // namespace facebook::eden

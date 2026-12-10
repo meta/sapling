@@ -38,6 +38,39 @@ TEST(EdenError, recognizeNetworkError) {
       err.message()->find("Network Error: some other error message"));
 }
 
+TEST(EdenError, credentialsErrorIsANetworkError) {
+  sapling::SaplingBackingStoreError rejected{
+      "certificate expired", sapling::BackingStoreErrorKind::Credentials, 56};
+  auto err = newEdenError(rejected);
+  EXPECT_EQ(EdenErrorType::NETWORK_ERROR, err.errorType().value());
+  EXPECT_EQ(56, err.errorCode().value());
+
+  sapling::SaplingBackingStoreError missing{
+      "certificate not found",
+      sapling::BackingStoreErrorKind::Credentials,
+      std::nullopt};
+  err = newEdenError(missing);
+  EXPECT_EQ(EdenErrorType::NETWORK_ERROR, err.errorType().value());
+  EXPECT_FALSE(err.errorCode().has_value());
+}
+
+TEST(EdenError, networkAndCredentialsErrorsAreRetryable) {
+  auto backingStoreError = [](sapling::BackingStoreErrorKind kind) {
+    return folly::make_exception_wrapper<sapling::SaplingBackingStoreError>(
+        "fetch failed", kind, std::nullopt);
+  };
+  EXPECT_TRUE(isRetryableBackingStoreError(
+      backingStoreError(sapling::BackingStoreErrorKind::Credentials)));
+  EXPECT_TRUE(isRetryableBackingStoreError(
+      backingStoreError(sapling::BackingStoreErrorKind::Network)));
+  EXPECT_FALSE(isRetryableBackingStoreError(
+      backingStoreError(sapling::BackingStoreErrorKind::Generic)));
+  EXPECT_FALSE(isRetryableBackingStoreError(
+      backingStoreError(sapling::BackingStoreErrorKind::IO)));
+  EXPECT_FALSE(isRetryableBackingStoreError(
+      folly::make_exception_wrapper<std::runtime_error>("not found")));
+}
+
 TEST(EdenError, fallbackFromSaplingBackingStoreError) {
   // SaplingBackingStoreError does not contain a network error
   sapling::SaplingBackingStoreError ex1{

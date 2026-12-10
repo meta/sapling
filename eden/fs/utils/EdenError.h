@@ -110,4 +110,9 @@ EdenError newEdenError(const folly::exception_wrapper& ew);
  * error to more specific EdenErrorTypes
  */
 EdenError newEdenError(const sapling::SaplingBackingStoreError& ex);
+
+/**
+ * Whether `ew` holds a SaplingBackingStoreError that may clear by itself.
+ */
+bool isRetryableBackingStoreError(const folly::exception_wrapper& ew);
 } // namespace facebook::eden

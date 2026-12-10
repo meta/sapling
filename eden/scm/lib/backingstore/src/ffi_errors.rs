@@ -11,6 +11,7 @@ use edenapi::SaplingRemoteApiError;
 use edenapi::types::SaplingRemoteApiServerError;
 use edenapi::types::SaplingRemoteApiServerErrorKind;
 use http_client::HttpClientError;
+use http_client::TlsErrorKind;
 use revisionstore::error::LfsFetchError;
 use revisionstore::error::LfsTransferError;
 
@@ -30,10 +31,19 @@ fn extract_http_client_error(err: &HttpClientError) -> (BackingStoreErrorKind, O
         HttpClientError::CurlMulti(curl_err) => {
             (BackingStoreErrorKind::Network, Some(curl_err.code()))
         }
+        // The server refused the client certificate, usually because it expired.
         HttpClientError::Tls(tls_err) => (
-            BackingStoreErrorKind::Network,
+            if tls_err.kind == TlsErrorKind::CertProblem {
+                BackingStoreErrorKind::Credentials
+            } else {
+                BackingStoreErrorKind::Network
+            },
             Some(tls_err.source.code() as i32),
         ),
+        // The auth resolver found no certificate file.
+        HttpClientError::Other(other) if is_missing_certs(other) => {
+            (BackingStoreErrorKind::Credentials, None)
+        }
         HttpClientError::CallbackAborted(_)
         | HttpClientError::BadResponse(_)
         | HttpClientError::RequestDropped(_)
@@ -43,6 +53,10 @@ fn extract_http_client_error(err: &HttpClientError) -> (BackingStoreErrorKind, O
         | HttpClientError::DecompressionFailed(_)
         | HttpClientError::Other(_) => (BackingStoreErrorKind::Network, None),
     }
+}
+
+fn is_missing_certs(err: &Error) -> bool {
+    err.chain().any(|e| e.is::<auth::MissingCerts>())
 }
 
 fn extract_remote_api_server_error(
@@ -77,9 +91,12 @@ fn extract_remote_api_error(err: &SaplingRemoteApiError) -> (BackingStoreErrorKi
         | SaplingRemoteApiError::IncompleteResponse(_)
         | SaplingRemoteApiError::ParseResponse(_) => (BackingStoreErrorKind::Network, None),
         SaplingRemoteApiError::RequestSerializationFailed(_) => (BackingStoreErrorKind::IO, None),
+        SaplingRemoteApiError::MissingCerts(_) => (BackingStoreErrorKind::Credentials, None),
+        SaplingRemoteApiError::Other(other) if is_missing_certs(other) => {
+            (BackingStoreErrorKind::Credentials, None)
+        }
         SaplingRemoteApiError::BadConfig(_)
         | SaplingRemoteApiError::InvalidUrl(_)
-        | SaplingRemoteApiError::MissingCerts(_)
         | SaplingRemoteApiError::NotSupported
         | SaplingRemoteApiError::WireToApiConversionFailed(_)
         | SaplingRemoteApiError::Other(_) => (BackingStoreErrorKind::Generic, None),
@@ -134,6 +151,17 @@ pub(crate) fn classify_backingstore_error(err: &Error) -> (BackingStoreErrorKind
             break;
         } else if let Some(e) = e.downcast_ref::<SaplingRemoteApiError>() {
             (kind, code) = extract_remote_api_error(e);
+            break;
+        } else if let Some((http_kind, http_code)) = e
+            .downcast_ref::<HttpClientError>()
+            .map(extract_http_client_error)
+            && http_kind == BackingStoreErrorKind::Credentials
+        {
+            // Other unwrapped HTTP client errors stay generic.
+            (kind, code) = (http_kind, http_code);
+            break;
+        } else if e.is::<auth::MissingCerts>() {
+            kind = BackingStoreErrorKind::Credentials;
             break;
         } else if let Some(e) = e.downcast_ref::<LfsFetchError>() {
             (kind, code) = extract_lfs_error(e);
@@ -344,5 +372,93 @@ mod tests {
         let (kind, code) = classify_backingstore_error(&anyhow_err);
         assert_eq!(kind, BackingStoreErrorKind::Network);
         assert_eq!(code, None);
+    }
+
+    /// What the auth resolver returns when the client certificate file is missing.
+    fn missing_certs() -> auth::MissingCerts {
+        let config: std::collections::BTreeMap<String, String> = [
+            ("auth.test.prefix", "example.com"),
+            ("auth.test.cert", "/nonexistent/cert.pem"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        auth::AuthSection::from_config(&config)
+            .best_match_for(&url::Url::parse("https://example.com/edenapi/").unwrap())
+            .expect_err("the only matching auth group has no certificate file")
+    }
+
+    fn tls_error(kind: TlsErrorKind) -> HttpClientError {
+        use http_client::TlsError;
+        HttpClientError::Tls(TlsError {
+            source: http_client::curl::Error::new(56),
+            kind,
+        })
+    }
+
+    #[test]
+    fn test_credentials_errors() {
+        let test_cases = vec![
+            (
+                "MissingCerts",
+                SaplingRemoteApiError::MissingCerts(missing_certs()),
+                BackingStoreErrorKind::Credentials,
+                None,
+            ),
+            (
+                "Http(Other(MissingCerts))",
+                SaplingRemoteApiError::Http(HttpClientError::Other(missing_certs().into())),
+                BackingStoreErrorKind::Credentials,
+                None,
+            ),
+            (
+                "Http(Tls(CertProblem))",
+                SaplingRemoteApiError::Http(tls_error(TlsErrorKind::CertProblem)),
+                BackingStoreErrorKind::Credentials,
+                Some(56),
+            ),
+            (
+                "Http(Tls(RecvError))",
+                SaplingRemoteApiError::Http(tls_error(TlsErrorKind::RecvError)),
+                BackingStoreErrorKind::Network,
+                Some(56),
+            ),
+        ];
+
+        for (name, err, expected_kind, expected_code) in test_cases {
+            assert_eq!(
+                extract_remote_api_error(&err),
+                (expected_kind, expected_code),
+                "{name} should map to {expected_kind:?} with code {expected_code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_classify_backingstore_error_credentials_under_network_error() {
+        use types::errors::NetworkError;
+
+        let missing = NetworkError::wrap(HttpClientError::Other(missing_certs().into()));
+        assert_eq!(
+            classify_backingstore_error(&missing),
+            (BackingStoreErrorKind::Credentials, None),
+            "a missing certificate behind a network error is a credentials error"
+        );
+
+        let rejected = NetworkError::wrap(SaplingRemoteApiError::Http(tls_error(
+            TlsErrorKind::CertProblem,
+        )));
+        assert_eq!(
+            classify_backingstore_error(&rejected),
+            (BackingStoreErrorKind::Credentials, Some(56)),
+            "a rejected certificate behind a network error is a credentials error"
+        );
+
+        let unwrapped = NetworkError::wrap(HttpClientError::Curl(http_client::curl::Error::new(7)));
+        assert_eq!(
+            classify_backingstore_error(&unwrapped),
+            (BackingStoreErrorKind::Generic, None),
+            "another unwrapped HTTP client error stays generic"
+        );
     }
 }

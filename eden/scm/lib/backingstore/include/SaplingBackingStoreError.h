@@ -19,7 +19,9 @@ enum class BackingStoreErrorKind : uint8_t {
   Network,
   IO,
   DataCorruption,
-  PermissionDenied
+  PermissionDenied,
+  // The client certificate is missing, or the server rejected it.
+  Credentials
 };
 
 class SaplingBackingStoreError : public std::runtime_error {
@@ -41,6 +43,23 @@ class SaplingBackingStoreError : public std::runtime_error {
 
   constexpr BackingStoreErrorKind kind() const {
     return kind_;
+  }
+
+  // Whether the error may clear by itself, so that the operation is worth
+  // retrying later: the network may come back, and the client certificate may
+  // be renewed. There is no default case, so a new kind must be classified.
+  constexpr bool isRetryable() const {
+    switch (kind_) {
+      case BackingStoreErrorKind::Network:
+      case BackingStoreErrorKind::Credentials:
+        return true;
+      case BackingStoreErrorKind::Generic:
+      case BackingStoreErrorKind::IO:
+      case BackingStoreErrorKind::DataCorruption:
+      case BackingStoreErrorKind::PermissionDenied:
+        return false;
+    }
+    return false;
   }
 
  private:
