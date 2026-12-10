@@ -831,6 +831,7 @@ where
     }
 
     async fn build_and_apply(&self, name: &str, deep: bool) -> Result<Option<RepoGeneration>> {
+        let serving = self.repos.get_by_name(name);
         let (spec, source) = self
             .configs
             .live_repo_spec(name)
@@ -846,7 +847,7 @@ where
             spec_hash,
             shared_gen,
         };
-        let unchanged = self.repos.get_by_name(name).is_some_and(|serving| {
+        let unchanged = serving.as_ref().is_some_and(|serving| {
             *serving.repo_config() == repo_config
                 && serving.common_config().repo_settings() == self.shared.common.repo_settings()
         });
@@ -867,12 +868,17 @@ where
             if deep {
                 self.repos
                     .reload_if_present(repo_id, name.to_string(), repo)
-            } else {
+            } else if serving.is_some() {
                 self.repos.add(name, repo_id, repo);
                 true
+            } else {
+                // Never over a slot registered during the build, such as by a
+                // request-time load.
+                self.repos.add_if_absent(name, repo_id, repo)
             }
         };
-        // A deep-sharded repo that left this job during the build records nothing.
+        // A deep-sharded repo that left this job, or an absent shallow repo
+        // registered here, during the build records nothing.
         Ok(present.then_some(generation))
     }
 

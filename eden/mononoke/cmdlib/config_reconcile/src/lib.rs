@@ -117,9 +117,11 @@ pub trait RepoManager: Sync {
     fn loaded_names(&self) -> HashSet<String>;
     /// Build `name` from its live config and insert it. `deep` selects
     /// replace-if-present (deep: never resurrects a repo ShardManager dropped
-    /// mid-build) vs insert-or-replace (shallow). Returns the applied generation, `None` if
-    /// a deep repo was absent at apply time (skipped), or `Err` if the build
-    /// failed (non-destructive: the previously-serving repo, if any, stays live).
+    /// mid-build) vs insert-or-replace (shallow; an absent shallow repo is added
+    /// only if it is still absent). Returns the applied generation, `None` if
+    /// a deep repo was absent, or a shallow one registered, at apply time
+    /// (skipped), or `Err` if the build failed (non-destructive: the
+    /// previously-serving repo, if any, stays live).
     async fn build_and_apply(&self, name: &str, deep: bool) -> Result<Option<RepoGeneration>>;
     /// Remove `name` from the loaded set and evict its cached config.
     fn drop_repo(&self, name: &str);
@@ -371,7 +373,7 @@ pub async fn reconcile<C: ConfigSource, M: RepoManager>(
                     RepoAction::Drop => {}
                 }
             }
-            // Deep repo absent at apply (ShardManager dropped it mid-build) — skip.
+            // Nothing installed (see `RepoManager::build_and_apply`) — skip.
             Ok(None) => {}
             Err(e) => {
                 let (serving, attempts) = match state.get(&name) {

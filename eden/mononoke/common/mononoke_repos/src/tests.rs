@@ -764,8 +764,11 @@ fn test_a_shallow_build_finishing_after_a_request_registered_the_repo() {
     // does for a repo that joined the tier.
     repos.add_lazy_repo("foo", 1);
 
-    // FIXME: the build is installed over the slot the request registered, as
-    // `add` replaces the repo by name.
-    repos.add("foo", 1, 200);
-    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
+    // The build is added only where the repo is still absent: the slot the
+    // request registered is kept, unbuilt.
+    assert!(!repos.add_if_absent("foo", 1, 200));
+    assert!(repos.contains("foo"));
+    assert!(repos.get_by_name("foo").is_none());
+    assert!(repos.add_if_absent("bar", 2, 300));
+    assert_eq!(repos.get_by_name("bar").as_deref(), Some(&300));
 }

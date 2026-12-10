@@ -66,6 +66,11 @@ impl<R> MononokeRepos<R> {
         self.loader.is_some()
     }
 
+    /// Whether the repo is present here, built or not.
+    pub fn contains(&self, repo_name: &str) -> bool {
+        self.name_to_repo_map.load().contains_key(repo_name)
+    }
+
     /// Get the repo corresponding to the repo-name if the repo
     /// has been loaded for the service/command, else return None.
     pub fn get_by_name(&self, repo_name: &str) -> Option<Arc<R>> {
@@ -198,6 +203,21 @@ impl<R> MononokeRepos<R> {
             return Arc::clone(repo_slot);
         }
         self.add_or_update_inner(repo_name, repo_id, RepoSlot::lazy(repo_name.to_string()))
+    }
+
+    /// Adds a built repo only if the repo is absent: a repo already present,
+    /// built or not, is kept. Returns whether it added the repo.
+    pub fn add_if_absent(&self, repo_name: &str, repo_id: i32, repo: R) -> bool {
+        let _lock = self.update_lock.lock();
+        if self.contains(repo_name) {
+            return false;
+        }
+        self.add_or_update_inner(
+            repo_name,
+            repo_id,
+            RepoSlot::eager(repo_name.to_string(), Arc::new(repo)),
+        );
+        true
     }
 
     /// Attempts to add a new repo corresponding to the provided repo-name
