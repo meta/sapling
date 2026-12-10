@@ -80,7 +80,7 @@ rust_binary(
         "fbsource//third-party/rust:tokio-util",
         "fbsource//third-party/rust:tracing",
         "fbsource//third-party/rust:uuid",
-        "fbsource//third-party/rust:walkdir",
+        "fbsource//third-party/rust:walkdir-2",
         "//common/rust/shed/borrowed:borrowed",
         "//common/rust/shed/bounded_traversal:bounded_traversal",
         "//common/rust/shed/cached_config:cached_config",
