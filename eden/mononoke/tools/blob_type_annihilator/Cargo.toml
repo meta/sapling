@@ -15,7 +15,6 @@ clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "w
 commit_derived_data_mapping = { version = "0.1.0", path = "../../repo_attributes/commit_derived_data_mapping" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 derive_more = { version = "2.1.1", features = ["full"] }
-enabled_derived_data_types = { version = "0.1.0", path = "../../repo_attributes/enabled_derived_data_types" }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_retry = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

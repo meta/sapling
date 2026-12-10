@@ -105,8 +105,6 @@ use deletion_log::SqlDeletionLog;
 use derived_data_client_library::Client as DerivationServiceClient;
 use derived_data_remote::DerivationClient;
 use derived_data_remote::RemoteDerivationOptions;
-use enabled_derived_data_types::ArcEnabledDerivedDataTypes;
-use enabled_derived_data_types::SqlEnabledDerivedDataTypesBuilder;
 use environment::BookmarkCacheAddress;
 use environment::BookmarkCacheDerivedData;
 use environment::BookmarkCacheKind;
@@ -825,9 +823,6 @@ pub enum RepoFactoryError {
     #[error("Error opening repo-manifest-mapping")]
     RepoManifestMapping,
 
-    #[error("Error opening enabled-derived-data-types")]
-    EnabledDerivedDataTypes,
-
     #[error("Error opening pushrebase mutation mapping")]
     PushrebaseMutationMapping,
 
@@ -1260,18 +1255,6 @@ impl RepoFactory {
                 Ok(Arc::new(mapping) as ArcRepoManifestMapping)
             })
             .await
-    }
-
-    pub async fn enabled_derived_data_types(
-        &self,
-        repo_config: &ArcRepoConfig,
-    ) -> Result<ArcEnabledDerivedDataTypes> {
-        let enabled_derived_data_types = self
-            .open_sql::<SqlEnabledDerivedDataTypesBuilder>(repo_config)
-            .await
-            .context(RepoFactoryError::EnabledDerivedDataTypes)?
-            .build();
-        Ok(Arc::new(enabled_derived_data_types))
     }
 
     pub async fn pushrebase_mutation_mapping(

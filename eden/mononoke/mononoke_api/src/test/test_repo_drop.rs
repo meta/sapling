@@ -120,7 +120,7 @@ async fn dropping_repo_frees_its_facets(fb: FacebookInit) -> Result<()> {
         hg_mutation_store mutable_counters repo_permission_checker repo_lock repo_config
         repo_config_source repo_ephemeral_store mutable_renames repo_cross_repo acl_regions
         repo_sparse_profiles streaming_clone commit_graph commit_graph_writer git_symbolic_refs
-        git_source_of_truth_config enabled_derived_data_types filenodes commit_cloud
+        git_source_of_truth_config filenodes commit_cloud
         sql_query_config warm_bookmarks_cache hook_manager repo_handler_base filestore_config
         repo_stats_logger commit_graph_bulk_fetcher commit_rate_limit cgdm_changeset_divider
     );

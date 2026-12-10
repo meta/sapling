@@ -47,7 +47,6 @@ rust_library(
         "//eden/mononoke/derived_data/derivation_pipeline_driver:derivation_pipeline_driver",
         "//eden/mononoke/metaconfig:metaconfig_types",
         # INTEGRATION (M1): facet crate owned by milestone M1; edge resolves when stacked.
-        "//eden/mononoke/repo_attributes/enabled_derived_data_types:enabled_derived_data_types",
         "//eden/mononoke/features/async_requests:async_requests",
         "//eden/mononoke/features/async_requests:requests_table",
         "//eden/mononoke/features/async_requests/if:async_requests_types-thrift-rust",

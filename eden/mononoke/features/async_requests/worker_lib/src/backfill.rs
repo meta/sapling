@@ -25,7 +25,6 @@ use commit_graph::CommitGraphRef;
 use commit_graph::SegmentedSliceWithBoundaries;
 use context::CoreContext;
 use derived_data_manager::DerivedDataManager;
-use enabled_derived_data_types::EnabledDerivedDataTypesRef;
 use futures::StreamExt;
 use futures::TryStreamExt;
 use futures::stream;
@@ -603,18 +602,9 @@ pub(crate) async fn compute_derive_backfill_repo(
 
     let slice_size = params.slice_size.max(1) as u64;
 
-    // MarkTypeEnabled records enablement for the reconcile tool, which writes the type
-    // into config but has no way to write a mapping key prefix. Auto-enabling a
-    // prefixed backfill would therefore land a config that reads the *unprefixed*
-    // namespace, hiding everything just derived. Reject the combination rather than
-    // enable a repo into data it cannot see.
-    if params.auto_enable && params.mapping_key_prefix.is_some() {
+    if params.auto_enable {
         return Err(AsyncRequestsError::request(anyhow::anyhow!(
-            "auto_enable cannot be combined with mapping_key_prefix ({:?}): the enablement \
-             path does not write mapping_key_prefixes, so the enabled config would point at \
-             a different key namespace than the backfill. Enable the type in config manually \
-             with the same prefix instead.",
-            params.mapping_key_prefix,
+            "auto_enable is no longer supported: enable the type in the repo's config"
         )));
     }
 
@@ -637,40 +627,6 @@ pub(crate) async fn compute_derive_backfill_repo(
     .await?;
 
     let total_sub_requests = enqueued_row_ids.len() as i64;
-
-    // If auto-enable is requested, enqueue a MarkTypeEnabled node that depends on
-    // the union of this repo's boundary + slice leaves. It runs (a trivial DB
-    // write recording the type as enabled) only once every leaf succeeds; a
-    // failed leaf cascades to it, leaving the repo unenabled. Empty deps (repo
-    // had nothing to derive) => immediately eligible, so enablement is still
-    // recorded. Uses the same IfAbsent enqueue path as slices
-    // (`enqueue_with_dependencies_and_root`, keyed on
-    // (root_request_id, request_type, repo_id, args_blobstore_key)), so a
-    // re-enqueue under the same campaign is an idempotent no-op.
-    if params.auto_enable {
-        let mark_params = thrift::MarkTypeEnabledParams {
-            repo_id: params.repo_id,
-            derived_data_type: params.derived_data_type.clone(),
-            ..Default::default()
-        };
-        queue
-            .enqueue_with_dependencies_and_root(
-                ctx,
-                Some(&repo_id),
-                mark_params,
-                &enqueued_row_ids,
-                &root_request_id,
-                created_by.as_deref(),
-            )
-            .await
-            .map_err(AsyncRequestsError::internal)?;
-        tracing::debug!(
-            "Enqueued MarkTypeEnabled for repo {} type {:?} depending on {} leaves",
-            repo_id.id(),
-            derived_data_type,
-            enqueued_row_ids.len(),
-        );
-    }
 
     Ok(thrift::DeriveBackfillRepoResponse {
         total_sub_requests,
@@ -731,77 +687,6 @@ pub(crate) async fn enqueue_repo_backfill(
     Ok(())
 }
 
-/// Compute mark_type_enabled request - records, via a trivial DB write, that a
-/// derived data type is now enabled for a single repo.
-///
-/// This runs only after the repo's backfill leaves have all succeeded (the node
-/// is cascade-dependent on them; a failed leaf cascades to `failed` and this
-/// never runs, leaving the repo unenabled for a later campaign to retry). The
-/// write is idempotent via the facet's upsert, so a re-run is a no-op.
-///
-/// No config precondition is asserted here: a missing type config surfaces as a
-/// backfill derivation failure that cascades to this node (see design section
-/// 5.2), so an explicit check would be redundant.
-pub(crate) async fn compute_mark_type_enabled(
-    ctx: &CoreContext,
-    mononoke: Arc<Mononoke<Repo>>,
-    _queue: &AsyncMethodRequestQueue,
-    params: thrift::MarkTypeEnabledParams,
-    root_request_id: RowId,
-    _created_by: Option<String>,
-) -> Result<thrift::MarkTypeEnabledResponse, AsyncRequestsError> {
-    let repo_id = RepositoryId::new(
-        params
-            .repo_id
-            .try_into()
-            .map_err(|e| AsyncRequestsError::request(anyhow::anyhow!("Invalid repo_id: {e}")))?,
-    );
-
-    let repo = mononoke
-        .repo_by_id(ctx.clone(), repo_id)
-        .await
-        .map_err(AsyncRequestsError::internal)?
-        .ok_or_else(|| {
-            AsyncRequestsError::request(anyhow::anyhow!("Repo not found: {}", params.repo_id))
-        })?
-        .with_authorization_context(AuthorizationContext::new_bypass_access_control())
-        .build()
-        .await
-        .map_err(AsyncRequestsError::internal)?;
-
-    let derived_data_type =
-        DerivableType::from_name(&params.derived_data_type).map_err(AsyncRequestsError::request)?;
-
-    tracing::debug!(
-        "MarkTypeEnabled: marking type {:?} enabled for repo {} (root_request_id {})",
-        derived_data_type,
-        repo_id.id(),
-        root_request_id.0,
-    );
-
-    // INTEGRATION (M1): calls the `enabled_derived_data_types` facet owned by
-    // milestone M1 (`repo_attributes/enabled_derived_data_types/`). The facet
-    // accessor `enabled_derived_data_types()` (generated by `#[facet::facet]`)
-    // and the `EnabledDerivedDataTypesRef` import below resolve once M1 is
-    // stacked underneath. Assumed signature:
-    //   async fn mark_enabled(&self, ctx: &CoreContext, repo_id: RepositoryId,
-    //       ddt: DerivableType, root_request_id: Option<u64>) -> anyhow::Result<()>
-    // The write is an idempotent upsert (INSERT OR IGNORE / ON DUPLICATE KEY).
-    repo.repo()
-        .enabled_derived_data_types()
-        .mark_enabled(ctx, repo_id, derived_data_type, Some(root_request_id.0))
-        .await
-        .map_err(AsyncRequestsError::internal)?;
-
-    Ok(thrift::MarkTypeEnabledResponse {
-        repo_id: params.repo_id,
-        derived_data_type: params.derived_data_type,
-        enabled: true,
-        error_message: None,
-        ..Default::default()
-    })
-}
-
 /// Handles a DeriveBackfill request. With `repo_concurrency == 0` (the default)
 /// it enqueues a DeriveBackfillRepo sub-request for every repo at once. With
 /// `repo_concurrency > 0` (and fewer than that many repos would be trivial) it
@@ -823,6 +708,11 @@ pub(crate) async fn compute_derive_backfill(
 
     // Validate derived_data_type upfront
     DerivableType::from_name(&params.derived_data_type).map_err(AsyncRequestsError::request)?;
+    if params.auto_enable == Some(true) {
+        return Err(AsyncRequestsError::request(anyhow::anyhow!(
+            "auto_enable is no longer supported: enable the type in the repos' configs"
+        )));
+    }
 
     let total_sub_requests = params.repo_entries.len() as i64;
     let created_by = created_by.as_deref();
@@ -1349,71 +1239,6 @@ mod tests {
         FilestoreConfig,
         RepoIdentity,
     );
-
-    // INTEGRATION (M1): these two tests exercise the facet-level contract that
-    // `compute_mark_type_enabled` relies on -- an idempotent upsert followed by a
-    // read-back. They are written directly against M1's in-memory
-    // `TestEnabledDerivedDataTypes` facet impl rather than against
-    // `compute_mark_type_enabled` itself, because the compute fn needs a full
-    // `Mononoke<Repo>` whose container carries the `enabled_derived_data_types`
-    // facet -- container + `test_repo_factory` wiring that M1 owns. They compile
-    // and run once M1 is stacked underneath and its `TestEnabledDerivedDataTypes`
-    // + `mark_enabled` / `get_enabled_types` (`Staleness`) API land as assumed;
-    // until then this module references symbols not yet present in this worktree.
-    mod mark_type_enabled_tests {
-        use enabled_derived_data_types::EnabledDerivedDataTypes;
-        use enabled_derived_data_types::Staleness;
-        use enabled_derived_data_types::TestEnabledDerivedDataTypes;
-
-        use super::*;
-
-        #[mononoke::fbinit_test]
-        async fn mark_type_enabled_writes_entry(fb: FacebookInit) -> Result<()> {
-            let ctx = CoreContext::test_mock(fb);
-            let facet = TestEnabledDerivedDataTypes::new();
-            let repo_id = RepositoryId::new(42);
-            let ddt = DerivableType::GitDeltaManifestsV3;
-
-            facet
-                .mark_enabled(&ctx, repo_id, ddt, Some(7))
-                .await
-                .expect("mark_enabled should succeed");
-
-            let enabled = facet
-                .get_enabled_types(&ctx, repo_id, Staleness::MostRecent)
-                .await
-                .expect("get_enabled_types should succeed");
-            assert_eq!(
-                enabled,
-                vec![ddt],
-                "the marked type should be the single enabled entry",
-            );
-            Ok(())
-        }
-
-        #[mononoke::fbinit_test]
-        async fn mark_type_enabled_is_idempotent(fb: FacebookInit) -> Result<()> {
-            let ctx = CoreContext::test_mock(fb);
-            let facet = TestEnabledDerivedDataTypes::new();
-            let repo_id = RepositoryId::new(42);
-            let ddt = DerivableType::GitDeltaManifestsV3;
-
-            facet.mark_enabled(&ctx, repo_id, ddt, Some(7)).await?;
-            // Second mark must succeed (idempotent upsert) and not duplicate.
-            facet.mark_enabled(&ctx, repo_id, ddt, Some(7)).await?;
-
-            let enabled = facet
-                .get_enabled_types(&ctx, repo_id, Staleness::MostRecent)
-                .await?;
-            assert_eq!(
-                enabled.len(),
-                1,
-                "re-marking an already-enabled type must leave exactly one entry",
-            );
-            assert_eq!(enabled, vec![ddt]);
-            Ok(())
-        }
-    }
 
     /// `wait_until_derived` must observe a changeset transitioning to derived
     /// (by any path) and resolve. This is the only non-trivial bit of the

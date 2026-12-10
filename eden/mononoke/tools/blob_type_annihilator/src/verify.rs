@@ -416,10 +416,9 @@ fn metadata_line(md: &RepoMetadataResult) -> String {
             return format!("Metadata repo {}: unknown ({error})", md.repo_id);
         }
         MetadataCheck::Checked { remaining, .. } if remaining.is_clean() => "clean".to_string(),
-        MetadataCheck::Checked { remaining, .. } => format!(
-            "enabled {:?}, sampled mapping rows {:?}",
-            remaining.enabled, remaining.mapping_rows
-        ),
+        MetadataCheck::Checked { remaining, .. } => {
+            format!("sampled mapping rows {:?}", remaining.mapping_rows)
+        }
     };
     let cache = match &md.check {
         MetadataCheck::Checked {

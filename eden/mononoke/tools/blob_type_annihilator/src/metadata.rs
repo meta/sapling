@@ -28,8 +28,6 @@ use clap::Args;
 use commit_derived_data_mapping::CacheEviction;
 use commit_derived_data_mapping::CommitDerivedDataMapping;
 use context::CoreContext;
-use enabled_derived_data_types::EnabledDerivedDataTypes;
-use enabled_derived_data_types::Staleness;
 use itertools::Itertools;
 use mononoke_app::MononokeApp;
 use mononoke_types::ChangesetId;
@@ -140,7 +138,6 @@ impl FinalPass {
 /// The metadata stores of one repository.
 pub struct RepoMetadata {
     pub mapping: Arc<CommitDerivedDataMapping>,
-    pub enabled: Arc<dyn EnabledDerivedDataTypes>,
 }
 
 impl RepoMetadata {
@@ -152,7 +149,6 @@ impl RepoMetadata {
         let factory = app.repo_factory();
         Ok(Self {
             mapping: factory.commit_derived_data_mapping(&repo_config).await?,
-            enabled: factory.enabled_derived_data_types(&repo_config).await?,
         })
     }
 
@@ -166,16 +162,9 @@ impl RepoMetadata {
         selection: &Selection,
         sample: NonZeroU32,
     ) -> Result<MetadataRemaining> {
-        let enabled = self
-            .enabled
-            .get_enabled_types(ctx, repo_id, Staleness::MostRecent)
-            .await?;
         let mut remaining = MetadataRemaining::default();
         for blob_type in selection.types() {
             let dt = blob_type.derivable_type();
-            if enabled.contains(&dt) {
-                remaining.enabled.push(blob_type.to_string());
-            }
             for shard_id in 0..self.mapping.sql.connection_count() {
                 let rows = self
                     .mapping
@@ -270,21 +259,15 @@ impl MetadataContext<'_> {
         })
     }
 
-    /// Disables the selected types for the repository and deletes their
-    /// approved mapping rows on every connection, evicting each deleted
-    /// mapping's shared-cache entry.  Removes any final pass record.
+    /// Deletes the selected types' approved mapping rows for the repository on
+    /// every connection, evicting each deleted mapping's shared-cache entry.
+    /// Removes any final pass record.
     pub async fn reset(&self) -> Result<MetadataOutcome> {
         self.state
             .remove_file(&final_pass_path(self.repo_id))
             .await?;
         let mut outcome = MetadataOutcome::default();
         for blob_type in self.selection.types() {
-            let dt = blob_type.derivable_type();
-            self.retried(
-                &format!("disabling {blob_type} for {}", self.repo_id),
-                |_| self.md.enabled.mark_disabled(self.ctx, self.repo_id, dt),
-            )
-            .await?;
             for shard_id in 0..self.md.mapping.sql.connection_count() {
                 outcome.add(self.reset_shard(blob_type, shard_id).await?);
             }
@@ -418,8 +401,6 @@ impl MetadataContext<'_> {
 /// What remains of the selected types' metadata for one repository.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetadataRemaining {
-    /// Types still marked enabled.
-    pub enabled: Vec<String>,
     /// Mapping rows left, by type and version, counting up to one page per
     /// type and connection.
     pub mapping_rows: BTreeMap<String, u64>,
@@ -427,7 +408,7 @@ pub struct MetadataRemaining {
 
 impl MetadataRemaining {
     pub fn is_clean(&self) -> bool {
-        self.enabled.is_empty() && self.mapping_rows.is_empty()
+        self.mapping_rows.is_empty()
     }
 }
 
@@ -435,7 +416,6 @@ impl MetadataRemaining {
 mod tests {
     use caching_ext::CacheHandlerFactory;
     use commit_derived_data_mapping::SqlCommitDerivedDataMapping;
-    use enabled_derived_data_types::TestEnabledDerivedDataTypes;
     use fbinit::FacebookInit;
     use mononoke_macros::mononoke;
     use mononoke_types::DerivableType;
@@ -454,9 +434,8 @@ mod tests {
         NonZeroU32::new(rows).expect("test pages are non-zero")
     }
 
-    fn cached_metadata() -> Result<(RepoMetadata, Arc<TestEnabledDerivedDataTypes>)> {
-        let enabled = Arc::new(TestEnabledDerivedDataTypes::new());
-        let md = RepoMetadata {
+    fn cached_metadata() -> Result<RepoMetadata> {
+        Ok(RepoMetadata {
             mapping:
                 Arc::new(
                     CommitDerivedDataMapping::new(
@@ -464,9 +443,7 @@ mod tests {
                     )
                     .with_caching(CacheHandlerFactory::Mocked),
                 ),
-            enabled: enabled.clone(),
-        };
-        Ok((md, enabled))
+        })
     }
 
     fn context<'a>(
@@ -491,7 +468,7 @@ mod tests {
     #[mononoke::fbinit_test]
     async fn reset_deletes_only_approved_rows_of_selected_types(fb: FacebookInit) -> Result<()> {
         let ctx = CoreContext::test_mock(fb);
-        let (md, enabled) = cached_metadata()?;
+        let md = cached_metadata()?;
         let mapping = md.mapping.clone();
         let repo = RepositoryId::new(1);
         let other = RepositoryId::new(2);
@@ -513,10 +490,6 @@ mod tests {
                 .store_mapping(&ctx, repo_id, cs_id, dt, version, &VALUE, 0)
                 .await?;
         }
-        for dt in [DerivableType::HistoryManifests, DerivableType::Unodes] {
-            enabled.mark_enabled(&ctx, repo, dt, None).await?;
-        }
-
         let plan = test_plan(1);
         let (_root, state) = test_state(&plan).await?;
         let selection = Selection::new(RetiredBlobType::all())?;
@@ -535,18 +508,11 @@ mod tests {
         );
 
         let left = md.remaining(&ctx, repo, &selection, page(10)).await?;
-        assert!(left.enabled.is_empty());
         assert_eq!(
             left.mapping_rows,
             BTreeMap::from([("blame-v3 v7".to_string(), 1)])
         );
         assert!(!left.is_clean());
-        assert_eq!(
-            enabled
-                .get_enabled_types(&ctx, repo, Staleness::MostRecent)
-                .await?,
-            vec![DerivableType::Unodes]
-        );
         for (repo_id, dt) in [
             (repo, DerivableType::Unodes),
             (other, DerivableType::HistoryManifests),
@@ -581,7 +547,6 @@ mod tests {
             mapping: Arc::new(CommitDerivedDataMapping::new(
                 SqlCommitDerivedDataMapping::with_sqlite_in_memory()?,
             )),
-            enabled,
         };
         uncached
             .mapping
@@ -611,7 +576,7 @@ mod tests {
         fb: FacebookInit,
     ) -> Result<()> {
         let ctx = CoreContext::test_mock(fb);
-        let (md, _) = cached_metadata()?;
+        let md = cached_metadata()?;
         let repo = RepositoryId::new(1);
         let hm = DerivableType::HistoryManifests;
         for cs_id in [ONES_CSID, TWOS_CSID] {

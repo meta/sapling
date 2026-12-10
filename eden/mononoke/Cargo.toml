@@ -335,7 +335,6 @@ members = [
   "repo_attributes/commit_graph/sql_commit_graph_storage",
   "repo_attributes/commit_rate_limit",
   "repo_attributes/deletion_log",
-  "repo_attributes/enabled_derived_data_types",
   "repo_attributes/ephemeral_commits",
   "repo_attributes/filenodes",
   "repo_attributes/filenodes/if",

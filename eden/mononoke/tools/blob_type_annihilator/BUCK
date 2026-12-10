@@ -40,7 +40,6 @@ rust_binary(
         "//eden/mononoke/metaconfig:metaconfig_types",
         "//eden/mononoke/mononoke_types:mononoke_types",
         "//eden/mononoke/repo_attributes/commit_derived_data_mapping:commit_derived_data_mapping",
-        "//eden/mononoke/repo_attributes/enabled_derived_data_types:enabled_derived_data_types",
         "//eden/mononoke/servers/slapi/slapi_server/context:context",
     ],
 )

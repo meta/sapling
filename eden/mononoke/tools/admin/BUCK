@@ -178,7 +178,6 @@ rust_binary(
         "//eden/mononoke/repo_attributes/commit_graph/commit_graph_types:commit_graph_types",
         "//eden/mononoke/repo_attributes/commit_graph/preloaded_commit_graph_storage:preloaded_commit_graph_storage",
         "//eden/mononoke/repo_attributes/commit_graph/sql_commit_graph_storage:sql_commit_graph_storage",
-        "//eden/mononoke/repo_attributes/enabled_derived_data_types:enabled_derived_data_types",
         "//eden/mononoke/repo_attributes/filenodes:filenodes",
         "//eden/mononoke/repo_attributes/filestore:filestore",
         "//eden/mononoke/repo_attributes/git_ref_content_mapping:git_ref_content_mapping",
@@ -217,7 +216,6 @@ rust_binary(
             # Only used by the fbcode-only src/facebook/ commands; keeping it
             # out of the OSS deps avoids the unused-dependency check failure.
             "fbsource//third-party/rust:derive_more",
-            "//common/rust/configo:configo",
             "//eden/mononoke/metaconfig/facebook/repo_entity:metaconfig_repo_entity",
             "//eden/mononoke/metaconfig/facebook/repo_entity_writer:metaconfig_repo_entity_writer",
             "//eden/mononoke/blobstore:blobstore_factory",

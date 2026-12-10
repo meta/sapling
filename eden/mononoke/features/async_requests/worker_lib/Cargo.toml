@@ -19,7 +19,6 @@ commit_graph = { version = "0.1.0", path = "../../../repo_attributes/commit_grap
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 derivation_pipeline_driver = { version = "0.1.0", path = "../../../derived_data/derivation_pipeline_driver" }
 derived_data_manager = { version = "0.1.0", path = "../../../derived_data/manager" }
-enabled_derived_data_types = { version = "0.1.0", path = "../../../repo_attributes/enabled_derived_data_types" }
 ephemeral_blobstore = { version = "0.1.0", path = "../../../blobstore/ephemeral_blobstore" }
 executor_lib = { version = "0.1.0", path = "../../../cmdlib/sharding" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }

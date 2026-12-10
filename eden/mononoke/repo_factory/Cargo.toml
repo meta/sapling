@@ -38,7 +38,6 @@ cross_repo_sync = { version = "0.1.0", path = "../features/cross_repo_sync" }
 dbbookmarks = { version = "0.1.0", path = "../repo_attributes/bookmarks/dbbookmarks" }
 deletion_log = { version = "0.1.0", path = "../repo_attributes/deletion_log" }
 derived_data_remote = { version = "0.1.0", path = "../derived_data/remote" }
-enabled_derived_data_types = { version = "0.1.0", path = "../repo_attributes/enabled_derived_data_types" }
 environment = { version = "0.1.0", path = "../cmdlib/environment" }
 ephemeral_blobstore = { version = "0.1.0", path = "../blobstore/ephemeral_blobstore" }
 ephemeral_commits = { version = "0.1.0", path = "../repo_attributes/ephemeral_commits" }
