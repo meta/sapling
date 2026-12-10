@@ -3984,6 +3984,36 @@ stateful client exception RestrictedPathsAuthorizationError {
 }
 
 /// Service Definition
+///
+/// Every method has the same shape:
+///
+/// - Its name starts with its receiver, the object it acts on: `repo_` for a
+///   repo, `commit_` for a commit, `commit_path_` for a path in a commit,
+///   `tree_` and `file_` for a tree and a file.
+/// - Its first argument is the receiver's specifier, named after the
+///   receiver: `1: RepoSpecifier repo`, `1: CommitSpecifier commit`. Clients
+///   route a call by the repo its receiver names.
+/// - The receiver is named only by its specifier, never in the params. To
+///   address objects in a new way, add an optional field to the specifier.
+///   The params may name other objects the method relates the receiver to,
+///   such as the other commit `commit_compare` compares it with.
+/// - Its second argument is `params`, a struct named after the method:
+///   `repo_resolve_bookmark` takes `RepoResolveBookmarkParams`.
+/// - It returns a struct named after the method, so fields can be added
+///   later (`RepoResolveBookmarkResponse`), and throws `RequestError`,
+///   `InternalError` and `OverloadError`, plus any exception of its own.
+/// - Other types it uses are named after the method (`CommitCompareFile` for
+///   `commit_compare`), or after its receiver when several methods share them,
+///   so new names don't crowd the service's single namespace.
+/// - A method that takes a long time returns a token, and a `_poll` method
+///   takes the token and returns the result once it is ready.
+///
+/// A method takes only `params`, with no receiver, when there is no object
+/// for it to act on, or when the object may not exist: a call routed by a
+/// repo that doesn't exist fails before it reaches a server. Its comment says
+/// which (see `repo_exists`).
+///
+/// Some older methods don't follow this; don't copy them.
 
 @rust.RequestContext
 @thrift.DeprecatedUnvalidatedAnnotations{
