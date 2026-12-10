@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 filestore = { version = "0.1.0", path = "../../repo_attributes/filestore" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
@@ -16,7 +16,7 @@ repo_blobstore = { version = "0.1.0", path = "../../repo_attributes/repo_blobsto
 
 [dev-dependencies]
 borrowed = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }

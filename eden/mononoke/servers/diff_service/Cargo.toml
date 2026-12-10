@@ -13,14 +13,14 @@ path = "server/main.rs"
 
 [dependencies]
 acl_regions = { version = "0.1.0", path = "../../common/acl_regions" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 bonsai_git_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_git_mapping" }
 bonsai_globalrev_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_globalrev_mapping" }
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }
 bonsai_p4_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_p4_mapping" }
 bonsai_svnrev_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_svnrev_mapping" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 commit_compare = { version = "0.1.0", path = "../../features/commit_compare" }
 commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph" }
 connection_security_checker = { version = "0.1.0", path = "../../common/connection_security_checker" }

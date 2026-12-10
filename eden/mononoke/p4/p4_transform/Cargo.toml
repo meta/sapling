@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 p4_types = { version = "0.1.0", path = "../p4_types" }
 thiserror = "2.0.21"

@@ -11,10 +11,10 @@ license = "GPLv2+"
 path = "lib.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 derived_data_manager = { version = "0.1.0", path = "../manager" }
 derived_data_service_if = { version = "0.1.0", path = "../remote/if" }

@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "thrift_types"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 edenfs = { package = "thrift", version = "0.1.0", path = "../../../fs/service" }
 edenfs_clients = { package = "thrift_clients", version = "0.1.0", path = "../../../fs/service/clients" }
 edenfs_config = { package = "config_thrift", version = "0.1.0", path = "../../../fs/config" }

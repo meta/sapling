@@ -26,7 +26,7 @@ libc = "0.2.186"
 sapling-webview-app = { version = "0.1.0", path = "../../lib/webview-app" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 winapi = { version = "0.3", features = ["everything", "std"] }
 
 [features]

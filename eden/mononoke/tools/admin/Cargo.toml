@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 acl_manifest = { version = "0.1.0", path = "../../derived_data/acl_manifest" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 arg_extensions = { version = "0.1.0", path = "../../cmdlib/extensions" }
 async-stream = "0.3"
 async-trait = "0.1.92"
@@ -34,7 +34,7 @@ borrowed = { version = "0.1.0", git = "https://github.com/facebookexperimental/r
 bounded_traversal = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 bulk_derivation = { version = "0.1.0", path = "../../derived_data/bulk_derivation" }
 bundle_uri = { version = "0.1.0", path = "../../git/bundle_uri" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 cacheblob = { version = "0.1.0", path = "../../blobstore/cacheblob" }
 cached_config = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 cas_client = { version = "0.1.0", path = "../../common/cas_client/client" }
@@ -43,7 +43,7 @@ changeset_info = { version = "0.1.0", path = "../../derived_data/changeset_info"
 changesets_creation = { version = "0.1.0", path = "../../features/changesets_creation" }
 changesets_uploader = { version = "0.1.0", path = "../../common/cas_client/changesets_uploader" }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 cmdlib_cross_repo = { version = "0.1.0", path = "../../cmdlib/cross_repo" }
 cmdlib_displaying = { version = "0.1.0", path = "../../cmdlib/displaying" }

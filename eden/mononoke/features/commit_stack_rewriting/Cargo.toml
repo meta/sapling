@@ -12,7 +12,7 @@ name = "commit_stack_rewriting_test"
 path = "test/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 changesets_creation = { version = "0.1.0", path = "../changesets_creation" }
 commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph" }

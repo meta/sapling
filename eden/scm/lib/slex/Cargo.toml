@@ -19,7 +19,7 @@ name = "executor_benches"
 path = "benches/executor.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 crossfire = "3.1.22"
 num_cpus = "1.16"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

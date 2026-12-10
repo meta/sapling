@@ -8,10 +8,10 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 blobstore_factory = { version = "0.1.0", path = "../../blobstore/factory" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 environment = { version = "0.1.0", path = "../environment" }
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }

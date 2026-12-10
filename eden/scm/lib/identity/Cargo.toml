@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "identity"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 derivative = "2.2"
 dirs = "7.0"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

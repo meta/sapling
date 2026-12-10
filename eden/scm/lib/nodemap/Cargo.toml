@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "nodemap"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 sapling-indexedlog = { version = "0.2.0", path = "../indexedlog" }
 sapling-types = { version = "0.1.0", path = "../types" }
 thiserror = "2.0.21"

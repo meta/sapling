@@ -18,7 +18,7 @@ name = "blackbox"
 harness = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 byteorder = "1.5"
 libc = "0.2.186"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

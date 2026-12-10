@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "sparse"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 futures = { version = "0.3.34", features = ["async-await", "executor", "std"], optional = true, default-features = false }
 globset = { version = "0.4.22", features = ["serde1"] }
 regex = "1.13.1"

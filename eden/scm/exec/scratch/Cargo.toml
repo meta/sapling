@@ -7,8 +7,8 @@ authors = ["Source Control Oncall oncall+source_control@xmail.facebook.com"]
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 dirs = "7.0"
 hex = { version = "0.4.3", features = ["alloc"] }
 sapling-identity = { version = "0.1.0", path = "../../lib/identity" }

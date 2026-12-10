@@ -19,7 +19,7 @@ name = "bench"
 harness = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"], optional = true }
 dirs = "7.0"
 faccess = "0.2.4"

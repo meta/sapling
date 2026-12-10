@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "runlog"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 rand = "0.10.3"

@@ -11,7 +11,7 @@ repository = "https://github.com/facebookexperimental/rust-shed"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 pin-project = "1.1.13"
 shared_error = { version = "0.1.0", path = "../shared_error" }

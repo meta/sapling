@@ -11,7 +11,7 @@ license = "GPL-2.0-only"
 exclude = ["BUCK"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blob = { version = "0.1.0", path = "../../../blob" }
 cmdutil = { version = "0.1.0", path = "../../cmdutil" }
 filewalk = { version = "0.1.0", path = "../../../filewalk" }

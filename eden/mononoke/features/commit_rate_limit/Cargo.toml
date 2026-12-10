@@ -12,7 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }

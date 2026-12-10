@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "metrics"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 fastrand = "2.5.0"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

@@ -11,7 +11,7 @@ license = "MIT"
 exclude = ["BUCK"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bindings = { version = "0.1.0", path = "../../../saplingnative/bindings", default-features = false }
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 libc = "0.2.186"

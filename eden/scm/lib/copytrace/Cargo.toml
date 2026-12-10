@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "copytrace"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 lru-cache = "0.1.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

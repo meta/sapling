@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "clidispatch"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 erased-serde = "0.4.11"
 hostname = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 sapling-agentdetect = { version = "0.1.0", path = "../agentdetect" }

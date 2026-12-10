@@ -11,8 +11,8 @@ name = "eden_apfs"
 path = "src/eden_apfs/eden_apfs.rs"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 hex = { version = "0.4.3", features = ["alloc"] }
 libc = "0.2.186"
 plist = "1.10.3"

@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 ascii = "1.1.0"
 bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }
 metaconfig_types = { version = "0.1.0", path = "../../../metaconfig/types" }

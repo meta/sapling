@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "edenapi"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 blake3 = { version = "=1.8.6", features = ["mmap", "rayon", "traits-preview"] }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }

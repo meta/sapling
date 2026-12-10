@@ -8,10 +8,10 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 async_requests_client = { version = "0.1.0", path = "../../../features/async_requests/client" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_logging = { version = "0.1.0", path = "../../../cmdlib/log" }
 cxx = "1.0.194"
 environment = { version = "0.1.0", path = "../../../cmdlib/environment" }

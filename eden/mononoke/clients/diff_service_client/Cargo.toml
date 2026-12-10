@@ -15,8 +15,8 @@ name = "diff_service_client_cli"
 path = "bin/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_logging = { version = "0.1.0", path = "../../cmdlib/log" }
 commit_id_types = { version = "0.1.0", path = "../../cmdlib/commit_id_types" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }

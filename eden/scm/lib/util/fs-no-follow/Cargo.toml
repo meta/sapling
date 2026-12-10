@@ -18,7 +18,7 @@ bitflags = { version = "2.13.2", features = ["std"], default-features = false }
 rand = "0.10.3"
 
 [dev-dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 memmap2 = "0.9.12"
 tempfile = "3.27.0"
 

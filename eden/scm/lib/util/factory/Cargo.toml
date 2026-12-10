@@ -15,5 +15,5 @@ exclude = ["BUCK"]
 name = "factory"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }

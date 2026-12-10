@@ -26,7 +26,7 @@ exclude = ["BUCK"]
 name = "commitcloudsubscriber"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"] }
 filetime = "0.2.29"
 hostcaps = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

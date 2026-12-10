@@ -19,5 +19,5 @@ futures = { version = "0.3.34", features = ["async-await", "std"], default-featu
 pin-project = "1.1.13"
 
 [dev-dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }

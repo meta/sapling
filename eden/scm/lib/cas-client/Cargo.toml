@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "cas_client"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blob = { version = "0.1.0", path = "../blob" }
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

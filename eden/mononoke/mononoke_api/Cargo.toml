@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 acl_regions = { version = "0.1.0", path = "../common/acl_regions" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 arc-swap = { version = "1.9.4", features = ["weak"] }
 async-trait = "0.1.92"
 basename_suffix_skeleton_manifest_v3 = { version = "0.1.0", path = "../derived_data/basename_suffix_skeleton_manifest_v3" }
@@ -29,7 +29,7 @@ borrowed = { version = "0.1.0", git = "https://github.com/facebookexperimental/r
 bounded_traversal = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 bulk_derivation = { version = "0.1.0", path = "../derived_data/bulk_derivation" }
 bundle_uri = { version = "0.1.0", path = "../git/bundle_uri" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 changeset_info = { version = "0.1.0", path = "../derived_data/changeset_info" }
 changesets_creation = { version = "0.1.0", path = "../features/changesets_creation" }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }

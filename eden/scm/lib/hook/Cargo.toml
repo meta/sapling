@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "hook"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"] }
 erased-serde = "0.4.11"
 sapling-clientinfo = { version = "0.1.0", path = "../clientinfo" }

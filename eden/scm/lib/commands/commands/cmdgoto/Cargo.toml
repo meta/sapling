@@ -11,7 +11,7 @@ license = "GPL-2.0-only"
 exclude = ["BUCK"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 cmdutil = { version = "0.1.0", path = "../../cmdutil" }
 fs-err = "3.3.2"
 sapling-async-runtime = { version = "0.1.0", path = "../../../async-runtime" }

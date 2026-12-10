@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "checkout"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 edenfs-asserted-states-client = { version = "0.1.0", path = "../../../fs/rust/edenfs-asserted-states-client" }
 fail = { version = "0.5.1", features = ["failpoints"] }
 flume = "0.12.0"

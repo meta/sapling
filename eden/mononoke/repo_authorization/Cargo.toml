@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 acl_regions = { version = "0.1.0", path = "../common/acl_regions" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bookmarks = { version = "0.1.0", path = "../repo_attributes/bookmarks" }
 commit_cloud = { version = "0.1.0", path = "../features/commit_cloud" }
 commit_cloud_helpers = { version = "0.1.0", path = "../features/commit_cloud/helpers" }

@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "auth"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
 indexmap = "2.14.2"
 pem = "4.0.0"

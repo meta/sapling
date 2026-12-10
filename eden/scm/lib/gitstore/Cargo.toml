@@ -18,7 +18,7 @@ name = "read_obj"
 harness = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 blob = { version = "0.1.0", path = "../blob" }
 fs-err = "3.3.2"

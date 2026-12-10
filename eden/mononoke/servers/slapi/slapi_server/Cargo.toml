@@ -8,11 +8,11 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 cache_warmup = { version = "0.1.0", path = "../../../features/cache_warmup" }
 cats = { version = "0.1.0", path = "../../../common/cats" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 cmdlib_logging = { version = "0.1.0", path = "../../../cmdlib/log" }
 environment = { version = "0.1.0", path = "../../../cmdlib/environment" }

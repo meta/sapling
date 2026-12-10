@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 artillery_http_ext = { version = "0.1.0", path = "../../common/rust/artillery_http_ext" }
 async-trait = "0.1.92"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
@@ -17,8 +17,8 @@ bonsai_globalrev_mapping = { version = "0.1.0", path = "../../repo_attributes/bo
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }
 bookmarks_movement = { version = "0.1.0", path = "../../repo_attributes/bookmarks/bookmarks_movement" }
-bytes = { version = "1.12.1", features = ["serde"] }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+bytes = { version = "1.12.2", features = ["serde"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_logging = { version = "0.1.0", path = "../../cmdlib/log" }
 commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph" }
 connection_security_checker = { version = "0.1.0", path = "../../common/connection_security_checker" }

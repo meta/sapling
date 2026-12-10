@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 faster-hex = "2.0.0"
 http = "1.6.0"
 mime = "0.3.18"

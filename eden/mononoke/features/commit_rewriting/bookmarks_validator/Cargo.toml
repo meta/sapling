@@ -8,12 +8,12 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 backsyncer = { version = "0.1.0", path = "../backsyncer" }
 blobstore_factory = { version = "0.1.0", path = "../../../blobstore/factory" }
 bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_cross_repo = { version = "0.1.0", path = "../../../cmdlib/cross_repo" }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 cross_repo_sync = { version = "0.1.0", path = "../../cross_repo_sync" }

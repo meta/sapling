@@ -18,9 +18,9 @@ name = "macro_test"
 path = "test/basic_test.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blob = { version = "0.1.0", path = "../../blob" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 manifest-augmented-tree = { version = "0.1.0", path = "../../manifest-augmented-tree" }
 paste = "1.0.14"
 quickcheck = "1.1"

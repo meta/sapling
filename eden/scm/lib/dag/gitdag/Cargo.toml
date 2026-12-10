@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "gitdag"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 fs-err = "3.3.2"
 sapling-dag = { version = "0.2.0", path = ".." }
 sapling-format-util = { version = "0.1.0", path = "../../util/format-util" }

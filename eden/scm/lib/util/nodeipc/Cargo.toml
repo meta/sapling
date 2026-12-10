@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "nodeipc"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 filedescriptor = "0.8"
 libc = "0.2.186"
 paste = "1.0.14"

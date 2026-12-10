@@ -13,9 +13,9 @@ path = "../../src/main.rs"
 doc = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 check_git_wc = { version = "0.1.0", path = "../../../../git/check_git_wc" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 context = { version = "0.1.0", path = "../../../../servers/slapi/slapi_server/context" }
 facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main", features = ["impl_never_type"] }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

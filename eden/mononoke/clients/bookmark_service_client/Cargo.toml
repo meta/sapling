@@ -15,13 +15,13 @@ name = "bookmark_service_client_cli"
 path = "bin/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 bookmark_service_if = { version = "0.1.0", path = "../../servers/bookmark_service/if" }
 bookmark_service_if_clients = { version = "0.1.0", path = "../../servers/bookmark_service/if/clients" }
 bookmarks_cache = { version = "0.1.0", path = "../../repo_attributes/bookmarks/bookmarks_cache" }
 bookmarks_types = { version = "0.1.0", path = "../../repo_attributes/bookmarks/bookmarks_types" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_logging = { version = "0.1.0", path = "../../cmdlib/log" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main", features = ["impl_never_type"] }

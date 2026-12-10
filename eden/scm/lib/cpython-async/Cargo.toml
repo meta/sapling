@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "cpython_async"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 sapling-async-runtime = { version = "0.1.0", path = "../async-runtime" }

@@ -12,7 +12,7 @@ name = "git_ref_content_mapping_test"
 path = "test/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 arc-swap = { version = "1.9.4", features = ["weak"] }
 async-trait = "0.1.92"
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

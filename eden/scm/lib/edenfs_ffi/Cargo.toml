@@ -15,7 +15,7 @@ name = "edenfs_ffi"
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 cxx = "1.0.194"
 cxxerror = { version = "0.1.0", path = "cxxerror" }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

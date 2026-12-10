@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "util"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 dirs = "7.0"
 fn-error-context = "0.2"
 fs-err = "3.3.2"

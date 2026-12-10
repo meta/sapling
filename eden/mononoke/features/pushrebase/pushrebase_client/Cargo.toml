@@ -11,13 +11,13 @@ license = "GPLv2+"
 path = "lib.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 arc-swap = { version = "1.9.4", features = ["weak"] }
 async-trait = "0.1.92"
 bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }
 bookmarks_movement = { version = "0.1.0", path = "../../../repo_attributes/bookmarks/bookmarks_movement" }
 bookmarks_types = { version = "0.1.0", path = "../../../repo_attributes/bookmarks/bookmarks_types" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 futures_stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 hook_manager = { version = "0.1.0", path = "../../../repo_attributes/hook_manager/hook_manager" }

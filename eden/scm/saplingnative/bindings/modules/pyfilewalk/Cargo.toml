@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 filewalk = { version = "0.1.0", path = "../../../../lib/filewalk" }
 pyconfigloader = { version = "0.1.0", path = "../pyconfigloader" }

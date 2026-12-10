@@ -19,7 +19,7 @@ harness = false
 required-features = ["for-tests"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blob = { version = "0.1.0", path = "../blob" }
 num_cpus = "1.16"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

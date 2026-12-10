@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "configmodel"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 auto_impl = "1.4.0"
 regex = { version = "1.13.1", optional = true }
 sapling-minibytes = { version = "0.2.0", path = "../../minibytes" }

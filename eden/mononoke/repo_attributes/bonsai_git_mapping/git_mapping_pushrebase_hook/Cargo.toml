@@ -11,7 +11,7 @@ license = "GPLv2+"
 path = "lib.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 bonsai_git_mapping = { version = "0.1.0", path = ".." }
 bookmarks = { version = "0.1.0", path = "../../bookmarks" }

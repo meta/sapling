@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 ascii = "1.1.0"
 async-stream = "0.3"
 async-trait = "0.1.92"
@@ -17,7 +17,7 @@ bincode = { version = "2", features = ["serde"] }
 bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
 blake3 = { version = "=1.8.6", features = ["mmap", "rayon", "traits-preview"] }
 blobstore = { version = "0.1.0", path = "../../blobstore" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }

@@ -8,11 +8,11 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 changesets_creation = { version = "0.1.0", path = "../../features/changesets_creation" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 derived_data_manager = { version = "0.1.0", path = "../../derived_data/manager" }

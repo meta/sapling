@@ -15,7 +15,7 @@ doctest = false
 doc = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 bonsai_hg_mapping_entry_thrift__clients = { package = "bonsai_hg_mapping_entry_thrift_clients", version = "0.1.0", path = "../clients" }
 bonsai_hg_mapping_entry_thrift__types = { package = "bonsai_hg_mapping_entry_thrift", version = "0.1.0", path = ".." }

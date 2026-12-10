@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "cats"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 indexmap = "2.14.2"
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-util = { version = "0.2.0", path = "../util" }

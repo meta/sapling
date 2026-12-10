@@ -28,5 +28,5 @@ sapling-util = { version = "0.2.0", path = "../util" }
 thiserror = "2.0.21"
 
 [dev-dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 tempfile = "3.27.0"

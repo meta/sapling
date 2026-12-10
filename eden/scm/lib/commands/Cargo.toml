@@ -11,7 +11,7 @@ license = "GPL-2.0-only"
 exclude = ["BUCK"]
 
 [dependencies]
-anyhow = { version = "1.0.104", features = ["backtrace"] }
+anyhow = { version = "1.0.105", features = ["backtrace"] }
 cmdcat = { version = "0.1.0", path = "commands/cmdcat" }
 cmdclone = { version = "0.1.0", path = "commands/cmdclone" }
 cmdconfig = { version = "0.1.0", path = "commands/cmdconfig" }
@@ -99,7 +99,7 @@ sapling-worktree-registry = { version = "0.1.0", path = "../worktree" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
-zstd = { version = "0.14.3", features = ["experimental", "zstdmt"] }
+zstd = { version = "0.14.5", features = ["experimental", "zstdmt"] }
 
 [features]
 cas = []

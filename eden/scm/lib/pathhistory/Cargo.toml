@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "pathhistory"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 sapling-async-runtime = { version = "0.1.0", path = "../async-runtime" }
 sapling-dag = { version = "0.2.0", path = "../dag" }
 sapling-manifest-tree = { version = "0.1.0", path = "../manifest-tree" }

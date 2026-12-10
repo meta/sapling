@@ -12,7 +12,7 @@ name = "blobstore_sync_queue_test"
 path = "test/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 auto_impl = "1.4.0"
 context = { version = "0.1.0", path = "../servers/slapi/slapi_server/context" }

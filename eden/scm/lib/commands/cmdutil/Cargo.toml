@@ -11,7 +11,7 @@ license = "GPL-2.0-only"
 exclude = ["BUCK"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 sapling-clidispatch = { version = "0.1.0", path = "../../clidispatch" }
 sapling-cliparser = { version = "0.1.0", path = "../../cliparser" }
 sapling-configmodel = { version = "0.2.0", path = "../../config/model" }

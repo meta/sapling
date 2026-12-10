@@ -12,7 +12,7 @@ name = "tokio_v2"
 path = "main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async_limiter = { version = "0.1.0", path = "../.." }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }

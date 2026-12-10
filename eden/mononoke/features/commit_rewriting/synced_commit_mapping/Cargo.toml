@@ -12,11 +12,11 @@ name = "synced_commit_mapping_test"
 path = "test/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 auto_impl = "1.4.0"
 bincode = { version = "2", features = ["serde"] }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 caching_ext = { version = "0.1.0", path = "../../../common/rust/caching_ext" }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 dashmap = { version = "6.2.1", features = ["rayon", "serde"] }

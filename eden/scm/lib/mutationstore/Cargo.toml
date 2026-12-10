@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "mutationstore"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 sapling-dag = { version = "0.2.0", path = "../dag", features = ["render"] }

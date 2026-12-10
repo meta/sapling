@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "revsets"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 sapling-async-runtime = { version = "0.1.0", path = "../async-runtime" }
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-dag = { version = "0.2.0", path = "../dag" }

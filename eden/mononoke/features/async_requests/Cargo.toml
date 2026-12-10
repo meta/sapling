@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 async_requests_types = { version = "0.1.0", path = "types" }
 async_requests_types_thrift = { version = "0.1.0", path = "if" }

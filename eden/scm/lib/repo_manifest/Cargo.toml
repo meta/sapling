@@ -19,7 +19,7 @@ name = "repo_manifest_test"
 path = "test/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 quick-xml = { version = "0.42.0", features = ["overlapped-lists", "serialize"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 

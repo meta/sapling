@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blobrepo_hg = { version = "0.1.0", path = "../blobrepo/blobrepo_hg" }
 blobstore = { version = "0.1.0", path = "../blobstore" }
 bonsai_git_mapping = { version = "0.1.0", path = "../repo_attributes/bonsai_git_mapping" }
@@ -17,7 +17,7 @@ bonsai_hg_mapping = { version = "0.1.0", path = "../repo_attributes/bonsai_hg_ma
 bookmarks = { version = "0.1.0", path = "../repo_attributes/bookmarks" }
 bookmarks_cache = { version = "0.1.0", path = "../repo_attributes/bookmarks/bookmarks_cache" }
 bookmarks_types = { version = "0.1.0", path = "../repo_attributes/bookmarks/bookmarks_types" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 commit_graph = { version = "0.1.0", path = "../repo_attributes/commit_graph/commit_graph" }
 context = { version = "0.1.0", path = "../servers/slapi/slapi_server/context" }

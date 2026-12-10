@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "edenapi_trait"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 http = "1.6.0"

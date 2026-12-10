@@ -16,7 +16,7 @@ autoexamples = false
 name = "global_profiler"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 fs-err = "3.3.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 sapling-atexit = { version = "0.1.0", path = "../../util/atexit" }

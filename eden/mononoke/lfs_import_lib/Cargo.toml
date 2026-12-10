@@ -8,8 +8,8 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
-bytes = { version = "1.12.1", features = ["serde"] }
+anyhow = "1.0.105"
+bytes = { version = "1.12.2", features = ["serde"] }
 context = { version = "0.1.0", path = "../servers/slapi/slapi_server/context" }
 filestore = { version = "0.1.0", path = "../repo_attributes/filestore" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }

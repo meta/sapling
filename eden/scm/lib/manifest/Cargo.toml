@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "manifest"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 quickcheck = { version = "1.1", optional = true }
 sapling-pathmatcher = { version = "0.1.0", path = "../pathmatcher" }
 sapling-types = { version = "0.1.0", path = "../types" }

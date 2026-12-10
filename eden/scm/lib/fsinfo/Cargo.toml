@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "fsinfo"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.186"

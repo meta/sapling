@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 ansi_term = "0.12"
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-tar = "0.7.0"
 async-trait = "0.1.92"
 auto_impl = "1.4.0"
@@ -17,7 +17,7 @@ base_app = { version = "0.1.0", path = "../../cmdlib/base_app" }
 bounded_traversal = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 bytesize = "2.7.0"
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 commit_id_types = { version = "0.1.0", path = "../../cmdlib/commit_id_types" }
 faster-hex = "2.0.0"

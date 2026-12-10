@@ -12,13 +12,13 @@ name = "bookmark_service_server"
 path = "server/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 bookmark_service_if = { version = "0.1.0", path = "if" }
 bookmark_service_if_services = { version = "0.1.0", path = "if/services" }
 bookmarks_cache = { version = "0.1.0", path = "../../repo_attributes/bookmarks/bookmarks_cache" }
 bookmarks_types = { version = "0.1.0", path = "../../repo_attributes/bookmarks/bookmarks_types" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 context = { version = "0.1.0", path = "../slapi/slapi_server/context" }
 derived_data = { version = "0.1.0", path = "../../derived_data" }
 environment = { version = "0.1.0", path = "../../cmdlib/environment" }

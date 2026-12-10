@@ -15,7 +15,7 @@ autobenches = false
 name = "vfs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
 blob = { version = "0.1.0", path = "../blob" }
 caseless = "0.2"

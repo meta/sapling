@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "repostate"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 byteorder = "1.5"
 fs-err = "3.3.2"
 sapling-identity = { version = "0.1.0", path = "../../identity" }

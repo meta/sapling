@@ -12,7 +12,7 @@ name = "packfile_test"
 path = "test/packfile_test.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 git_types = { version = "0.1.0", path = "../git_types" }
 gix-hash = { version = "0.29.0", features = ["sha1"] }
@@ -27,7 +27,7 @@ tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 weight_observer = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 
 [dev-dependencies]
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 fbinit-tokio = { version = "0.1.2", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 flate2 = { version = "1.1.11", features = ["rust_backend"], default-features = false }

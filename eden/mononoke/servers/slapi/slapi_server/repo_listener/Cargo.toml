@@ -8,11 +8,11 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"] }
 bookmarks = { version = "0.1.0", path = "../../../../repo_attributes/bookmarks" }
 bookmarks_cache = { version = "0.1.0", path = "../../../../repo_attributes/bookmarks/bookmarks_cache" }
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 cached_config = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 cats = { version = "0.1.0", path = "../../../../common/cats" }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }

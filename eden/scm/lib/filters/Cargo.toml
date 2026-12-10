@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "filters"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blake3 = { version = "=1.8.6", features = ["mmap", "rayon", "traits-preview"] }
 derivative = "2.2"
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }

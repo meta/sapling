@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "repo_minimal_info"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 fs-err = "3.3.2"
 phf = { version = "0.14.0", features = ["macros"] }
 sapling-identity = { version = "0.1.0", path = "../../identity" }

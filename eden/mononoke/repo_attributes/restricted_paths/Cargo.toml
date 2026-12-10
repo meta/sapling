@@ -13,7 +13,7 @@ path = "test/main.rs"
 
 [dependencies]
 acl_manifest = { version = "0.1.0", path = "../../derived_data/acl_manifest" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 derivation_queue_thrift = { version = "0.1.0", path = "../repo_derivation_queues/if" }

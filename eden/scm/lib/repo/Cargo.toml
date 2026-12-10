@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "repo"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 fail = { version = "0.5.1", features = ["failpoints"] }
 fs-err = "3.3.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

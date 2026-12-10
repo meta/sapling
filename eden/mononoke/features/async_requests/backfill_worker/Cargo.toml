@@ -8,11 +8,11 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async_requests = { version = "0.1.0", path = ".." }
 async_requests_client = { version = "0.1.0", path = "../client" }
 async_requests_types = { version = "0.1.0", path = "../types" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cmdlib_logging = { version = "0.1.0", path = "../../../cmdlib/log" }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 environment = { version = "0.1.0", path = "../../../cmdlib/environment" }

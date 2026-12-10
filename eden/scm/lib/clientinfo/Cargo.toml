@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "clientinfo"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 hostname = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 rand = "0.10.3"
 serde = { version = "1.0.229", features = ["derive", "rc"] }

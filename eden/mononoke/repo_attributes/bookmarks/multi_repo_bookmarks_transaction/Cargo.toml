@@ -12,7 +12,7 @@ name = "multi_repo_bookmarks_transaction_test"
 path = "test/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bookmarks = { version = "0.1.0", path = ".." }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 dbbookmarks = { version = "0.1.0", path = "../dbbookmarks" }

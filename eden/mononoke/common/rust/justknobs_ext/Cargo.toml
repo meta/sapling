@@ -11,7 +11,7 @@ license = "GPLv2+"
 name = "justknobs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 justknobs_stub = { package = "justknobs", version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 
 [lints]

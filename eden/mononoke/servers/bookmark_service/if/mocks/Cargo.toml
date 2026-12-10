@@ -15,7 +15,7 @@ doctest = false
 doc = false
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 bookmark_service_if__clients = { package = "bookmark_service_if_clients", version = "0.1.0", path = "../clients" }
 bookmark_service_if__types = { package = "bookmark_service_if", version = "0.1.0", path = ".." }
