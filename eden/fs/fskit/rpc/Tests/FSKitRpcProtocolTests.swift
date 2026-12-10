@@ -36,6 +36,25 @@ final class FSKitRpcProtocolTests: XCTestCase {
     }
   }
 
+  private final class NotificationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var payloads: [Data] = []
+
+    /// Returns how many payloads it holds.
+    func append(_ payload: Data) -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      payloads.append(payload)
+      return payloads.count
+    }
+
+    func snapshot() -> [Data] {
+      lock.lock()
+      defer { lock.unlock() }
+      return payloads
+    }
+  }
+
   private func fnv1a64(_ data: Data) -> UInt64 {
     data.reduce(0xcbf29ce484222325) { hash, byte in
       (hash ^ UInt64(byte)) &* 0x100000001b3
@@ -607,6 +626,80 @@ final class FSKitRpcProtocolTests: XCTestCase {
     let result = completion.snapshot()
     XCTAssertTrue(result.0.isEmpty)
     XCTAssertEqual(result.1.count, 1)
+  }
+
+  func testClientHoldsNotificationsUntilAHandlerIsSet() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+    func notification(_ tag: UInt8) -> Data {
+      FSKitRpcFrameHeader(
+        kind: .notification, opcode: .invalidationBatch, payloadLength: 1
+      ).encode() + Data([tag])
+    }
+    // The reply is behind both notifications on the stream, so the reader has
+    // taken them once the caller has its reply.
+    let completion = CompletionBox()
+    let caller = startGetAttributes(client, inode: 41, completion: completion)
+    let request = try readFrame(sockets.server)
+    try writeAll(
+      sockets.server,
+      data: notification(1) + notification(2)
+        + replyFrame(to: request.header, payload: Data()))
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+
+    let received = NotificationBox()
+    let third = XCTestExpectation(description: "notification after the handler")
+    client.onNotification = { _, payload in
+      if received.append(payload) == 3 { third.fulfill() }
+    }
+    XCTAssertEqual(received.snapshot(), [Data([1]), Data([2])])
+
+    try writeAll(sockets.server, data: notification(3))
+    wait(for: [third], timeout: 5)
+    XCTAssertEqual(received.snapshot(), [Data([1]), Data([2]), Data([3])])
+  }
+
+  func testHandlerOfAHeldNotificationMayShutTheClientDown() throws {
+    let sockets = try makeSocketPair()
+    defer { close(sockets.server) }
+    let client = try FSKitRpcClient(
+      fileDescriptor: sockets.client, performHello: false)
+    func notification(_ tag: UInt8) -> Data {
+      FSKitRpcFrameHeader(
+        kind: .notification, opcode: .invalidationBatch, payloadLength: 1
+      ).encode() + Data([tag])
+    }
+    // The reply is behind the notification on the stream, so the reader has
+    // taken it once the caller has its reply.
+    let completion = CompletionBox()
+    let caller = startGetAttributes(client, inode: 41, completion: completion)
+    let request = try readFrame(sockets.server)
+    try writeAll(
+      sockets.server,
+      data: notification(1) + replyFrame(to: request.header, payload: Data()))
+    XCTAssertEqual(caller.wait(timeout: .now() + 5), .success)
+
+    let finished = DispatchGroup()
+    finished.enter()
+    DispatchQueue.global().async {
+      client.onNotification = { _, payload in
+        guard payload == Data([1]) else { return }
+        // shutdown() waits for the reader. The pause lets the reader take the
+        // second notification first, which it must not wait to hand over.
+        try? self.writeAll(sockets.server, data: notification(2))
+        Thread.sleep(forTimeInterval: 0.05)
+        client.shutdown()
+      }
+      finished.leave()
+    }
+    guard finished.wait(timeout: .now() + 5) == .success else {
+      return XCTFail("setting onNotification did not return")
+    }
   }
 
   func testClientFailsCallsWhenPeerDisconnects() throws {

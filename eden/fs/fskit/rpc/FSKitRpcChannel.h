@@ -8,11 +8,15 @@
 #pragma once
 
 #include <folly/File.h>
+#include <folly/Synchronized.h>
 #include <sys/stat.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -34,7 +38,7 @@ namespace facebook::eden {
 class ProcessInfoCache;
 class FSKitDispatcher;
 
-class FSKitRpcChannel final : public FsChannel {
+class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
  public:
   FSKitRpcChannel(
       folly::File socket,
@@ -55,6 +59,11 @@ class FSKitRpcChannel final : public FsChannel {
   [[nodiscard]] ImmediateFuture<folly::Unit> completeInvalidations() override;
   [[nodiscard]] folly::coro::now_task<folly::Unit> co_completeInvalidations()
       override;
+  FsInvalidationChannel* getInvalidationChannel() override {
+    return this;
+  }
+  void invalidateInode(InodeNumber ino, int64_t off, int64_t len) override;
+  void invalidateEntry(InodeNumber parent, PathComponentPiece name) override;
 
  private:
   ~FSKitRpcChannel() override;
@@ -65,6 +74,29 @@ class FSKitRpcChannel final : public FsChannel {
     fskit::rpc::FrameHeader header;
     std::vector<uint8_t> payload;
     std::vector<uint8_t> raw;
+  };
+
+  struct Invalidation {
+    uint64_t sequence;
+    InodeNumber inode;
+    int64_t offset;
+    int64_t length;
+    std::optional<PathComponent> name;
+  };
+
+  struct InvalidationWaiter {
+    uint64_t sequence;
+    std::chrono::steady_clock::time_point deadline;
+    folly::Promise<folly::Unit> promise;
+  };
+
+  struct InvalidationState {
+    uint64_t nextSequence{1};
+    uint64_t lastSentSequence{0};
+    uint64_t highestAcknowledgedSequence{0};
+    bool stopped{false};
+    std::vector<Invalidation> pending;
+    std::vector<InvalidationWaiter> waiters;
   };
 
   void processSession();
@@ -87,6 +119,7 @@ class FSKitRpcChannel final : public FsChannel {
   void handleRemove(const Request& request, bool directory);
   void handleRename(const Request& request);
   void handleReclaim(const Request& request);
+  void handleInvalidationAck(const Request& request);
   void sendCreateResponse(
       const Request& request,
       InodeNumber child,
@@ -100,6 +133,20 @@ class FSKitRpcChannel final : public FsChannel {
   void writeFrame(const iovec* buffers, size_t count);
   void requestStop();
   void finishSession();
+  void invalidationFlushLoop();
+  void invalidationDeadlineLoop();
+  void wakeInvalidationFlush();
+  void flushPendingInvalidations();
+  void sendInvalidationBatch(std::vector<Invalidation> invalidations);
+  std::optional<std::chrono::steady_clock::time_point>
+  nextAcknowledgementDeadline() const;
+  void failExpiredAcknowledgements();
+  /**
+   * Stops the invalidation queue and fails its fences with `error`. With
+   * `onlyExpired`, does so only if the oldest fence is past its deadline.
+   * Returns whether this call stopped the queue.
+   */
+  bool failInvalidations(int error = EIO, bool onlyExpired = false);
 
   folly::File socket_;
   std::unique_ptr<FSKitDispatcher> dispatcher_;
@@ -107,15 +154,25 @@ class FSKitRpcChannel final : public FsChannel {
   std::chrono::nanoseconds peerTimeout_;
   folly::Promise<FsStopDataPtr> stopPromise_;
   std::thread sessionThread_;
+  std::thread invalidationFlushThread_;
+  std::thread invalidationDeadlineThread_;
+  std::mutex invalidationFlushMutex_;
+  std::condition_variable invalidationFlushCv_;
+  std::condition_variable invalidationDeadlineCv_;
+  bool invalidationFlushWake_{false};
+  bool invalidationFlushStop_{false};
   std::unique_ptr<folly::CPUThreadPoolExecutor> dispatchPool_;
   // Created and used by the session thread.
   std::unique_ptr<SessionReader> reader_;
   std::mutex writeMutex_;
+  std::mutex invalidationSendMutex_;
+  folly::Synchronized<InvalidationState> invalidations_;
   std::atomic<bool> stopRequested_{false};
   std::atomic<bool> helloComplete_{false};
   std::atomic<uint32_t> negotiatedFrameBytes_{fskit::rpc::kMaximumFrameBytes};
   std::atomic<uint32_t> negotiatedReadBytes_{fskit::rpc::kMaximumReadBytes};
   std::atomic<uint32_t> negotiatedWriteBytes_{fskit::rpc::kMaximumWriteBytes};
+  std::atomic<uint64_t> negotiatedFeatures_{0};
   std::atomic<bool> sessionFinished_{false};
 };
 

@@ -73,3 +73,19 @@ The Swift `FSKitRpcClient` performs the Hello exchange during connection,
 matches replies by request ID, uses a 120-second default timeout, and wakes all
 pending callers on disconnect. The channel and client remain unreachable from
 mount configuration at this stage.
+
+## Invalidations
+
+The daemon assigns a monotonically increasing sequence to each inode or entry
+invalidation and sends ordered notification batches promptly from a dedicated
+flush thread — delivery latency is the extension's cache-staleness window, so
+batches do not wait for a `completeInvalidations()` fence. The extension processes
+those batches on one serial queue and sends the highest-contiguous-sequence ACK
+only after every affected live item has completed `setCacheState(.revoke)`.
+`completeInvalidations()` waits for that ACK, and a disconnect fails outstanding
+fences rather than treating unsent or unobserved invalidations as complete. A
+fence left unacknowledged for the channel's peer timeout
+fails with `ETIMEDOUT` and disconnects the session; otherwise a wedged
+extension would hang checkout and takeover indefinitely. The same timeout
+bounds each daemon send: a peer that accepts no bytes of a reply or
+notification for that long is disconnected, which fails outstanding fences.

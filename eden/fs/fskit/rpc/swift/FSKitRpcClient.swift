@@ -205,13 +205,51 @@ public final class FSKitRpcClient: @unchecked Sendable {
   /// Guarded by `sendLock`, so that no sender writes to a descriptor number
   /// that was closed and may since belong to another file.
   private var closed = false
+  /// Guards `notificationHandler` and `heldNotifications`.
+  private let notificationLock = NSLock()
+  private var notificationHandler: ((FSKitRpcOpcode, Data) -> Void)?
+  /// Notifications that the reader took while no handler was set, oldest
+  /// first. The reader starts in `init`, before the owner can set
+  /// `onNotification`, and a batch that is dropped is never acknowledged.
+  /// Nothing held is acknowledged either, so the daemon ends the session at
+  /// the deadline of its next fence if no handler is set by then.
+  private var heldNotifications: [(opcode: FSKitRpcOpcode, payload: Data)] = []
 
   public private(set) var negotiatedFeatures: UInt64 = 0
   public private(set) var maximumFrameBytes = UInt32(fskitRpcMaximumFrameBytes)
   public private(set) var maximumReadBytes = UInt32(fskitRpcMaximumReadBytes)
   public private(set) var maximumWriteBytes = UInt32(fskitRpcMaximumWriteBytes)
 
-  var onNotification: ((FSKitRpcFrameHeader, Data) -> Void)?
+  /// Setting a handler hands it the held notifications first, in order and on
+  /// the calling thread. The reader thread calls it for later ones. No lock of
+  /// the client is held during a call, so the handler may call `shutdown()`.
+  public var onNotification: ((FSKitRpcOpcode, Data) -> Void)? {
+    get {
+      notificationLock.lock()
+      defer { notificationLock.unlock() }
+      return notificationHandler
+    }
+    set {
+      notificationLock.lock()
+      defer { notificationLock.unlock() }
+      guard let newValue else {
+        notificationHandler = nil
+        return
+      }
+      // No handler is set until nothing is held, so the reader holds what it
+      // takes meanwhile and hands over nothing newer before these.
+      while !heldNotifications.isEmpty {
+        let held = heldNotifications
+        heldNotifications.removeAll()
+        notificationLock.unlock()
+        for notification in held {
+          newValue(notification.opcode, notification.payload)
+        }
+        notificationLock.lock()
+      }
+      notificationHandler = newValue
+    }
+  }
 
   public convenience init(socketPath: String) throws {
     let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -340,6 +378,18 @@ public final class FSKitRpcClient: @unchecked Sendable {
   public func sendOneWay<Request: SwiftProtobuf.Message>(
     _ opcode: FSKitRpcOpcode, request: Request
   ) throws {
+    try sendUntracked(.request, opcode: opcode, request: request)
+  }
+
+  public func sendAcknowledgement<Request: SwiftProtobuf.Message>(
+    _ opcode: FSKitRpcOpcode, request: Request
+  ) throws {
+    try sendUntracked(.acknowledgement, opcode: opcode, request: request)
+  }
+
+  private func sendUntracked<Request: SwiftProtobuf.Message>(
+    _ kind: FSKitRpcFrameKind, opcode: FSKitRpcOpcode, request: Request
+  ) throws {
     let payload = try request.serializedData()
     guard payload.count <= Int(maximumFrameBytes) - fskitRpcFrameHeaderSize else {
       throw FSKitRpcError(errnoValue: E2BIG)
@@ -350,7 +400,7 @@ public final class FSKitRpcClient: @unchecked Sendable {
     guard !connectionLost else { throw FSKitRpcError(errnoValue: EIO) }
     try send(
       header: FSKitRpcFrameHeader(
-        kind: .request,
+        kind: kind,
         opcode: opcode,
         requestID: 0,
         payloadLength: UInt32(payload.count)),
@@ -603,7 +653,13 @@ public final class FSKitRpcClient: @unchecked Sendable {
       }
 
       if header.kind == .notification {
-        onNotification?(header, payload)
+        notificationLock.lock()
+        let handler = notificationHandler
+        if handler == nil {
+          heldNotifications.append((header.opcode, payload))
+        }
+        notificationLock.unlock()
+        handler?(header.opcode, payload)
         continue
       }
 

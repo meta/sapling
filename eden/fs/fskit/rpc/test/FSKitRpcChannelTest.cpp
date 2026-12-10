@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -479,10 +480,11 @@ std::vector<uint8_t> makeFrame(
     fskit::rpc::Opcode opcode,
     uint64_t requestId,
     std::string_view payload = {},
-    std::string_view raw = {}) {
+    std::string_view raw = {},
+    fskit::rpc::FrameKind kind = fskit::rpc::FrameKind::Request) {
   const auto header = fskit::rpc::encodeFrameHeader(
       fskit::rpc::FrameHeader{
-          .kind = fskit::rpc::FrameKind::Request,
+          .kind = kind,
           .opcode = opcode,
           .requestId = requestId,
           .payloadLength = static_cast<uint32_t>(payload.size()),
@@ -550,6 +552,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
     fskit::rpc::v1::HelloRequest hello;
     hello.set_minimum_version(1);
     hello.set_maximum_version(1);
+    hello.set_features(fskit::rpc::kFeatureInvalidationAcks);
     hello.set_maximum_frame_bytes(fskit::rpc::kMaximumFrameBytes);
     hello.set_maximum_read_bytes(fskit::rpc::kMaximumReadBytes);
     hello.set_maximum_write_bytes(fskit::rpc::kMaximumWriteBytes);
@@ -572,6 +575,18 @@ class FSKitRpcChannelTest : public ::testing::Test {
   std::optional<FsChannel::StopFuture> stopFuture_;
 };
 
+class FSKitRpcChannelTimeoutTest : public FSKitRpcChannelTest {
+ protected:
+  FSKitRpcChannelTimeoutTest() {
+    peerTimeout_ = 250ms;
+  }
+};
+
+int systemErrorCode(const folly::Try<folly::Unit>& result) {
+  const auto* error = result.tryGetExceptionObject<std::system_error>();
+  return error ? error->code().value() : 0;
+}
+
 TEST_F(FSKitRpcChannelTest, fragmentedHelloNegotiatesVersionAndLimits) {
   const auto frame = makeFrame(fskit::rpc::Opcode::Hello, 7, helloPayload());
   writeAll(clientSocket_.fd(), std::span<const uint8_t>{frame}.first(5));
@@ -588,6 +603,7 @@ TEST_F(FSKitRpcChannelTest, fragmentedHelloNegotiatesVersionAndLimits) {
   EXPECT_EQ(fskit::rpc::kMaximumFrameBytes, hello.maximum_frame_bytes());
   EXPECT_EQ(fskit::rpc::kMaximumReadBytes, hello.maximum_read_bytes());
   EXPECT_EQ(fskit::rpc::kMaximumWriteBytes, hello.maximum_write_bytes());
+  EXPECT_EQ(fskit::rpc::kFeatureInvalidationAcks, hello.features());
 }
 
 TEST_F(FSKitRpcChannelTest, coalescedPipelinedPingsUseRequestIds) {
@@ -1968,6 +1984,249 @@ TEST_F(FSKitRpcChannelTest, removeOfAMissingNameFails) {
 
   const auto response = readResponse(clientSocket_.fd());
   EXPECT_EQ(ENOENT, response.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, invalidationsFailWhenPeerDisconnects) {
+  completeHello();
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto completion = channel_->completeInvalidations();
+  EXPECT_FALSE(completion.isReady());
+  const auto notification = readResponse(clientSocket_.fd());
+  ASSERT_EQ(fskit::rpc::Opcode::InvalidationBatch, notification.header.opcode);
+
+  clientSocket_.close();
+
+  EXPECT_THROW(std::move(completion).get(10s), std::system_error);
+}
+
+TEST_F(
+    FSKitRpcChannelTest,
+    invalidationsFailOnDisconnectWhileARequestIsInService) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kBlockedInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 2, getattr.SerializeAsString()));
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto completion = channel_->completeInvalidations();
+  EXPECT_EQ(
+      fskit::rpc::Opcode::InvalidationBatch,
+      readResponse(clientSocket_.fd()).header.opcode);
+
+  clientSocket_.close();
+
+  // The getattr holds its dispatch thread until the release below, so the
+  // session can't finish before these fences fail.
+  EXPECT_EQ(EIO, systemErrorCode(folly::makeTryWith([&] {
+              return std::move(completion).get(10s);
+            })));
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  EXPECT_EQ(
+      EIO, systemErrorCode(channel_->completeInvalidations().getTry(10s)));
+  dispatcher_->releaseBlockedGetattrs();
+}
+
+TEST_F(FSKitRpcChannelTest, invalidationsCompleteAfterAcknowledgement) {
+  completeHello();
+  FsChannel& fsChannel = *channel_;
+  auto* invalidationChannel = fsChannel.getInvalidationChannel();
+  ASSERT_NE(nullptr, invalidationChannel);
+  invalidationChannel->invalidateInode(InodeNumber{42}, -1, 0);
+  invalidationChannel->invalidateEntry(
+      InodeNumber{1}, PathComponentPiece{"child"});
+
+  auto completion = channel_->completeInvalidations();
+  EXPECT_FALSE(completion.isReady());
+  // The flush thread may send the first invalidation before the second is
+  // queued, so they can arrive in one batch or two.
+  std::vector<fskit::rpc::v1::Invalidation> received;
+  while (received.size() < 2) {
+    const auto notification = readResponse(clientSocket_.fd());
+    EXPECT_EQ(fskit::rpc::FrameKind::Notification, notification.header.kind);
+    EXPECT_EQ(
+        fskit::rpc::Opcode::InvalidationBatch, notification.header.opcode);
+    fskit::rpc::v1::InvalidationBatch batch;
+    ASSERT_TRUE(batch.ParseFromString(notification.payload));
+    received.insert(
+        received.end(),
+        batch.invalidations().begin(),
+        batch.invalidations().end());
+  }
+  ASSERT_EQ(2, received.size());
+  EXPECT_EQ(1, received[0].sequence());
+  EXPECT_EQ(42, received[0].inode().inode());
+  EXPECT_EQ(2, received[1].sequence());
+  EXPECT_EQ("child", received[1].entry().name());
+
+  fskit::rpc::v1::InvalidationAck acknowledgement;
+  acknowledgement.set_highest_contiguous_sequence(2);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::InvalidationAck,
+          0,
+          acknowledgement.SerializeAsString(),
+          {},
+          fskit::rpc::FrameKind::Acknowledgement));
+  std::move(completion).get(10s);
+}
+
+TEST_F(FSKitRpcChannelTest, invalidationsAreDeliveredWithoutAFence) {
+  completeHello();
+
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+
+  // The batch must arrive without anyone calling completeInvalidations().
+  const auto notification = readResponse(clientSocket_.fd());
+  ASSERT_EQ(fskit::rpc::FrameKind::Notification, notification.header.kind);
+  ASSERT_EQ(fskit::rpc::Opcode::InvalidationBatch, notification.header.opcode);
+  fskit::rpc::v1::InvalidationBatch batch;
+  ASSERT_TRUE(batch.ParseFromString(notification.payload));
+  ASSERT_EQ(1, batch.invalidations_size());
+  EXPECT_EQ(1, batch.invalidations(0).sequence());
+  EXPECT_EQ(42, batch.invalidations(0).inode().inode());
+
+  fskit::rpc::v1::InvalidationAck acknowledgement;
+  acknowledgement.set_highest_contiguous_sequence(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::InvalidationAck,
+          0,
+          acknowledgement.SerializeAsString(),
+          {},
+          fskit::rpc::FrameKind::Acknowledgement));
+
+  // A later fence has nothing left to wait for.
+  std::move(channel_->completeInvalidations()).get(10s);
+}
+
+TEST_F(FSKitRpcChannelTest, invalidationsOverTheFrameLimitArriveInFullBatches) {
+  // Queued before Hello, so that the flush thread sends none of them and
+  // they all reach one send.
+  constexpr uint64_t kInvalidations = 600;
+  const std::string name(255, 'x');
+  for (uint64_t i = 0; i < kInvalidations; ++i) {
+    channel_->invalidateEntry(InodeNumber{1}, PathComponentPiece{name});
+  }
+  // The smallest frame limit that the channel accepts, which holds fewer
+  // than half of them.
+  constexpr uint32_t kFrameBytes = 64 << 10;
+  fskit::rpc::v1::HelloRequest hello;
+  hello.set_minimum_version(1);
+  hello.set_maximum_version(1);
+  hello.set_features(fskit::rpc::kFeatureInvalidationAcks);
+  hello.set_maximum_frame_bytes(kFrameBytes);
+  hello.set_maximum_read_bytes(fskit::rpc::kMaximumReadBytes);
+  hello.set_maximum_write_bytes(fskit::rpc::kMaximumWriteBytes);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Hello, 1, hello.SerializeAsString()));
+  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+
+  // The send blocks until the peer reads, so it runs on its own thread.
+  auto fence = std::async(
+      std::launch::async, [this] { return channel_->completeInvalidations(); });
+
+  const size_t maximumPayload = kFrameBytes - fskit::rpc::kFrameHeaderSize;
+  std::vector<fskit::rpc::v1::InvalidationBatch> batches;
+  uint64_t received = 0;
+  while (received < kInvalidations) {
+    const auto notification = readResponse(clientSocket_.fd());
+    ASSERT_EQ(
+        fskit::rpc::Opcode::InvalidationBatch, notification.header.opcode);
+    EXPECT_LE(notification.payload.size(), maximumPayload);
+    auto& batch = batches.emplace_back();
+    ASSERT_TRUE(batch.ParseFromString(notification.payload));
+    for (const auto& invalidation : batch.invalidations()) {
+      EXPECT_EQ(++received, invalidation.sequence());
+    }
+  }
+  ASSERT_LT(1, batches.size());
+  // No batch but the last has room for the invalidation after it.
+  for (size_t i = 0; i + 1 < batches.size(); ++i) {
+    auto extended = batches[i];
+    *extended.add_invalidations() = batches[i + 1].invalidations(0);
+    EXPECT_LT(maximumPayload, extended.ByteSizeLong());
+  }
+
+  fskit::rpc::v1::InvalidationAck acknowledgement;
+  acknowledgement.set_highest_contiguous_sequence(kInvalidations);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::InvalidationAck,
+          0,
+          acknowledgement.SerializeAsString(),
+          {},
+          fskit::rpc::FrameKind::Acknowledgement));
+  ASSERT_EQ(std::future_status::ready, fence.wait_for(10s));
+  EXPECT_FALSE(fence.get().getTry(10s).hasException());
+}
+
+TEST_F(FSKitRpcChannelTimeoutTest, peerThatNeverAcknowledgesInvalidations) {
+  completeHello();
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto completion = channel_->completeInvalidations();
+  const auto notification = readResponse(clientSocket_.fd());
+  ASSERT_EQ(fskit::rpc::Opcode::InvalidationBatch, notification.header.opcode);
+
+  EXPECT_EQ(ETIMEDOUT, systemErrorCode(std::move(completion).getTry(10s)));
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  std::array<uint8_t, 1> byte;
+  EXPECT_EQ(0, ::read(clientSocket_.fd(), byte.data(), byte.size()));
+}
+
+TEST_F(FSKitRpcChannelTimeoutTest, peerThatStopsReading) {
+  completeHello();
+  // Several MiB of invalidations, far more than the socket buffers hold; the
+  // peer reads none of them.
+  const std::string name(255, 'x');
+  for (int i = 0; i < 20'000; ++i) {
+    channel_->invalidateEntry(InodeNumber{1}, PathComponentPiece{name});
+  }
+  auto fence = std::async(
+      std::launch::async, [this] { return channel_->completeInvalidations(); });
+
+  ASSERT_EQ(std::future_status::ready, fence.wait_for(10s));
+  EXPECT_TRUE(fence.get().getTry(10s).hasException());
+  std::move(*stopFuture_).get(10s);
+  stopFuture_.reset();
+}
+
+TEST_F(FSKitRpcChannelTimeoutTest, fenceExpiresWhilePeerIsStillReading) {
+  // Queue more than the socket buffers can hold before the sender starts.
+  const std::string name(255, 'x');
+  for (int i = 0; i < 20'000; ++i) {
+    channel_->invalidateEntry(InodeNumber{1}, PathComponentPiece{name});
+  }
+  completeHello();
+
+  auto fence = std::async(std::launch::async, [this] {
+    return systemErrorCode(channel_->completeInvalidations().getTry(10s));
+  });
+  // Each read lets the sender make progress, but even after two seconds
+  // most of the 5 MiB batch will still be queued. The fence expires at 250ms.
+  std::array<uint8_t, 16 << 10> buffer;
+  const auto limit = std::chrono::steady_clock::now() + 2s;
+  size_t bytesRead = 0;
+  while (fence.wait_for(20ms) != std::future_status::ready &&
+         std::chrono::steady_clock::now() < limit) {
+    if (isReadable(clientSocket_.fd(), 0ms)) {
+      const auto n = ::read(clientSocket_.fd(), buffer.data(), buffer.size());
+      if (n > 0) {
+        bytesRead += static_cast<size_t>(n);
+      }
+    }
+  }
+  const auto status = fence.wait_for(0s);
+  // Release the sender even if the deadline regresses.
+  clientSocket_.close();
+  EXPECT_GT(bytesRead, 0);
+  ASSERT_EQ(std::future_status::ready, status);
+  EXPECT_EQ(ETIMEDOUT, fence.get());
 }
 
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {

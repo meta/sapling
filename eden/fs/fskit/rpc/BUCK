@@ -73,6 +73,7 @@ cpp_library(
     ],
     exported_deps = [
         "fbsource//xplat/folly:file",
+        "fbsource//xplat/folly:synchronized",
         "fbsource//xplat/folly/futures:core",
         ":protocol",
         "//eden/fs/inodes:fs_channel",

@@ -30,6 +30,7 @@
 #include <cstring>
 #include <limits>
 #include <system_error>
+#include <utility>
 
 #ifdef __APPLE__
 #include <pthread/qos.h>
@@ -580,6 +581,18 @@ FSKitRpcChannel::FSKitRpcChannel(
 
 FSKitRpcChannel::~FSKitRpcChannel() {
   requestStop();
+  {
+    std::lock_guard<std::mutex> guard{invalidationFlushMutex_};
+    invalidationFlushStop_ = true;
+  }
+  invalidationFlushCv_.notify_one();
+  invalidationDeadlineCv_.notify_one();
+  if (invalidationDeadlineThread_.joinable()) {
+    invalidationDeadlineThread_.join();
+  }
+  if (invalidationFlushThread_.joinable()) {
+    invalidationFlushThread_.join();
+  }
   if (sessionThread_.joinable()) {
     sessionThread_.join();
   }
@@ -600,6 +613,16 @@ folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
       std::make_shared<folly::InitThreadFactory>(
           std::make_shared<folly::NamedThreadFactory>("FSKitRpcDispatch"),
           [] { markServiceThread(); }));
+  invalidationFlushThread_ = std::thread([this] {
+    markServiceThread();
+    invalidationFlushLoop();
+  });
+  if (peerTimeout_ != std::chrono::nanoseconds::zero()) {
+    invalidationDeadlineThread_ = std::thread([this] {
+      markServiceThread();
+      invalidationDeadlineLoop();
+    });
+  }
   sessionThread_ = std::thread([this] {
     markServiceThread();
     processSession();
@@ -631,11 +654,174 @@ folly::coro::now_task<folly::Unit> FSKitRpcChannel::co_waitForPendingWrites() {
 }
 
 ImmediateFuture<folly::Unit> FSKitRpcChannel::completeInvalidations() {
-  return folly::unit;
+  auto result = folly::Future<folly::Unit>::makeEmpty();
+  {
+    auto state = invalidations_.wlock();
+    if (state->stopped) {
+      return folly::Try<folly::Unit>{std::system_error(
+          EIO, std::generic_category(), "FSKit RPC session stopped")};
+    }
+    const auto sequence = state->nextSequence - 1;
+    if (state->highestAcknowledgedSequence >= sequence) {
+      return folly::unit;
+    }
+    folly::Promise<folly::Unit> promise;
+    result = promise.getFuture();
+    state->waiters.push_back(
+        InvalidationWaiter{
+            .sequence = sequence,
+            .deadline = std::chrono::steady_clock::now() + peerTimeout_,
+            .promise = std::move(promise),
+        });
+  }
+  wakeInvalidationFlush();
+  invalidationDeadlineCv_.notify_one();
+  return result;
 }
 
 folly::coro::now_task<folly::Unit> FSKitRpcChannel::co_completeInvalidations() {
+  co_await std::move(completeInvalidations()).semi();
   co_return folly::unit;
+}
+
+void FSKitRpcChannel::invalidateInode(
+    InodeNumber ino,
+    int64_t off,
+    int64_t len) {
+  {
+    auto state = invalidations_.wlock();
+    if (state->stopped) {
+      return;
+    }
+    state->pending.push_back(
+        Invalidation{state->nextSequence++, ino, off, len, std::nullopt});
+  }
+  wakeInvalidationFlush();
+}
+
+void FSKitRpcChannel::invalidateEntry(
+    InodeNumber parent,
+    PathComponentPiece name) {
+  {
+    auto state = invalidations_.wlock();
+    if (state->stopped) {
+      return;
+    }
+    state->pending.push_back(
+        Invalidation{state->nextSequence++, parent, 0, 0, PathComponent{name}});
+  }
+  wakeInvalidationFlush();
+}
+
+void FSKitRpcChannel::wakeInvalidationFlush() {
+  {
+    std::lock_guard<std::mutex> guard{invalidationFlushMutex_};
+    invalidationFlushWake_ = true;
+  }
+  invalidationFlushCv_.notify_one();
+}
+
+/**
+ * Deliver queued invalidations promptly instead of only at
+ * completeInvalidations() fences: the extension trusts its caches between
+ * pushes, so delivery latency is its staleness window. Runs on a dedicated
+ * thread because callers hold inode locks and the bounded dispatch pool may
+ * be saturated by blocked requests.
+ */
+void FSKitRpcChannel::invalidationFlushLoop() {
+  std::unique_lock<std::mutex> lock{invalidationFlushMutex_};
+  while (!invalidationFlushStop_) {
+    invalidationFlushCv_.wait(lock, [this] {
+      return invalidationFlushWake_ || invalidationFlushStop_;
+    });
+    if (invalidationFlushStop_) {
+      return;
+    }
+    invalidationFlushWake_ = false;
+    lock.unlock();
+    flushPendingInvalidations();
+    lock.lock();
+  }
+}
+
+// A slow reader can keep a send making progress past the fence deadline.
+// The thread that can interrupt that send must never wait for the writer.
+void FSKitRpcChannel::invalidationDeadlineLoop() {
+  std::unique_lock lock{invalidationFlushMutex_};
+  while (!invalidationFlushStop_) {
+    const auto deadline = nextAcknowledgementDeadline();
+    if (!deadline) {
+      invalidationDeadlineCv_.wait(lock);
+    } else if (
+        invalidationDeadlineCv_.wait_until(lock, *deadline) ==
+        std::cv_status::timeout) {
+      lock.unlock();
+      failExpiredAcknowledgements();
+      lock.lock();
+    }
+  }
+}
+
+std::optional<std::chrono::steady_clock::time_point>
+FSKitRpcChannel::nextAcknowledgementDeadline() const {
+  if (peerTimeout_ == std::chrono::nanoseconds::zero()) {
+    return std::nullopt;
+  }
+  const auto state = invalidations_.rlock();
+  if (state->waiters.empty()) {
+    return std::nullopt;
+  }
+  // Waiters share one timeout and are acknowledged in sequence order, so the
+  // oldest expires first.
+  return state->waiters.front().deadline;
+}
+
+void FSKitRpcChannel::failExpiredAcknowledgements() {
+  const auto deadline = nextAcknowledgementDeadline();
+  if (!deadline || *deadline > std::chrono::steady_clock::now()) {
+    return;
+  }
+  // The session thread may have acknowledged that fence since, so
+  // failInvalidations() looks at the oldest fence again. The fences fail
+  // before requestStop() so that they report the timeout rather than the EIO
+  // of the session teardown that it starts. A queue that was stopped elsewhere
+  // is left to whoever stopped it, socket included.
+  if (!failInvalidations(ETIMEDOUT, /*onlyExpired=*/true)) {
+    return;
+  }
+  XLOGF(
+      WARN,
+      "FSKit RPC peer did not acknowledge invalidations within {}ms; "
+      "disconnecting",
+      std::chrono::duration_cast<std::chrono::milliseconds>(peerTimeout_)
+          .count());
+  requestStop();
+}
+
+void FSKitRpcChannel::flushPendingInvalidations() {
+  std::lock_guard sendGuard{invalidationSendMutex_};
+  std::vector<Invalidation> pending;
+  {
+    auto state = invalidations_.wlock();
+    if (state->stopped || state->pending.empty()) {
+      return;
+    }
+    // Hold notifications until Hello negotiates acks. An explicit fence on
+    // a peer without acks still fails the send and stops the session.
+    if (state->waiters.empty() &&
+        (negotiatedFeatures_.load(std::memory_order_acquire) &
+         fskit::rpc::kFeatureInvalidationAcks) == 0) {
+      return;
+    }
+    pending.swap(state->pending);
+    state->lastSentSequence = pending.back().sequence;
+  }
+  try {
+    sendInvalidationBatch(std::move(pending));
+  } catch (...) {
+    requestStop();
+    failInvalidations();
+  }
 }
 
 void FSKitRpcChannel::processSession() {
@@ -650,9 +836,15 @@ void FSKitRpcChannel::processSession() {
       const bool isOneWayReclaim = decoded.hasValue &&
           decoded.header.opcode == fskit::rpc::Opcode::Reclaim &&
           decoded.header.requestId == 0;
+      const bool isAcknowledgement = decoded.hasValue &&
+          decoded.header.kind == fskit::rpc::FrameKind::Acknowledgement &&
+          decoded.header.opcode == fskit::rpc::Opcode::InvalidationAck &&
+          decoded.header.requestId == 0;
       if (!decoded.hasValue ||
-          decoded.header.kind != fskit::rpc::FrameKind::Request ||
-          (decoded.header.requestId == 0 && !isOneWayReclaim) ||
+          (!isAcknowledgement &&
+           decoded.header.kind != fskit::rpc::FrameKind::Request) ||
+          (!isAcknowledgement && decoded.header.requestId == 0 &&
+           !isOneWayReclaim) ||
           decoded.header.error != 0) {
         throw std::system_error(
             EPROTO, std::generic_category(), "invalid FSKit RPC frame");
@@ -676,13 +868,13 @@ void FSKitRpcChannel::processSession() {
         request.raw.resize(decoded.header.rawLength);
         reader_->readFully(request.raw, false);
       }
-      // A one-way reclaim runs on this thread. Queued on the bounded dispatch
-      // pool it would wait behind unrelated slow requests, and block this
-      // reader once the queue fills. It is mostly in-memory work, but
-      // returning the last reference to an unlinked inode can destroy the
-      // inode and remove its overlay data. The overlay does that on its
-      // background thread unless that thread's queue is full (4,096 entries)
-      // or `overlay:background-inode-removal` is off, and then on this thread.
+      // These run on this thread. Queued on the bounded dispatch pool they
+      // would wait behind unrelated slow requests, and block this reader once
+      // the queue fills. They are mostly in-memory work, but a reclaim that
+      // returns the last reference to an unlinked inode can destroy the inode
+      // and remove its overlay data. The overlay does that on its background
+      // thread unless that thread's queue is full (4,096 entries) or
+      // `overlay:background-inode-removal` is off, and then on this thread.
       //
       // TODO: keep that inline removal off this thread. After a mass delete of
       // written files, final reclaims can arrive faster than the overlay's
@@ -691,7 +883,7 @@ void FSKitRpcChannel::processSession() {
       // behind 20,000 of them). Running the reclaim on the dispatch pool does
       // not end the stall and slows the common case. Queueing the removal
       // without a bound ends it.
-      if (isOneWayReclaim) {
+      if (isAcknowledgement || isOneWayReclaim) {
         dispatchRequest(std::move(request));
         continue;
       }
@@ -713,6 +905,11 @@ void FSKitRpcChannel::processSession() {
   }
 
   requestStop();
+  // The peer can't acknowledge anything anymore, and the join below can wait
+  // for a request that waits on a fetch. Failing here also stops the queue, so
+  // a request that is still running queues nothing and its fence fails at
+  // once.
+  failInvalidations();
   dispatchPool_->join();
   dispatchPool_.reset();
   finishSession();
@@ -720,6 +917,10 @@ void FSKitRpcChannel::processSession() {
 
 void FSKitRpcChannel::dispatchRequest(Request request) {
   try {
+    if (request.header.kind == fskit::rpc::FrameKind::Acknowledgement) {
+      handleInvalidationAck(request);
+      return;
+    }
     switch (request.header.opcode) {
       case fskit::rpc::Opcode::Hello:
         handleHello(request);
@@ -833,11 +1034,19 @@ void FSKitRpcChannel::handleHello(const Request& request) {
 
   fskit::rpc::v1::HelloResponse response;
   response.set_version(fskit::rpc::kProtocolVersion);
-  response.set_features(0);
+  const auto features = hello.features() & fskit::rpc::kFeatureInvalidationAcks;
+  response.set_features(features);
   response.set_maximum_frame_bytes(frameBytes);
   response.set_maximum_read_bytes(readBytes);
   response.set_maximum_write_bytes(writeBytes);
-  sendResponse(request.header, response.SerializeAsString());
+  {
+    // Batches are sent from this store on. Every invalidation batch takes
+    // this mutex before it is written, so none is written ahead of the Hello
+    // response.
+    std::lock_guard sendGuard{invalidationSendMutex_};
+    negotiatedFeatures_.store(features, std::memory_order_release);
+    sendResponse(request.header, response.SerializeAsString());
+  }
 }
 
 void FSKitRpcChannel::handlePing(const Request& request) {
@@ -1302,6 +1511,42 @@ void FSKitRpcChannel::handleReclaim(const Request& request) {
   }
 }
 
+void FSKitRpcChannel::handleInvalidationAck(const Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire)) {
+    throw std::system_error(
+        EPROTO,
+        std::generic_category(),
+        "FSKit RPC invalidation acknowledgement before Hello");
+  }
+  const auto message =
+      parseMessage<fskit::rpc::v1::InvalidationAck>(request.payload);
+  std::vector<folly::Promise<folly::Unit>> completed;
+  {
+    auto state = invalidations_.wlock();
+    const auto sequence = message.highest_contiguous_sequence();
+    if (sequence < state->highestAcknowledgedSequence ||
+        sequence > state->lastSentSequence) {
+      throw std::system_error(
+          EPROTO,
+          std::generic_category(),
+          "invalid FSKit RPC invalidation acknowledgement");
+    }
+    state->highestAcknowledgedSequence = sequence;
+    auto waiter = state->waiters.begin();
+    while (waiter != state->waiters.end()) {
+      if (waiter->sequence <= sequence) {
+        completed.push_back(std::move(waiter->promise));
+        waiter = state->waiters.erase(waiter);
+      } else {
+        ++waiter;
+      }
+    }
+  }
+  for (auto& promise : completed) {
+    promise.setValue(folly::unit);
+  }
+}
+
 void FSKitRpcChannel::sendResponse(
     const fskit::rpc::FrameHeader& request,
     std::string_view payload,
@@ -1375,7 +1620,117 @@ void FSKitRpcChannel::requestStop() {
   }
 }
 
+void FSKitRpcChannel::sendInvalidationBatch(
+    std::vector<Invalidation> invalidations) {
+  if (!helloComplete_.load(std::memory_order_acquire)) {
+    throw std::system_error(
+        EPROTO, std::generic_category(), "FSKit RPC invalidation before Hello");
+  }
+  if ((negotiatedFeatures_.load(std::memory_order_acquire) &
+       fskit::rpc::kFeatureInvalidationAcks) == 0) {
+    throw std::system_error(
+        EOPNOTSUPP,
+        std::generic_category(),
+        "FSKit RPC peer does not support invalidation acknowledgements");
+  }
+  fskit::rpc::v1::InvalidationBatch batch;
+  // Accounted incrementally: whole-message ByteSizeLong() per appended
+  // invalidation re-walks every prior one and turns batching quadratic.
+  size_t serializedSize = 0;
+  const auto encodeInvalidation = [](const Invalidation& invalidation) {
+    fskit::rpc::v1::Invalidation encoded;
+    encoded.set_sequence(invalidation.sequence);
+    if (invalidation.name) {
+      auto* entry = encoded.mutable_entry();
+      entry->set_parent_inode(invalidation.inode.get());
+      const auto name = invalidation.name->view();
+      entry->set_name(name.data(), name.size());
+    } else {
+      auto* inode = encoded.mutable_inode();
+      inode->set_inode(invalidation.inode.get());
+      inode->set_offset(invalidation.offset);
+      inode->set_length(invalidation.length);
+    }
+    return encoded;
+  };
+  const auto sendBatch = [this, &batch] {
+    const auto payload = batch.SerializeAsString();
+    const auto header = fskit::rpc::encodeFrameHeader(
+        fskit::rpc::FrameHeader{
+            .kind = fskit::rpc::FrameKind::Notification,
+            .opcode = fskit::rpc::Opcode::InvalidationBatch,
+            .requestId = 0,
+            .payloadLength = static_cast<uint32_t>(payload.size()),
+        });
+    std::array<iovec, 2> buffers{
+        iovec{
+            .iov_base = const_cast<uint8_t*>(header.data()),
+            .iov_len = header.size(),
+        },
+        iovec{
+            .iov_base = const_cast<char*>(payload.data()),
+            .iov_len = payload.size(),
+        },
+    };
+    writeFrame(buffers.data(), buffers.size());
+  };
+  const size_t maximumPayload =
+      negotiatedFrameBytes_.load(std::memory_order_acquire) -
+      fskit::rpc::kFrameHeaderSize;
+  for (auto& invalidation : invalidations) {
+    auto encoded = encodeInvalidation(invalidation);
+    const auto entrySize = encoded.ByteSizeLong();
+    const auto wireSize = 1 + varintLength(entrySize) + entrySize;
+    if (wireSize > maximumPayload) {
+      throw std::system_error(
+          EOVERFLOW,
+          std::generic_category(),
+          "FSKit RPC invalidation exceeds frame limit");
+    }
+    if (serializedSize + wireSize > maximumPayload) {
+      sendBatch();
+      batch.Clear();
+      serializedSize = 0;
+    }
+    serializedSize += wireSize;
+    *batch.add_invalidations() = std::move(encoded);
+  }
+  if (!batch.invalidations().empty()) {
+    sendBatch();
+  }
+}
+
+bool FSKitRpcChannel::failInvalidations(int error, bool onlyExpired) {
+  std::vector<folly::Promise<folly::Unit>> waiters;
+  {
+    auto state = invalidations_.wlock();
+    if (state->stopped) {
+      return false;
+    }
+    // The oldest fence is checked under the lock that stops the queue,
+    // because the session thread can acknowledge it at any time.
+    if (onlyExpired &&
+        (state->waiters.empty() ||
+         state->waiters.front().deadline > std::chrono::steady_clock::now())) {
+      return false;
+    }
+    state->stopped = true;
+    state->pending.clear();
+    waiters.reserve(state->waiters.size());
+    for (auto& waiter : state->waiters) {
+      waiters.push_back(std::move(waiter.promise));
+    }
+    state->waiters.clear();
+  }
+  for (auto& promise : waiters) {
+    promise.setException(
+        std::system_error(error, std::generic_category(), "FSKit RPC stopped"));
+  }
+  return true;
+}
+
 void FSKitRpcChannel::finishSession() {
+  failInvalidations();
   if (!sessionFinished_.exchange(true, std::memory_order_acq_rel)) {
     stopPromise_.setValue(std::make_unique<FSKitRpcStopData>());
   }
