@@ -67,11 +67,11 @@ pub struct RepoSlot<R> {
     /// Whether the repo stays built however long it is idle. Every eager repo
     /// is sticky for now; a lazy one is not, as its readers build it on
     /// demand, until another repo reads it as a dependency
-    /// ([`Self::make_sticky`]). A deep-sharded rebuild (`reload_if_present`)
-    /// keeps the flag; `add` makes the repo eager, as reconcile uses it for
-    /// shallow repos, which it keeps built. Shared with the slots built from
-    /// this one, so making either sticky makes both sticky.
-    sticky: Arc<AtomicBool>,
+    /// ([`Self::make_sticky`]). A deep-sharded rebuild (`rebuild_if_present`)
+    /// replaces the repo in its slot, so it keeps the flag; a shallow repo
+    /// reconcile adds (`add_if_absent`) is eager, as reconcile keeps shallow
+    /// repos built.
+    sticky: AtomicBool,
 }
 
 enum SlotState<R> {
@@ -107,34 +107,21 @@ impl<R> RepoSlot<R> {
     /// A slot for a lazy repo: assigned to this service, but not built until
     /// its first `get`. Not sticky.
     pub(crate) fn lazy(name: String) -> Self {
-        Self::in_state(name, SlotState::Empty, Arc::new(AtomicBool::new(false)))
+        Self::in_state(name, SlotState::Empty, false)
     }
 
     /// A slot for an eager repo, built before it is added. Sticky.
     pub(crate) fn eager(name: String, repo: Arc<R>) -> Self {
-        Self::in_state(
-            name,
-            SlotState::Ready(repo),
-            Arc::new(AtomicBool::new(true)),
-        )
+        Self::in_state(name, SlotState::Ready(repo), true)
     }
 
-    /// A slot for a new build of this slot's repo, sharing its stickiness.
-    pub(crate) fn rebuilt(&self, repo: Arc<R>) -> Self {
-        Self::in_state(
-            self.name.clone(),
-            SlotState::Ready(repo),
-            Arc::clone(&self.sticky),
-        )
-    }
-
-    fn in_state(name: String, state: SlotState<R>, sticky: Arc<AtomicBool>) -> Self {
+    fn in_state(name: String, state: SlotState<R>, sticky: bool) -> Self {
         let repo_slot = Self {
             name,
             state: ArcSwap::from_pointee(state),
             transition: RwLock::new(()),
             last_used_nanos: AtomicU64::new(0),
-            sticky,
+            sticky: AtomicBool::new(sticky),
         };
         repo_slot.record_use();
         repo_slot
@@ -272,8 +259,8 @@ impl<R> RepoSlot<R> {
     /// Deliberately has no "was this repo removed?" check: this writes only
     /// slot interior, never the repo map, so a slot that `remove` or a
     /// replacing `add` detached is unreachable whatever is written to it. Keep
-    /// it that way - writing back to the map from here would reintroduce the
-    /// race `reload_if_present` exists to close.
+    /// it that way - writing back to the map from here could add a repo back
+    /// after it was removed.
     fn apply_outcome(&self, outcome: &BuildOutcome<R>) {
         let next = match outcome {
             Ok(repo) => SlotState::Ready(Arc::clone(repo)),

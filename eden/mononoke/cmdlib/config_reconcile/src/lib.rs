@@ -115,13 +115,15 @@ pub trait ConfigSource {
 pub trait RepoManager: Sync {
     /// Names of repos currently loaded here.
     fn loaded_names(&self) -> HashSet<String>;
-    /// Build `name` from its live config and insert it. `deep` selects
-    /// replace-if-present (deep: never resurrects a repo ShardManager dropped
-    /// mid-build) vs insert-or-replace (shallow; an absent shallow repo is added
-    /// only if it is still absent). Returns the applied generation, `None` if
-    /// a deep repo was absent, or a shallow one registered, at apply time
-    /// (skipped), or `Err` if the build failed (non-destructive: the
-    /// previously-serving repo, if any, stays live).
+    /// Build `name` from its live config and install it only where nothing
+    /// else holds it: a repo built here is rebuilt in its own slot, replacing
+    /// only the repo its config was compared with, and an absent shallow
+    /// (`!deep`) repo is added only if it is still absent. An unbuilt deep or
+    /// registered repo is left to build on its first request. Returns the
+    /// applied generation, `None` if nothing was installed (skipped: the repo
+    /// is unbuilt, ShardManager dropped it, it was added or built again, or a
+    /// slot was registered meanwhile), or `Err` if the build failed
+    /// (non-destructive: the previously-serving repo, if any, stays live).
     async fn build_and_apply(&self, name: &str, deep: bool) -> Result<Option<RepoGeneration>>;
     /// Remove `name` from the loaded set and evict its cached config.
     fn drop_repo(&self, name: &str);

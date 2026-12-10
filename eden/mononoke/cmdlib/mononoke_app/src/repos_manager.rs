@@ -801,8 +801,9 @@ impl ConfigSource for ReconcileConfigSource {
 }
 
 /// Adapts `MononokeConfigs` + `RepoFactory` + `MononokeRepos` to the
-/// `config_reconcile::RepoManager` trait: builds a repo from its live config
-/// (async), then inserts it under `MononokeRepos`' update lock (sync).
+/// `config_reconcile::RepoManager` trait: builds a repo from its live config,
+/// then installs it only where nothing else holds it (`rebuild_if_present`,
+/// `add_if_absent`).
 struct ReconcileRepoManager<Repo> {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
@@ -831,7 +832,13 @@ where
     }
 
     async fn build_and_apply(&self, name: &str, deep: bool) -> Result<Option<RepoGeneration>> {
-        let serving = self.repos.get_by_name(name);
+        // Taken before the config is read, so a repo this replaces was built
+        // from a config no newer than the one read below.
+        let serving = self.repos.peek_by_name(name);
+        // Left to build on its first request.
+        if serving.is_none() && (deep || self.repos.contains(name)) {
+            return Ok(None);
+        }
         let (spec, source) = self
             .configs
             .live_repo_spec(name)
@@ -862,23 +869,23 @@ where
                 self.shared.common.clone(),
                 source,
             );
-            let repo = build_within(name, self.build_timeout, build).await?;
-            // The build (async) is done; the insert below is synchronous and takes
-            // the MononokeRepos update lock internally — no lock across an await.
-            if deep {
-                self.repos
-                    .reload_if_present(repo_id, name.to_string(), repo)
-            } else if serving.is_some() {
-                self.repos.add(name, repo_id, repo);
-                true
-            } else {
+            let build = build_within(name, self.build_timeout, build);
+            match serving {
+                // Lands only while the slot still serves the repo compared
+                // above: not after ShardManager dropped the repo, nor over a
+                // repo it was assigned again or built again on request with.
+                Some(serving) => self
+                    .repos
+                    .rebuild_if_present(name, &serving, build)
+                    .await?
+                    .is_some(),
                 // Never over a slot registered during the build, such as by a
                 // request-time load.
-                self.repos.add_if_absent(name, repo_id, repo)
+                None => self.repos.add_if_absent(name, repo_id, build.await?),
             }
         };
-        // A deep-sharded repo that left this job, or an absent shallow repo
-        // registered here, during the build records nothing.
+        // A repo that left this job, or was registered here, during the build
+        // records nothing.
         Ok(present.then_some(generation))
     }
 
@@ -1167,8 +1174,8 @@ where
     }
 
     /// Unloads the built deep-sharded repos that nothing has used for their
-    /// idle window. The next request builds them again. Shallow members stay
-    /// built: reconcile builds them back as eager repos.
+    /// idle window. The next request builds them again. Shallow members are
+    /// skipped, so they stay built.
     fn unload_idle_repos(&self) {
         let Some(manifest) = self.configs.manifest() else {
             return;

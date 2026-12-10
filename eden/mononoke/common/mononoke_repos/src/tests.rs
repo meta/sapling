@@ -43,21 +43,6 @@ impl RepoLoader<i32> for NeverLoads {
 }
 
 #[mononoke::test]
-fn test_reload_if_present() {
-    let repos: MononokeRepos<i32> = MononokeRepos::new();
-    repos.add("foo", 1, 100);
-    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&100));
-
-    // Present -> replaced.
-    assert!(repos.reload_if_present(1, "foo".to_string(), 200));
-    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
-
-    // Absent -> no-op; must not be resurrected.
-    assert!(!repos.reload_if_present(2, "bar".to_string(), 300));
-    assert!(repos.get_by_name("bar").is_none());
-}
-
-#[mononoke::test]
 fn test_placeholder_is_assigned_but_not_loaded() {
     let repos: MononokeRepos<i32> = MononokeRepos::new();
     repos.add_lazy_repo("foo", 1);
@@ -85,17 +70,6 @@ fn test_placeholder_becomes_visible_once_built() {
 
     // The placeholder did not leave a duplicate entry behind.
     assert_eq!(repos.iter_names().count(), 1);
-}
-
-#[mononoke::test]
-fn test_placeholder_counts_as_present_for_reload_if_present() {
-    let repos: MononokeRepos<i32> = MononokeRepos::new();
-    repos.add_lazy_repo("foo", 1);
-
-    // A placeholder is an assigned repo, so a rebuild targeting it is not a
-    // resurrection and must be applied.
-    assert!(repos.reload_if_present(1, "foo".to_string(), 100));
-    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&100));
 }
 
 #[mononoke::test]
@@ -162,7 +136,6 @@ fn test_remove_drops_a_placeholder() {
 
     assert_eq!(repos.iter_names().count(), 0);
     assert_eq!(repos.iter_ids().count(), 0);
-    assert!(!repos.reload_if_present(1, "foo".to_string(), 100));
 }
 
 #[mononoke::test]
@@ -494,7 +467,7 @@ async fn test_unload_if_idle_keeps_a_recently_looked_up_repo() {
 }
 
 #[mononoke::test]
-async fn test_unload_if_idle_ignores_listing() {
+async fn test_unload_if_idle_ignores_listing_and_rebuilds() {
     let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
     let before_listing = Instant::now();
 
@@ -502,6 +475,13 @@ async fn test_unload_if_idle_ignores_listing() {
     // so none of it may keep `foo` loaded.
     assert_eq!(repos.iter().count(), 1);
     assert_eq!(repos.iter_loaded_names().count(), 1);
+    let serving = repos.peek_by_name("foo").unwrap();
+    let rebuilt = repos
+        .rebuild_if_present("foo", &serving, async { Ok(42) })
+        .await
+        .unwrap();
+    assert_eq!(rebuilt.as_deref(), Some(&42));
+    drop(rebuilt);
 
     assert!(repos.unload_if_idle("foo", IDLE_WINDOW, before_listing + IDLE_WINDOW));
 }
@@ -568,24 +548,13 @@ async fn test_unload_if_idle_leaves_unbuilt_and_unknown_repos_alone() {
 }
 
 #[mononoke::test]
-async fn test_unload_if_idle_keeps_a_lazy_repo_lazy_across_a_reload() {
-    let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
-    assert!(repos.reload_if_present(1, "foo".to_string(), 7));
-
-    assert!(
-        repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
-        "a config rebuild leaves the repo unloadable"
-    );
-}
-
-#[mononoke::test]
-async fn test_unload_if_idle_keeps_a_repo_after_a_shallow_reload() {
-    let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
-    repos.add("foo", 1, 7);
+fn test_unload_if_idle_keeps_a_shallow_repo_reconcile_added() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new_lazy(Arc::new(NeverLoads));
+    assert!(repos.add_if_absent("foo", 1, 7));
 
     assert!(
         !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
-        "reconcile reloads only shallow repos, which it keeps built"
+        "reconcile adds shallow repos with `add_if_absent`, and keeps them built"
     );
 }
 
@@ -612,25 +581,17 @@ async fn test_unload_if_idle_keeps_a_submodule_dependency() {
         !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
         "a repo read as a submodule dependency stays built"
     );
-    assert!(repos.reload_if_present(1, "foo".to_string(), 7));
+    let serving = repos.get_by_name("foo").unwrap();
+    assert!(
+        repos
+            .rebuild_if_present("foo", &serving, async { Ok(7) })
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(
         !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
         "and stays built across a config rebuild"
-    );
-}
-
-#[mononoke::test]
-async fn test_a_rebuild_keeps_a_dependency_made_sticky_during_it() {
-    let repos = built_lazy_repo(Arc::new(NeverLoads)).await;
-    // A dependent that looked the repo up just before a config rebuild swapped
-    // its slot out makes the old slot sticky.
-    let old_slot = repos.name_to_repo_map.load().get("foo").cloned().unwrap();
-    assert!(repos.reload_if_present(1, "foo".to_string(), 7));
-    old_slot.make_sticky();
-
-    assert!(
-        !repos.unload_if_idle("foo", IDLE_WINDOW, Instant::now() + IDLE_WINDOW),
-        "the rebuilt repo is sticky too"
     );
 }
 
@@ -840,34 +801,51 @@ async fn test_a_dropped_eager_add_leaves_an_eager_repo_and_its_build() {
 }
 
 #[mononoke::test]
-fn test_a_rebuild_finishing_after_its_repo_was_added_again() {
-    let repos: MononokeRepos<i32> = MononokeRepos::new();
+async fn test_a_rebuild_finishing_after_its_repo_was_added_again() {
+    let gate = Arc::new(Gate::default());
+    let repos = Arc::new(MononokeRepos::new());
     repos.add("foo", 1, 100);
-    // Reconcile starts rebuilding `foo` here. ShardManager drops it and
-    // assigns it again while the new build is in flight.
+    // Reconcile starts rebuilding `foo`. ShardManager drops it and assigns it
+    // again while the new build is in flight.
+    let rebuild = {
+        let repos = Arc::clone(&repos);
+        let serving = repos.get_by_name("foo").unwrap();
+        let build = GatedLoader(Arc::clone(&gate)).load("foo".to_string());
+        mononoke::spawn_task(async move { repos.rebuild_if_present("foo", &serving, build).await })
+    };
+    gate.started.notified().await;
     repos.remove("foo");
     repos.add_lazy_repo("foo", 1);
+    gate.release.notify_one();
 
-    // FIXME: the rebuild is installed over the new assignment, as
-    // `reload_if_present` finds the repo by name.
-    assert!(repos.reload_if_present(1, "foo".to_string(), 200));
-    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
+    assert!(rebuild.await.unwrap().unwrap().is_none());
+    assert!(
+        repos.get_by_name("foo").is_none(),
+        "the rebuild is not installed over the new assignment"
+    );
+    assert_eq!(repos.iter_names().collect::<Vec<_>>(), vec!["foo"]);
 }
 
 #[mononoke::test]
-fn test_a_rebuild_of_a_repo_added_again_before_it_started() {
+async fn test_a_rebuild_of_a_repo_added_again_before_it_started() {
     let repos: MononokeRepos<i32> = MononokeRepos::new();
     repos.add("foo", 1, 100);
     // Reconcile compares `foo`'s live config with the repo serving it.
     // ShardManager drops `foo` and assigns it again before the rebuild
     // starts, and the new assignment builds it from a newer config.
+    let serving = repos.get_by_name("foo").unwrap();
     repos.remove("foo");
     repos.add("foo", 1, 300);
 
-    // FIXME: the older rebuild replaces the newer repo, as
-    // `reload_if_present` finds the repo by name.
-    assert!(repos.reload_if_present(1, "foo".to_string(), 200));
-    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&200));
+    // The rebuild replaces only the repo it was compared with.
+    assert!(
+        repos
+            .rebuild_if_present("foo", &serving, never_built())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&300));
 }
 
 #[mononoke::test]

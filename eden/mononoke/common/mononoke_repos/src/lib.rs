@@ -78,6 +78,12 @@ impl<R> MononokeRepos<R> {
         self.name_to_repo_map.load().get(repo_name)?.loaded()
     }
 
+    /// Like [`Self::get_by_name`], but not a read of the repo: for checks,
+    /// which must not keep it from being unloaded as idle.
+    pub fn peek_by_name(&self, repo_name: &str) -> Option<Arc<R>> {
+        self.name_to_repo_map.load().get(repo_name)?.peek_loaded()
+    }
+
     /// Get the repo corresponding to the repo-id if the repo
     /// has been loaded for the service/command, else return None.
     pub fn get_by_id(&self, repo_id: i32) -> Option<Arc<R>> {
@@ -334,28 +340,6 @@ impl<R> MononokeRepos<R> {
         drop(lock);
     }
 
-    /// Replace a repo only if it is currently present (by name); no-op if absent.
-    /// Prevents a rebuild from resurrecting a repo a concurrent `remove` dropped.
-    /// Returns whether the repo was present (and thus replaced).
-    pub fn reload_if_present(&self, id: i32, name: String, repo: R) -> bool {
-        let lock = self.update_lock.lock();
-        // Presence check under update_lock is atomic vs add/remove/populate.
-        let Some(old_slot) = self.name_to_repo_map.load().get(&name).cloned() else {
-            drop(lock);
-            return false;
-        };
-        let mut id_to_name_map: HashMap<i32, String> =
-            Arc::<_>::unwrap_or_clone(self.id_to_name_map.load().clone());
-        let mut name_to_repo_map: HashMap<String, Arc<RepoSlot<R>>> =
-            Arc::<_>::unwrap_or_clone(self.name_to_repo_map.load().clone());
-        id_to_name_map.insert(id, name.clone());
-        name_to_repo_map.insert(name, Arc::new(old_slot.rebuilt(Arc::new(repo))));
-        self.id_to_name_map.store(Arc::new(id_to_name_map));
-        self.name_to_repo_map.store(Arc::new(name_to_repo_map));
-        drop(lock);
-        true
-    }
-
     /// Concurrent callers for the same repo share a single build, and a caller
     /// that goes away neither cancels nor restarts it.
     ///
@@ -433,8 +417,8 @@ impl<R> MononokeRepos<R> {
     /// Resets a built repo to unbuilt if nothing has read it for `window`
     /// before `now` and nothing outside this collection holds it. The next
     /// `get` builds it again; until then `get_by_name` and `get_by_id` return
-    /// `None`, as for a placeholder. Listing does not count as a read.
-    /// Never unloads without a loader, which nothing could rebuild,
+    /// `None`, as for a placeholder. Listing and rebuild checks do not count
+    /// as reads. Never unloads without a loader, which nothing could rebuild,
     /// nor an eager repo, which its readers may not build again. Call it only
     /// while every reader of the repo goes through `get`.
     /// Returns whether the repo was unloaded.

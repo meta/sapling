@@ -23,6 +23,7 @@ use cached_config::TestSource;
 use config_reconcile::ConfigSource;
 use config_reconcile::RepoState;
 use environment::MononokeEnvironment;
+use facet::AsyncBuildable;
 use fbinit::FacebookInit;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -38,6 +39,7 @@ use metaconfig_types::CommitIdentityScheme::GIT;
 use metaconfig_types::CommitIdentityScheme::HG;
 use metaconfig_types::CommitIdentityScheme::UNKNOWN;
 use metaconfig_types::CommonConfig;
+use metaconfig_types::CommonConfigRef;
 use metaconfig_types::LazyLoadingConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigRef;
@@ -49,7 +51,9 @@ use mononoke_macros::mononoke;
 use mononoke_repos::MononokeRepos;
 use mononoke_repos::RepoLoader;
 use regex::Regex;
+use repo_blobstore::RepoBlobstore;
 use repo_factory::RepoFactory;
+use repo_factory::RepoFactoryBuilder;
 use repos::RawAllowlistIdentity;
 use repos::RawBlobstoreConfig;
 use repos::RawBlobstoreDisabled;
@@ -1029,30 +1033,38 @@ fn spec_with_acl(acl: &str) -> String {
     serde_json::to_string(&spec).unwrap()
 }
 
-/// The repos manager's reconcile over a manifest with one deep-sharded repo,
-/// `a` (id 1), whose spec is at `spec_path`.
-struct ReconcileFixture {
+/// The repos manager's reconcile over a manifest with one repo, `a` (id 1),
+/// deep-sharded or shallow, whose spec is at `git_path("a")`.
+struct ReconcileFixture<Repo = ConfigOnlyRepo> {
     source: Arc<TestSource>,
     store: ConfigStore,
-    repos: Arc<MononokeRepos<ConfigOnlyRepo>>,
-    driver: ReconcileDriver<ConfigOnlyRepo>,
+    repos: Arc<MononokeRepos<Repo>>,
+    driver: ReconcileDriver<Repo>,
 }
 
-impl ReconcileFixture {
+impl<Repo> ReconcileFixture<Repo>
+where
+    Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
+        + RepoConfigRef
+        + CommonConfigRef
+        + Send
+        + Sync
+        + 'static,
+{
     /// Builds repos with the production first-request loader, as `loader` wraps it.
     fn new(
         fb: FacebookInit,
-        spec_path: &str,
+        deep: bool,
         spec: &str,
-        loader: impl FnOnce(FactoryRepoLoader) -> Arc<dyn RepoLoader<ConfigOnlyRepo>>,
+        loader: impl FnOnce(FactoryRepoLoader) -> Arc<dyn RepoLoader<Repo>>,
     ) -> Result<Self> {
         let source = Arc::new(TestSource::new());
         source.insert_config(
             MANIFEST_PATH,
-            &manifest_with_a_at(spec_path)?,
+            &manifest_with_a_at(&git_path("a"), deep)?,
             ModificationTime::UnixTimestamp(0),
         );
-        source.insert_config(spec_path, spec, ModificationTime::UnixTimestamp(0));
+        source.insert_config(&git_path("a"), spec, ModificationTime::UnixTimestamp(0));
         let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
         let configs = Arc::new(MononokeConfigs::new(
             TIER,
@@ -1117,24 +1129,25 @@ impl ReconcileFixture {
     }
 }
 
-fn manifest_with_a_at(spec_path: &str) -> Result<String> {
+fn manifest_with_a_at(spec_path: &str, deep: bool) -> Result<String> {
     let mut manifest: TierManifest =
         serde_json::from_str(&manifest_json(&[("a", spec_path.to_string())]))?;
     manifest.repos[0].repo_id = 1;
+    manifest.repos[0].is_deep_sharded = deep;
     Ok(serde_json::to_string(&manifest)?)
 }
 
-/// Reconcile over an assigned deep-sharded repo whose first request builds it
-/// while its spec changes (or doesn't, when `change` is false). Returns the
-/// config it serves at the end, and whether that is the repo the first request
-/// built.
+/// Reconcile over an assigned repo whose first request builds it while its
+/// spec changes (or doesn't, when `change` is false). Returns the config it
+/// serves at the end, and whether that is the repo the first request built.
 async fn first_request_build_during_a_spec_change(
     fb: FacebookInit,
+    deep: bool,
     change: bool,
 ) -> Result<(RepoConfig, bool)> {
     let built = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
+    let fx = ReconcileFixture::new(fb, deep, &spec_with_acl("old_acl"), |inner| {
         Arc::new(PausedLoader {
             inner,
             built: built.clone(),
@@ -1143,8 +1156,8 @@ async fn first_request_build_during_a_spec_change(
     })?;
     let (repos, driver) = (&fx.repos, &fx.driver);
 
-    // ShardManager assigns the repo; its first request builds it from the
-    // spec as it is then.
+    // ShardManager assigns the repo, or a request registers it; its first
+    // request builds it from the spec as it is then.
     repos.add_lazy_repo("a", 1);
     let first_request = {
         let repos = repos.clone();
@@ -1196,9 +1209,8 @@ async fn first_request_build_during_a_spec_change(
 // on its first request.
 #[mononoke::fbinit_test]
 async fn test_first_request_does_not_build_a_disabled_repo(fb: FacebookInit) -> Result<()> {
-    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_json(1, "a", false), |inner| {
-        Arc::new(inner)
-    })?;
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", false), |inner| Arc::new(inner))?;
     fx.repos.add_lazy_repo("a", 1);
     let Err(err) = fx.repos.get("a").await else {
         panic!("a disabled repo is not built");
@@ -1215,7 +1227,7 @@ async fn test_first_request_does_not_build_a_disabled_repo(fb: FacebookInit) -> 
 async fn test_reconcile_applies_a_spec_changed_during_a_first_request_build(
     fb: FacebookInit,
 ) -> Result<()> {
-    let (serving, kept) = first_request_build_during_a_spec_change(fb, true).await?;
+    let (serving, kept) = first_request_build_during_a_spec_change(fb, true, true).await?;
     assert_eq!(serving.hipster_acl.as_deref(), Some("new_acl"));
     assert!(!kept, "rebuilt");
     Ok(())
@@ -1225,9 +1237,67 @@ async fn test_reconcile_applies_a_spec_changed_during_a_first_request_build(
 async fn test_reconcile_keeps_a_first_request_build_whose_spec_is_unchanged(
     fb: FacebookInit,
 ) -> Result<()> {
-    let (serving, kept) = first_request_build_during_a_spec_change(fb, false).await?;
+    let (serving, kept) = first_request_build_during_a_spec_change(fb, true, false).await?;
     assert_eq!(serving.hipster_acl.as_deref(), Some("old_acl"));
     assert!(kept, "the repo the first request built is kept");
+    Ok(())
+}
+
+// Reconcile leaves a shallow repo that a request registered to that request,
+// without building it, then applies a spec changed during the request's build.
+#[mononoke::fbinit_test]
+async fn test_reconcile_leaves_a_registered_shallow_repo_to_its_request(
+    fb: FacebookInit,
+) -> Result<()> {
+    let (serving, kept) = first_request_build_during_a_spec_change(fb, false, true).await?;
+    assert_eq!(serving.hipster_acl.as_deref(), Some("new_acl"));
+    assert!(!kept, "rebuilt");
+    Ok(())
+}
+
+/// A repo whose build builds its blobstore, so a test can act during the build
+/// with `RepoFactory::with_blobstore_override`.
+#[facet::container]
+struct BlobstoreRepo {
+    #[facet]
+    repo_config: RepoConfig,
+    #[facet]
+    common_config: CommonConfig,
+    #[facet]
+    repo_blobstore: RepoBlobstore,
+}
+
+// A request registers an absent shallow repo while reconcile builds it.
+// Reconcile installs nothing over the request's slot and records no generation.
+#[mononoke::fbinit_test]
+async fn test_reconcile_installs_nothing_over_a_shallow_repo_registered_during_its_build(
+    fb: FacebookInit,
+) -> Result<()> {
+    let mut fx: ReconcileFixture<BlobstoreRepo> =
+        ReconcileFixture::new(fb, false, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    let mut repo_factory = RepoFactory::new(
+        Arc::new(MononokeEnvironment::for_test(fb, &fx.store)),
+        fx.driver.configs.clone(),
+    );
+    let repos = fx.repos.clone();
+    repo_factory.with_blobstore_override(move |blobstore| {
+        repos.add_lazy_repo("a", 1);
+        blobstore
+    });
+    fx.driver.repo_factory = Arc::new(repo_factory);
+    // So the build reads no redaction sets.
+    fx.driver.redaction_disabled = true;
+
+    fx.pass().await?;
+    assert!(fx.repos.contains("a"), "the request's slot stays");
+    assert!(
+        fx.repos.get_by_name("a").is_none(),
+        "reconcile installs nothing over the request's slot"
+    );
+    assert!(
+        !fx.driver.reconcile_state.load().repos.contains_key("a"),
+        "reconcile records no generation for a repo it did not install"
+    );
     Ok(())
 }
 
@@ -1305,7 +1375,7 @@ async fn idle_lazy_repo_after_passes(
 
     repos.add_lazy_repo("lazy", 1);
     let requested = Arc::downgrade(&repos.get("lazy").await?.expect("built on request"));
-    // The first pass compares the repo with its config, which is a read.
+    // Reconcile compares the repo with its config without using it (`peek_by_name`).
     pass(0).await?;
     tokio::time::sleep(Duration::from_millis(1100)).await;
     pass(0).await?;
@@ -1341,16 +1411,15 @@ async fn test_reconcile_keeps_idle_shallow_repos_built(fb: FacebookInit) -> Resu
 // path with other content is rebuilt from the new spec in that pass.
 #[mononoke::fbinit_test]
 async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Result<()> {
-    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
-        Arc::new(inner)
-    })?;
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_with_acl("old_acl"), |inner| Arc::new(inner))?;
     fx.repos.add_lazy_repo("a", 1);
     let first = fx.repos.get("a").await?.expect("the repo is served");
     fx.pass().await?;
 
     let moved_path = git_path("moved_a");
     fx.update(&moved_path, &spec_with_acl("new_acl"), 1);
-    fx.update(MANIFEST_PATH, &manifest_with_a_at(&moved_path)?, 1);
+    fx.update(MANIFEST_PATH, &manifest_with_a_at(&moved_path, true)?, 1);
     fx.pass().await?;
 
     let serving = fx.repos.get_by_name("a").expect("still served");
@@ -1366,9 +1435,8 @@ async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Re
 // off applies what changed meanwhile, without a restart.
 #[mononoke::fbinit_test]
 async fn test_reconcile_applies_nothing_while_its_killswitch_is_on(fb: FacebookInit) -> Result<()> {
-    let mut fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
-        Arc::new(inner)
-    })?;
+    let mut fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_with_acl("old_acl"), |inner| Arc::new(inner))?;
     fx.driver.killswitch = reconcile_killswitch(Some(&ShardedService::LargeFilesService));
     let pass = |killed: bool| {
         with_just_knobs_async(
@@ -1410,9 +1478,8 @@ async fn test_reconcile_applies_nothing_while_its_killswitch_is_on(fb: FacebookI
 // repo it serves stays.
 #[mononoke::fbinit_test]
 async fn test_reconcile_keeps_a_repo_whose_spec_takes_another_id(fb: FacebookInit) -> Result<()> {
-    let fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
-        Arc::new(inner)
-    })?;
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_with_acl("old_acl"), |inner| Arc::new(inner))?;
     fx.repos.add_lazy_repo("a", 1);
     let first = fx.repos.get("a").await?.expect("the repo is served");
     fx.pass().await?;
@@ -1989,6 +2056,33 @@ async fn test_poll_traced_shows_where_a_future_waits() {
             "the trace names the Notify the future waits on:\n{waiting_at}",
         );
     }
+}
+
+// Reconcile rebuilds a repo whose build never finishes.
+#[mononoke::test]
+async fn test_a_rebuild_that_times_out_installs_nothing() {
+    tokio::time::pause();
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add("a", 1, 100);
+    let serving = repos.get_by_name("a").expect("a is built");
+    let never = Notify::new();
+    let build = build_within("a", Duration::from_secs(60), async {
+        never.notified().await;
+        anyhow::Ok(200)
+    });
+
+    let err = repos
+        .rebuild_if_present("a", &serving, build)
+        .await
+        .expect_err("a build that never finishes times out");
+    assert!(
+        err.to_string().contains("building a took longer than 60s"),
+        "the rebuild fails with the timeout, so reconcile retries it: {err}"
+    );
+    assert!(
+        Arc::ptr_eq(&repos.get_by_name("a").expect("a is still built"), &serving),
+        "a rebuild that times out installs nothing"
+    );
 }
 
 #[cfg(fbcode_build)]
