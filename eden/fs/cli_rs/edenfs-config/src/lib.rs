@@ -273,23 +273,15 @@ fn file_exists(path: &Path) -> bool {
 /// Loads the config from the system config files in `etc_eden_dir`,
 /// `dynamic_config_path` and `<home_dir>/.edenrc`. Skips a file that it cannot
 /// read or parse. Skips the user config when `home_dir` is `None`.
+///
+/// A later file overrides an earlier file. The order is the `config.d` files,
+/// `edenfs.rc`, `dynamic_config_path`, then `.edenrc`.
 fn load_config_with_dynamic(
     etc_eden_dir: &Path,
     dynamic_config_path: &Path,
     home_dir: Option<&Path>,
 ) -> Result<EdenFsConfig, EdenFsError> {
     let mut loader = EdenFsConfig::loader();
-
-    if let Err(e) = load_system(&mut loader, etc_eden_dir) {
-        event!(
-            Level::INFO,
-            etc_eden_dir = ?etc_eden_dir,
-            "Unable to load system configuration, skipped: {:?}",
-            e
-        );
-    } else {
-        event!(Level::DEBUG, "System configuration loaded");
-    }
 
     if let Err(e) = load_system_rcs(&mut loader, etc_eden_dir) {
         event!(
@@ -300,6 +292,17 @@ fn load_config_with_dynamic(
         );
     } else {
         event!(Level::DEBUG, "System RC configurations loaded");
+    }
+
+    if let Err(e) = load_system(&mut loader, etc_eden_dir) {
+        event!(
+            Level::INFO,
+            etc_eden_dir = ?etc_eden_dir,
+            "Unable to load system configuration, skipped: {:?}",
+            e
+        );
+    } else {
+        event!(Level::DEBUG, "System configuration loaded");
     }
 
     if let Err(e) = load_dynamic(&mut loader, dynamic_config_path) {
@@ -689,9 +692,11 @@ mod tests {
         dirs.write_system_file("[test]\nsource = 'system'\n");
         dirs.write_config_d_file("b.toml", "[test]\nsource = 'config.d'\n");
 
-        // FIXME: After the fix, this is `Some("system")`. The system file
-        // must override the config.d files, as in the Python CLI.
-        assert_eq!(source(&dirs.load()), Some("config.d"));
+        assert_eq!(
+            source(&dirs.load()),
+            Some("system"),
+            "the system file should override the config.d files"
+        );
     }
 
     #[test]
