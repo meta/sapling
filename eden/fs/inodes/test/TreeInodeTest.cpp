@@ -1223,7 +1223,12 @@ TEST(TreeInodeTest, setattr) {
       oldauxData.gid,
       oldauxData.timestamps.atime.toTimespec(),
       oldauxData.timestamps.mtime.toTimespec()};
-  somedir->setattr(sameMetadata, ObjectFetchContext::getNullContext());
+  // somedir/foo.txt plus "." and "..", as stat() reports.
+  EXPECT_EQ(
+      3,
+      somedir->setattr(sameMetadata, ObjectFetchContext::getNullContext())
+          .get(0ms)
+          .st_nlink);
   EXPECT_FALSE(somedir->isMaterialized());
 
   DesiredMetadata newMetadata{
@@ -1233,7 +1238,11 @@ TEST(TreeInodeTest, setattr) {
       oldauxData.gid + 1,
       oldauxData.timestamps.atime.toTimespec(),
       oldauxData.timestamps.mtime.toTimespec()};
-  somedir->setattr(newMetadata, ObjectFetchContext::getNullContext());
+  EXPECT_EQ(
+      3,
+      somedir->setattr(newMetadata, ObjectFetchContext::getNullContext())
+          .get(0ms)
+          .st_nlink);
   EXPECT_TRUE(somedir->isMaterialized());
 }
 

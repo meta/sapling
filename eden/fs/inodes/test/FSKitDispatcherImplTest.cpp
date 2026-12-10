@@ -1056,6 +1056,17 @@ TEST_F(FSKitDispatcherAppleDoubleTest, renameRejectsNamesTheOverlayDiscards) {
   dispatcher->reclaim(ino, 1);
 }
 
+TEST_F(FSKitDispatcherImplTest, setattrOfDirectoryReportsItsLinkCount) {
+  const auto dir = mount.getTreeInode("dir"_relpath)->getNodeId();
+  DesiredMetadata mode;
+  mode.mode = S_IFDIR | 0755;
+  const auto st =
+      dispatcher->setattr(dir, mode, ObjectFetchContext::getNullContext())
+          .get(0ms);
+  // dir/file.txt plus "." and "..".
+  EXPECT_EQ(3, st.st_nlink);
+}
+
 TEST_F(FSKitDispatcherImplTest, lookupIfExistsReportsMissingNameAsEmpty) {
   EXPECT_FALSE(lookupIfExists(kRootNodeId, "missing").has_value());
 

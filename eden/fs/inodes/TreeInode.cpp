@@ -8206,6 +8206,7 @@ ImmediateFuture<struct stat> TreeInode::setattr(
 
     if (existing.shouldShortCircuitMetadataUpdate(desired)) {
       existing.applyToStat(result);
+      result.st_nlink = contents->entries.size() + 2;
       XLOG(DBG7, "Skipping materialization because setattr is a noop");
       return result;
     }
@@ -8225,6 +8226,9 @@ ImmediateFuture<struct stat> TreeInode::setattr(
       getNodeId(),
       [&](auto& metadata) { metadata.updateFromDesired(getClock(), desired); });
   metadata.applyToStat(result);
+  // As in stat(): the entries plus "." and "..". Callers such as FSKit cache
+  // these attributes.
+  result.st_nlink = contents->entries.size() + 2;
 
   // Update Journal
   updateJournal();
