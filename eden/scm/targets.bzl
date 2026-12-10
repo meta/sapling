@@ -309,11 +309,14 @@ def rust_python_library(deps = None, include_python_sys = False, include_cpython
     deps3 = list(deps or [])
     if include_cpython:
         deps3.append("fbsource//third-party/rust:cpython")
-        asan_opts = kwargs3.setdefault("test_env", {}).setdefault("ASAN_OPTIONS", "")
-        if asan_opts:
-            kwargs3["test_env"]["ASAN_OPTIONS"] += ":use_sigaltstack=0"
-        else:
-            kwargs3["test_env"]["ASAN_OPTIONS"] = "use_sigaltstack=0"
+
+        # The sanitizer runtime reads ASAN_OPTIONS when the unittest starts, so it is run-time env:
+        # `test_run_env`, or the legacy `test_env` while the caller still sets that.
+        test_env_attr = "test_env" if kwargs3.get("test_env") else "test_run_env"
+        test_env = dict(kwargs3.get(test_env_attr) or {})
+        asan_opts = test_env.get("ASAN_OPTIONS", "")
+        test_env["ASAN_OPTIONS"] = asan_opts + ":use_sigaltstack=0" if asan_opts else "use_sigaltstack=0"
+        kwargs3[test_env_attr] = test_env
         cpython = _set_default(kwargs3, "autocargo", "cargo_toml_config", "dependencies_override", "dependencies", "cpython")
         cpython["features"] = cpython.get("features") or ["python3-sys"]
     if include_python_sys:
