@@ -1004,7 +1004,8 @@ FuseChannel::FuseChannel(
     bool ioUringSkipSelfWakeup,
     bool ioUringPreCreateQueues,
     size_t numInvalidationThreads,
-    std::chrono::nanoseconds busyPoll)
+    std::chrono::nanoseconds busyPoll,
+    bool atomicRequestCount)
     : privHelper_{privHelper},
       // Pre-allocate based on configured max_pages so the buffer can handle
       // the larger requests we'll negotiate during FUSE_INIT. This is
@@ -1045,6 +1046,7 @@ FuseChannel::FuseChannel(
       ioUringSkipSelfWakeup_{ioUringSkipSelfWakeup},
       ioUringPreCreateQueues_{ioUringPreCreateQueues},
       busyPoll_{busyPoll},
+      atomicRequestCount_{atomicRequestCount},
       fuseDevice_(std::move(fuseDevice)),
       transport_(std::make_unique<DevFuseTransport>()),
       transportName_{transport_->getName()},
@@ -1337,13 +1339,18 @@ void FuseChannel::destroy() {
     thread.join();
   }
 
-  // Check to see if there are still outstanding requests.
-  // If so, delay actual deletion of the FuseChannel object until the
-  // last request completes.
+  // Delete now unless requests are still outstanding, in which case the last of
+  // them deletes the FuseChannel. No workers remain after joining, even if
+  // initialization failed before starting the full worker pool, so release any
+  // token they did not release.
   bool allDone = false;
   {
     auto state = state_.wlock();
-    if (state->pendingRequests == 0) {
+    if (atomicRequestCount_
+            ? outstanding_.load(std::memory_order_acquire) == 0 ||
+                (!std::exchange(state->workersStopped, true) &&
+                 outstanding_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+            : state->pendingRequests == 0) {
       allDone = true;
     } else {
       state->destroyPending = true;
@@ -1619,21 +1626,60 @@ void FuseChannel::finishRequest(
     const std::optional<int64_t>& result) {
   recordRequestFinish(requestId, header, result);
 
-  // We may be complete; check to see if all requests are
-  // done and whether there are any threads remaining.
-  auto state = state_.wlock();
-  XCHECK_NE(state->pendingRequests, 0u) << "pendingRequests double decrement";
-  if (--state->pendingRequests == 0) {
-    // If workers are still running, wake transport-specific waits
-    // so they can observe that shutdown has fully drained. If they
-    // already stopped, completing the final request completes the
-    // session immediately.
-    if (state->stopReason != StopReason::RUNNING &&
-        state->stoppedThreads != effectiveWorkerThreadCount_) {
+  if (atomicRequestCount_) {
+    // While another request, or the workers' token, will still be counted
+    // after this one, nothing can complete the session, so no lock is needed.
+    auto outstanding = outstanding_.load(std::memory_order_acquire);
+    while (outstanding > 2) {
+      if (outstanding_.compare_exchange_weak(
+              outstanding, outstanding - 1, std::memory_order_acq_rel)) {
+        return;
+      }
+    }
+
+    // This may be the last request. Every transition of outstanding_ to zero
+    // happens under this lock, where the workers' token is also released, and
+    // either completes the session or deletes the channel. So exactly one
+    // thread completes the session, and destroy() can read a zero count under
+    // the lock as a completed session.
+    auto state = state_.wlock();
+    auto previous = outstanding_.fetch_sub(1, std::memory_order_acq_rel);
+    XCHECK_NE(previous, 0u) << "outstanding request count double decrement";
+    if (previous == 1) {
+      if (state->stoppedThreads == effectiveWorkerThreadCount_) {
+        // The workers have stopped and this was the last request.
+        sessionComplete(std::move(state));
+      } else {
+        // destroy() released the workers' token because initialization never
+        // started the full worker pool: there is no session to complete.
+        XCHECK(state->destroyPending);
+        state.unlock();
+        delete this;
+      }
+    } else if (
+        previous == 2 && state->stopReason != StopReason::RUNNING &&
+        !state->workersStopped) {
+      // No requests are left while workers still run: wake transport-specific
+      // waits so they can observe that shutdown has fully drained.
       requestTransportStopWakeup();
     }
-    if (state->stoppedThreads == effectiveWorkerThreadCount_) {
-      sessionComplete(std::move(state));
+  } else {
+    // We may be complete; check to see if all requests are
+    // done and whether there are any threads remaining.
+    auto state = state_.wlock();
+    XCHECK_NE(state->pendingRequests, 0u) << "pendingRequests double decrement";
+    if (--state->pendingRequests == 0) {
+      // If workers are still running, wake transport-specific waits
+      // so they can observe that shutdown has fully drained. If they
+      // already stopped, completing the final request completes the
+      // session immediately.
+      if (state->stopReason != StopReason::RUNNING &&
+          state->stoppedThreads != effectiveWorkerThreadCount_) {
+        requestTransportStopWakeup();
+      }
+      if (state->stoppedThreads == effectiveWorkerThreadCount_) {
+        sessionComplete(std::move(state));
+      }
     }
   }
 }
@@ -1802,9 +1848,17 @@ void FuseChannel::fuseWorkerThread() noexcept {
     // but there are still outstanding requests we will invoke
     // sessionComplete() when we process the final stage of the request
     // processing for the last request.
-    if (state->stoppedThreads == effectiveWorkerThreadCount_ &&
-        state->pendingRequests == 0) {
-      sessionComplete(std::move(state));
+    if (state->stoppedThreads == effectiveWorkerThreadCount_) {
+      if (atomicRequestCount_) {
+        state->workersStopped = true;
+        if (outstanding_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+          sessionComplete(std::move(state));
+        }
+      } else {
+        if (state->pendingRequests == 0) {
+          sessionComplete(std::move(state));
+        }
+      }
     }
   }
 }
@@ -2359,7 +2413,13 @@ void FuseChannel::dispatchRequest(
             std::make_shared<FuseRequestContext>(this, source, header);
 
         size_t pendingRequests;
-        {
+        if (atomicRequestCount_) {
+          // Requests are dispatched only by worker threads, so the workers'
+          // token is still counted: the previous count is the number of
+          // requests including this one.
+          pendingRequests =
+              outstanding_.fetch_add(1, std::memory_order_acq_rel);
+        } else {
           auto state = state_.wlock();
           pendingRequests = ++state->pendingRequests;
         }

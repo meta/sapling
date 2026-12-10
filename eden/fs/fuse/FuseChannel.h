@@ -352,7 +352,8 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
       bool ioUringSkipSelfWakeup = true,
       bool ioUringPreCreateQueues = false,
       size_t numInvalidationThreads = 4,
-      std::chrono::nanoseconds busyPoll = std::chrono::nanoseconds{0});
+      std::chrono::nanoseconds busyPoll = std::chrono::nanoseconds{0},
+      bool atomicRequestCount = true);
 
   FuseChannel(const FuseChannel&) = delete;
   FuseChannel(FuseChannel&&) = delete;
@@ -400,7 +401,15 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
     return stop_.load(std::memory_order_relaxed);
   }
   bool hasPendingRequests() const {
-    return state_.rlock()->pendingRequests != 0;
+    auto state = state_.rlock();
+    if (atomicRequestCount_) {
+      // The workers' token leaves outstanding_ under this lock, and lock-free
+      // decrements never take the count below 2, so this read is consistent.
+      return outstanding_.load(std::memory_order_acquire) >
+          (state->workersStopped ? 0u : 1u);
+    } else {
+      return state->pendingRequests != 0;
+    }
   }
   bool isFuseDeviceValidForWrites() const {
     return isFuseDeviceValid(state_.rlock()->stopReason);
@@ -729,10 +738,13 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
     std::vector<std::thread> workerThreads;
 
     /**
-     * We count live requests to avoid shutting down the session while responses
-     * are pending.
+     * Live requests, when they are counted under this lock rather than in
+     * outstanding_.
      */
     size_t pendingRequests{0};
+
+    /** Set when the workers' token is released from outstanding_. */
+    bool workersStopped{false};
 
     /**
      * We track the number of stopped threads, to know when we are done and can
@@ -1104,6 +1116,11 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
   bool ioUringSkipSelfWakeup_{true};
   bool ioUringPreCreateQueues_{false};
   const std::chrono::nanoseconds busyPoll_;
+  /**
+   * Whether requests are counted in outstanding_; otherwise
+   * State::pendingRequests counts them under the state lock.
+   */
+  const bool atomicRequestCount_;
   std::atomic<int64_t> lastDispatchEndNs_{0};
 #if EDEN_HAVE_FUSE_IO_URING
   mutable folly::once_flag ioUringTransportAvailabilityInitFlag_;
@@ -1147,6 +1164,14 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
   std::atomic<bool> stop_{false};
   folly::once_flag unmountLogFlag_;
   folly::Synchronized<State> state_;
+  /**
+   * Live requests, plus one token held while any worker thread runs, so that
+   * the session does not complete while responses are pending. Requests take
+   * state_'s lock only when one could be the last; whoever takes the count
+   * from one to zero, the last request or the last worker, completes the
+   * session.
+   */
+  std::atomic<size_t> outstanding_{1};
   folly::Promise<StopFuture> initPromise_;
   folly::Promise<folly::Unit> takeoverReadyPromise_;
   folly::Promise<FsStopDataPtr> sessionCompletePromise_;

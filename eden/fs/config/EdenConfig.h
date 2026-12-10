@@ -1227,6 +1227,17 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
+   * Count outstanding FUSE requests in an atomic, so that dispatching and
+   * finishing a request take the channel's state lock only when the request
+   * could be the last one. Off, requests are counted under that lock. Read when
+   * a mount's FUSE channel is created.
+   */
+  ConfigSetting<bool> experimentalFuseAtomicRequestCount{
+      "experimental:fuse-atomic-request-count",
+      true,
+      this};
+
+  /**
    * RE2 regex pattern matched against the Linux kernel release string
    * (`uname -r`) where Eden may negotiate FUSE io_uring when
    * fuse:use-io-uring is enabled. Defaults to fbk 6.13 kernels, where Eden's

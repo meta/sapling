@@ -2658,7 +2658,8 @@ std::unique_ptr<FuseChannel, FsChannelDeleter> makeFuseChannel(
       edenConfig->experimentalFuseIoUringSkipSelfWakeup.getValue(),
       edenConfig->fuseIoUringPreCreateQueues.getValue(),
       edenConfig->fuseNumInvalidationThreads.getValue(),
-      edenConfig->fuseBusyPoll.getValue());
+      edenConfig->fuseBusyPoll.getValue(),
+      edenConfig->experimentalFuseAtomicRequestCount.getValue());
 }
 } // namespace
 #endif
