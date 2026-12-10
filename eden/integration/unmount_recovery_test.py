@@ -72,6 +72,19 @@ class RecoveryTestBase(testcase.EdenRepoTest):
     def recovery_counter(self, name: str) -> float:
         return self.get_counters().get(f"checkout_recovery.{name}.sum", 0)
 
+    def fail_blocked_mounts(self, count: int, error_type: str) -> None:
+        """Fails the next `count` mounts blocked on the "mount" fault."""
+        for _ in range(count):
+            self.wait_on_fault_hit("mount")
+            with self.eden.get_thrift_client() as client:
+                client.unblockFault(
+                    UnblockFaultArg(
+                        keyClass="mount",
+                        errorType=error_type,
+                        errorMessage=f"injected {error_type} mount failure",
+                    )
+                )
+
     def abort_fuse_connection(self) -> None:
         # The connection's control files belong to the mounting user.
         minor = os.minor(os.stat(self.mount).st_dev)
@@ -161,16 +174,7 @@ class UnmountRecoveryTest(RecoveryTestBase):
     def test_recovery_gives_up_after_three_failed_attempts(self) -> None:
         with self.run_with_blocking_fault(keyClass="mount"):
             self.eden.run_cmd("unmount", "--debug-mark-unintentional", self.mount)
-            for _ in range(3):
-                self.wait_on_fault_hit("mount")
-                with self.eden.get_thrift_client() as client:
-                    client.unblockFault(
-                        UnblockFaultArg(
-                            keyClass="mount",
-                            errorType="runtime_error",
-                            errorMessage="injected mount failure",
-                        )
-                    )
+            self.fail_blocked_mounts(3, "runtime_error")
             # Later recovery runs make no fourth attempt.
             time.sleep(SETTLE_SECONDS)
             with self.eden.get_thrift_client() as client:
@@ -181,6 +185,22 @@ class UnmountRecoveryTest(RecoveryTestBase):
         self.assertEqual("NOT_RUNNING", self.mount_state())
         self.assertEqual(3, self.recovery_counter("failure"))
         self.assertEqual(1, self.recovery_counter("gave_up"))
+
+    def test_recovery_keeps_retrying_a_retryable_error(self) -> None:
+        with self.run_with_blocking_fault(keyClass="mount"):
+            self.eden.run_cmd("unmount", "--debug-mark-unintentional", self.mount)
+            # More failed attempts than recovery gives up after.
+            self.fail_blocked_mounts(5, "credentials")
+            self.wait_on_fault_hit("mount")
+            self.unblock_fault("mount")
+        self.wait_until_running()
+        poll_until(
+            lambda: True if self.recovery_counter("success") == 1 else None,
+            timeout=30,
+        )
+        self.assertEqual(5, self.recovery_counter("failure"))
+        self.assertEqual(1, self.recovery_counter("keeps_retrying"))
+        self.assertEqual(0, self.recovery_counter("gave_up"))
 
     def test_stops_while_recovery_finishes_are_flaps(self) -> None:
         with self.run_with_blocking_fault(keyClass="mountBindMounts"):
@@ -251,6 +271,27 @@ class UnmountRecoveryTest(RecoveryTestBase):
         )
         self.assert_stays_unmounted()
         self.assertEqual(1, self.recovery_counter("flap_limited"))
+
+
+@testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)
+@unittest.skipIf(sys.platform != "linux", "exercised on Linux FUSE mounts")
+class RecoveryKeepsRetryingOffTest(RecoveryTestBase):
+    def mount_config(self) -> List[str]:
+        return [
+            f'mount-health-check-interval = "{RECOVERY_INTERVAL}"',
+            "mount-health-check-recovery = true",
+            "recovery-keeps-retrying = false",
+        ]
+
+    def test_recovery_gives_up_after_three_credentials_failures(self) -> None:
+        with self.run_with_blocking_fault(keyClass="mount"):
+            self.eden.run_cmd("unmount", "--debug-mark-unintentional", self.mount)
+            self.fail_blocked_mounts(3, "credentials")
+            poll_until(
+                lambda: True if self.recovery_counter("gave_up") == 1 else None,
+                timeout=30,
+            )
+        self.assertEqual(0, self.recovery_counter("keeps_retrying"))
 
 
 @testcase.eden_repo_test(run_on_nfs=False, run_coroutines=False, run_io_uring=False)

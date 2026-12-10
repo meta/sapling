@@ -1005,6 +1005,18 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
+   * Unmount recovery reports a checkout after three failed remounts whatever
+   * the error. When set, it then keeps retrying a checkout whose remounts fail
+   * with a backing store error that may clear by itself (a network or client
+   * certificate failure) instead of giving up. When not set, it gives up after
+   * three failures of any kind.
+   */
+  ConfigSetting<bool> recoveryKeepsRetrying{
+      "mount:recovery-keeps-retrying",
+      true,
+      this};
+
+  /**
    * Have the mount health check confirm that a checkout is still mounted with
    * statx(2) on its root, which takes no mount-namespace lock, instead of
    * reading the kernel mount table. It falls back to the mount table when the

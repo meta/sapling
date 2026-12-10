@@ -3051,17 +3051,21 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
     std::unique_ptr<CheckoutConfig> initialConfig,
     bool readOnly,
     OverlayChecker::ProgressCallback&& progressCallback,
-    optional<TakeoverData::MountInfo>&& optionalTakeover) {
+    optional<TakeoverData::MountInfo>&& optionalTakeover,
+    bool quiet) {
   folly::stop_watch<> mountStopWatch;
 
   const auto mountPath = initialConfig->getMountPath();
   std::shared_ptr<EdenMount> edenMount;
   try {
     auto bsType = toBackingStoreType(initialConfig->getRepoType());
-    XLOGF(
-        INFO,
-        "Creating backing store of type: {}",
-        toBackingStoreString(bsType));
+    const auto creatingMessage = fmt::format(
+        "Creating backing store of type: {}", toBackingStoreString(bsType));
+    if (quiet) {
+      XLOG(DBG4, creatingMessage);
+    } else {
+      XLOG(INFO, creatingMessage);
+    }
     auto backingStore =
         getBackingStore(bsType, initialConfig->getRepoSource(), *initialConfig);
 
@@ -3129,15 +3133,25 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
 
   // Now actually begin starting the mount point
   return std::move(initFuture)
-      .thenError([this, edenMount](folly::exception_wrapper ew) {
-        XLOGF(
-            ERR, "error initializing {}: {}", edenMount->getPath(), ew.what());
-        mountFinished(edenMount.get(), std::nullopt);
+      .thenError([this, edenMount, quiet](folly::exception_wrapper ew) {
+        const auto errorMessage = fmt::format(
+            "error initializing {}: {}", edenMount->getPath(), ew.what());
+        if (quiet) {
+          XLOG(DBG4, errorMessage);
+        } else {
+          XLOG(ERR, errorMessage);
+        }
+        mountFinished(
+            edenMount.get(),
+            std::nullopt,
+            /*fsChannelCompleted=*/false,
+            quiet);
         return makeImmediateFuture<folly::Unit>(std::move(ew));
       })
       .thenValue([this,
                   doTakeover = doTakeover,
                   readOnly,
+                  quiet,
                   edenMount,
                   mountStopWatch,
                   optionalTakeover =
@@ -3145,10 +3159,14 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
         return (optionalTakeover ? performTakeoverStart(
                                        edenMount, std::move(*optionalTakeover))
                                  : edenMount->startFsChannel(readOnly))
-            .thenError([this, edenMount](folly::exception_wrapper ew) {
+            .thenError([this, edenMount, quiet](folly::exception_wrapper ew) {
               // Call mountFinished() if an error occurred during FUSE
               // initialization.
-              mountFinished(edenMount.get(), std::nullopt);
+              mountFinished(
+                  edenMount.get(),
+                  std::nullopt,
+                  /*fsChannelCompleted=*/false,
+                  quiet);
               return makeFuture<folly::Unit>(std::move(ew));
             })
             .thenValue([edenMount, doTakeover = doTakeover, this](
@@ -3319,12 +3337,19 @@ folly::SemiFuture<Unit> EdenServer::unmount(
 void EdenServer::mountFinished(
     EdenMount* edenMount,
     std::optional<TakeoverData::MountInfo> takeover,
-    bool fsChannelCompleted) {
+    bool fsChannelCompleted,
+    bool quiet) {
   const auto& mountPath = edenMount->getPath();
   const auto stop = edenMount->getFsChannelStop();
   const std::string stopReason = stop ? std::string{stop->reason.name}
                                       : std::string{kMountFailedStopReason};
-  XLOGF(INFO, "mount point \"{}\" stopped ({})", mountPath, stopReason);
+  const auto stoppedMessage =
+      fmt::format("mount point \"{}\" stopped ({})", mountPath, stopReason);
+  if (quiet) {
+    XLOG(DBG4, stoppedMessage);
+  } else {
+    XLOG(INFO, stoppedMessage);
+  }
   recordCheckoutStop(
       mountPath,
       stopReason,
@@ -5526,10 +5551,14 @@ bool EdenServer::startCheckoutRecovery(
     return false;
   }
 
-  XLOGF(
-      INFO,
-      "Mount point {} is not currently mounted, attempting to remount.",
-      mountPath);
+  if (attempt->reported) {
+    XLOGF(DBG4, "Retrying to remount {}", mountPath);
+  } else {
+    XLOGF(
+        INFO,
+        "Mount point {} is not currently mounted, attempting to remount.",
+        mountPath);
+  }
 
   auto mountProtocol = EdenMount::resolveMountProtocol(
       *initialConfig, *serverState_->getEdenConfig());
@@ -5554,7 +5583,8 @@ bool EdenServer::startCheckoutRecovery(
        edenFsEventsLogger = serverState_->getEdenFsEventsLogger(),
        mountPath = mountPath,
        event = std::move(event),
-       stoppedAt = attempt->stoppedAt]() mutable {
+       stoppedAt = attempt->stoppedAt,
+       reported = attempt->reported]() mutable {
         // A graceful restart may have started since this attempt was queued.
         if (!beginRecoveryMount(mountPath)) {
           cancelCheckoutRecovery(mountPath);
@@ -5568,49 +5598,75 @@ bool EdenServer::startCheckoutRecovery(
         getStats()->increment(&CheckoutRecoveryStats::attempt);
         folly::stop_watch<> stopWatch;
         return makeImmediateFutureWith([&] {
-                 return mount(std::move(initialConfig), /*readOnly=*/false);
+                 return mount(
+                     std::move(initialConfig),
+                     /*readOnly=*/false,
+                     [](auto) {},
+                     /*optionalTakeover=*/std::nullopt,
+                     /*quiet=*/reported);
                })
             .thenTry([this,
                       mountPath,
                       edenFsEventsLogger,
                       event = std::move(event),
                       stoppedAt,
+                      reported,
                       stopWatch](
                          folly::Try<std::shared_ptr<EdenMount>>&&
                              result) mutable {
               endRecoveryMount(mountPath);
               bool success = result.hasValue();
+              auto outcome = CheckoutRecoveryOutcome::Remounted;
+              if (!success) {
+                outcome = serverState_->getEdenConfig()
+                              ->recoveryKeepsRetrying.getValue() &&
+                        isRetryableBackingStoreError(result.exception())
+                    ? CheckoutRecoveryOutcome::RetryableFailure
+                    : CheckoutRecoveryOutcome::Failed;
+              }
               // End the attempt before counting it: a channel stop seen
               // after the count must be judged as a flap, not as part of
               // this attempt.
-              const bool gaveUp = endCheckoutRecovery(mountPath, success);
+              const auto ended = endCheckoutRecovery(mountPath, outcome);
               getStats()->increment(
                   success ? &CheckoutRecoveryStats::success
                           : &CheckoutRecoveryStats::failure);
-              event.gave_up = gaveUp;
-              if (gaveUp) {
+              event.gave_up = ended.gaveUp;
+              if (ended.gaveUp) {
                 getStats()->increment(&CheckoutRecoveryStats::gaveUp);
                 XLOGF(
                     WARN,
                     "Giving up recovering {} after {} failed attempts",
                     mountPath,
-                    kMaxCheckoutRecoveryAttempts);
+                    event.attempt);
+              } else if (ended.report) {
+                getStats()->increment(&CheckoutRecoveryStats::keepsRetrying);
+                XLOGF(
+                    WARN,
+                    "Recovery of {} failed {} times with an error that may clear by itself; retrying it until it remounts",
+                    mountPath,
+                    event.attempt);
+              }
+              if (ended.report) {
                 // A remounted checkout is recorded by the recovery event
-                // alone. Only one recovery gave up on is still an outage of
-                // the user.
-                edenFsEventsLogger->logEvent(
-                    EdenMountHealthIssue{
-                        std::string{recoveryOutcomeSource(event.trigger)},
-                        std::string{edenMountHealthIssueReasonString(
-                            EdenMountHealthIssueReason::
-                                DaemonRunningCheckoutNotMounted)},
-                        mountPath.asString(),
-                        mountPath.asString(),
-                        "configured_checkout",
-                        event.repo_source,
-                        event.stop_reason,
-                        /*attempted_repair=*/true,
-                        /*success=*/false});
+                // alone. One that failed kMaxCheckoutRecoveryAttempts times
+                // is an outage of the user, reported once even while
+                // recovery keeps retrying it.
+                EdenMountHealthIssue issue{
+                    std::string{recoveryOutcomeSource(event.trigger)},
+                    std::string{edenMountHealthIssueReasonString(
+                        EdenMountHealthIssueReason::
+                            DaemonRunningCheckoutNotMounted)},
+                    mountPath.asString(),
+                    mountPath.asString(),
+                    "configured_checkout",
+                    event.repo_source,
+                    event.stop_reason,
+                    /*attempted_repair=*/true,
+                    /*success=*/false};
+                issue.cause_detail = folly::toJson(
+                    folly::dynamic::object("keeps_retrying", !ended.gaveUp));
+                edenFsEventsLogger->logEvent(issue);
               }
               event.success = success;
               if (success) {
@@ -5628,7 +5684,11 @@ bool EdenServer::startCheckoutRecovery(
                         std::chrono::steady_clock::now() - *stoppedAt)
                         .count();
               }
-              edenFsEventsLogger->logEvent(event);
+              // After the report, only the attempt that ends the outage is
+              // logged, not each failed retry.
+              if (!reported || success || ended.gaveUp) {
+                edenFsEventsLogger->logEvent(event);
+              }
               if (success) {
                 XLOGF(
                     DBG3,
@@ -5640,7 +5700,11 @@ bool EdenServer::startCheckoutRecovery(
                     "Failed to remount {}: {}\n",
                     mountPath.value(),
                     result.exception().what());
-                XLOG(ERR, errorMessage);
+                if (reported && !ended.gaveUp) {
+                  XLOG(DBG4, errorMessage);
+                } else {
+                  XLOG(ERR, errorMessage);
+                }
                 return makeImmediateFuture<Unit>(std::move(result).exception());
               }
             })
@@ -5663,7 +5727,8 @@ EdenServer::beginCheckoutRecovery(const AbsolutePath& mountPath) {
       state.failedAttempts + 1,
       state.stopReason,
       state.stopReason.empty() ? std::nullopt
-                               : std::make_optional(state.stoppedAt)};
+                               : std::make_optional(state.stoppedAt),
+      /*reported=*/state.failedAttempts >= kMaxCheckoutRecoveryAttempts};
 }
 
 void EdenServer::addCheckoutFlap(
@@ -5706,13 +5771,13 @@ void EdenServer::recordCheckoutStop(
   state.stoppedAt = stoppedAt;
 }
 
-bool EdenServer::endCheckoutRecovery(
+EdenServer::CheckoutRecoveryResult EdenServer::endCheckoutRecovery(
     const AbsolutePath& mountPath,
-    bool success) {
+    CheckoutRecoveryOutcome outcome) {
   auto states = checkoutRecoveryStates_.wlock();
   auto it = states->try_emplace(mountPath).first;
   auto& state = it->second;
-  if (success) {
+  if (outcome == CheckoutRecoveryOutcome::Remounted) {
     // Only the flap count outlives a successful recovery.
     CheckoutRecoveryState recovered;
     recovered.flaps = state.flaps;
@@ -5726,29 +5791,33 @@ bool EdenServer::endCheckoutRecovery(
       recovered.recoveredAt = std::chrono::steady_clock::now();
     }
     state = std::move(recovered);
-    return false;
+    return {};
   }
   if (state.resetRequested) {
     // Mounted some other way while this attempt ran, so its failure (usually
     // "already mounted") does not count.
     if (!state.stoppedDuringRecovery) {
       states->erase(it);
-      return false;
+      return {};
     }
     // That mount's channel already stopped again: keep the new outage.
     CheckoutRecoveryState newOutage;
     newOutage.stopReason = std::move(state.stopReason);
     newOutage.stoppedAt = state.stoppedAt;
     state = std::move(newOutage);
-    return false;
+    return {};
   }
   state.inFlight = false;
   ++state.failedAttempts;
-  if (state.failedAttempts >= kMaxCheckoutRecoveryAttempts) {
+  // Every failure counts, and the outage is reported once. From then on, a
+  // failure that may clear by itself is retried; any other gives up.
+  if (state.failedAttempts >= kMaxCheckoutRecoveryAttempts &&
+      outcome != CheckoutRecoveryOutcome::RetryableFailure) {
     state.gaveUp = true;
-    return true;
   }
-  return false;
+  return {
+      .report = state.failedAttempts == kMaxCheckoutRecoveryAttempts,
+      .gaveUp = state.gaveUp};
 }
 
 void EdenServer::cancelCheckoutRecovery(const AbsolutePath& mountPath) {
@@ -5765,7 +5834,7 @@ void EdenServer::cancelCheckoutRecovery(const AbsolutePath& mountPath) {
   }
   // Mounted some other way while this attempt was queued, which
   // endCheckoutRecovery() does not count as a failure.
-  endCheckoutRecovery(mountPath, /*success=*/false);
+  endCheckoutRecovery(mountPath, CheckoutRecoveryOutcome::Failed);
 }
 
 void EdenServer::resetCheckoutRecovery(const AbsolutePath& mountPath) {

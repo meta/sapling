@@ -6604,6 +6604,9 @@ std::optional<folly::exception_wrapper> getFaultError(
       return std::system_error(errnum, std::generic_category(), msg);
     } else if (type == "quiet") {
       return QuietFault(msg);
+    } else if (type == "credentials") {
+      return sapling::SaplingBackingStoreError(
+          msg, sapling::BackingStoreErrorKind::Credentials, std::nullopt);
     }
     // If we want to support other error types in the future they should
     // be added here.

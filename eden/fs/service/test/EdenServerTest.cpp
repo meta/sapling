@@ -22,6 +22,7 @@
 #include <memory>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <folly/CancellationToken.h>
@@ -1378,6 +1379,76 @@ TEST(EdenServerMountHealthTest, OnlyRunningMountsAreProbed) {
     EXPECT_FALSE(EdenServer::shouldProbeMountHealth(state))
         << "MountState " << static_cast<int>(state) << " must not be probed";
   }
+}
+
+// Drives the recovery state of one checkout directly.
+class CheckoutRecoveryTest : public ::testing::Test {
+ protected:
+  using Outcome = EdenServer::CheckoutRecoveryOutcome;
+  // What an attempt's end asks for: {report the outage, give up}.
+  using Ended = std::pair<bool, bool>;
+  static constexpr Ended kNothing{false, false};
+  static constexpr Ended kReport{true, false};
+  static constexpr Ended kReportAndGiveUp{true, true};
+  static constexpr Ended kGiveUp{false, true};
+
+  // Runs attempt `number`, which an earlier attempt has `reported` or not.
+  Ended attempt(uint32_t number, bool reported, Outcome outcome) {
+    auto begun = server().beginCheckoutRecovery(mountPath_);
+    EXPECT_TRUE(begun.has_value());
+    if (begun) {
+      EXPECT_EQ(number, begun->number);
+      EXPECT_EQ(reported, begun->reported);
+    }
+    auto result = server().endCheckoutRecovery(mountPath_, outcome);
+    return {result.report, result.gaveUp};
+  }
+
+  bool canAttempt() {
+    return server().beginCheckoutRecovery(mountPath_).has_value();
+  }
+
+ private:
+  EdenServer& server() {
+    return testServer_.getServer();
+  }
+
+  TestServer testServer_;
+  const AbsolutePath mountPath_{canonicalPath("/recovering")};
+};
+
+TEST_F(CheckoutRecoveryTest, thirdFailureIsReportedAndGivesUp) {
+  EXPECT_EQ(kNothing, attempt(1, false, Outcome::Failed));
+  EXPECT_EQ(kNothing, attempt(2, false, Outcome::Failed));
+  EXPECT_EQ(kReportAndGiveUp, attempt(3, false, Outcome::Failed));
+  EXPECT_FALSE(canAttempt());
+}
+
+TEST_F(CheckoutRecoveryTest, retryableFailureIsReportedOnceAndRetried) {
+  EXPECT_EQ(kNothing, attempt(1, false, Outcome::RetryableFailure));
+  EXPECT_EQ(kNothing, attempt(2, false, Outcome::Failed));
+  EXPECT_EQ(kReport, attempt(3, false, Outcome::RetryableFailure));
+  EXPECT_EQ(kNothing, attempt(4, true, Outcome::RetryableFailure));
+  EXPECT_EQ(kNothing, attempt(5, true, Outcome::RetryableFailure));
+  EXPECT_TRUE(canAttempt());
+}
+
+TEST_F(CheckoutRecoveryTest, otherFailureAfterTheReportGivesUpUnreported) {
+  for (uint32_t number = 1; number < 3; ++number) {
+    attempt(number, false, Outcome::RetryableFailure);
+  }
+  EXPECT_EQ(kReport, attempt(3, false, Outcome::RetryableFailure));
+  EXPECT_EQ(kGiveUp, attempt(4, true, Outcome::Failed));
+  EXPECT_FALSE(canAttempt());
+}
+
+TEST_F(CheckoutRecoveryTest, remountAfterTheReportEndsTheOutage) {
+  for (uint32_t number = 1; number < 4; ++number) {
+    attempt(number, false, Outcome::RetryableFailure);
+  }
+  EXPECT_EQ(kNothing, attempt(4, true, Outcome::Remounted));
+  // The next outage starts over.
+  EXPECT_EQ(kNothing, attempt(1, false, Outcome::RetryableFailure));
 }
 
 } // namespace facebook::eden

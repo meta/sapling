@@ -904,6 +904,9 @@ struct CheckoutRecoveryStats : StatsGroup<CheckoutRecoveryStats> {
   Counter success{"checkout_recovery.success"};
   Counter failure{"checkout_recovery.failure"};
   Counter gaveUp{"checkout_recovery.gave_up"};
+  // Checkouts reported after failing to remount whose recovery keeps retrying
+  // them, as the error may clear by itself.
+  Counter keepsRetrying{"checkout_recovery.keeps_retrying"};
   Counter notServed{"checkout_recovery.not_served"};
   Counter flapLimited{"checkout_recovery.flap_limited"};
   // Not-served checkouts left alone because their SNAPSHOT is gone, counted
