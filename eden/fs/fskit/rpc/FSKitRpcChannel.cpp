@@ -43,6 +43,7 @@
 #include "eden/fs/fskit/rpc/FSKitRpc.pb.h"
 #include "eden/fs/inodes/InodeMetadata.h"
 #include "eden/fs/takeover/TakeoverData.h"
+#include "eden/fs/telemetry/EdenStats.h"
 
 namespace facebook::eden {
 namespace {
@@ -71,6 +72,24 @@ void markServiceThread() {
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
 }
+
+class QueueWaitObserver : public folly::ThreadPoolExecutor::TaskObserver {
+ public:
+  explicit QueueWaitObserver(EdenStatsPtr stats) : stats_{std::move(stats)} {}
+
+  void taskDequeued(
+      const folly::ThreadPoolExecutor::DequeuedTaskInfo& info) noexcept
+      override {
+    // TODO: make this a Duration if queue-wait percentiles are needed.
+    stats_->increment(
+        &FSKitStats::rpcQueueWait,
+        std::chrono::duration_cast<std::chrono::microseconds>(info.waitTime)
+            .count());
+  }
+
+ private:
+  EdenStatsPtr stats_;
+};
 
 using DispatchQueue = folly::LifoSemMPMCQueue<
     folly::CPUThreadPoolExecutor::CPUTask,
@@ -792,6 +811,10 @@ folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
       std::make_shared<folly::InitThreadFactory>(
           std::make_shared<folly::NamedThreadFactory>("FSKitRpcDispatch"),
           [] { markServiceThread(); }));
+  if (dispatcher_) {
+    dispatchPool_->addTaskObserver(
+        std::make_unique<QueueWaitObserver>(dispatcher_->getStats().copy()));
+  }
   invalidationFlushThread_ = std::thread([this] {
     markServiceThread();
     invalidationFlushLoop();

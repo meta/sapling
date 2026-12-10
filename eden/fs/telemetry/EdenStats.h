@@ -49,6 +49,7 @@ struct CgroupFileCacheStats;
 struct CheckoutRecoveryStats;
 struct MountHealthCheckStats;
 struct ConfigManagerStats;
+struct FSKitStats;
 struct FakeStats;
 
 class EdenStats : public RefCounted {
@@ -113,6 +114,7 @@ class EdenStats : public RefCounted {
   ThreadLocal<CheckoutRecoveryStats> checkoutRecoveryStats_;
   ThreadLocal<MountHealthCheckStats> mountHealthCheckStats_;
   ThreadLocal<ConfigManagerStats> configManagerStats_;
+  ThreadLocal<FSKitStats> fskitStats_;
   ThreadLocal<FakeStats> fakeStats_;
 };
 
@@ -240,6 +242,11 @@ template <>
 inline ConfigManagerStats&
 EdenStats::getStatsForCurrentThread<ConfigManagerStats>() {
   return *configManagerStats_.get();
+}
+
+template <>
+inline FSKitStats& EdenStats::getStatsForCurrentThread<FSKitStats>() {
+  return *fskitStats_.get();
 }
 
 template <>
@@ -959,6 +966,14 @@ struct ConfigManagerStats : StatsGroup<ConfigManagerStats> {
   Counter failure{"config_manager.failure"};
   Counter slow{"config_manager.slow"};
   Duration run{"config_manager.run_us"};
+};
+
+/**
+ * Requests that FSKit mounts serve over the RPC channel (see FSKitRpcChannel).
+ */
+struct FSKitStats : StatsGroup<FSKitStats> {
+  // How long a request waited in the RPC dispatch queue for a thread.
+  Counter rpcQueueWait{"fskit.rpc.queue_us"};
 };
 
 /*

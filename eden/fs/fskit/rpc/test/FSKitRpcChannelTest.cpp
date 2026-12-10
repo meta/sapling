@@ -5,6 +5,7 @@
  * GNU General Public License version 2.
  */
 
+#include <fb303/ServiceData.h>
 #include <folly/File.h>
 #include <folly/futures/Future.h>
 #include <folly/io/IOBuf.h>
@@ -36,6 +37,7 @@
 #include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
 #include "eden/fs/inodes/InodeMetadata.h"
 #include "eden/fs/takeover/TakeoverData.h"
+#include "eden/fs/telemetry/EdenStats.h"
 
 namespace facebook::eden {
 namespace {
@@ -54,7 +56,7 @@ constexpr uint64_t kReadMarkInode = 10;
 
 class MetadataDispatcher final : public FSKitDispatcher {
  public:
-  MetadataDispatcher() : FSKitDispatcher{EdenStatsPtr{}} {
+  MetadataDispatcher() : FSKitDispatcher{makeRefPtr<EdenStats>()} {
     root_.st_ino = 1;
     root_.st_mode = S_IFDIR | 0755;
     root_.st_nlink = 2;
@@ -73,6 +75,8 @@ class MetadataDispatcher final : public FSKitDispatcher {
       const ObjectFetchContextPtr& /*context*/) override {
     std::unique_lock lock{mutex_};
     if (ino == InodeNumber{kBlockedInode}) {
+      ++blockedGetattrsStarted_;
+      blockedGetattrsCondition_.notify_all();
       blockedGetattrsCondition_.wait(
           lock, [this] { return blockedGetattrsReleased_; });
       return child_;
@@ -409,6 +413,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
     });
   }
 
+  bool waitForBlockedGetattrs(size_t count) {
+    std::unique_lock lock{mutex_};
+    return blockedGetattrsCondition_.wait_for(
+        lock, 10s, [&] { return blockedGetattrsStarted_ >= count; });
+  }
+
   void releaseBlockedGetattrs() {
     {
       std::lock_guard guard{mutex_};
@@ -462,6 +472,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
   std::mutex mutex_;
   std::condition_variable reclaimedCondition_;
   std::condition_variable blockedGetattrsCondition_;
+  size_t blockedGetattrsStarted_{0};
   bool blockedGetattrsReleased_{false};
   std::condition_variable blockedReclaimsCondition_;
   bool reclaimBlocked_{false};
@@ -577,6 +588,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
     // A test that failed half way can leave calls blocked in the mock. The
     // session would then never end, and the wait below would time out.
     if (channel_) {
+      dispatcher_->releaseBlockedGetattrs();
       dispatcher_->releaseBlockedReclaims();
     }
     clientSocket_.close();
@@ -744,6 +756,12 @@ int systemErrorCode(const folly::Try<T>& result) {
   const auto* error =
       result.template tryGetExceptionObject<std::system_error>();
   return error ? error->code().value() : 0;
+}
+
+// The value of a daemon counter, after publishing this process's stats.
+int64_t counter(MetadataDispatcher& dispatcher, std::string_view name) {
+  dispatcher.getStats()->flush();
+  return fb303::ServiceData::get()->getCounterIfExists(name).value_or(0);
 }
 
 TEST_F(FSKitRpcChannelTest, fragmentedHelloNegotiatesVersionAndLimits) {
@@ -1102,6 +1120,42 @@ TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchPoolIsFull) {
   for (uint64_t requestId = 1; requestId <= kPoolCapacity; ++requestId) {
     EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
   }
+}
+
+TEST_F(FSKitRpcChannelTest, queueWaitIsRecorded) {
+  completeHello();
+  const auto countBefore = counter(*dispatcher_, "fskit.rpc.queue_us.count");
+  // Busy every dispatch thread so the Ping waits in the queue.
+  constexpr uint64_t kDispatchThreads = 16;
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kBlockedInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  for (uint64_t requestId = 1; requestId <= kDispatchThreads; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+  }
+  ASSERT_TRUE(dispatcher_->waitForBlockedGetattrs(kDispatchThreads));
+  const auto countBeforePing =
+      counter(*dispatcher_, "fskit.rpc.queue_us.count");
+  ASSERT_EQ(kDispatchThreads, countBeforePing - countBefore);
+  const auto sumBeforePing = counter(*dispatcher_, "fskit.rpc.queue_us.sum");
+
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 100));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+
+  /* sleep override */ std::this_thread::sleep_for(250ms);
+  dispatcher_->releaseBlockedGetattrs();
+  for (uint64_t reply = 0; reply < kDispatchThreads + 1; ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  }
+
+  EXPECT_EQ(
+      1, counter(*dispatcher_, "fskit.rpc.queue_us.count") - countBeforePing);
+  EXPECT_GE(
+      counter(*dispatcher_, "fskit.rpc.queue_us.sum") - sumBeforePing, 50'000);
 }
 
 TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {

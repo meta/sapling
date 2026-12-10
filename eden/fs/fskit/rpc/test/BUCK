@@ -36,5 +36,7 @@ cpp_unittest(
         "//eden/fs/fskit/rpc:rpc_channel",
         "//eden/fs/inodes:inode_metadata",
         "//eden/fs/takeover:takeover",
+        "//eden/fs/telemetry:stats",
+        "//fb303:service_data",
     ],
 )

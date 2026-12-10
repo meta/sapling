@@ -71,6 +71,7 @@ cpp_library(
         "//eden/fs/fskit:dispatcher",
         "//eden/fs/inodes:inode_metadata",
         "//eden/fs/takeover:takeover",
+        "//eden/fs/telemetry:stats",
     ],
     exported_deps = [
         "fbsource//xplat/folly:file",
