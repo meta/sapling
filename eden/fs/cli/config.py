@@ -383,20 +383,26 @@ class EdenInstance(AbstractEdenInstance):
         # In some cases this path may traverse symlinks that are readable as the
         # original user but not as root: this can happen if the user has a home
         # directory on NFS, which may not be readable as root.
-        if config_dir:
-            self._config_dir = Path(config_dir)
-        else:
-            if sys.platform == "win32":
-                config_dir_default = self._home_dir / ".eden"
-            else:
-                config_dir_default = self._home_dir / "local" / ".eden"
-            self._config_dir = Path(
-                self.get_config_value(
-                    "core.edenDirectory", default=str(config_dir_default)
-                )
-            )
+        self._config_dir = self._find_state_dir(config_dir).resolve(strict=False)
 
-        self._config_dir = self._config_dir.resolve(strict=False)
+    def _find_state_dir(self, config_dir: Union[Path, str, None]) -> Path:
+        """Return the state directory. This function does not resolve symlinks.
+
+        Returns `config_dir` when it is not `None` or empty. Else returns
+        `core.edenDirectory` from the config files without the dynamic config
+        file. When no file sets it, returns the platform default.
+        """
+        if config_dir:
+            return Path(config_dir)
+
+        if sys.platform == "win32":
+            default_state_dir = self._home_dir / ".eden"
+        else:
+            default_state_dir = self._home_dir / "local" / ".eden"
+        parser = self.read_configs(self._get_rc_files(dynamic_config_path=None))
+        return Path(
+            parser.get_str("core", "edenDirectory", default=str(default_state_dir))
+        )
 
     def __repr__(self) -> str:
         return f"EdenInstance({self._config_dir!r})"
@@ -471,6 +477,13 @@ class EdenInstance(AbstractEdenInstance):
             }
 
     def get_rc_files(self) -> List[Path]:
+        return self._get_rc_files(self._dynamic_config_path)
+
+    def _get_rc_files(self, dynamic_config_path: Optional[Path]) -> List[Path]:
+        """Return the config files in load order.
+
+        The list has no dynamic config file when `dynamic_config_path` is `None`.
+        """
         result: List[Path] = []
         config_d = self._etc_eden_dir / CONFIG_DOT_D
         try:
@@ -485,7 +498,8 @@ class EdenInstance(AbstractEdenInstance):
                 result.append(config_d / name)
         result.sort()
         result.append(self._system_config_path)
-        result.append(self._dynamic_config_path)
+        if dynamic_config_path is not None:
+            result.append(dynamic_config_path)
         result.append(self._user_config_path)
         return result
 

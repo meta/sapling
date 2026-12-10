@@ -331,6 +331,80 @@ prefetching-enable = true
     def write_user_config(self, content: str) -> None:
         (self._home_dir / ".edenrc").write_text(content)
 
+    def write_etc_dynamic_config(self, content: str) -> None:
+        (self._etc_eden_dir / "edenfs_dynamic.rc").write_text(content)
+
+    def get_config_without_config_dir(self) -> EdenInstance:
+        return EdenInstance(
+            None, self._etc_eden_dir, self._home_dir, self._interpolate_dict
+        )
+
+    def default_state_dir(self) -> Path:
+        return (self._home_dir / "local" / ".eden").resolve()
+
+    def test_dynamic_config_does_not_change_state_dir(self) -> None:
+        dynamic_state_dir = str(self.tmp_dir / "dynamic-state")
+        self.write_etc_dynamic_config(
+            toml.dumps({"core": {"edenDirectory": dynamic_state_dir}})
+        )
+
+        cfg = self.get_config_without_config_dir()
+
+        self.assertEqual(cfg.state_dir, self.default_state_dir())
+        self.assertEqual(
+            cfg.get_config_value("core.edenDirectory", default=""), dynamic_state_dir
+        )
+
+    def test_dynamic_config_does_not_override_system_config_state_dir(self) -> None:
+        (self._etc_eden_dir / "edenfs.rc").write_text(
+            toml.dumps({"core": {"edenDirectory": "${HOME}/system-eden"}})
+        )
+        self.write_etc_dynamic_config(
+            toml.dumps({"core": {"edenDirectory": "${HOME}/dynamic-eden"}})
+        )
+
+        cfg = self.get_config_without_config_dir()
+
+        self.assertEqual(cfg.state_dir, (self._home_dir / "system-eden").resolve())
+
+    def test_system_config_sets_state_dir(self) -> None:
+        (self._etc_eden_dir / "edenfs.rc").write_text(
+            toml.dumps({"core": {"edenDirectory": "${HOME}/system-eden"}})
+        )
+
+        cfg = self.get_config_without_config_dir()
+
+        self.assertEqual(cfg.state_dir, (self._home_dir / "system-eden").resolve())
+
+    def test_config_d_file_sets_state_dir(self) -> None:
+        (self._config_d / "state.toml").write_text(
+            toml.dumps({"core": {"edenDirectory": "${HOME}/config-d-eden"}})
+        )
+
+        cfg = self.get_config_without_config_dir()
+
+        self.assertEqual(cfg.state_dir, (self._home_dir / "config-d-eden").resolve())
+
+    def test_user_config_sets_state_dir(self) -> None:
+        self.write_user_config(
+            toml.dumps({"core": {"edenDirectory": "${HOME}/custom-eden"}})
+        )
+
+        cfg = self.get_config_without_config_dir()
+
+        self.assertEqual(cfg.state_dir, (self._home_dir / "custom-eden").resolve())
+
+    def test_state_dir_is_the_default_when_no_config_sets_it(self) -> None:
+        self.assertEqual(
+            self.get_config_without_config_dir().state_dir, self.default_state_dir()
+        )
+
+    def test_state_dir_default_on_windows(self) -> None:
+        with patch("sys.platform", "win32"):
+            cfg = self.get_config_without_config_dir()
+
+        self.assertEqual(cfg.state_dir, (self._home_dir / ".eden").resolve())
+
     def test_combine_mount_info_skips_missing_configured_checkout_state(self) -> None:
         cfg = self.get_config()
         checkout = config_mod.EdenCheckout(
