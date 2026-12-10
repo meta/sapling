@@ -21,4 +21,4 @@ sapling-util = { version = "0.2.0", path = "../util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

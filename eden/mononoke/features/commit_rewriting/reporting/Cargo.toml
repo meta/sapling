@@ -15,7 +15,7 @@ anyhow = "1.0.105"
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [lints]
 workspace = true

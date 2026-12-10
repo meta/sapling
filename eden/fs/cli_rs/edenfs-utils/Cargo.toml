@@ -11,9 +11,9 @@ license = "GPLv2+"
 anyhow = "1.0.105"
 byteorder = "1.5"
 edenfs-error = { version = "0.1.0", path = "../edenfs-error" }
-regex = "1.13.1"
+regex = "1.13.2"
 sysinfo = "0.40.1"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 csv = "1.4.0"

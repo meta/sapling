@@ -48,7 +48,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
 three_way_merge = { version = "0.1.0", path = "../../common/three_way_merge" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 blobrepo_hg = { version = "0.1.0", path = "../../blobrepo/blobrepo_hg" }

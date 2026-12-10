@@ -27,7 +27,7 @@ filetime = { version = "0.2.29", optional = true }
 hostcaps = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 hostname = "0.4.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
-regex = { version = "1.13.1", optional = true }
+regex = { version = "1.13.2", optional = true }
 sapling-config-remote-loader = { version = "0.1.0", path = "../remote-loader" }
 sapling-configmodel = { version = "0.2.0", path = "../model" }
 sapling-configset = { version = "0.1.0", path = "../set" }
@@ -50,7 +50,7 @@ sapling-version = { version = "0.1.0", path = "../../version" }
 serde = { version = "1.0.229", features = ["derive", "rc"], optional = true }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"], optional = true }
 serde_urlencoded = { version = "0.7", optional = true }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 url = "2.5.8"
 
 [dev-dependencies]
@@ -59,7 +59,7 @@ sapling-testutil = { version = "0.1.0", path = "../../util/testutil" }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [features]
 default = []

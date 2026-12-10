@@ -17,7 +17,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mockall = "0.15.0"
 permission_checker = { version = "0.1.0", path = "../../common/permission_checker" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [lints]
 workspace = true

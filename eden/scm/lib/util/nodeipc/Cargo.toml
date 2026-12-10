@@ -16,7 +16,7 @@ name = "nodeipc"
 [dependencies]
 anyhow = "1.0.105"
 filedescriptor = "0.8"
-libc = "0.2.186"
+libc = "0.2.191"
 paste = "1.0.14"
 sapling-nodeipc_derive = { version = "0.1.0", path = "derive" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }

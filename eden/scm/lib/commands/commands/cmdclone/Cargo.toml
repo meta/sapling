@@ -16,7 +16,7 @@ cmdpy = { version = "0.1.0", path = "../../cmdpy" }
 cmdutil = { version = "0.1.0", path = "../../cmdutil" }
 fail = { version = "0.5.1", features = ["failpoints"] }
 fs-err = "3.3.2"
-regex = "1.13.1"
+regex = "1.13.2"
 sapling-async-runtime = { version = "0.1.0", path = "../../../async-runtime" }
 sapling-atexit = { version = "0.1.0", path = "../../../util/atexit" }
 sapling-clidispatch = { version = "0.1.0", path = "../../../clidispatch" }
@@ -34,7 +34,7 @@ sapling-repo = { version = "0.1.0", path = "../../../repo" }
 sapling-repourl = { version = "0.1.0", path = "../../../repo/url" }
 sapling-types = { version = "0.1.0", path = "../../../types" }
 sapling-util = { version = "0.2.0", path = "../../../util" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 url = "2.5.8"
 
 [features]

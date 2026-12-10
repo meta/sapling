@@ -27,7 +27,7 @@ throttledblob = { version = "0.1.0", path = "../../blobstore/throttledblob" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 tokio-util = { version = "0.7.20", features = ["full"] }
 topo_sort = { version = "0.1.0", path = "../../common/topo_sort" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 wait_for_replication = { version = "0.1.0", path = "../../common/wait_for_replication" }
 
 [dev-dependencies]

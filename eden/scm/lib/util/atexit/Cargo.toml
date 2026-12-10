@@ -14,4 +14,4 @@ exclude = ["BUCK"]
 name = "atexit"
 
 [dependencies]
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

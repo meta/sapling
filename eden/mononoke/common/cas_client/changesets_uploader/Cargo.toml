@@ -31,7 +31,7 @@ restricted_paths = { version = "0.1.0", path = "../../../repo_attributes/restric
 scm_client = { version = "0.1.0", path = "../scm_client" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }

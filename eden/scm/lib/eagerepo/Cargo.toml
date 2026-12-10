@@ -43,7 +43,7 @@ sapling-win32-8dot3 = { version = "0.1.0", path = "../util/win32-8dot3" }
 sapling-zstore = { version = "0.1.0", path = "../zstore" }
 sha1 = "0.11.0"
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

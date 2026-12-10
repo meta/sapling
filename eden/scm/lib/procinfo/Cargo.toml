@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "procinfo"
 
 [dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

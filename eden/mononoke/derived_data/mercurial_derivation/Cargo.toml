@@ -48,7 +48,7 @@ thiserror = "2.0.21"
 thrift_convert = { version = "0.1.0", path = "../../common/thrift_convert" }
 tokio-util = { version = "0.7.20", features = ["full"] }
 topo_sort = { version = "0.1.0", path = "../../common/topo_sort" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 ascii = "1.1.0"

@@ -26,4 +26,4 @@ sapling-repourl = { version = "0.1.0", path = "../../../../lib/repo/url" }
 sapling-revisionstore = { version = "0.1.0", path = "../../../../lib/revisionstore" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
 sha1 = "0.11.0"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

@@ -32,7 +32,7 @@ rust_mocks = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.gi
 thrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 thrift_clients = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 thrift_mocks = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 thrift_compiler = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

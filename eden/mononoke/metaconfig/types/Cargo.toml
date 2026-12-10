@@ -19,7 +19,7 @@ mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 mysql_common = { version = "0.37.3", features = ["chrono", "default"] }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 permission_checker = { version = "0.1.0", path = "../../common/permission_checker" }
-regex = "1.13.1"
+regex = "1.13.2"
 rusoto_core = "0.48.0"
 scuba = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }

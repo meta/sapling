@@ -56,7 +56,7 @@ pin-project = "1.1.13"
 rand = "0.10.3"
 rate_limiting = { version = "0.1.0", path = "../../../common/rate_limiting" }
 rate_limiting_config = { version = "0.1.0", path = "../../../../../configerator/structs/scm/mononoke/ratelimiting" }
-rayon = "1.11.0"
+rayon = "1.12.0"
 repo_blobstore = { version = "0.1.0", path = "../../../repo_attributes/repo_blobstore" }
 repo_identity = { version = "0.1.0", path = "../../../repo_attributes/repo_identity" }
 sapling-cats-constants = { version = "0.1.0", path = "../../../../scm/lib/cats/constants" }
@@ -79,7 +79,7 @@ time_ext = { version = "0.1.0", git = "https://github.com/facebookexperimental/r
 time_window_counter = { version = "0.1.0", path = "../../../common/time_window_counter" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 tokio-util = { version = "0.7.20", features = ["full"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 vec1 = { version = "1.12.1", features = ["serde"] }
 
 [dev-dependencies]

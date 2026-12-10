@@ -22,7 +22,7 @@ codegen_includer_proc_macro = { version = "0.1.0", git = "https://github.com/fac
 fbthrift = { version = "0.0.1", path = "../../.." }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 scope__types = { package = "scope", version = "0.0.1", path = ".." }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 thrift_compiler = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

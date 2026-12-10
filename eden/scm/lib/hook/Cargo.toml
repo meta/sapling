@@ -28,4 +28,4 @@ sapling-repo = { version = "0.1.0", path = "../repo" }
 sapling-spawn-ext = { version = "0.1.0", path = "../spawn-ext" }
 sapling-sysutil = { version = "0.1.0", path = "../util/sysutil" }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

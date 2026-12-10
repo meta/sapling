@@ -14,7 +14,7 @@ http = "1.6.0"
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 permission_checker = { version = "0.1.0", path = "../permission_checker" }
 sapling-cats-constants = { version = "0.1.0", path = "../../../scm/lib/cats/constants" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }

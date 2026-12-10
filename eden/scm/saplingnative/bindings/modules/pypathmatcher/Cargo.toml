@@ -13,4 +13,4 @@ sapling-io = { version = "0.1.0", path = "../../../../lib/io" }
 sapling-pathmatcher = { version = "0.1.0", path = "../../../../lib/pathmatcher" }
 sapling-sparse = { version = "0.1.0", path = "../../../../lib/sparse" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

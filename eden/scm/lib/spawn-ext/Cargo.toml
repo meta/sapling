@@ -17,11 +17,11 @@ name = "spawn_ext"
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 winapi = { version = "0.3", features = ["everything", "std"] }

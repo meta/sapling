@@ -14,5 +14,5 @@ exclude = ["BUCK"]
 name = "mpatch"
 
 [dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 sapling-mpatch-sys = { version = "0.1.0", path = "../mpatch-sys" }

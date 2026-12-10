@@ -26,7 +26,7 @@ rust_services = { version = "0.0.1", path = "../../../../annotation/rust/service
 test_deprecated_default_enum_min_i32_if__types = { package = "fbthrift_test_if", version = "0.0.1", path = ".." }
 thrift = { version = "0.0.1", path = "../../../../annotation/thrift" }
 thrift_services = { version = "0.0.1", path = "../../../../annotation/thrift/services" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 thrift_compiler = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

@@ -23,4 +23,4 @@ sapling-revisionstore = { version = "0.1.0", path = "../../../../lib/revisionsto
 sapling-revlogindex = { version = "0.1.0", path = "../../../../lib/revlogindex" }
 sapling-sampling = { version = "0.1.0", path = "../../../../lib/sampling" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

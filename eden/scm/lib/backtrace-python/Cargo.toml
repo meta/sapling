@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "backtrace_python"
 
 [dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 sapling-backtrace-ext = { version = "0.1.0", path = "../backtrace-ext" }
 sapling-evalframe-sys = { version = "0.1.0", path = "evalframe-sys" }
 

@@ -17,7 +17,7 @@ name = "configmodel"
 [dependencies]
 anyhow = "1.0.105"
 auto_impl = "1.4.0"
-regex = { version = "1.13.1", optional = true }
+regex = { version = "1.13.2", optional = true }
 sapling-minibytes = { version = "0.2.0", path = "../../minibytes" }
 sapling-pathmatcher = { version = "0.1.0", path = "../../pathmatcher", optional = true }
 sapling-util = { version = "0.2.0", path = "../../util", optional = true }

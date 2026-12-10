@@ -25,7 +25,7 @@ thrift__0_services = { package = "thrift_services", version = "0.1.0", path = ".
 thrift__1 = { package = "thrift", version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 thrift__1_services = { package = "thrift_services", version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 thrift_streaming__types = { package = "thrift_streaming", version = "0.1.0", path = ".." }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 thrift_compiler = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 anyhow = "1.0.105"
 bindings = { version = "0.1.0", path = "../../../saplingnative/bindings", default-features = false }
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
-libc = "0.2.186"
+libc = "0.2.191"
 pycontext = { version = "0.1.0", path = "../../../saplingnative/bindings/modules/pycontext" }
 pyhook = { version = "0.1.0", path = "../../../saplingnative/bindings/modules/pyhook" }
 pyio = { version = "0.1.0", path = "../../../saplingnative/bindings/modules/pyio" }
@@ -27,7 +27,7 @@ sapling-context = { version = "0.1.0", path = "../../context" }
 sapling-cpython-ext = { version = "0.1.0", path = "../../cpython-ext" }
 sapling-factory = { version = "0.1.0", path = "../../util/factory" }
 sapling-hook = { version = "0.1.0", path = "../../hook" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 sapling-python-sysconfig = { version = "0.1.0", path = "../../util/python-sysconfig" }

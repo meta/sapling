@@ -24,7 +24,7 @@ sapling-revisionstore = { version = "0.1.0", path = "../revisionstore" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

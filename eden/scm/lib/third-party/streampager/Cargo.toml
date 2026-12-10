@@ -20,7 +20,7 @@ enum_dispatch = "0.3.13"
 lru = { version = "0.19.0", default-features = false }
 memmap2 = "0.9.12"
 notify = { version = "9.0.0", optional = true }
-regex = "1.13.1"
+regex = "1.13.2"
 scopeguard = "1.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 smallvec = { version = "1.16.5", default-features = false }

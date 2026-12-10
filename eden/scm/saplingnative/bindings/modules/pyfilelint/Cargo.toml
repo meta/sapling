@@ -17,4 +17,4 @@ sapling-manifest = { version = "0.1.0", path = "../../../../lib/manifest" }
 sapling-revisionstore = { version = "0.1.0", path = "../../../../lib/revisionstore" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

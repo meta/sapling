@@ -16,4 +16,4 @@ pyrepo = { version = "0.1.0", path = "../pyrepo" }
 sapling-cpython-ext = { version = "0.1.0", path = "../../../../lib/cpython-ext" }
 sapling-repo = { version = "0.1.0", path = "../../../../lib/repo" }
 sapling-util = { version = "0.2.0", path = "../../../../lib/util" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

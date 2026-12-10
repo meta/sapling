@@ -35,7 +35,7 @@ sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 tempfile = { version = "3.27.0", optional = true }
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 ctor = "1.0.13"

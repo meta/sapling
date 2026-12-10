@@ -10,10 +10,10 @@ anyhow = "1.0.105"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 pypathmatcher = { version = "0.1.0", path = "../pypathmatcher" }
-regex = "1.13.1"
+regex = "1.13.2"
 sapling-cpython-ext = { version = "0.1.0", path = "../../../../lib/cpython-ext" }
 sapling-manifest = { version = "0.1.0", path = "../../../../lib/manifest" }
 sapling-manifest-tree = { version = "0.1.0", path = "../../../../lib/manifest-tree" }
 sapling-pathmatcher = { version = "0.1.0", path = "../../../../lib/pathmatcher" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

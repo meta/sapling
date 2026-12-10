@@ -15,4 +15,4 @@ sapling-tracing-collector = { version = "0.1.0", path = "../../../../lib/tracing
 sapling-tracing-reload-states = { version = "0.1.0", path = "../../../../lib/tracing-reload/tracing-reload-states" }
 sapling-tracing-runtime-callsite = { version = "0.1.0", path = "../../../../lib/tracing-runtime-callsite" }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

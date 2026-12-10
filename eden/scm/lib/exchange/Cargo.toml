@@ -21,4 +21,4 @@ sapling-dag = { version = "0.2.0", path = "../dag" }
 sapling-edenapi = { version = "0.1.0", path = "../edenapi" }
 sapling-metalog = { version = "0.1.0", path = "../metalog" }
 sapling-types = { version = "0.1.0", path = "../types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

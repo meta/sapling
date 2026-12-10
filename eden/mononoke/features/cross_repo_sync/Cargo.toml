@@ -49,7 +49,7 @@ pushrebase_hooks = { version = "0.1.0", path = "../pushrebase/pushrebase_hooks" 
 pushrebase_mutation_mapping = { version = "0.1.0", path = "../../repo_attributes/pushrebase_mutation_mapping" }
 rand = "0.10.3"
 ref-cast = "1.0.27"
-regex = "1.13.1"
+regex = "1.13.2"
 repo_blobstore = { version = "0.1.0", path = "../../repo_attributes/repo_blobstore" }
 repo_bookmark_attrs = { version = "0.1.0", path = "../../repo_attributes/repo_bookmark_attrs" }
 repo_cross_repo = { version = "0.1.0", path = "../../repo_attributes/repo_cross_repo" }
@@ -68,7 +68,7 @@ tests_utils = { version = "0.1.0", path = "../../tests/utils" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 topo_sort = { version = "0.1.0", path = "../../common/topo_sort" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 changesets_creation = { version = "0.1.0", path = "../changesets_creation" }

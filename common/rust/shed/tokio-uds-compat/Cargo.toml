@@ -19,5 +19,5 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 async-io = "2.6.0"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 uds_windows = "1.2.1"

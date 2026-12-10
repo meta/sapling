@@ -15,7 +15,7 @@ name = "fsyncglob"
 
 [dependencies]
 glob = "0.3.4"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

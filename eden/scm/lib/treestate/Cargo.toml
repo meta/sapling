@@ -26,7 +26,7 @@ sapling-util = { version = "0.2.0", path = "../util" }
 sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
 sha2 = "0.11.0"
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 twox-hash = { version = "2.1.5", features = ["std", "xxhash64"], default-features = false }
 uuid = { version = "1.29.1", features = ["rng-getrandom", "serde", "v4", "v5", "v6", "v7", "v8"] }
 

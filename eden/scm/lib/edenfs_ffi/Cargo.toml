@@ -29,7 +29,7 @@ sapling-repo = { version = "0.1.0", path = "../repo" }
 sapling-sparse = { version = "0.1.0", path = "../sparse" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-workingcopy = { version = "0.1.0", path = "../workingcopy" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 cxx-build = "1.0.194"

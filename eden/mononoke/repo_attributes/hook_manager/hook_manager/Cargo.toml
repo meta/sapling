@@ -37,7 +37,7 @@ manifest = { version = "0.1.0", path = "../../../manifest" }
 metaconfig_types = { version = "0.1.0", path = "../../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 permission_checker = { version = "0.1.0", path = "../../../common/permission_checker" }
-regex = "1.13.1"
+regex = "1.13.2"
 repo_blobstore = { version = "0.1.0", path = "../../repo_blobstore" }
 repo_cross_repo = { version = "0.1.0", path = "../../repo_cross_repo" }
 repo_derived_data = { version = "0.1.0", path = "../../repo_derived_data" }
@@ -49,7 +49,7 @@ scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
 skeleton_manifest = { version = "0.1.0", path = "../../../derived_data/skeleton_manifest" }
 strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 unodes = { version = "0.1.0", path = "../../../derived_data/unodes" }
 
 [dev-dependencies]

@@ -17,7 +17,7 @@ tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 toml = { version = "1.2.1", features = ["preserve_order"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"

@@ -26,7 +26,7 @@ rust_mocks = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.gi
 thrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 thrift_clients = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 thrift_mocks = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 xdb_gc_structs__clients = { package = "xdb_gc_structs_clients", version = "0.1.0", path = "../clients" }
 xdb_gc_structs__types = { package = "xdb_gc_structs", version = "0.1.0", path = ".." }
 

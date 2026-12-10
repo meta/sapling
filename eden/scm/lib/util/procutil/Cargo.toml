@@ -14,13 +14,13 @@ exclude = ["BUCK"]
 name = "procutil"
 
 [dependencies]
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 sapling-try-once-lock = { version = "0.1.0", path = "../try-once-lock" }

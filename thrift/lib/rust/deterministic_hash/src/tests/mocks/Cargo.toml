@@ -26,7 +26,7 @@ teststructs__types = { package = "teststructs", version = "0.0.1", path = ".." }
 thrift = { version = "0.0.1", path = "../../../../annotation/thrift" }
 thrift_clients = { version = "0.0.1", path = "../../../../annotation/thrift/clients" }
 thrift_mocks = { version = "0.0.1", path = "../../../../annotation/thrift/mocks" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 thrift_compiler = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

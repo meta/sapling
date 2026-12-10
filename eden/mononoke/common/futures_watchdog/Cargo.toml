@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 pin-project = "1.1.13"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [lints]
 workspace = true

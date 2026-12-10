@@ -17,5 +17,5 @@ name = "sysutil"
 [dependencies]
 anyhow = "1.0.105"
 shell-escape = "0.1.5"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 whoami = "2.1.3"

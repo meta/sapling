@@ -11,7 +11,7 @@ license = "GPLv2+"
 path = "lib.rs"
 
 [dependencies]
-regex = "1.13.1"
+regex = "1.13.2"
 
 [dev-dependencies]
 mononoke_macros = { version = "0.1.0", path = "../../../common/mononoke_macros" }

@@ -15,7 +15,7 @@ name = "tracing_runtime_callsite"
 
 [dependencies]
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
-regex = "1.13.1"
+regex = "1.13.2"

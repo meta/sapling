@@ -30,7 +30,7 @@ sapling-revlogindex = { version = "0.1.0", path = "../revlogindex" }
 sapling-storemodel = { version = "0.1.0", path = "../storemodel" }
 sapling-streams = { version = "0.1.0", path = "../streams" }
 sapling-types = { version = "0.1.0", path = "../types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 sapling-nonblocking = { version = "0.2.0", path = "../nonblocking" }

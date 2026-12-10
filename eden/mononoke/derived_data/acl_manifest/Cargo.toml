@@ -29,7 +29,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 restricted_paths_acl_file = { version = "0.1.0", path = "../../repo_attributes/restricted_paths_acl_file" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 vec1 = { version = "1.12.1", features = ["serde"] }
 
 [dev-dependencies]

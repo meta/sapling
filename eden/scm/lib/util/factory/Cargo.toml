@@ -16,4 +16,4 @@ name = "factory"
 
 [dependencies]
 anyhow = "1.0.105"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

@@ -15,5 +15,5 @@ name = "tracing_backtrace"
 
 [dependencies]
 sapling-backtrace-ext = { version = "0.1.0", path = "../backtrace-ext" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }

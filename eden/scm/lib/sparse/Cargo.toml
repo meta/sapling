@@ -17,13 +17,13 @@ name = "sparse"
 anyhow = "1.0.105"
 futures = { version = "0.3.34", features = ["async-await", "executor", "std"], optional = true, default-features = false }
 globset = { version = "0.4.22", features = ["serde1"] }
-regex = "1.13.1"
+regex = "1.13.2"
 sapling-pathmatcher = { version = "0.1.0", path = "../pathmatcher" }
 sapling-rewrite-macros = { version = "0.2.0", path = "../util/rewrite-macros" }
 sapling-types = { version = "0.1.0", path = "../types" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"], optional = true }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }

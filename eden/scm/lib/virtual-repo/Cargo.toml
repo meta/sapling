@@ -27,5 +27,5 @@ sapling-storemodel = { version = "0.1.0", path = "../storemodel" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-virtual-tree = { version = "0.1.0", path = "virtual-tree" }
 sapling-zstdelta = { version = "0.1.0", path = "../zstdelta" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 twox-hash = { version = "2.1.5", features = ["std", "xxhash3_64"], default-features = false }

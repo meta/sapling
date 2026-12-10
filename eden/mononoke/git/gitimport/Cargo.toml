@@ -36,7 +36,7 @@ git_symbolic_refs = { version = "0.1.0", path = "../../repo_attributes/git_symbo
 gix-hash = { version = "0.29.0", features = ["sha1"] }
 import_direct = { version = "0.1.0", path = "../import_direct" }
 import_tools = { version = "0.1.0", path = "../import_tools" }
-libc = "0.2.186"
+libc = "0.2.191"
 linked-hash-map = { version = "0.5", features = ["serde_impl"] }
 mercurial_derivation = { version = "0.1.0", path = "../../derived_data/mercurial_derivation" }
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
@@ -56,7 +56,7 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }

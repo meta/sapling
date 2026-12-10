@@ -26,7 +26,7 @@ repo_identity = { version = "0.1.0", path = "../../repo_attributes/repo_identity
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
 sql_commit_graph_storage = { version = "0.1.0", path = "../../repo_attributes/commit_graph/sql_commit_graph_storage" }
 throttledblob = { version = "0.1.0", path = "../../blobstore/throttledblob" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 wait_for_replication = { version = "0.1.0", path = "../../common/wait_for_replication" }
 
 [dev-dependencies]

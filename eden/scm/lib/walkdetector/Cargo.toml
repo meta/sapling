@@ -19,7 +19,7 @@ parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde
 rand = "0.10.3"
 sapling-procinfo = { version = "0.1.0", path = "../procinfo" }
 sapling-types = { version = "0.1.0", path = "../types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 mock_instant = "0.6.1"

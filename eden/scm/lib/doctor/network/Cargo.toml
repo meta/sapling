@@ -21,7 +21,7 @@ sapling-hg-http = { version = "0.1.0", path = "../../hg-http" }
 sapling-http-client = { version = "0.1.0", path = "../../http-client" }
 sapling-repourl = { version = "0.1.0", path = "../../repo/url" }
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 url = "2.5.8"
 
 [dev-dependencies]

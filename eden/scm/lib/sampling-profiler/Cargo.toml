@@ -18,7 +18,7 @@ name = "sampling_profiler"
 [dependencies]
 anyhow = "1.0.105"
 indexmap = "2.14.2"
-libc = "0.2.186"
+libc = "0.2.191"
 sapling-ascii-tree = { version = "0.1.0", path = "../util/ascii-tree" }
 sapling-backtrace-ext = { version = "0.1.0", path = "../backtrace-ext" }
 

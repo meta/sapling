@@ -32,7 +32,7 @@ sqlblob = { version = "0.1.0", path = "../../blobstore/sqlblob" }
 strum = { version = "0.28.0", features = ["derive"] }
 throttledblob = { version = "0.1.0", path = "../../blobstore/throttledblob" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 async-trait = "0.1.92"

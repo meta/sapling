@@ -37,7 +37,7 @@ mononoke_app = { version = "0.1.0", path = "../../../cmdlib/mononoke_app" }
 mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 mutable_counters = { version = "0.1.0", path = "../../../repo_attributes/mutable_counters" }
 pushredirect = { version = "0.1.0", path = "../../../megarepo_api/pushredirect" }
-regex = "1.13.1"
+regex = "1.13.2"
 repo_identity = { version = "0.1.0", path = "../../../repo_attributes/repo_identity" }
 repo_update_logger = { version = "0.1.0", path = "../../repo_update_logger" }
 sapling-clientinfo = { version = "0.1.0", path = "../../../../scm/lib/clientinfo" }
@@ -45,7 +45,7 @@ scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
 sharding_ext = { version = "0.1.0", path = "../../../cmdlib/sharding_ext" }
 sql_query_config = { version = "0.1.0", path = "../../../repo_attributes/sql_query_config" }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 zk_leader_election = { version = "0.1.0", path = "../../../cmdlib/zk_leader_election" }
 
 [dev-dependencies]

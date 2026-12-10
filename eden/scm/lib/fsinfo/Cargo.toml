@@ -17,10 +17,10 @@ name = "fsinfo"
 anyhow = "1.0.105"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 sapling-identity = { version = "0.1.0", path = "../identity" }

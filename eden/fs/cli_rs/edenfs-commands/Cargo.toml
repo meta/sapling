@@ -47,7 +47,7 @@ termwiz = { git = "https://github.com/wezterm/wezterm.git", rev = "05343b3870858
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 tokio-util = { version = "0.7.20", features = ["full"] }
 toml = { version = "1.2.1", features = ["preserve_order"] }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

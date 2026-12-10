@@ -19,7 +19,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-libc = "0.2.186"
+libc = "0.2.191"
 zstd-sys = { version = "2.1.2", features = ["experimental"], default-features = false }
 
 [dev-dependencies]

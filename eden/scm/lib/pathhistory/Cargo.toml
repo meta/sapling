@@ -21,7 +21,7 @@ sapling-manifest-tree = { version = "0.1.0", path = "../manifest-tree" }
 sapling-sampling = { version = "0.1.0", path = "../sampling" }
 sapling-storemodel = { version = "0.1.0", path = "../storemodel" }
 sapling-types = { version = "0.1.0", path = "../types" }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 async-trait = "0.1.92"
