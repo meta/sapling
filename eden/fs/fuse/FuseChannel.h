@@ -14,6 +14,7 @@
 #include <folly/container/F14Map.h>
 #include <folly/futures/Future.h>
 #include <folly/futures/Promise.h>
+#include <folly/logging/RateLimiter.h>
 #include <folly/portability/GTestProd.h>
 #include <folly/synchronization/CallOnce.h>
 #include <stdlib.h>
@@ -734,14 +735,6 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
     size_t pendingRequests{0};
 
     /**
-     * We log to scuba when clients see a high number of FUSE requests. It's
-     * likely we exceed this threshold many times in a row, so we only log
-     * once every EdenConfig::highFsRequestsLogInterval. This keeps track of
-     * the last time we logged to scuba.
-     */
-    std::chrono::steady_clock::time_point lastHighFuseRequestsLog_;
-
-    /**
      * We track the number of stopped threads, to know when we are done and can
      * signal sessionCompletePromise_.  We only want to signal
      * sessionCompletePromise_ after initialization is successful and then all
@@ -1089,10 +1082,11 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
    */
   size_t maximumInFlightRequests_;
   /**
-   * We log when the number of pending requests exceeds maximumInFlightRequests,
-   * however to avoid spamming the logs once per highFuseRequestsLogInterval.
+   * We log to scuba when the number of pending requests reaches
+   * maximumInFlightRequests. It's likely we reach it many times in a row, so
+   * this admits one log per highFuseRequestsLogInterval.
    */
-  std::chrono::nanoseconds highFuseRequestsLogInterval_;
+  folly::logging::IntervalRateLimiter highFuseRequestsLogLimiter_;
   /**
    * The duration that must elapse before we consider a FUSE request to be
    * "long running" and therefore log it with StructuredLogger. This value

@@ -45,6 +45,7 @@ cpp_library(
         "fbsource//xplat/folly/hash:hash",
         "fbsource//xplat/folly/io/async:liburing",
         "fbsource//xplat/folly/lang:align",
+        "fbsource//xplat/folly/logging:rate_limiter",
         "fbsource//xplat/folly/portability:gtest_prod",
         "fbsource//xplat/folly/synchronization:call_once",
         "//eden/common/os:os",

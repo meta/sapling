@@ -1028,7 +1028,11 @@ FuseChannel::FuseChannel(
       requireUtf8Path_{requireUtf8Path},
       maximumBackgroundRequests_{maximumBackgroundRequests},
       maximumInFlightRequests_{maximumInFlightRequests},
-      highFuseRequestsLogInterval_{highFuseRequestsLogInterval},
+      highFuseRequestsLogLimiter_{
+          1,
+          std::chrono::duration_cast<
+              folly::logging::IntervalRateLimiter::clock::duration>(
+              highFuseRequestsLogInterval)},
       longRunningFSRequestThreshold_{longRunningFSRequestThreshold},
       useWriteBackCache_{useWriteBackCache},
       fuseBdiReadAheadKb_{fuseBdiReadAheadKb},
@@ -2354,24 +2358,18 @@ void FuseChannel::dispatchRequest(
         auto request =
             std::make_shared<FuseRequestContext>(this, source, header);
 
-        auto should_log = false;
+        size_t pendingRequests;
         {
           auto state = state_.wlock();
-          ++state->pendingRequests;
-
-          // TODO(helsel): Use the rate limiter to log when the maximum number
-          // of inflight requests are hit instead of keeping track of pending
-          // requests separately.
-          if (maximumInFlightRequests_ > 0 &&
-              state->pendingRequests == maximumInFlightRequests_ &&
-              now >= state->lastHighFuseRequestsLog_ +
-                      highFuseRequestsLogInterval_) {
-            should_log = true;
-            state->lastHighFuseRequestsLog_ = now;
-          }
+          pendingRequests = ++state->pendingRequests;
         }
 
-        if (should_log && this->edenFsEventsLogger_) {
+        // TODO(helsel): Use the rate limiter to log when the maximum number
+        // of inflight requests are hit instead of keeping track of pending
+        // requests separately.
+        if (maximumInFlightRequests_ > 0 &&
+            pendingRequests >= maximumInFlightRequests_ &&
+            highFuseRequestsLogLimiter_.check() && this->edenFsEventsLogger_) {
           this->edenFsEventsLogger_->logEvent(ManyLiveFsChannelRequests{});
         }
 
