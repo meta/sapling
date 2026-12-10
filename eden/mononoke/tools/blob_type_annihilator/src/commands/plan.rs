@@ -18,8 +18,10 @@ use mononoke_types::RepositoryId;
 use crate::policy::RetiredBlobType;
 use crate::policy::Selection;
 use crate::scope;
+use crate::scope::Partitions;
 use crate::scope::PlanRequest;
 use crate::scope::RepoSelection;
+use crate::scope::Shard;
 use crate::state::StateDir;
 
 /// Resolve the repositories and stores a run covers, and record the plan
@@ -58,6 +60,11 @@ pub struct CommandArgs {
     /// each cell a single partition
     #[clap(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=2))]
     partition_digits: u8,
+
+    /// Cover only the partitions whose number modulo COUNT is INDEX, so
+    /// that COUNT runs, one per INDEX, share the stores
+    #[clap(long, value_name = "INDEX/COUNT")]
+    shard: Option<Shard>,
 }
 
 async fn read_repo_ids(path: &Path) -> Result<Vec<RepositoryId>> {
@@ -101,7 +108,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         repos,
         Selection::new(args.retired_types)?,
         args.extra_storage_configs,
-        args.partition_digits,
+        Partitions::new(args.partition_digits, args.shard)?,
     )?;
     let resolved = scope::resolve(&app, request)?;
     StateDir::create(&args.state_dir, &resolved.plan).await?;

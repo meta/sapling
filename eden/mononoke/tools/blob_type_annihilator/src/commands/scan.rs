@@ -54,7 +54,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         }
     }
     let cells = run.cells(&stores);
-    let digits = plan.request.partition_digits;
+    let partitions = plan.request.partitions();
 
     if args.exists {
         let reporter = args.run.progress.start(Phase::new(
@@ -69,7 +69,8 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
                 let (ctx, stores) = (&ctx, &stores);
                 async move {
                     let result = async {
-                        scan::cell_has_keys(ctx, stores.get(&cell.component.id)?, *cell).await
+                        scan::cell_has_keys(ctx, stores.get(&cell.component.id)?, *cell, partitions)
+                            .await
                     }
                     .await;
                     phase.unit_done_as(match &result {
@@ -103,12 +104,12 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     let reporter = args.run.progress.start(Phase::new(
         "scan",
         "partitions",
-        cells.len() * scan::partition_count(digits),
+        cells.len() * partitions.count(),
         &["failed"],
     ));
     let failures = scan::run_partitions(
         &cells,
-        digits,
+        partitions,
         args.scan.scan_concurrency,
         reporter.phase(),
         |cell, hex| {
@@ -135,7 +136,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     .await;
     reporter.finish().await;
 
-    scan::print_inventory(&run.state, &cells, digits).await?;
+    scan::print_inventory(&run.state, &cells, partitions).await?;
     if failures > 0 {
         bail!("{failures} partitions failed; rerun scan to retry them");
     }

@@ -52,6 +52,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     let progress = &args.run.progress;
 
     let cells = run.cells(&stores);
+    let partitions = plan.request.partitions();
     let reporter = progress.start(Phase::new("verify cells", "cells", cells.len(), &[]));
     let phase = reporter.phase();
     let cells = stream::iter(cells)
@@ -59,7 +60,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
             let (ctx, stores) = (&ctx, &stores);
             async move {
                 let result = match stores.get(&cell.component.id) {
-                    Ok(store) => verify::check_cell(ctx, store, cell).await,
+                    Ok(store) => verify::check_cell(ctx, store, cell, partitions).await,
                     Err(e) => CellResult {
                         component: cell.component.id.clone(),
                         repo_id: cell.repo_id,

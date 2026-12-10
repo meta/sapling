@@ -308,3 +308,51 @@ recipe covers, are both caught:
   Family historymf. in C1 repo 0: 1 registered keys, 1 unknown keys
     unknown key repo0000.historymf.v9.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   Verdict: Incomplete
+
+Shards split each cell's partitions between plans, so several runs can share
+the same stores.  Two more retired keys go into partitions 1 and 2:
+  $ for h in 1 2; do
+  >   mononoke_admin blobstore -R repo upload --key "historymf.dir.blake2.$h$(printf 'b%.0s' $(seq 63))" --value-file "$TESTTMP/value" > /dev/null
+  > done
+  $ plan_all "$TESTTMP/bta-shard" --all-repos --shard 2/2
+  error: invalid value '2/2' for '--shard <INDEX/COUNT>': shard 2/2: the index must be below the count
+  
+  For more information, try '--help'.
+  [2]
+  $ plan_all "$TESTTMP/bta-shard" --all-repos --shard 0/2 --partition-digits 0
+  Error: shard 0/2: 0 partition digits give each cell 1 partitions, fewer than the 2 shards
+  [1]
+  $ plan_all "$TESTTMP/bta-shard0" --all-repos --shard 0/2 | sed -n 4p
+  Shard 0/2: 8 of the 16 partitions of each cell
+  $ plan_all "$TESTTMP/bta-shard1" --all-repos --shard 1/2 > /dev/null
+  $ shard_apply() {
+  >   bta apply --state-dir "$TESTTMP/bta-shard$1" --confirm-plan-digest "$(jq -r .digest "$TESTTMP/bta-shard$1/plan.json")" --component "$C1" | grep -E 'partitions done|nothing'
+  > }
+
+Shard 0/2 covers the even partitions, so it inventories and deletes the keys
+in partitions 2 and a, and verifies only those:
+  $ bta scan --state-dir "$TESTTMP/bta-shard0" --component "$C1"
+  component C1 repo 0 recipe historymf.file: 8/8 partitions, 1 keys (plain 1, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
+  component C1 repo 0 recipe historymf.dir: 8/8 partitions, 1 keys (plain 1, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
+  7 cells hold no retired keys
+  $ shard_apply 0
+  component C1 repo 0 recipe historymf.file: 8/8 partitions done; unlinked 1, already absent 0, failed 0, blocked 0, packed 0
+  component C1 repo 0 recipe historymf.dir: 8/8 partitions done; unlinked 1, already absent 0, failed 0, blocked 0, packed 0
+  7 cells had nothing to delete
+  $ keys 1 | retired | sed -E 's/[0-9a-f]{63}$/H/'
+  repo0000.historymf.dir.blake2.1H
+  repo0000.historymf.v9.aH
+  $ bta verify --state-dir "$TESTTMP/bta-shard0" | grep -E '^(Cells|  Present)'
+  Cells: 18 checked, 2 not verified absent
+    Present C0 repo 0 historymf.file
+    Present C0 repo 0 historymf.dir
+
+Shard 1/2 deletes the key in partition 1:
+  $ bta scan --state-dir "$TESTTMP/bta-shard1" --component "$C1"
+  component C1 repo 0 recipe historymf.dir: 8/8 partitions, 1 keys (plain 1, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
+  8 cells hold no retired keys
+  $ shard_apply 1
+  component C1 repo 0 recipe historymf.dir: 8/8 partitions done; unlinked 1, already absent 0, failed 0, blocked 0, packed 0
+  8 cells had nothing to delete
+  $ keys 1 | retired | sed -E 's/[0-9a-f]{63}$/H/'
+  repo0000.historymf.v9.aH

@@ -100,16 +100,16 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         .open_stores(&app, &components, &args.run.adapter)
         .await?;
     let cells = run.cells(&stores);
-    let digits = plan.request.partition_digits;
+    let partitions = plan.request.partitions();
     let reporter = args.run.progress.start(Phase::new(
         "import",
         "partitions",
-        cells.len() * scan::partition_count(digits),
+        cells.len() * partitions.count(),
         &["failed"],
     ));
     let failures = scan::run_partitions(
         &cells,
-        digits,
+        partitions,
         args.scan.scan_concurrency,
         reporter.phase(),
         |cell, hex| {
@@ -136,7 +136,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     .await;
     reporter.finish().await;
 
-    scan::print_inventory(&run.state, &cells, digits).await?;
+    scan::print_inventory(&run.state, &cells, partitions).await?;
     if failures > 0 {
         bail!("{failures} partitions failed; rerun import-keys with the same source to retry them");
     }

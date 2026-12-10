@@ -40,6 +40,7 @@ use crate::scan::Cell;
 use crate::scan::Sampled;
 use crate::scan::cell_has_keys;
 use crate::scope::Capability;
+use crate::scope::Partitions;
 use crate::scope::PhysicalStore;
 use crate::scope::Plan;
 use crate::scope::PlannedComponent;
@@ -125,8 +126,13 @@ pub async fn audit_family(
     }
 }
 
-pub async fn check_cell(ctx: &CoreContext, store: &ComponentStore, cell: Cell<'_>) -> CellResult {
-    let state = match cell_has_keys(ctx, store, cell).await {
+pub async fn check_cell(
+    ctx: &CoreContext,
+    store: &ComponentStore,
+    cell: Cell<'_>,
+    partitions: Partitions,
+) -> CellResult {
+    let state = match cell_has_keys(ctx, store, cell, partitions).await {
         Ok(true) => CellState::Present,
         Ok(false) => CellState::Absent,
         Err(e) => CellState::Unknown {

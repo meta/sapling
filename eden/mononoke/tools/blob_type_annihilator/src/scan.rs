@@ -38,6 +38,7 @@ use crate::policy::PhysicalEncoding;
 use crate::policy::parse_physical_key;
 use crate::progress::Phase;
 use crate::scope::Encodings;
+use crate::scope::Partitions;
 use crate::scope::Plan;
 use crate::scope::PlannedComponent;
 use crate::state::StagedLines;
@@ -55,16 +56,6 @@ pub struct ScanOptions {
     /// Envelope reads at the same time within one partition
     #[clap(long, default_value_t = NonZeroUsize::new(16).expect("16 is non-zero"))]
     pub classify_concurrency: NonZeroUsize,
-}
-
-/// All partitions for `digits` hex digits, in order.  With no digits, the
-/// single partition is the empty string.
-pub fn partition_hexes(digits: u8) -> impl Iterator<Item = String> + Clone {
-    let width = usize::from(digits);
-    (0..16u32.pow(u32::from(digits))).map(move |n| match width {
-        0 => String::new(),
-        _ => format!("{n:0width$x}"),
-    })
 }
 
 /// The name of a partition's file with `suffix`.
@@ -118,6 +109,15 @@ impl<'a> Cell<'a> {
     pub fn holds(&self, key: &str) -> Option<PhysicalEncoding> {
         let (parsed, encoding) = parse_physical_key(key)?;
         (parsed.repo_id == self.repo_id && parsed.recipe.id == self.recipe.id).then_some(encoding)
+    }
+
+    /// Whether `key` is a key of this cell in one of `partitions`.
+    pub fn covers(&self, key: &str, partitions: Partitions) -> bool {
+        parse_physical_key(key).is_some_and(|(parsed, _)| {
+            parsed.repo_id == self.repo_id
+                && parsed.recipe.id == self.recipe.id
+                && partitions.contains(parsed.partition(partitions.digits()))
+        })
     }
 
     /// The summary of partition `hex`, if its inventory is committed.
@@ -392,12 +392,13 @@ pub async fn inventory_partition(
     inventory.commit(state, &cell, hex).await
 }
 
-/// Whether any key of the cell's recipe is present.  Absence is only
-/// reported after the cell's whole prefix has been enumerated.
+/// Whether any key of the cell's recipe is present in `partitions`.  Absence
+/// is only reported after the cell's whole prefix has been enumerated.
 pub async fn cell_has_keys(
     ctx: &CoreContext,
     store: &ComponentStore,
     cell: Cell<'_>,
+    partitions: Partitions,
 ) -> Result<bool> {
     let prefix = cell.prefix("");
     let mut pages = store.pages(ctx, &prefix);
@@ -406,23 +407,18 @@ pub async fn cell_has_keys(
         .await
         .with_context(|| format!("enumerating {prefix}"))?
     {
-        if keys.iter().any(|key| cell.holds(key).is_some()) {
+        if keys.iter().any(|key| cell.covers(key, partitions)) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Number of partitions of each cell.
-pub fn partition_count(digits: u8) -> usize {
-    partition_hexes(digits).count()
-}
-
 /// Runs `run` on every partition of `cells`, `concurrency` at a time,
 /// recording each in `phase` and yielding its result as it finishes.
 pub fn run_partitions<'r, 'p, T, F, Fut>(
     cells: &'r [Cell<'p>],
-    digits: u8,
+    partitions: Partitions,
     concurrency: NonZeroUsize,
     phase: &'r Phase,
     run: F,
@@ -435,7 +431,7 @@ where
 {
     let partitions = cells
         .iter()
-        .flat_map(move |cell| partition_hexes(digits).map(move |hex| (*cell, hex)));
+        .flat_map(move |cell| partitions.hexes().map(move |hex| (*cell, hex)));
     stream::iter(partitions)
         .map(move |(cell, hex)| {
             let partition = run(cell, hex.clone());
@@ -456,9 +452,13 @@ struct CellTotals {
     summary: PartitionSummary,
 }
 
-async fn cell_totals(state: &StateDir, cell: &Cell<'_>, digits: u8) -> Result<CellTotals> {
+async fn cell_totals(
+    state: &StateDir,
+    cell: &Cell<'_>,
+    partitions: Partitions,
+) -> Result<CellTotals> {
     let mut totals = CellTotals::default();
-    for hex in partition_hexes(digits) {
+    for hex in partitions.hexes() {
         totals.partitions_total += 1;
         if let Some(summary) = cell.committed(state, &hex).await? {
             totals.partitions_done += 1;
@@ -470,10 +470,14 @@ async fn cell_totals(state: &StateDir, cell: &Cell<'_>, digits: u8) -> Result<Ce
 
 /// Prints the committed inventory of `cells`, one line per cell that is
 /// incomplete or holds keys.
-pub async fn print_inventory(state: &StateDir, cells: &[Cell<'_>], digits: u8) -> Result<()> {
+pub async fn print_inventory(
+    state: &StateDir,
+    cells: &[Cell<'_>],
+    partitions: Partitions,
+) -> Result<()> {
     let mut empty_cells = 0;
     for cell in cells {
-        let totals = cell_totals(state, cell, digits).await?;
+        let totals = cell_totals(state, cell, partitions).await?;
         let s = &totals.summary;
         if totals.partitions_done == totals.partitions_total
             && s.retired_keys() == 0
@@ -534,6 +538,7 @@ pub(crate) mod tests {
     use crate::scope::PlanRequest;
     use crate::scope::PlannedRepo;
     use crate::scope::RepoSelection;
+    use crate::scope::Shard;
     use crate::scope::StorageRef;
 
     pub(crate) fn hash(seed: u8) -> String {
@@ -549,6 +554,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn test_plan(partition_digits: u8) -> Plan {
+        test_plan_with(Partitions::new(partition_digits, None).expect("valid digits"))
+    }
+
+    pub(crate) fn test_plan_with(partitions: Partitions) -> Plan {
         let component = PlannedComponent {
             id: "ctest".to_string(),
             store: PhysicalStore::Sqlite {
@@ -566,7 +575,7 @@ pub(crate) mod tests {
             RepoSelection::Explicit(vec![RepositoryId::new(1)]),
             Selection::new(RetiredBlobType::all()).expect("valid selection"),
             vec![],
-            partition_digits,
+            partitions,
         )
         .expect("valid request");
         Plan {
@@ -602,19 +611,9 @@ pub(crate) mod tests {
     }
 
     #[mononoke::test]
-    fn partitions_cover_every_prefix_once() {
-        assert_eq!(partition_hexes(0).collect::<Vec<_>>(), vec![String::new()]);
+    fn partition_files_are_named_by_prefix() {
         assert_eq!(partition_file("", ".jsonl"), "all.jsonl");
         assert_eq!(partition_file("0a", ".jsonl"), "0a.jsonl");
-        let one: Vec<_> = partition_hexes(1).collect();
-        assert_eq!(one.len(), 16);
-        assert_eq!(one.first().map(String::as_str), Some("0"));
-        assert_eq!(one.last().map(String::as_str), Some("f"));
-        let two: Vec<_> = partition_hexes(2).collect();
-        assert_eq!(two.len(), 256);
-        assert_eq!(two[0x0a], "0a");
-        let distinct: HashSet<_> = two.iter().collect();
-        assert_eq!(distinct.len(), 256);
     }
 
     #[mononoke::test]
@@ -745,9 +744,15 @@ pub(crate) mod tests {
         .await?;
         assert_eq!(again, summary);
 
-        assert!(cell_has_keys(&ctx, &store, cell).await?);
+        let partitions = plan.request.partitions();
+        assert!(cell_has_keys(&ctx, &store, cell, partitions).await?);
+        let other_shard = Partitions::new(1, Some(Shard::new(1, 2)?))?;
+        assert!(
+            !cell_has_keys(&ctx, &store, cell, other_shard).await?,
+            "every key is in partition 0, which shard 1/2 does not cover"
+        );
         let empty = ComponentStore::key_source(Arc::new(Memblob::default()));
-        assert!(!cell_has_keys(&ctx, &empty, cell).await?);
+        assert!(!cell_has_keys(&ctx, &empty, cell, partitions).await?);
         Ok(())
     }
 
@@ -763,7 +768,7 @@ pub(crate) mod tests {
         let (_root, state) = test_state(&plan).await?;
         let cell = test_cell(&plan, &RECIPES[0]);
         let store = ComponentStore::key_source(memblob);
-        let hexes: Vec<String> = partition_hexes(0).collect();
+        let hexes: Vec<String> = plan.request.partitions().hexes().collect();
         let summary = inventory_partition(
             InventoryContext {
                 ctx: &ctx,

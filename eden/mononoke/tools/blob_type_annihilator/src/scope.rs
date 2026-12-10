@@ -16,8 +16,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::iter;
+use std::str::FromStr;
 
 use anyhow::Context;
+use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
 use derive_more::Display;
@@ -57,6 +59,119 @@ pub enum RepoSelection {
     Explicit(Vec<RepositoryId>),
 }
 
+/// One of `count` plans that split each cell's partitions between them by
+/// partition number modulo `count`, so several runs can work on the same
+/// stores at once.
+#[derive(Clone, Copy, Debug, Display, PartialEq, Eq, Serialize, Deserialize)]
+#[display("{index}/{count}")]
+pub struct Shard {
+    index: u16,
+    count: u16,
+}
+
+impl Shard {
+    pub fn new(index: u16, count: u16) -> Result<Self> {
+        if index >= count {
+            bail!("shard {index}/{count}: the index must be below the count");
+        }
+        Ok(Self { index, count })
+    }
+
+    fn covers(self, partition: u32) -> bool {
+        partition % u32::from(self.count) == u32::from(self.index)
+    }
+}
+
+impl FromStr for Shard {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let (index, count) = s
+            .split_once('/')
+            .with_context(|| format!("shard {s:?} is not INDEX/COUNT"))?;
+        let parse = |n: &str| {
+            n.parse()
+                .with_context(|| format!("shard {s:?} is not INDEX/COUNT"))
+        };
+        Self::new(parse(index)?, parse(count)?)
+    }
+}
+
+/// The partitions of each cell a plan covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Partitions {
+    digits: u8,
+    shard: Option<Shard>,
+}
+
+impl Partitions {
+    pub fn new(digits: u8, shard: Option<Shard>) -> Result<Self> {
+        if digits > MAX_PARTITION_DIGITS {
+            bail!("partition digits must be at most {MAX_PARTITION_DIGITS}");
+        }
+        let partitions = Self {
+            digits,
+            shard: None,
+        };
+        if let Some(shard) = shard {
+            let all = partitions.count();
+            if shard.count < 2 {
+                bail!("shard {shard} covers every partition; plan without --shard instead");
+            }
+            if usize::from(shard.count) > all {
+                bail!(
+                    "shard {shard}: {digits} partition digits give each cell {all} partitions, fewer than the {} shards",
+                    shard.count
+                );
+            }
+        }
+        Ok(Self {
+            shard,
+            ..partitions
+        })
+    }
+
+    pub fn digits(self) -> u8 {
+        self.digits
+    }
+
+    pub fn shard(self) -> Option<Shard> {
+        self.shard
+    }
+
+    /// Every partition of a cell, ignoring the shard.
+    pub fn unsharded(self) -> Self {
+        Self {
+            shard: None,
+            ..self
+        }
+    }
+
+    /// The covered partitions, in order.  With no digits, the single
+    /// partition is the empty string.
+    pub fn hexes(self) -> impl Iterator<Item = String> + Clone {
+        let width = usize::from(self.digits);
+        (0..16u32.pow(u32::from(self.digits)))
+            .filter(move |n| self.shard.is_none_or(|shard| shard.covers(*n)))
+            .map(move |n| match width {
+                0 => String::new(),
+                _ => format!("{n:0width$x}"),
+            })
+    }
+
+    pub fn count(self) -> usize {
+        self.hexes().count()
+    }
+
+    /// Whether partition `hex`, of `digits` hex digits, is covered.
+    pub fn contains(self, hex: &str) -> bool {
+        match self.shard {
+            None => true,
+            Some(shard) => u32::from_str_radix(hex, 16).is_ok_and(|n| shard.covers(n)),
+        }
+    }
+}
+
 /// The operator's choices that, with the configuration, determine a plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
@@ -66,6 +181,9 @@ pub struct PlanRequest {
     /// as stores a repo used before a migration.
     pub extra_storage_configs: Vec<String>,
     pub partition_digits: u8,
+    /// Absent from unsharded plans, so their digests are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shard: Option<Shard>,
 }
 
 impl PlanRequest {
@@ -73,11 +191,8 @@ impl PlanRequest {
         repos: RepoSelection,
         selection: Selection,
         mut extra_storage_configs: Vec<String>,
-        partition_digits: u8,
+        partitions: Partitions,
     ) -> Result<Self> {
-        if partition_digits > MAX_PARTITION_DIGITS {
-            bail!("partition digits must be at most {MAX_PARTITION_DIGITS}");
-        }
         extra_storage_configs.sort();
         extra_storage_configs.dedup();
         let repos = match repos {
@@ -95,8 +210,16 @@ impl PlanRequest {
             repos,
             selection,
             extra_storage_configs,
-            partition_digits,
+            partition_digits: partitions.digits,
+            shard: partitions.shard,
         })
+    }
+
+    pub fn partitions(&self) -> Partitions {
+        Partitions {
+            digits: self.partition_digits,
+            shard: self.shard,
+        }
     }
 }
 
@@ -608,6 +731,14 @@ pub fn summarise(plan: &Plan) -> String {
             )
         ),
     ];
+    let partitions = plan.request.partitions();
+    let shard = partitions.shard().map(|shard| {
+        format!(
+            "Shard {shard}: {} of the {} partitions of each cell",
+            partitions.count(),
+            partitions.unsharded().count()
+        )
+    });
     let components = plan.components.iter().flat_map(|component| {
         let capability = match &component.capability {
             Capability::Supported => "supported".to_string(),
@@ -651,6 +782,7 @@ pub fn summarise(plan: &Plan) -> String {
     });
     header
         .into_iter()
+        .chain(shard)
         .chain(components)
         .chain(excluded)
         .collect::<Vec<_>>()
@@ -659,6 +791,7 @@ pub fn summarise(plan: &Plan) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::num::NonZeroU64;
     use std::path::PathBuf;
 
@@ -822,19 +955,24 @@ mod tests {
     #[mononoke::test]
     fn request_validation() -> Result<()> {
         let selection = Selection::new(RetiredBlobType::all())?;
+        let digits = |digits| Partitions::new(digits, None);
         assert!(
-            PlanRequest::new(RepoSelection::AllConfigured, selection.clone(), vec![], 0).is_ok(),
+            PlanRequest::new(
+                RepoSelection::AllConfigured,
+                selection.clone(),
+                vec![],
+                digits(0)?
+            )
+            .is_ok(),
             "no digits is one partition per cell"
         );
-        assert!(
-            PlanRequest::new(RepoSelection::AllConfigured, selection.clone(), vec![], 3).is_err()
-        );
+        assert!(digits(3).is_err());
         assert!(
             PlanRequest::new(
                 RepoSelection::Explicit(vec![]),
                 selection.clone(),
                 vec![],
-                2
+                digits(2)?
             )
             .is_err()
         );
@@ -843,10 +981,101 @@ mod tests {
             RepoSelection::Explicit(ids(&[3, 1, 3])),
             selection,
             vec!["b".to_string(), "a".to_string(), "b".to_string()],
-            2,
+            digits(2)?,
         )?;
         assert_eq!(request.repos, RepoSelection::Explicit(ids(&[1, 3])));
         assert_eq!(request.extra_storage_configs, vec!["a", "b"]);
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn partitions_cover_every_prefix_once() -> Result<()> {
+        let all = |digits| -> Result<Vec<String>> {
+            Ok(Partitions::new(digits, None)?.hexes().collect())
+        };
+        assert_eq!(all(0)?, vec![String::new()]);
+        let one = all(1)?;
+        assert_eq!(one.len(), 16);
+        assert_eq!(one.first().map(String::as_str), Some("0"));
+        assert_eq!(one.last().map(String::as_str), Some("f"));
+        let two = all(2)?;
+        assert_eq!(two.len(), 256);
+        assert_eq!(two[0x0a], "0a");
+        let distinct: HashSet<_> = two.iter().collect();
+        assert_eq!(distinct.len(), 256);
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn shards_split_the_partitions_between_them() -> Result<()> {
+        let shards: Vec<Partitions> = (0..3)
+            .map(|index| Partitions::new(2, Some(Shard::new(index, 3)?)))
+            .collect::<Result<_>>()?;
+        let mut covered: Vec<String> = shards.iter().flat_map(|p| p.hexes()).collect();
+        covered.sort();
+        let all: Vec<String> = Partitions::new(2, None)?.hexes().collect();
+        assert_eq!(
+            covered, all,
+            "together the shards cover each partition once"
+        );
+        assert_eq!(shards[0].count(), 86, "256 partitions split three ways");
+        assert_eq!(shards[1].count(), 85);
+        assert_eq!(
+            shards[1].hexes().take(2).collect::<Vec<_>>(),
+            vec!["01", "04"]
+        );
+        assert!(shards[1].contains("04"));
+        assert!(!shards[1].contains("05"), "05 is shard 2's");
+        assert!(!shards[1].contains("zz"), "not a partition");
+        assert!(
+            Partitions::new(1, None)?.contains("zz"),
+            "unsharded covers all"
+        );
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn shards_are_validated() -> Result<()> {
+        assert_eq!("1/4".parse::<Shard>()?, Shard::new(1, 4)?);
+        assert_eq!(Shard::new(1, 4)?.to_string(), "1/4");
+        for bad in ["4/4", "1", "a/4", "1/b", "-1/4"] {
+            assert!(bad.parse::<Shard>().is_err(), "{bad} is not a shard");
+        }
+        assert!(
+            Partitions::new(0, Some(Shard::new(0, 2)?)).is_err(),
+            "a single partition cannot be split"
+        );
+        assert!(
+            Partitions::new(1, Some(Shard::new(0, 17)?)).is_err(),
+            "more shards than partitions"
+        );
+        assert!(
+            Partitions::new(1, Some(Shard::new(0, 1)?)).is_err(),
+            "one shard is an unsharded plan"
+        );
+        assert!(Partitions::new(1, Some(Shard::new(15, 16)?)).is_ok());
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn only_sharded_requests_record_a_shard() -> Result<()> {
+        let request = |shard| -> Result<serde_json::Value> {
+            let request = PlanRequest::new(
+                RepoSelection::AllConfigured,
+                Selection::new(RetiredBlobType::all())?,
+                vec![],
+                Partitions::new(1, shard)?,
+            )?;
+            Ok(serde_json::to_value(request)?)
+        };
+        assert!(
+            request(None)?.get("shard").is_none(),
+            "unsharded plans keep the digest they had before shards existed"
+        );
+        assert_eq!(
+            request(Some(Shard::new(1, 2)?))?["shard"],
+            serde_json::json!({"index": 1, "count": 2})
+        );
         Ok(())
     }
 }

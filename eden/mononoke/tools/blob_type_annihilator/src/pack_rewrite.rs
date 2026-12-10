@@ -60,8 +60,8 @@ use crate::scan::InventoryRecord;
 use crate::scan::Sampled;
 use crate::scan::StoredForm;
 use crate::scan::partition_file;
-use crate::scan::partition_hexes;
 use crate::scope::PACK_OWNER_ELECTION;
+use crate::scope::Partitions;
 use crate::state::Journal;
 use crate::state::StagedLines;
 use crate::state::StateDir;
@@ -197,11 +197,12 @@ fn freeze_bucket(pack_key: &str) -> usize {
 
 /// Groups the packed aliases of one component and repo, whose cells are
 /// `cells`, into pack tasks, once every partition of those cells is
-/// inventoried.  Later calls return the frozen result.
+/// inventoried.  Later calls return the frozen result.  A shard refuses
+/// packed aliases: a pack's other aliases can be in other shards.
 pub async fn freeze(
     state: &StateDir,
     plan_digest: &str,
-    digits: u8,
+    partitions: Partitions,
     cells: &[Cell<'_>],
 ) -> Result<FreezeSummary> {
     let Some(first) = cells.first() else {
@@ -222,7 +223,7 @@ pub async fn freeze(
 
     let mut buckets: HashMap<usize, StagedLines> = HashMap::new();
     for cell in cells {
-        for hex in partition_hexes(digits) {
+        for hex in partitions.hexes() {
             if cell.committed(state, &hex).await?.is_none() {
                 bail!("{cell} partition {hex} is not inventoried");
             }
@@ -232,6 +233,12 @@ pub async fn freeze(
                 let StoredForm::Packed { pack_key } = record.form else {
                     continue;
                 };
+                if let Some(shard) = partitions.shard() {
+                    bail!(
+                        "{cell} partition {hex} holds packed key {}: shard {shard} cannot rewrite packs, whose aliases can be in other shards; apply this component with an unsharded plan",
+                        record.key
+                    );
+                }
                 let logical = record
                     .key
                     .strip_suffix(packblob::ENVELOPE_SUFFIX)
@@ -279,7 +286,10 @@ pub async fn freeze(
                     staging
                         .join("frozen")
                         .join(owner_cell.recipe.id)
-                        .join(partition_file(parsed.partition(digits), ".jsonl")),
+                        .join(partition_file(
+                            parsed.partition(partitions.digits()),
+                            ".jsonl",
+                        )),
                 )
                 .or_default()
                 .push(PackTask {
@@ -857,8 +867,10 @@ mod tests {
     use crate::scan::tests::hash;
     use crate::scan::tests::test_cell;
     use crate::scan::tests::test_plan;
+    use crate::scan::tests::test_plan_with;
     use crate::scan::tests::test_state;
     use crate::scope::Plan;
+    use crate::scope::Shard;
 
     fn keys(n: usize) -> Vec<String> {
         (0..n)
@@ -1022,7 +1034,7 @@ mod tests {
     ) -> Result<FreezeSummary> {
         let cells: Vec<Cell<'_>> = scan::cells(plan).collect();
         for cell in &cells {
-            for hex in partition_hexes(plan.request.partition_digits) {
+            for hex in plan.request.partitions().hexes() {
                 inventory_partition(
                     InventoryContext {
                         ctx,
@@ -1036,13 +1048,13 @@ mod tests {
                 .await?;
             }
         }
-        freeze(state, &plan.digest, plan.request.partition_digits, &cells).await
+        freeze(state, &plan.digest, plan.request.partitions(), &cells).await
     }
 
     /// Every frozen task owned by a partition of `cell`.
     async fn owned_tasks(state: &StateDir, plan: &Plan, cell: Cell<'_>) -> Result<Vec<PackTask>> {
         let mut tasks = Vec::new();
-        for hex in partition_hexes(plan.request.partition_digits) {
+        for hex in plan.request.partitions().hexes() {
             tasks.extend(
                 state
                     .read_json_lines::<PackTask>(&owned_tasks_path(&cell, &hex))
@@ -1468,6 +1480,31 @@ mod tests {
     }
 
     #[mononoke::fbinit_test]
+    async fn a_shard_refuses_to_rewrite_packs(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let (memblob, _, _) = pack_without_survivors(&ctx).await?;
+        let store = ComponentStore::key_source(memblob);
+        let shard = |index| Partitions::new(1, Some(Shard::new(index, 2)?));
+
+        let holding = test_plan_with(shard(0)?);
+        let (_root, state) = test_state(&holding).await?;
+        let refused = freeze_all(&ctx, &state, &holding, &store).await;
+        assert!(
+            refused.is_err_and(|e| format!("{e:#}").contains("cannot rewrite packs")),
+            "both aliases are in partition 0, which shard 0/2 covers"
+        );
+
+        let other = test_plan_with(shard(1)?);
+        let (_other_root, state) = test_state(&other).await?;
+        assert_eq!(
+            freeze_all(&ctx, &state, &other, &store).await?.tasks,
+            0,
+            "shard 1/2 holds no packed alias"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
     async fn packs_without_survivors_are_unlinked_owner_last(fb: FacebookInit) -> Result<()> {
         let ctx = CoreContext::test_mock(fb);
         let (memblob, packblob, retired) = pack_without_survivors(&ctx).await?;
@@ -1481,7 +1518,7 @@ mod tests {
         let (test, batch_size) = TestApply::new(10);
         let actx = test.context(&ctx, &state, &store, cell, batch_size);
         let mut totals = TaskTotals::default();
-        for hex in partition_hexes(1) {
+        for hex in plan.request.partitions().hexes() {
             totals.add(&execute_owned_tasks(&actx, &hex).await?);
         }
         assert_eq!(totals.complete, 1);

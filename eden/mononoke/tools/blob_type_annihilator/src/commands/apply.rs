@@ -36,6 +36,7 @@ use crate::run::Stores;
 use crate::scan;
 use crate::scan::Cell;
 use crate::scan::CellKey;
+use crate::scope::Partitions;
 use crate::scope::Plan;
 
 /// Delete the retired types' metadata and inventoried keys
@@ -84,14 +85,14 @@ impl<'a> Apply<'a> {
         self.run.plan()
     }
 
-    fn digits(&self) -> u8 {
-        self.plan().request.partition_digits
+    fn partitions(&self) -> Partitions {
+        self.plan().request.partitions()
     }
 
     async fn ensure_inventoried(&self) -> Result<()> {
         let mut missing = 0;
         for cell in self.cells {
-            for hex in scan::partition_hexes(self.digits()) {
+            for hex in self.partitions().hexes() {
                 if cell.committed(&self.run.state, &hex).await?.is_none() {
                     missing += 1;
                 }
@@ -117,8 +118,13 @@ impl<'a> Apply<'a> {
             &[],
         ));
         for group in groups {
-            let summary =
-                freeze(&self.run.state, &self.plan().digest, self.digits(), group).await?;
+            let summary = freeze(
+                &self.run.state,
+                &self.plan().digest,
+                self.partitions(),
+                group,
+            )
+            .await?;
             reporter.phase().unit_done();
             if let Some(cell) = group.first() {
                 println!(
@@ -181,13 +187,13 @@ impl<'a> Apply<'a> {
         let reporter = self.args.run.progress.start(Phase::new(
             "apply",
             "partitions",
-            self.cells.len() * scan::partition_count(self.digits()),
+            self.cells.len() * self.partitions().count(),
             &["failed", "failed keys"],
         ));
         let phase = reporter.phase();
         let totals = scan::run_partitions(
             self.cells,
-            self.digits(),
+            self.partitions(),
             self.args.apply.partition_concurrency,
             phase,
             |cell, hex| {

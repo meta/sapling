@@ -118,7 +118,8 @@ pub struct Staged {
     pub source: KeySource,
     pub lines: u64,
     pub staged: u64,
-    /// Retired keys of repositories or types the plan does not select.
+    /// Retired keys of repositories, types or partitions the plan does not
+    /// select.
     pub outside_plan: u64,
     /// Lines that are not retired keys.
     pub rejected: Sampled<String>,
@@ -197,18 +198,20 @@ impl Staging<'_> {
             self.phase.add("rejected", 1);
             return Ok(());
         };
+        let partitions = self.plan.request.partitions();
+        let hex = parsed.partition(partitions.digits());
         if !self.repos.contains(&parsed.repo_id)
             || !self
                 .plan
                 .request
                 .selection
                 .contains(parsed.recipe.blob_type)
+            || !partitions.contains(hex)
         {
             self.staged.outside_plan += 1;
             self.phase.add("outside plan", 1);
             return Ok(());
         }
-        let hex = parsed.partition(self.plan.request.partition_digits);
         let path = staged_partition(parsed.repo_id, parsed.recipe, hex);
         self.stager.push(path, &parsed.logical()).await?;
         self.staged.staged += 1;
@@ -227,8 +230,7 @@ pub fn staging_units(plan: &Plan, source: &KeySource) -> usize {
     match source {
         KeySource::Files { paths } => paths.len(),
         KeySource::Inventory { component } => {
-            component_cells(plan, component).count()
-                * scan::partition_count(plan.request.partition_digits)
+            component_cells(plan, component).count() * plan.request.partitions().count()
         }
     }
 }
@@ -289,7 +291,7 @@ pub async fn stage(
         }
         KeySource::Inventory { component } => {
             for cell in component_cells(plan, component) {
-                for hex in scan::partition_hexes(plan.request.partition_digits) {
+                for hex in plan.request.partitions().hexes() {
                     if cell.committed(state, &hex).await?.is_none() {
                         bail!(
                             "partition {hex} of {cell} has no inventory; scan component {component} first"
@@ -395,7 +397,10 @@ mod tests {
     use crate::scan::tests::hash;
     use crate::scan::tests::test_cell;
     use crate::scan::tests::test_plan;
+    use crate::scan::tests::test_plan_with;
     use crate::scan::tests::test_state;
+    use crate::scope::Partitions;
+    use crate::scope::Shard;
 
     fn quiet_phase() -> Phase {
         Phase::new("test", "units", 1, &["staged", "outside plan", "rejected"])
@@ -454,6 +459,41 @@ mod tests {
             component: "ctest".to_string(),
         };
         assert!(stage(&state, &plan, other, &quiet_phase()).await.is_err());
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn a_shard_stages_only_its_partitions(_fb: FacebookInit) -> Result<()> {
+        let plan = test_plan_with(Partitions::new(1, Some(Shard::new(1, 2)?))?);
+        let (root, state) = test_state(&plan).await?;
+        let in_shard = format!("repo0001.historymf.file.blake2.{}", hash(0x12));
+        let in_other = format!("repo0001.historymf.file.blake2.{}", hash(0x23));
+        let input = root.path().join("keys.txt");
+        tokio::fs::write(&input, format!("{in_shard}\n{in_other}\n")).await?;
+
+        let source = KeySource::files(slice::from_ref(&input)).await?;
+        let staged = stage(&state, &plan, source, &quiet_phase()).await?;
+        assert_eq!(
+            (staged.staged, staged.outside_plan),
+            (1, 1),
+            "partition 1 is shard 1/2's, partition 2 is not"
+        );
+        let one = read_staged(
+            &state,
+            &staged_partition(RepositoryId::new(1), &RECIPES[0], "1"),
+        )
+        .await?;
+        assert_eq!(one, vec![in_shard]);
+        assert_eq!(
+            staging_units(
+                &plan,
+                &KeySource::Inventory {
+                    component: "ctest".to_string()
+                }
+            ),
+            scan::cells(&plan).count() * 8,
+            "half of the 16 partitions of each cell"
+        );
         Ok(())
     }
 
