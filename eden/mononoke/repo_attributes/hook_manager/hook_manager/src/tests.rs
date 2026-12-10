@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -1026,4 +1027,56 @@ async fn test_summary_keeps_rejections_up_to_the_limit(fb: FacebookInit) {
         note.reason.long_description,
         "500 more rejections from this hook are not shown."
     );
+}
+
+#[mononoke::fbinit_test]
+async fn test_hook_run_yields(fb: FacebookInit) {
+    let ctx = CoreContext::test_mock(fb);
+    let bookmarks = hashmap! {
+        "bm1".to_string() => vec!["hook1".to_string()],
+    };
+    let mut hook_manager = setup_hook_manager(ctx.fb, bookmarks, hashmap! {}).await;
+    hook_manager.register_file_hook(
+        "hook1",
+        always_accepting_file_hook(),
+        Default::default(),
+        BypassCheckers::new(),
+    );
+    let changesets = [changeset_with_files(50_000)];
+    let bookmark = BookmarkKey::new("bm1").unwrap();
+
+    // Each run finishes on its first poll. Another future in the same task
+    // only runs if the hook run returns `Pending` along the way.
+    let done = AtomicBool::new(false);
+    let ticks = AtomicUsize::new(0);
+    let run = async {
+        let summary = hook_manager
+            .run_changesets_hooks_for_bookmark::<HookRunSummary>(
+                &ctx,
+                &changesets,
+                &bookmark,
+                None,
+                CrossRepoPushSource::NativeToThisRepo,
+                PushAuthoredBy::User,
+                HookExecutionPurpose::LandAttempt,
+                None,
+                LogOnlyRejections::Suppress,
+            )
+            .await;
+        done.store(true, Ordering::SeqCst);
+        summary
+    };
+    let ticker = async {
+        while !done.load(Ordering::SeqCst) {
+            ticks.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+        }
+    };
+    let (summary, ()) = futures::join!(run, ticker);
+
+    assert_eq!(
+        summary.unwrap().accepted(),
+        &btreemap! {"hook1".to_string() => 50_000}
+    );
+    assert!(ticks.load(Ordering::SeqCst) > 0);
 }

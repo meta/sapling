@@ -31,6 +31,7 @@ use futures::stream::StreamExt;
 use futures::stream::TryStreamExt;
 use futures::stream::futures_unordered::FuturesUnordered;
 use futures::try_join;
+use futures_ext::FbStreamExt;
 use metaconfig_types::BookmarkOrRegex;
 use metaconfig_types::BookmarkRuleMatcher;
 use metaconfig_types::HookConfig;
@@ -571,13 +572,17 @@ impl HookManager {
         //   Such futures should be lightweight enough that we can run 100 of them concurrently
         // * One that runs slow futures that process multiple changesets at once.
         //   Such futures may take longer waiting for IO, so we only run 10 of them concurrently
+        // Runs that finish on their first poll never return `Pending`, so both
+        // streams yield periodically to let other tasks on this thread run.
         let individual =
             futures::stream::iter(individual.into_iter().flat_map(HooksOutcome::into_inner))
                 .boxed()
-                .buffer_unordered(individual_concurrency);
+                .buffer_unordered(individual_concurrency)
+                .yield_periodically();
         let batched = futures::stream::iter(batched.into_iter().flat_map(HooksOutcome::into_inner))
             .boxed()
-            .buffer_unordered(batched_concurrency);
+            .buffer_unordered(batched_concurrency)
+            .yield_periodically();
 
         futures::stream::select(individual, batched)
             .try_fold(S::default(), |mut outcomes, outcome| async move {

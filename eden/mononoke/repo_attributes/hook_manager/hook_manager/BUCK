@@ -47,6 +47,7 @@ rust_library(
         "//common/rust/shed/cloned:cloned",
         "//common/rust/shed/facet:facet",
         "//common/rust/shed/fbinit:fbinit",
+        "//common/rust/shed/futures_ext:futures_ext",
         "//common/rust/shed/futures_stats:futures_stats",
         "//common/rust/shed/scuba_stub:scuba",
         "//eden/mononoke/blobstore:blobstore",
