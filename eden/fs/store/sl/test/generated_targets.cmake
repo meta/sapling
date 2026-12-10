@@ -41,6 +41,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
         eden_fs_telemetry_stats
         eden_fs_telemetry_structured_logger
         eden_fs_telemetry_test_capturing_xplat_logger
+        eden_fs_telemetry_throw_trace_capture
         eden_fs_testharness_hg_repo
         eden_fs_testharness_test_config_source
         edencommon::edencommon_telemetry

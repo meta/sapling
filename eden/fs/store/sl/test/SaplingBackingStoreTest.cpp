@@ -36,6 +36,7 @@
 #include "eden/fs/telemetry/EdenFsEventsLogger.h"
 #include "eden/fs/telemetry/EdenStats.h"
 #include "eden/fs/telemetry/ErrorLogger.h"
+#include "eden/fs/telemetry/ThrowTraceCapture.h"
 #include "eden/fs/telemetry/test/CapturingXplatLogger.h"
 #include "eden/fs/testharness/HgRepo.h"
 #include "eden/fs/testharness/TestConfigSource.h"
@@ -406,9 +407,8 @@ TEST_F(
     sameRequestsDifferentFetchCause) {
   auto treeId =
       SlOid{
-          queuedBackingStore
-              ->getManifestNode(ObjectId::fromHex(commit1.value()))
-              .value(),
+          queuedBackingStore->getManifestNode(
+              ObjectId::fromHex(commit1.value())),
           RelativePathPiece{}}
           .oid();
 
@@ -446,9 +446,8 @@ TEST_F(SaplingBackingStoreWithFaultInjectorIgnoreConfigTest, getTreeBatch) {
 
   auto tree1Id =
       SlOid{
-          queuedBackingStore
-              ->getManifestNode(ObjectId::fromHex(commit1.value()))
-              .value(),
+          queuedBackingStore->getManifestNode(
+              ObjectId::fromHex(commit1.value())),
           RelativePathPiece{}}
           .oid();
 
@@ -484,9 +483,8 @@ TEST_F(SaplingBackingStoreWithFaultInjectorTest, getTreeBatch) {
   faultInjector.injectBlock("SaplingBackingStore::getTreeBatch", ".*");
   auto tree1Id =
       SlOid{
-          queuedBackingStore
-              ->getManifestNode(ObjectId::fromHex(commit1.value()))
-              .value(),
+          queuedBackingStore->getManifestNode(
+              ObjectId::fromHex(commit1.value())),
           RelativePathPiece{}}
           .oid();
 
@@ -855,8 +853,9 @@ struct SaplingBackingStoreErrorLoggingTest : SaplingBackingStoreTestBase {
 TEST_F(SaplingBackingStoreErrorLoggingTest, manifestResolutionFailureIsLogged) {
   auto bogusCommit =
       ObjectId::fromHex("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
-  auto result = queuedBackingStore->getManifestNode(bogusCommit);
-  EXPECT_FALSE(result.has_value());
+  EXPECT_THROW(
+      queuedBackingStore->getManifestNode(bogusCommit),
+      sapling::SaplingBackingStoreError);
 
   ASSERT_EQ(xplatLogger.events().size(), 1);
   const auto& strings = xplatLogger.events()[0].event.getStringMap();
@@ -966,6 +965,30 @@ TEST_F(SaplingBackingStoreNoFaultInjectorTest, dropWithoutConsumingOwner) {
       }
     }
   }
+}
+
+TEST_F(
+    SaplingBackingStoreErrorLoggingTest,
+    manifestResolutionFailureIsNotLoggedWithAnotherErrorsStackTrace) {
+  setThrowTraceCaptureEnabled(true);
+  SCOPE_EXIT {
+    setThrowTraceCaptureEnabled(false);
+  };
+  try {
+    throw std::runtime_error("an earlier error on this thread");
+  } catch (const std::runtime_error&) {
+  }
+
+  auto bogusCommit =
+      ObjectId::fromHex("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+  EXPECT_THROW(
+      queuedBackingStore->getManifestNode(bogusCommit),
+      sapling::SaplingBackingStoreError);
+
+  ASSERT_EQ(xplatLogger.events().size(), 1);
+  const auto& strings = xplatLogger.events()[0].event.getStringMap();
+  EXPECT_EQ(strings.at("stack_trace").find("Stack trace:"), std::string::npos)
+      << strings.at("stack_trace");
 }
 
 TEST_F(

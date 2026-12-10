@@ -1805,19 +1805,11 @@ SaplingBackingStore::co_getRootTree(
               -> folly::coro::Task<GetRootTreeResult> {
             auto manifestNode = self->getManifestNode(commitId);
 
-            if (!manifestNode.has_value()) {
-              throw std::runtime_error(
-                  "Manifest node could not be found for commitId");
-            }
-
             XLOGF(
-                DBG3,
-                "commit {} has manifest node {}",
-                commitId,
-                manifestNode.value());
+                DBG3, "commit {} has manifest node {}", commitId, manifestNode);
 
             auto rootTree = self->importTreeManifestSync(
-                                    *std::move(manifestNode),
+                                    manifestNode,
                                     context,
                                     ObjectFetchContext::ObjectType::RootTree)
                                 .value();
@@ -1831,31 +1823,30 @@ SaplingBackingStore::co_getRootTree(
   co_return std::move(result);
 }
 
-std::optional<Hash20> SaplingBackingStore::getManifestNode(
-    const ObjectId& commitId) {
+Hash20 SaplingBackingStore::getManifestNode(const ObjectId& commitId) {
   auto node = commitId.getBytes();
 
   XLOGF(
       DBG7,
       "Importing manifest node={} from backingstore",
       folly::hexlify(node));
-  try {
-    std::array<uint8_t, 20> manifestId = sapling_backingstore_get_manifest(
-        *store_.get(), rust::Slice<const uint8_t>{node.data(), node.size()});
-    return Hash20(std::move(manifestId));
-  } catch (const rust::Error& error) {
+  auto result = sapling_backingstore_get_manifest(
+      *store_.get(), rust::Slice<const uint8_t>{node.data(), node.size()});
+  if (result.error) {
     XLOGF(
         DBG2,
         "Error while getting manifest node={} from backingstore: {}",
         folly::hexlify(node),
-        error.what());
+        result.error->what());
     errorLogger_.log(
-        EdenErrorInfo::backingStore(error)
+        EdenErrorInfo::backingStore(
+            ErrorArg::fromExceptionWithoutTrace(*result.error))
             .withRepoName(repoName_)
             .withIsDogfoodingHost(dogfoodingHost())
             .withErrorType("manifest_resolution_failure"));
-    return std::nullopt;
+    throw std::move(*result.error);
   }
+  return Hash20(std::move(result.manifest));
 }
 
 folly::Try<TreePtr> SaplingBackingStore::importTreeManifestSync(

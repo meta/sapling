@@ -285,7 +285,8 @@ class SaplingBackingStore final
   static ObjectId staticParseObjectId(folly::StringPiece objectId);
   static std::string staticRenderObjectId(const ObjectId& objectId);
 
-  std::optional<Hash20> getManifestNode(const ObjectId& commitId);
+  // Throws the SaplingBackingStoreError Sapling returned.
+  Hash20 getManifestNode(const ObjectId& commitId);
 
   /**
    * calculates `metric` for `object` imports that are `stage`.

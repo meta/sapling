@@ -257,6 +257,11 @@ pub(crate) mod ffi {
         error: UniquePtr<SaplingBackingStoreError>,
     }
 
+    pub struct GetManifestResult {
+        manifest: [u8; 20],
+        error: UniquePtr<SaplingBackingStoreError>,
+    }
+
     pub struct GetTreeAuxResult {
         data: SharedPtr<TreeAuxData>,
         error: UniquePtr<SaplingBackingStoreError>,
@@ -348,7 +353,7 @@ pub(crate) mod ffi {
         pub fn sapling_backingstore_get_manifest(
             store: &BackingStore,
             node: &[u8],
-        ) -> Result<[u8; 20]>;
+        ) -> GetManifestResult;
 
         pub fn sapling_backingstore_get_tree(
             store: &BackingStore,
@@ -715,8 +720,20 @@ pub fn sapling_backingstore_get_name(store: &BackingStore) -> Result<String> {
     store.name().map_err(Into::into)
 }
 
-pub fn sapling_backingstore_get_manifest(store: &BackingStore, node: &[u8]) -> Result<[u8; 20]> {
-    store.get_manifest(node).map_err(Into::into)
+pub fn sapling_backingstore_get_manifest(
+    store: &BackingStore,
+    node: &[u8],
+) -> ffi::GetManifestResult {
+    match store.get_manifest(node) {
+        Ok(manifest) => ffi::GetManifestResult {
+            manifest,
+            error: UniquePtr::null(),
+        },
+        Err(e) => ffi::GetManifestResult {
+            manifest: [0; 20],
+            error: into_backingstore_err(e),
+        },
+    }
 }
 
 pub fn sapling_backingstore_get_tree(
