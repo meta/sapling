@@ -36,6 +36,7 @@ use mononoke_macros::mononoke;
 use mononoke_types::BasicFileChange;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::BonsaiChangesetMut;
+use mononoke_types::ChangesetId;
 use mononoke_types::ContentId;
 use mononoke_types::DateTime;
 use mononoke_types::FileChange;
@@ -1079,4 +1080,193 @@ async fn test_hook_run_yields(fb: FacebookInit) {
         &btreemap! {"hook1".to_string() => 50_000}
     );
     assert!(ticks.load(Ordering::SeqCst) > 0);
+}
+
+/// Rejects changesets whose message contains `text`.
+#[derive(Clone, Debug)]
+struct MessageRejectingChangesetHook {
+    text: &'static str,
+}
+
+#[async_trait]
+impl ChangesetHook for MessageRejectingChangesetHook {
+    async fn run<'this: 'cs, 'ctx: 'this, 'cs, 'repo: 'cs>(
+        &'this self,
+        _ctx: &'ctx CoreContext,
+        _repo: &'repo HookRepo,
+        _bookmark: &BookmarkKey,
+        changeset: &'cs BonsaiChangeset,
+        _cross_repo_push_source: CrossRepoPushSource,
+        _push_authored_by: PushAuthoredBy,
+        _maybe_pushvars: Option<&'cs Pushvars>,
+    ) -> Result<HookExecution, Error> {
+        Ok(if changeset.message().contains(self.text) {
+            default_rejection()
+        } else {
+            HookExecution::accepted()
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct CountingFileHook {
+    runs: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl FileHook for CountingFileHook {
+    async fn run<'this: 'change, 'ctx: 'this, 'change, 'repo: 'change, 'path: 'change>(
+        &'this self,
+        _ctx: &'ctx CoreContext,
+        _repo: &'repo HookRepo,
+        _change: Option<&'change BasicFileChange>,
+        _path: &'path NonRootMPath,
+        _cross_repo_push_source: CrossRepoPushSource,
+        _push_authored_by: PushAuthoredBy,
+    ) -> Result<HookExecution, Error> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        Ok(HookExecution::accepted())
+    }
+}
+
+/// A "size" changeset hook, rejecting changesets whose message contains "too
+/// big", and a counting "files" file hook, run on a too-big changeset and a
+/// small one with three files each.
+struct PrerequisiteScenario {
+    size_config: HookConfig,
+    size_checkers: BypassCheckers,
+    too_big_message: &'static str,
+    log_only_rejections: LogOnlyRejections,
+}
+
+impl Default for PrerequisiteScenario {
+    fn default() -> Self {
+        Self {
+            size_config: HookConfig {
+                prerequisite: true,
+                ..Default::default()
+            },
+            size_checkers: BypassCheckers::new(),
+            too_big_message: "too big",
+            log_only_rejections: LogOnlyRejections::Suppress,
+        }
+    }
+}
+
+struct PrerequisiteRun {
+    outcomes: Vec<HookOutcome>,
+    too_big: ChangesetId,
+    file_runs: usize,
+}
+
+impl PrerequisiteRun {
+    /// The rejections, as (hook name, changeset).
+    fn rejected(&self) -> Vec<(&str, ChangesetId)> {
+        self.outcomes
+            .iter()
+            .filter(|outcome| outcome.is_rejection())
+            .map(|outcome| (outcome.get_hook_name(), outcome.get_changeset_id()))
+            .collect()
+    }
+}
+
+impl PrerequisiteScenario {
+    async fn run(self, ctx: &CoreContext) -> PrerequisiteRun {
+        let bookmarks = hashmap! {
+            "bm1".to_string() => vec!["size".to_string(), "files".to_string()],
+        };
+        let mut hook_manager = setup_hook_manager(ctx.fb, bookmarks, hashmap! {}).await;
+        hook_manager.register_changeset_hook(
+            "size",
+            Box::new(MessageRejectingChangesetHook { text: "too big" }),
+            self.size_config,
+            self.size_checkers,
+        );
+        let files = CountingFileHook::default();
+        hook_manager.register_file_hook(
+            "files",
+            Box::new(files.clone()),
+            Default::default(),
+            BypassCheckers::new(),
+        );
+        let mut too_big = changeset_with_files(3).into_mut();
+        too_big.message = self.too_big_message.to_string();
+        let too_big = too_big.freeze().unwrap();
+        let too_big_id = too_big.get_changeset_id();
+
+        let outcomes = hook_manager
+            .run_changesets_hooks_for_bookmark::<Vec<HookOutcome>>(
+                ctx,
+                &[too_big, changeset_with_files(3)],
+                &BookmarkKey::new("bm1").unwrap(),
+                None,
+                CrossRepoPushSource::NativeToThisRepo,
+                PushAuthoredBy::User,
+                HookExecutionPurpose::LandAttempt,
+                None,
+                self.log_only_rejections,
+            )
+            .await
+            .unwrap();
+        PrerequisiteRun {
+            outcomes,
+            too_big: too_big_id,
+            file_runs: files.runs.load(Ordering::SeqCst),
+        }
+    }
+}
+
+#[mononoke::fbinit_test]
+async fn test_prerequisite_rejection_stops_other_hooks(fb: FacebookInit) {
+    let ctx = CoreContext::test_mock(fb);
+    let run = PrerequisiteScenario::default().run(&ctx).await;
+
+    assert_eq!(run.rejected(), vec![("size", run.too_big)]);
+    assert_eq!(
+        run.file_runs, 3,
+        "only the small changeset's files are checked"
+    );
+    assert!(
+        run.outcomes
+            .iter()
+            .filter(|outcome| outcome.get_hook_name() == "files")
+            .all(|outcome| outcome.get_changeset_id() != run.too_big)
+    );
+}
+
+#[mononoke::fbinit_test]
+async fn test_other_hooks_run_without_an_enforcing_prerequisite(fb: FacebookInit) {
+    let ctx = CoreContext::test_mock(fb);
+    let log_only_prerequisite = HookConfig {
+        prerequisite: true,
+        log_only: true,
+        ..Default::default()
+    };
+    // (size hook config, log-only mode, whether the size rejection is reported)
+    let cases = [
+        (HookConfig::default(), LogOnlyRejections::Suppress, true),
+        (
+            log_only_prerequisite.clone(),
+            LogOnlyRejections::Suppress,
+            false,
+        ),
+        (log_only_prerequisite, LogOnlyRejections::Report, true),
+    ];
+    for (size_config, log_only_rejections, reported) in cases {
+        let description = format!("{size_config:?} with {log_only_rejections:?}");
+        let run = PrerequisiteScenario {
+            size_config,
+            log_only_rejections,
+            ..Default::default()
+        }
+        .run(&ctx)
+        .await;
+        assert_eq!(run.file_runs, 6, "every file is checked: {description}");
+        let expected = if reported {
+            vec![("size", run.too_big)]
+        } else {
+            vec![]
+        };
+        assert_eq!(run.rejected(), expected, "{description}");
+    }
 }
