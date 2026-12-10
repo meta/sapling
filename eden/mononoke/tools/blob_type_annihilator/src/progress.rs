@@ -68,6 +68,8 @@ pub enum StoreOp {
     KeyUnlinked,
     #[strum(to_string = "listings retried")]
     ListingRetried,
+    #[strum(to_string = "reads retried")]
+    ReadRetried,
     #[strum(to_string = "unlinks retried")]
     UnlinkRetried,
 }

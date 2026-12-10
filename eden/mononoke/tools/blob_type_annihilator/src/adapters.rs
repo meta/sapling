@@ -61,6 +61,15 @@ pub struct AdapterOptions {
     #[clap(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(0..=30_000))]
     pub list_retry_delay_ms: u64,
 
+    /// Attempts at each value read before it is reported as failed
+    #[clap(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=30))]
+    pub read_attempts: u32,
+
+    /// Milliseconds before the first retry of a failed value read.  Each
+    /// further retry doubles the delay, up to 30 seconds
+    #[clap(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(0..=30_000))]
+    pub read_retry_delay_ms: u64,
+
     /// SQLblob shards listed at the same time for each prefix being listed.
     /// Each command lists several prefixes at once, so a store sees up to
     /// this many queries per prefix in flight
@@ -112,6 +121,7 @@ pub struct ComponentStore {
     /// Reads, checks and writes keys.
     blobstore: Arc<dyn Blobstore>,
     list_retry: RetryPolicy,
+    read_retry: RetryPolicy,
     /// Independent listings (SQL shards) of one prefix run at the same time.
     list_concurrency: NonZeroUsize,
 }
@@ -151,23 +161,26 @@ fn guarded(
 }
 
 impl ComponentStore {
-    /// A store enumerated with `BlobstoreKeySource`, listing each page once.
+    /// A store enumerated with `BlobstoreKeySource`, listing each page and
+    /// reading each value once.
     pub fn key_source(store: Arc<dyn BlobstoreEnumerableWithUnlink>) -> Self {
         Self {
             blobstore: Arc::new(store.clone()),
             backend: Backend::KeySource(store),
             list_retry: RetryPolicy::once(),
+            read_retry: RetryPolicy::once(),
             list_concurrency: NonZeroUsize::MIN,
         }
     }
 
     /// A SQLblob store enumerated in pages of `page_size`, listing each page
-    /// once.
+    /// and reading each value once.
     pub fn sql(store: Arc<Sqlblob>, page_size: NonZeroU32) -> Self {
         Self {
             blobstore: store.clone(),
             backend: Backend::Sql { store, page_size },
             list_retry: RetryPolicy::once(),
+            read_retry: RetryPolicy::once(),
             list_concurrency: NonZeroUsize::MIN,
         }
     }
@@ -175,6 +188,11 @@ impl ComponentStore {
     #[cfg(test)]
     pub fn with_list_retry(self, list_retry: RetryPolicy) -> Self {
         Self { list_retry, ..self }
+    }
+
+    #[cfg(test)]
+    pub fn with_read_retry(self, read_retry: RetryPolicy) -> Self {
+        Self { read_retry, ..self }
     }
 
     #[cfg(test)]
@@ -237,6 +255,10 @@ impl ComponentStore {
             list_retry: RetryPolicy::new(
                 options.list_attempts,
                 Duration::from_millis(options.list_retry_delay_ms),
+            )?,
+            read_retry: RetryPolicy::new(
+                options.read_attempts,
+                Duration::from_millis(options.read_retry_delay_ms),
             )?,
             list_concurrency: options.list_concurrency,
             ..store
@@ -350,14 +372,21 @@ impl ComponentStore {
         self.blobstore.clone()
     }
 
+    /// Reads `key`, retrying failed reads.
     pub async fn get(&self, ctx: &CoreContext, key: &str) -> Result<Option<BlobstoreBytes>> {
         STORE_STATS.record(StoreOp::ValueRead);
-        Ok(self
-            .blobstore
-            .get(ctx, key)
+        let data = self
+            .read_retry
+            .run(
+                |_| self.blobstore.get(ctx, key),
+                |attempt, error| {
+                    warn!("reading {key} failed on attempt {attempt}, retrying: {error:#}");
+                    STORE_STATS.record(StoreOp::ReadRetried);
+                },
+            )
             .await
-            .with_context(|| format!("reading {key}"))?
-            .map(|data| data.into_bytes()))
+            .with_context(|| format!("reading {key}"))?;
+        Ok(data.map(|data| data.into_bytes()))
     }
 
     /// Whether `key` exists; fails rather than guess when the store cannot
@@ -420,12 +449,13 @@ pub(crate) mod tests {
         BlobstoreBytes::from_bytes(Bytes::from_static(bytes))
     }
 
-    /// A store whose first `failures` listings and first `unlink_failures`
-    /// unlinks fail.
+    /// A store whose first `failures` listings, first `read_failures` reads
+    /// and first `unlink_failures` unlinks fail.
     #[derive(Debug, Default)]
     pub(crate) struct Flaky {
         pub(crate) inner: Memblob,
         pub(crate) failures: AtomicU32,
+        pub(crate) read_failures: AtomicU32,
         pub(crate) unlink_failures: AtomicU32,
     }
 
@@ -448,6 +478,9 @@ pub(crate) mod tests {
             ctx: &'a CoreContext,
             key: &'a str,
         ) -> Result<Option<BlobstoreGetData>> {
+            if take_failure(&self.read_failures) {
+                bail!("injected read failure");
+            }
             self.inner.get(ctx, key).await
         }
 
@@ -602,6 +635,38 @@ pub(crate) mod tests {
         assert!(
             all_keys(&once, &ctx, "p.a").await.is_err(),
             "a store opened without retries lists once"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn reads_are_retried_until_their_attempts_are_used(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let flaky = Arc::new(Flaky {
+            read_failures: AtomicU32::new(2),
+            ..Default::default()
+        });
+        flaky.inner.put(&ctx, "k".to_string(), value(b"v")).await?;
+        let store = ComponentStore::key_source(flaky.clone())
+            .with_read_retry(RetryPolicy::new(3, Duration::ZERO)?);
+        assert_eq!(
+            store.get(&ctx, "k").await?,
+            Some(value(b"v")),
+            "two failures fit within three attempts"
+        );
+
+        flaky.read_failures.store(3, Ordering::SeqCst);
+        assert!(
+            store.get(&ctx, "k").await.is_err(),
+            "three failures exhaust three attempts"
+        );
+        assert_eq!(flaky.read_failures.load(Ordering::SeqCst), 0);
+
+        flaky.read_failures.store(1, Ordering::SeqCst);
+        let once = ComponentStore::key_source(flaky);
+        assert!(
+            once.get(&ctx, "k").await.is_err(),
+            "a store opened without retries reads once"
         );
         Ok(())
     }
