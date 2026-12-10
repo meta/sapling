@@ -30,6 +30,8 @@ use mononoke_types::typed_hash::RedactionKeyListId;
 use redaction_set::RedactionSets;
 use reloader::Loader;
 use reloader::Reloader;
+use sha2::Digest;
+use sha2::Sha256;
 use tracing::debug;
 
 use crate::RedactionConfigBlobstore;
@@ -46,11 +48,41 @@ pub enum RedactedBlobs {
     FromHashMapForTests(Arc<HashMap<String, RedactedMetadata>>),
 }
 
+/// The redaction data in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedactionState {
+    /// The SHA-256, in hex, of the version of the redaction sets it was loaded
+    /// from: for redaction sets read from a file, the file's content.
+    pub hash: String,
+    /// How many blobstore keys it redacts.
+    pub keys: usize,
+}
+
 impl RedactedBlobs {
     pub fn redacted(&self) -> Arc<HashMap<String, RedactedMetadata>> {
         match self {
             Self::FromConfigerator(conf) => conf.get_map(),
             Self::FromHashMapForTests(hash_map) => hash_map.clone(),
+        }
+    }
+
+    /// The redaction data in use, if it comes from redaction sets in a config
+    /// store.
+    pub fn state(&self) -> Option<RedactionState> {
+        match self {
+            Self::FromConfigerator(conf) => conf.state(),
+            Self::FromHashMapForTests(_) => None,
+        }
+    }
+
+    /// Loads the redaction sets the config handle holds now, and the key
+    /// lists they name, and returns once that data is in use. On an error the
+    /// previous data stays in use. The handle is only as fresh as its store:
+    /// re-read the store first to pick up an edit at once.
+    pub async fn reload_now(&self) -> Result<()> {
+        match self {
+            Self::FromConfigerator(conf) => conf.0.reload_now().await,
+            Self::FromHashMapForTests(_) => Ok(()),
         }
     }
 
@@ -74,6 +106,9 @@ struct InnerConfig {
     #[allow(dead_code)]
     raw_config: Arc<RedactionSets>,
     map: Arc<HashMap<String, RedactedMetadata>>,
+    /// The SHA-256, in hex, of the config version `raw_config` was read at, if
+    /// it came from a config store.
+    version_hash: Option<String>,
 }
 
 #[derive(Debug)]
@@ -83,7 +118,15 @@ struct InnerConfigLoader {
     ctx: CoreContext,
     handle: ConfigHandle<RedactionSets>,
     blobstore: Arc<RedactionConfigBlobstore>,
-    last_config: Option<Arc<RedactionSets>>,
+    last: Option<LoadedConfig>,
+}
+
+/// What the last load read, so a load whose redaction sets are unchanged does
+/// not fetch their key lists again.
+struct LoadedConfig {
+    version: Option<String>,
+    config: Arc<RedactionSets>,
+    map: Arc<HashMap<String, RedactedMetadata>>,
 }
 impl InnerConfigLoader {
     fn new(
@@ -95,7 +138,7 @@ impl InnerConfigLoader {
             ctx,
             handle,
             blobstore,
-            last_config: None,
+            last: None,
         }
     }
 }
@@ -103,17 +146,33 @@ impl InnerConfigLoader {
 #[async_trait]
 impl Loader<InnerConfig> for InnerConfigLoader {
     async fn load(&mut self) -> Result<Option<InnerConfig>> {
-        let new_config = self.handle.get();
-        if match &self.last_config {
-            Some(old) => !Arc::ptr_eq(old, &new_config) && *old != new_config,
-            None => true,
-        } {
-            let res = Some(InnerConfig::new(new_config.clone(), &self.ctx, &self.blobstore).await?);
-            self.last_config = Some(new_config);
-            Ok(res)
-        } else {
-            Ok(None)
-        }
+        let (config, version) = self.handle.get_with_version();
+        let version = version.map(|info| info.version);
+        let same_sets =
+            |last: &LoadedConfig| Arc::ptr_eq(&last.config, &config) || *last.config == *config;
+        let map = match &self.last {
+            // Without versions, only the content tells whether it changed.
+            Some(last) if version.is_some() && last.version == version => return Ok(None),
+            Some(last) if version.is_none() && same_sets(last) => return Ok(None),
+            // A new version with the same redaction sets, such as a
+            // whitespace edit, keeps the keys and reports the new version.
+            Some(last) if same_sets(last) => last.map.clone(),
+            _ => {
+                InnerConfig::new(config.clone(), &self.ctx, &self.blobstore)
+                    .await?
+                    .map
+            }
+        };
+        self.last = Some(LoadedConfig {
+            version: version.clone(),
+            config: config.clone(),
+            map: map.clone(),
+        });
+        Ok(Some(InnerConfig {
+            raw_config: config,
+            map,
+            version_hash: version.map(|version| hex::encode(Sha256::digest(version.as_bytes()))),
+        }))
     }
 }
 
@@ -133,6 +192,14 @@ impl ConfigeratorRedactedBlobs {
 
     fn get_map(&self) -> Arc<HashMap<String, RedactedMetadata>> {
         self.0.load().map.clone()
+    }
+
+    fn state(&self) -> Option<RedactionState> {
+        let inner = self.0.load();
+        Some(RedactionState {
+            hash: inner.version_hash.clone()?,
+            keys: inner.map.len(),
+        })
     }
 }
 
@@ -195,6 +262,7 @@ impl InnerConfig {
         Ok(Self {
             raw_config: config,
             map: Arc::new(map),
+            version_hash: None,
         })
     }
 }
@@ -219,8 +287,11 @@ pub async fn load<'a, B: Blobstore>(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use blobstore::Blobstore;
+    use cached_config::ModificationTime;
+    use cached_config::TestSource;
     use context::CoreContext;
     use fbinit::FacebookInit;
     use memblob::Memblob;
@@ -262,6 +333,135 @@ mod tests {
         let inner = InnerConfig::new(config, ctx, bs).await?;
         let meta = inner.map.get(key).expect("key must be redacted");
         Ok((meta.task.clone(), meta.log_only))
+    }
+
+    const SETS_PATH: &str = "scm/mononoke/redaction/redaction_sets";
+
+    /// Redaction sets in the JSON a config store holds, enforcing each
+    /// `(reason, key list id)`.
+    fn sets_json(sets: &[(&str, &str)]) -> String {
+        let sets: Vec<String> = sets
+            .iter()
+            .map(|(reason, id)| {
+                format!(r#"{{"reason": "{reason}", "id": "{id}", "enforce": true}}"#)
+            })
+            .collect();
+        format!(r#"{{"all_redactions": [{}]}}"#, sets.join(", "))
+    }
+
+    fn sha256_hex(data: &str) -> String {
+        hex::encode(Sha256::digest(data.as_bytes()))
+    }
+
+    /// Publishes `content` as the redaction sets, versioned by its content as
+    /// a file source versions it.
+    fn publish(source: &TestSource, content: &str, timestamp: u64) {
+        source.insert_config_with_version(
+            SETS_PATH,
+            content,
+            ModificationTime::UnixTimestamp(timestamp),
+            content,
+        );
+        source.insert_to_refresh(SETS_PATH.to_string());
+    }
+
+    #[mononoke::fbinit_test]
+    async fn reload_now_applies_a_redaction_sets_edit(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let bs = Arc::new(RedactionConfigBlobstore::new(
+            Arc::new(Memblob::default()) as Arc<dyn Blobstore>
+        ));
+        let first = store_keylist(&ctx, &bs, &["a"]).await?;
+        let second = store_keylist(&ctx, &bs, &["b", "c"]).await?;
+        let unstored = RedactionKeyList {
+            keys: vec!["unstored".to_string()],
+        }
+        .into_blob()
+        .id()
+        .to_string();
+
+        let source = Arc::new(TestSource::new());
+        let v1 = sets_json(&[("T1", &first)]);
+        publish(&source, &v1, 0);
+        // Polled hourly, so only a forced update reads an edit.
+        let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
+        let redacted =
+            RedactedBlobs::from_configerator(&store, SETS_PATH, ctx.clone(), bs.clone()).await?;
+        let first_state = RedactionState {
+            hash: sha256_hex(&v1),
+            keys: 1,
+        };
+        assert_eq!(redacted.state(), Some(first_state));
+
+        let v2 = sets_json(&[("T1", &first), ("T2", &second)]);
+        publish(&source, &v2, 1);
+        store.force_update_configs();
+        assert!(
+            !redacted.redacted().contains_key("c"),
+            "nothing reloads before the interval"
+        );
+        redacted.reload_now().await?;
+        let second_state = RedactionState {
+            hash: sha256_hex(&v2),
+            keys: 3,
+        };
+        assert_eq!(redacted.state(), Some(second_state.clone()));
+        let blob = RedactedBlobstore::new(
+            Memblob::default(),
+            RedactedBlobstoreConfig::new(
+                Some(Arc::new(redacted.clone())),
+                MononokeScubaSampleBuilder::with_discard(),
+            ),
+        );
+        assert!(
+            blob.get(&ctx, "c").await.is_err(),
+            "a key the edit redacts is denied once reload_now returns"
+        );
+
+        publish(&source, &sets_json(&[("T3", &unstored)]), 2);
+        store.force_update_configs();
+        let err = redacted
+            .reload_now()
+            .await
+            .expect_err("a set naming a key list that is not stored fails to load");
+        assert!(
+            format!("{err:#}").contains("not found"),
+            "the error names the key list: {err:#}"
+        );
+        assert_eq!(
+            redacted.state(),
+            Some(second_state),
+            "a failed reload keeps the previous redaction data"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn reload_now_reports_a_new_version_of_the_same_sets(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let bs = Arc::new(RedactionConfigBlobstore::new(
+            Arc::new(Memblob::default()) as Arc<dyn Blobstore>
+        ));
+        let id = store_keylist(&ctx, &bs, &["a"]).await?;
+        let source = Arc::new(TestSource::new());
+        let content = sets_json(&[("T1", &id)]);
+        publish(&source, &content, 0);
+        let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
+        let redacted =
+            RedactedBlobs::from_configerator(&store, SETS_PATH, ctx.clone(), bs.clone()).await?;
+
+        let reformatted = format!("{content}\n");
+        publish(&source, &reformatted, 1);
+        store.force_update_configs();
+        redacted.reload_now().await?;
+        assert_eq!(
+            redacted.state(),
+            Some(RedactionState {
+                hash: sha256_hex(&reformatted),
+                keys: 1,
+            })
+        );
+        Ok(())
     }
 
     #[mononoke::fbinit_test]

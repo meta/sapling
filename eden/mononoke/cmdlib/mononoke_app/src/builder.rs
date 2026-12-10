@@ -363,6 +363,7 @@ impl MononokeAppBuilder {
                 app.serve_acl_reload(acl_file)?;
             }
             app.serve_bookmarks_reload()?;
+            app.serve_redaction_reload()?;
             if let Some(just_knobs) = reloaders.just_knobs {
                 app.serve_knobs_reload(just_knobs)?;
             }

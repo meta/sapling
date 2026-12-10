@@ -348,6 +348,15 @@ impl<K: Clone + Eq + Hash, V: Clone> RepoFactoryCache<K, V> {
             }
         }
     }
+
+    /// The values initialized so far.
+    fn values(&self) -> Vec<V> {
+        self.cache
+            .lock()
+            .values()
+            .filter_map(|cell| cell.get().cloned())
+            .collect()
+    }
 }
 
 pub trait RepoFactoryOverride<T> = Fn(T) -> T + Send + Sync + 'static;
@@ -646,6 +655,12 @@ impl RepoFactory {
                 ))
             })
             .await
+    }
+
+    /// The redaction data loaded so far, one for each metadata database whose
+    /// repos redact blobs, which every repo built with redaction shares.
+    pub fn loaded_redacted_blobs(&self) -> Vec<Arc<RedactedBlobs>> {
+        self.redacted_blobs.values()
     }
 
     pub async fn redaction_config_blobstore_from_config(

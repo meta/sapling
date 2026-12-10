@@ -60,6 +60,7 @@ use mononoke_types::RepositoryId;
 use permission_checker::AclFileReloader;
 use redactedblobstore::RedactedBlobstoreConfig;
 use redactedblobstore::RedactionConfigBlobstore;
+use redactedblobstore::RedactionState;
 use repo_blobstore::RepoBlobstore;
 use repo_factory::RepoFactory;
 use repo_factory::RepoFactoryBuilder;
@@ -69,6 +70,8 @@ use running::run_until_terminated;
 use scuba_ext::MononokeScubaSampleBuilder;
 use serde_json::json;
 use services::Fb303Service;
+use sha2::Digest;
+use sha2::Sha256;
 use sql_ext::facebook::MysqlOptions;
 use stats::prelude::*;
 #[cfg(not(test))]
@@ -227,6 +230,26 @@ impl MononokeApp {
                     .context("The JustKnobs reload stopped")??;
                 Ok(json!({ "hash": hash }))
             }
+        })?;
+        self.reloads.push(reload);
+        Ok(())
+    }
+
+    /// Serves the `redaction` reload, which re-reads the redaction sets and
+    /// reports the hash of the version in use, for the life of the app, when
+    /// redaction is enabled and its sets come from the config store.
+    pub(crate) fn serve_redaction_reload(&mut self) -> Result<()> {
+        if self.env.redaction_disabled {
+            return Ok(());
+        }
+        let Some(redaction_config) = self.repo_configs().common.redaction_config.clone() else {
+            return Ok(());
+        };
+        let location = redaction_config.redaction_sets_location;
+        let repo_factory = self.repo_factory.clone();
+        let config_store = self.env.config_store.clone();
+        let reload = self.debug_commands.register_reload("redaction", move || {
+            reload_redaction(repo_factory.clone(), config_store.clone(), location.clone())
         })?;
         self.reloads.push(reload);
         Ok(())
@@ -1256,6 +1279,90 @@ fn reload_bookmarks(
         error
     };
     Err(ReloadError::with_state(error, json!({ "cache": cache })))
+}
+
+/// How many metadata databases' redaction data are reloaded at once.
+const REDACTION_RELOAD_CONCURRENCY: usize = 10;
+
+/// Re-reads the redaction sets at `location`, and reloads the redaction data
+/// of every metadata database loaded so far. Reports the hash of the version in
+/// use, with the number of redacted keys when redaction data is loaded; before
+/// any is, the hash is that of the version a repo built now would load.
+async fn reload_redaction(
+    repo_factory: Arc<RepoFactory>,
+    config_store: ConfigStore,
+    location: String,
+) -> Result<serde_json::Value, ReloadError> {
+    mononoke::spawn_blocking({
+        let config_store = config_store.clone();
+        move || config_store.force_update_configs()
+    })
+    .await
+    .context("Failed to re-read the redaction sets")?;
+
+    let loaded = repo_factory.loaded_redacted_blobs();
+    if loaded.is_empty() {
+        let hash = mononoke::spawn_blocking(move || redaction_sets_hash(&config_store, &location))
+            .await
+            .context("Failed to read the redaction sets")??;
+        return Ok(json!({ "hash": hash }));
+    }
+
+    let (results, states): (Vec<Result<()>>, Vec<_>) = stream::iter(loaded)
+        .map(|redacted| async move { (redacted.reload_now().await, redacted.state()) })
+        .buffered(REDACTION_RELOAD_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .unzip();
+    let report = |state: Option<&RedactionState>| {
+        state.map_or(
+            serde_json::Value::Null,
+            |state| json!({ "hash": state.hash, "keys": state.keys }),
+        )
+    };
+    let total = results.len();
+    let errors: Vec<anyhow::Error> = results.into_iter().filter_map(Result::err).collect();
+    // Redaction data from the config store always has a version to report.
+    let Some(in_use) = states.into_iter().collect::<Option<Vec<RedactionState>>>() else {
+        return Err(anyhow!("Redaction data in use has no version to report").into());
+    };
+    // One state when every database uses the same data; each database's
+    // otherwise, as databases whose reload succeeded switch at once.
+    let state = match in_use.first() {
+        Some(first) if in_use.iter().all(|other| other == first) => report(Some(first)),
+        _ => json!({
+            "databases": in_use.iter().map(|state| report(Some(state))).collect::<Vec<_>>()
+        }),
+    };
+    if let Some(error) = errors.first() {
+        return Err(ReloadError::with_state(
+            anyhow!(
+                "Failed to load the redaction sets for {} of {total} metadata databases, \
+                 which keep their previous ones: {error:#}",
+                errors.len()
+            ),
+            state,
+        ));
+    }
+    if state.get("databases").is_some() {
+        return Err(ReloadError::with_state(
+            anyhow!("Metadata databases use different redaction data"),
+            state,
+        ));
+    }
+    Ok(state)
+}
+
+/// The SHA-256, in hex, of the version of the config at `location`. Blocks on
+/// file I/O.
+fn redaction_sets_hash(config_store: &ConfigStore, location: &str) -> Result<String> {
+    let (_, version) = config_store
+        .get_raw_config_handle(location.to_owned())
+        .with_context(|| format!("Failed to read the redaction sets at {location}"))?
+        .get_with_version();
+    let version = version.context("Configs read from a config store have a version")?;
+    Ok(hex::encode(Sha256::digest(version.version.as_bytes())))
 }
 
 /// Parse failures that must block startup: repos this task serves at boot
