@@ -55,14 +55,21 @@ pub struct Acl {
     pub actions: HashMap<String, MononokeIdentitySet>,
 }
 
+/// Checks membership of a group of the provider's ACLs, as they are at each
+/// check, so a reload reaches checkers made before it.
 pub struct AclMembershipChecker {
-    group: Arc<MononokeIdentitySet>,
+    acls: Arc<ArcSwap<Acls>>,
+    group: String,
 }
 
 #[async_trait]
 impl MembershipChecker for AclMembershipChecker {
     async fn is_member(&self, identities: &MononokeIdentitySet) -> bool {
-        !self.group.is_disjoint(identities)
+        self.acls
+            .load()
+            .groups
+            .get(&self.group)
+            .is_some_and(|group| !group.is_disjoint(identities))
     }
 }
 
@@ -120,16 +127,45 @@ fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
+/// Which of the provider's maps of ACLs a checker reads.
+#[derive(Clone, Copy, Debug)]
+enum AclMap {
+    Repos,
+    RepoRegions,
+    Tiers,
+    Workspaces,
+}
+
+impl AclMap {
+    fn of(self, acls: &Acls) -> &HashMap<String, Arc<Acl>> {
+        match self {
+            Self::Repos => &acls.repos,
+            Self::RepoRegions => &acls.repo_regions,
+            Self::Tiers => &acls.tiers,
+            Self::Workspaces => &acls.workspaces,
+        }
+    }
+}
+
+/// Checks a named ACL of the provider's ACLs, as they are at each check, so a
+/// reload reaches checkers made before it, such as those a repo keeps from
+/// when it was built.
 pub struct AclPermissionChecker {
-    acl: Arc<Acl>,
+    acls: Arc<ArcSwap<Acls>>,
+    map: AclMap,
+    name: String,
 }
 
 #[async_trait]
 impl PermissionChecker for AclPermissionChecker {
     async fn check_set(&self, identities: &MononokeIdentitySet, actions: &[&str]) -> bool {
+        let acls = self.acls.load();
+        let Some(acl) = self.map.of(&acls).get(&self.name) else {
+            return false;
+        };
         for action in actions {
             // AclChecker uses the first action that exists
-            if let Some(granted) = self.acl.actions.get(*action) {
+            if let Some(granted) = acl.actions.get(*action) {
                 return !granted.is_disjoint(identities);
             }
         }
@@ -166,42 +202,28 @@ impl InternalAclProvider {
     }
 }
 
+impl InternalAclProvider {
+    fn checker(&self, map: AclMap, name: &str) -> BoxPermissionChecker {
+        Box::new(AclPermissionChecker {
+            acls: self.acls.clone(),
+            map,
+            name: name.to_owned(),
+        })
+    }
+}
+
 #[async_trait]
 impl AclProvider for InternalAclProvider {
     async fn repo_acl(&self, name: &str) -> Result<BoxPermissionChecker> {
-        Ok(Box::new(AclPermissionChecker {
-            acl: self
-                .acls
-                .load()
-                .repos
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
-        }))
+        Ok(self.checker(AclMap::Repos, name))
     }
 
     async fn repo_region_acl(&self, name: &str) -> Result<BoxPermissionChecker> {
-        Ok(Box::new(AclPermissionChecker {
-            acl: self
-                .acls
-                .load()
-                .repo_regions
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
-        }))
+        Ok(self.checker(AclMap::RepoRegions, name))
     }
 
     async fn tier_acl(&self, name: &str) -> Result<BoxPermissionChecker> {
-        Ok(Box::new(AclPermissionChecker {
-            acl: self
-                .acls
-                .load()
-                .tiers
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
-        }))
+        Ok(self.checker(AclMap::Tiers, name))
     }
 
     async fn commitcloud_workspace_acl(
@@ -209,26 +231,13 @@ impl AclProvider for InternalAclProvider {
         name: &str,
         _create_with_owner: &Option<MononokeIdentitySet>,
     ) -> Result<Option<BoxPermissionChecker>> {
-        Ok(Some(Box::new(AclPermissionChecker {
-            acl: self
-                .acls
-                .load()
-                .workspaces
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
-        })))
+        Ok(Some(self.checker(AclMap::Workspaces, name)))
     }
 
     async fn group(&self, name: &str) -> Result<BoxMembershipChecker> {
         Ok(Box::new(AclMembershipChecker {
-            group: self
-                .acls
-                .load()
-                .groups
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
+            acls: self.acls.clone(),
+            group: name.to_owned(),
         }))
     }
 
@@ -352,6 +361,43 @@ mod test {
         assert_eq!(missing.hash, edited.hash, "a missing file keeps them too");
         assert!(missing.rejected.is_some(), "the read is rejected");
         assert!(can_read(&prov, "user2").await?);
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn a_reload_reaches_checkers_made_before_it(_fb: FacebookInit) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("acls.json");
+        std::fs::write(
+            &path,
+            r#"{"repos": {"repo": {"actions": {"read": ["USER:user1"]}}}, "groups": {"admin": ["USER:user1"]}}"#,
+        )?;
+        let (prov, reloader) = InternalAclProvider::from_file_with_reloader(&path)?;
+        // As a repo and a server keep them from when they were built.
+        let repo = prov.repo_acl("repo").await?;
+        let tier = prov.tier_acl("tier").await?;
+        let admin = prov.admin_group().await?;
+        let (user1, user2) = (ids(&["USER:user1"])?, ids(&["USER:user2"])?);
+        assert!(repo.check_set(&user1, &["read"]).await);
+        assert!(!tier.check_set(&user2, &["tupperware"]).await);
+        assert!(admin.is_member(&user1).await);
+
+        std::fs::write(
+            &path,
+            r#"{"repos": {"repo": {"actions": {"read": ["USER:user2"]}}}, "tiers": {"tier": {"actions": {"tupperware": ["USER:user2"]}}}, "groups": {"admin": ["USER:user2"]}}"#,
+        )?;
+        assert!(reloader.reload().rejected.is_none());
+        assert!(
+            !repo.check_set(&user1, &["read"]).await,
+            "a revoked grant is gone from an existing checker"
+        );
+        assert!(repo.check_set(&user2, &["read"]).await);
+        assert!(
+            tier.check_set(&user2, &["tupperware"]).await,
+            "an ACL added by the reload is seen"
+        );
+        assert!(!admin.is_member(&user1).await);
+        assert!(admin.is_member(&user2).await);
         Ok(())
     }
 
