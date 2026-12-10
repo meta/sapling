@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::bail;
 
 use crate::config;
 use crate::deployment::LocalDeployment;
@@ -87,12 +88,15 @@ pub(crate) fn sapling_config(deployment: &LocalDeployment, repo: &str) -> Result
     ))
 }
 
+/// The test certificate clients present unless a clone picks another.
+pub(crate) const DEFAULT_IDENTITY: &str = "client0";
+
 /// Generated git config, included by git clones made with `monolode
-/// clone`: the certificates for the git server, and the rewrite of
-/// `monolode:` URLs to its current port. Clones keep `monolode:<repo>.git`
-/// as their remote, so regenerating this file at each start keeps them
-/// working when the port changes.
-pub(crate) fn git_config(deployment: &LocalDeployment) -> Result<String> {
+/// clone`: the certificates for the git server (`identity`'s), and the
+/// rewrite of `monolode:` URLs to its current port. Clones keep
+/// `monolode:<repo>.git` as their remote, so regenerating this file at
+/// each start keeps them working when the port changes.
+pub(crate) fn git_config(deployment: &LocalDeployment, identity: &str) -> Result<String> {
     let addr = read_addr(deployment, Service::Git)
         .ok_or_else(|| anyhow!("git server is not running (no bound address)"))?;
     let port = parse_port(&addr).ok_or_else(|| anyhow!("could not parse port from {addr}"))?;
@@ -102,14 +106,80 @@ pub(crate) fn git_config(deployment: &LocalDeployment) -> Result<String> {
          \tsslCAInfo = {}\n\tsslCert = {}\n\tsslKey = {}\n\
          [url \"https://localhost:{port}/repos/git/ro/\"]\n\tinsteadOf = monolode:\n",
         certs.join("root-ca.crt").display(),
-        certs.join("client0.crt").display(),
-        certs.join("client0.key").display(),
+        certs.join(format!("{identity}.crt")).display(),
+        certs.join(format!("{identity}.key")).display(),
     ))
 }
 
-/// Where the generated git config lives.
-pub(crate) fn git_config_path(deployment: &LocalDeployment) -> PathBuf {
-    deployment.dir.join("client/gitconfig")
+/// Where the generated git config for `identity` lives:
+/// `client/gitconfig`, or `client/gitconfig-<identity>` for clones made
+/// as another identity.
+pub(crate) fn git_config_path(deployment: &LocalDeployment, identity: &str) -> PathBuf {
+    let name = if identity == DEFAULT_IDENTITY {
+        "gitconfig".to_owned()
+    } else {
+        format!("gitconfig-{identity}")
+    };
+    deployment.dir.join("client").join(name)
+}
+
+/// The identities git configs have been generated for besides the
+/// default: clones made `--as` them include those files.
+fn other_git_identities(deployment: &LocalDeployment) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(deployment.dir.join("client")) else {
+        return Vec::new();
+    };
+    let mut identities: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let identity = name.strip_prefix("gitconfig-")?;
+            // Skips the temporary files of atomic writes.
+            (!identity.contains('.')).then(|| identity.to_owned())
+        })
+        .collect();
+    identities.sort();
+    identities
+}
+
+/// Check that `identity` names a test certificate the deployment has.
+pub(crate) fn check_identity(deployment: &LocalDeployment, identity: &str) -> Result<()> {
+    let certs = deployment.certs_dir();
+    let simple = !identity.is_empty()
+        && identity
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if simple
+        && certs.join(format!("{identity}.crt")).is_file()
+        && certs.join(format!("{identity}.key")).is_file()
+    {
+        return Ok(());
+    }
+    let mut known: Vec<String> = std::fs::read_dir(&certs)
+        .with_context(|| format!("reading {}", certs.display()))?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".crt")?;
+            certs
+                .join(format!("{stem}.key"))
+                .is_file()
+                .then(|| stem.to_owned())
+        })
+        .collect();
+    known.sort();
+    bail!(
+        "no test certificate {identity:?} in {} (have: {})",
+        certs.display(),
+        known.join(", ")
+    )
+}
+
+/// Write the generated git config for `identity`, returning its path.
+pub(crate) fn write_git_config(deployment: &LocalDeployment, identity: &str) -> Result<PathBuf> {
+    let path = git_config_path(deployment, identity);
+    write_atomic(&path, &git_config(deployment, identity)?)?;
+    Ok(path)
 }
 
 pub(crate) fn generate_client_configs(deployment: &LocalDeployment) -> Result<()> {
@@ -133,7 +203,10 @@ pub(crate) fn generate_client_configs(deployment: &LocalDeployment) -> Result<()
         }
     }
     if read_addr(deployment, Service::Git).is_some() {
-        write_atomic(&git_config_path(deployment), &git_config(deployment)?)?;
+        write_git_config(deployment, DEFAULT_IDENTITY)?;
+        for identity in other_git_identities(deployment) {
+            write_git_config(deployment, &identity)?;
+        }
     }
     Ok(())
 }
@@ -257,11 +330,14 @@ mod tests {
                 ports: Default::default(),
             },
         };
-        assert!(git_config(&deployment).is_err(), "no git server, no config");
+        assert!(
+            git_config(&deployment, DEFAULT_IDENTITY).is_err(),
+            "no git server, no config"
+        );
         std::fs::create_dir_all(deployment.run_dir()).expect("run dir");
         std::fs::write(deployment.run_dir().join("git.addr"), "127.0.0.1:5678\n")
             .expect("git.addr");
-        let config = git_config(&deployment).expect("config");
+        let config = git_config(&deployment, DEFAULT_IDENTITY).expect("config");
         for line in [
             "[http \"https://localhost:5678/\"]",
             "[url \"https://localhost:5678/repos/git/ro/\"]",
@@ -272,5 +348,63 @@ mod tests {
                 "{line:?} missing from:\n{config}"
             );
         }
+    }
+
+    #[test]
+    fn clones_as_another_identity_get_their_own_git_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deployment = LocalDeployment {
+            dir: dir.path().to_path_buf(),
+            state: DeploymentState {
+                version: 1,
+                deployment: "test".to_owned(),
+                binary_mode: BinaryMode::BinDir,
+                buck_mode: None,
+                checkout: None,
+                ports: Default::default(),
+            },
+        };
+        let certs = deployment.certs_dir();
+        std::fs::create_dir_all(&certs).expect("certs dir");
+        for name in ["client0", "client1"] {
+            std::fs::write(certs.join(format!("{name}.crt")), "").expect("crt");
+            std::fs::write(certs.join(format!("{name}.key")), "").expect("key");
+        }
+        std::fs::write(certs.join("root-ca.crt"), "").expect("ca");
+        check_identity(&deployment, "client1").expect("client1 has a certificate");
+        let err = check_identity(&deployment, "nobody").expect_err("no certificate");
+        assert!(
+            err.to_string().contains("(have: client0, client1)"),
+            "the error lists the identities: {err:#}"
+        );
+        assert!(
+            check_identity(&deployment, "../client1").is_err(),
+            "an identity is a plain name"
+        );
+
+        std::fs::create_dir_all(deployment.run_dir()).expect("run dir");
+        std::fs::write(deployment.run_dir().join("git.addr"), "127.0.0.1:5678\n")
+            .expect("git.addr");
+        let path = write_git_config(&deployment, "client1").expect("write");
+        assert_eq!(path, dir.path().join("client/gitconfig-client1"));
+        let config = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            config.contains(&format!(
+                "sslCert = {}",
+                certs.join("client1.crt").display()
+            )),
+            "{config}"
+        );
+        assert_eq!(
+            git_config_path(&deployment, DEFAULT_IDENTITY),
+            dir.path().join("client/gitconfig"),
+            "the default identity keeps the plain name"
+        );
+        std::fs::write(dir.path().join("client/gitconfig-client1.tmp"), "").expect("tmp");
+        assert_eq!(
+            other_git_identities(&deployment),
+            ["client1"],
+            "regenerated at each start, without temporary files"
+        );
     }
 }

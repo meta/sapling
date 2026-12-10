@@ -149,6 +149,7 @@ no socket, so `--wait` and `debug reload` fail while one runs.
 ```sh
 monolode saplingrc REPO      # writes client/<repo>.saplingrc, prints its path
 monolode clone REPO DIR [-- ARGS]   # Sapling for --hg repos, git clone for --git repos
+monolode clone --as client1 REPO DIR   # git: present another test certificate
 monolode scsc log --repo REPO -B main   # scsc with SCS address + cert env set
 eval "$(monolode env)"       # SLAPI/SCS/GIT/LFS/LAND_SERVICE ports + scsc env
 monolode admin ...           # mononoke_admin with the local deployment's config flags
@@ -174,7 +175,9 @@ existing clones. Clones name the repo `monolode:<repo>` (git:
 `monolode:<repo>.git`), and the generated configs map that to the
 server's current port, so clones keep working when a restart has to
 pick a new port. A git clone includes `client/gitconfig`, which holds
-the certificates too. `monolode env` sets the `THRIFT_TLS_*` variables production
+the certificates too; a clone made `--as NAME` presents `certs/NAME.crt`
+instead of `client0` and includes `client/gitconfig-NAME`, regenerated
+with the rest at each start. `monolode env` sets the `THRIFT_TLS_*` variables production
 Sapling also reads, so evaluate it in a subshell rather than your
 working shell.
 
