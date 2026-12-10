@@ -29,6 +29,7 @@ use futures::stream::BoxStream;
 use futures::stream::Stream;
 use futures::stream::StreamExt;
 use tokio::runtime::Builder as RuntimeBuilder;
+use tokio::runtime::Handle;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 /// `block_in_place(f)` is similar to `spawn_blocking(f).await?` but `f` can use references.
@@ -62,6 +63,12 @@ where
     R: Send + 'static,
 {
     RUNTIME.spawn_blocking(func)
+}
+
+/// The runtime's handle, for what must outlive the runtime of the code that
+/// creates it, such as the connections of a client the whole process shares.
+pub fn handle() -> &'static Handle {
+    RUNTIME.handle()
 }
 
 /// Blocks the current thread while waiting for the computation defined by the Future `f`.
