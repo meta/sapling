@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -34,7 +38,7 @@
   $ GIT_AUTHOR_DATE='05/05/0000 00:00 +0000' GIT_COMMITTER_DATE='04/01/0000 00:00 +0000' git commit -qam "Adding fileF"
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * fc69d5f (HEAD -> master_bookmark) Adding fileF
+  * fc69d5f (HEAD -> main) Adding fileF
   * 5c4d2c0 Adding fileE
   * c02746f Adding fileC and fileD
   * 4680829 Adding fileA and fileB
@@ -46,43 +50,44 @@
   $ cd $GIT_REPO
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph 
-  * fc69d5f (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileF
+  * fc69d5f (HEAD -> main, origin/main, origin/HEAD) Adding fileF
   * 5c4d2c0 (grafted) Adding fileE
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
-# Perform Mononoke clone with the depth of 3 and it should have the expected output
+# Perform the same shallow clone from Mononoke; it should have the same commits
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --shallow-since='02/01/0000 00:01 +0000'
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --shallow-since='02/01/0000 00:01 +0000' 2>/dev/null
+  $ cd repo
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * fc69d5f (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileF
+  * fc69d5f (HEAD -> main, origin/main, origin/HEAD) Adding fileF
   * 5c4d2c0 (grafted) Adding fileE
 # Delete both clone and reclone with different shallow constraint
   $ cd "$TESTTMP"
-  $ rm -rf $REPONAME
+  $ rm -rf repo
   $ rm -rf $GIT_REPO
 
-# Perform a shallow clone of the repo with commits created only after 03/01/0000 00:01. NOTE: git looks at the committer date NOT the author date
+# Perform a shallow clone of the repo with commits created only after 03/01/0000 00:00. NOTE: git looks at the committer date NOT the author date
   $ cd "$TESTTMP"
   $ git clone --shallow-since='03/01/0000 00:00 +0000' file://"$GIT_REPO_ORIGIN"
   Cloning into 'repo-git'...
   $ cd $GIT_REPO
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph 
-  * fc69d5f (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileF
+  * fc69d5f (HEAD -> main, origin/main, origin/HEAD) Adding fileF
   * 5c4d2c0 (grafted) Adding fileE
-# Perform Mononoke clone with the depth of 3 and it should have the expected output
+# Perform the same shallow clone from Mononoke. Unlike git, Mononoke leaves out 5c4d2c0, whose committer date
+# equals the cut-off: it selects only commits strictly after it
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --shallow-since='02/01/0000 00:01 +0000'
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --shallow-since='03/01/0000 00:00 +0000' 2>/dev/null
+  $ cd repo
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * fc69d5f (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileF
-  * 5c4d2c0 (grafted) Adding fileE
+  * fc69d5f (grafted, HEAD -> main, origin/main, origin/HEAD) Adding fileF

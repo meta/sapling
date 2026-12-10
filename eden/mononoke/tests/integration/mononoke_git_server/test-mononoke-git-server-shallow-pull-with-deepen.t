@@ -4,19 +4,20 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ export ENABLE_BOOKMARK_CACHE=1
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ MONONOKE_GIT_REPO="${TESTTMP}/repo-git"
-  $ VANILLA_GIT_REPO="${TESTTMP}/vanilla-repo"
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-# Create dummy commit on master_bookmark
+# Create dummy commit on main
   $ git commit -q --allow-empty -m "initial commit" 
 # Create branches R1 and R2
   $ git branch R1
@@ -33,7 +34,6 @@
   $ echo "File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D." > fileD
   $ git add .
   $ git commit -qam "Adding fileC and fileD"
-  $ prev_head=$(git rev-parse HEAD)
 # Create a new branch R3 from R2
   $ git checkout -qb R3
   $ echo "File E.File E.File E.File E.File E.File E.File E.File E.File E.File E.File E.File E.File E.File E.File E.File E." > fileE
@@ -48,8 +48,8 @@
   $ git commit -qam "Adding fileF"
 # Merge commits from R3 into R2
   $ git merge R3 -q
-# Checkout master and add a few more commits to it
-  $ git checkout -q master_bookmark
+# Checkout main and add a few more commits to it
+  $ git checkout -q main
   $ echo "File G.File G.File G.File G.File G.File G.File G.File G.File G.File G.File G.File G.File G.File G.File G.File G." > fileG
   $ git add .
   $ git commit -qam "Adding fileG"
@@ -75,7 +75,7 @@
   | * 47156f5 (R1) Adding fileA and fileB
   * | a9ff5f9 Adding fileC and fileD
   |/  
-  | * 8ca6d2a (HEAD -> master_bookmark) Adding fileJ
+  | * 8ca6d2a (HEAD -> main) Adding fileJ
   | * 7eda99f Adding fileI
   | * 6e43a74 Adding fileH
   | * 99f1ee9 Adding fileG
@@ -84,17 +84,18 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Clone the repo using Mononoke with depth = 2
-  $ quiet git_client clone --depth=2 --no-single-branch $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=2 --no-single-branch 2>/dev/null
+  $ cd repo
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * 8ca6d2a (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileJ
+  * 8ca6d2a (HEAD -> main, origin/main, origin/HEAD) Adding fileJ
   * 7eda99f (grafted) Adding fileI
   * 47156f5 (origin/R1) Adding fileA and fileB
   * 83ef99f (grafted) initial commit
@@ -111,7 +112,7 @@
   $ cd vanilla-repo
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph  
-  * 8ca6d2a (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileJ
+  * 8ca6d2a (HEAD -> main, origin/main, origin/HEAD) Adding fileJ
   * 7eda99f (grafted) Adding fileI
   * 47156f5 (origin/R1) Adding fileA and fileB
   * 83ef99f (grafted) initial commit
@@ -123,10 +124,10 @@
 
 # Pull from Vanilla Git with deepen = 2, which is shallow with depth from the client side instead of server side
   $ cd $TESTTMP/vanilla-repo
-  $ quiet git_client pull --deepen=2
+  $ git pull -q --deepen=2
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * 8ca6d2a (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileJ
+  * 8ca6d2a (HEAD -> main, origin/main, origin/HEAD) Adding fileJ
   * 7eda99f Adding fileI
   * 6e43a74 Adding fileH
   * 99f1ee9 (grafted) Adding fileG
@@ -142,11 +143,11 @@
   * a9ff5f9 Adding fileC and fileD
   * 83ef99f initial commit
 # Pull from Mononoke with deepen = 2, which is shallow with depth from the client side instead of server side
-  $ cd $TESTTMP/$REPONAME
-  $ quiet git_client pull --deepen=2
+  $ cd $TESTTMP/repo
+  $ git pull -q --deepen=2 2>/dev/null
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * 8ca6d2a (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileJ
+  * 8ca6d2a (HEAD -> main, origin/main, origin/HEAD) Adding fileJ
   * 7eda99f Adding fileI
   * 6e43a74 Adding fileH
   * 99f1ee9 (grafted) Adding fileG

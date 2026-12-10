@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -38,7 +42,7 @@
   $ GIT_AUTHOR_DATE='05/05/0000 00:00 +0000' GIT_COMMITTER_DATE='03/01/0000 00:00 +0000' git commit -qam "Adding fileG"
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
-  * 99e0298 (HEAD -> master_bookmark) Adding fileG
+  * 99e0298 (HEAD -> main) Adding fileG
   * 5ca22c0 Adding fileF
   * 287dd20 Adding fileE
   * 72dc9d2 Adding fileC and fileD
@@ -52,7 +56,7 @@
 # Visualize the graph to verify its the right shape. Notice that even though there are multiple commits
 # that are greater than the input timestamp, the repo just contains 99e0298
   $ git log --all --decorate --oneline --graph 
-  * 99e0298 (grafted, HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileG
+  * 99e0298 (grafted, HEAD -> main, origin/main, origin/HEAD) Adding fileG
 
 # Perform a shallow clone of the repo with commit created only after 03/01/0000 00:01
   $ cd "$TESTTMP"
@@ -70,38 +74,39 @@
   Cloning into 'repo-git'...
   $ cd $GIT_REPO
   $ git log --all --decorate --oneline --graph 
-  * 99e0298 (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileG
+  * 99e0298 (HEAD -> main, origin/main, origin/HEAD) Adding fileG
   * 5ca22c0 Adding fileF
   * 287dd20 (grafted) Adding fileE
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Perform Mononoke clone of the repo with commits created only after 02/01/0000 00:01
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --shallow-since='02/01/0000 00:01 +0000'
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --shallow-since='02/01/0000 00:01 +0000' 2>/dev/null
+  $ cd repo
   $ git log --all --decorate --oneline --graph 
-  * 99e0298 (grafted, HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileG
+  * 99e0298 (grafted, HEAD -> main, origin/main, origin/HEAD) Adding fileG
 
 # Perform a Mononoke shallow clone of the repo with commit created only after 01/01/0000 00:01
   $ cd "$TESTTMP"
-  $ rm -rf $REPONAME
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --shallow-since='01/01/0000 00:01 +0000'
-  $ cd $REPONAME
+  $ rm -rf repo
+  $ monolode clone repo repo -- --shallow-since='01/01/0000 00:01 +0000' 2>/dev/null
+  $ cd repo
   $ git log --all --decorate --oneline --graph
-  * 99e0298 (HEAD -> master_bookmark, origin/master_bookmark, origin/HEAD) Adding fileG
+  * 99e0298 (HEAD -> main, origin/main, origin/HEAD) Adding fileG
   * 5ca22c0 Adding fileF
   * 287dd20 (grafted) Adding fileE
 
 # Perform Mononoke clone of the repo with commits created only after 03/01/0000 00:01
   $ cd "$TESTTMP"
-  $ rm -rf $REPONAME
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --shallow-since='03/01/0000 00:01 +0000'
+  $ rm -rf repo
+  $ monolode clone repo repo -- --shallow-since='03/01/0000 00:01 +0000'
   Cloning into 'repo'...
   fatal: expected 'packfile', received '?Failed to generate shallow info
   
@@ -109,7 +114,3 @@
       0: Error in getting ancestors after time during shallow-info
       1: No commits selected for shallow requests with committer time greater than 951868860'
   [128]
-
-#  $ cd $REPONAME
-# Validate that the list of commits returned match the expected output
-#  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort

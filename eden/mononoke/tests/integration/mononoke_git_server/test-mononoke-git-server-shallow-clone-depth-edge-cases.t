@@ -4,23 +4,25 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+#require git
+
 # Test edge cases for shallow clone depth parameter:
 # 1. Depth exceeding history length (should return all commits)
 # 2. Very large depth values
 # 3. Depth=1 on a single commit repository
 # 4. Depth=1 on a repository with only root commit
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
 
 # Setup git repository with 3 commits
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-  $ git checkout -b master 2>/dev/null || true
-
   $ echo "content1" > file1
   $ git add .
   $ git commit -qam "C1: First commit"
@@ -35,10 +37,11 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # ============================================================
 # TEST 1: Shallow clone with depth exceeding history length
@@ -46,7 +49,7 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=10 depth_exceeds_history
+  $ monolode clone repo depth_exceeds_history -- --depth=10 2>/dev/null
   $ cd depth_exceeds_history
 
 # Should have all 3 commits
@@ -69,7 +72,7 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=999999 large_depth
+  $ monolode clone repo large_depth -- --depth=999999 2>/dev/null
   $ cd large_depth
 
 # Should have all 3 commits
@@ -85,7 +88,7 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1 depth_one
+  $ monolode clone repo depth_one -- --depth=1 2>/dev/null
   $ cd depth_one
 
 # Should have exactly 1 commit
@@ -107,7 +110,7 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git clone --depth=10 file://"$GIT_REPO_ORIGIN" vanilla_depth_exceeds
+  $ git clone -q --depth=10 file://"$GIT_REPO_ORIGIN" vanilla_depth_exceeds
 
   $ cd vanilla_depth_exceeds
   $ VANILLA_COUNT=$(git rev-list --count HEAD)
@@ -123,7 +126,7 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=2 depth_two
+  $ monolode clone repo depth_two -- --depth=2 2>/dev/null
   $ cd depth_two
 
 # Should have exactly 2 commits

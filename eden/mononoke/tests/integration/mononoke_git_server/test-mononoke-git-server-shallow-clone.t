@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -14,7 +18,7 @@
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-# Create dummy commit on master_bookmark
+# Create dummy commit on main
   $ git commit -q --allow-empty -m "initial commit" 
 # Create branches R1 and R2
   $ git branch R1
@@ -58,7 +62,7 @@
   | * 47156f5 (R1) Adding fileA and fileB
   * | a9ff5f9 Adding fileC and fileD
   |/  
-  * 83ef99f (master_bookmark) initial commit
+  * 83ef99f (main) initial commit
 
 # Perform a shallow clone of the repo with depth = 1 and list the commits
   $ cd "$TESTTMP"
@@ -93,15 +97,16 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Perform Mononoke clone with the depth of 3 and it should have the expected output
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=3
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=3 2>/dev/null
+  $ cd repo
 # Validate that the list of commits returned match the expected output
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort
   12a34ee8026e5118cf6a2123c94057d1c8f9c5bb commit 
@@ -110,14 +115,14 @@
   9089a8c5d6429a5dfa430d1abefd73234894c4df commit 
   a9ff5f932c4a81f710d754b02e20dcbb8236cc23 commit 
   $ cd "$TESTTMP"
-  $ rm -rf $REPONAME
+  $ rm -rf repo
 
 # Perform Mononoke clone with the depth of 1
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=1 2>/dev/null
+  $ cd repo
 # Validate that the list of commits returned match the expected output
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort
   18a6f40de35ce474e240faa7298ae2b5979751c8 commit 
 # Even though the clone returns a single commit, validate that it contains the entire working copy
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -14,7 +18,7 @@
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-# Create dummy commit on master_bookmark
+# Create dummy commit on main
   $ git commit -q --allow-empty -m "initial commit" 
 # Create branches R1 and R2
   $ git branch R1
@@ -58,7 +62,7 @@
   | * 47156f5 (R1) Adding fileA and fileB
   * | a9ff5f9 Adding fileC and fileD
   |/  
-  * 83ef99f (master_bookmark) initial commit
+  * 83ef99f (main) initial commit
 
 # Perform a shallow clone of the repo with depth = 1 and list the commits
   $ cd "$TESTTMP"
@@ -69,7 +73,7 @@
   18a6f40de35ce474e240faa7298ae2b5979751c8 commit 
 # Even though the shallow clone fetched only the head commit, it would contain the full-working copy data at that
 # commit
-  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep -e tree -e blob | sort 
+  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep -E 'tree|blob' | sort
   0b80b08378adc84a9b2739e414c2d5f8df947286 blob fileC
   4e9bb9e1cf18cbee69fa5b7313565bda3efa56a1 tree 
   5f4d71f75dafdb94c0ba7a13c14c90ecbf486208 blob fileA
@@ -92,20 +96,21 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Perform a similar shallow clone using Mononoke
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=1 2>/dev/null
+  $ cd repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort
   18a6f40de35ce474e240faa7298ae2b5979751c8 commit 
 # Even though the shallow clone fetched only the head commit, it would contain the full-working copy data at that
 # commit
-  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep -e tree -e blob | sort 
+  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep -E 'tree|blob' | sort
   0b80b08378adc84a9b2739e414c2d5f8df947286 blob fileC
   4e9bb9e1cf18cbee69fa5b7313565bda3efa56a1 tree 
   5f4d71f75dafdb94c0ba7a13c14c90ecbf486208 blob fileA
@@ -116,7 +121,7 @@
 
 # Perform a shallow pull of the repo which deeper than the clone (i.e. depth = 3). This should result in
 # unshallowing of the repo at the client
-  $ git_client pull --depth=3 2>/dev/null
+  $ git pull --depth=3 2>/dev/null
   Already up to date.
 # Even though the above pull outputs `Already up to date`, we end up fetching additional commits based on depth
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit

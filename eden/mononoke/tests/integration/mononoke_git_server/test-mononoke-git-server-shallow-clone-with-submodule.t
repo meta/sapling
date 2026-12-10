@@ -4,12 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-Disable Mercurial types as they do not support git submodules
-  $ DISABLED_DERIVED_DATA="filenodes hgchangesets hg_augmented_manifests" setup_common_config blob_files
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO_SUBMODULE="${TESTTMP}/origin/repo-submodule"
-  $ GIT_REPO="${TESTTMP}/repo-git"
 
 # Setup submodule git repository
   $ mkdir -p "$GIT_REPO_SUBMODULE"
@@ -44,24 +47,22 @@ Disable Mercurial types as they do not support git submodules
   done.
   $ git add .
   $ git commit -q -am "Add a new submodule"
-  $ cd "$TESTTMP"
-  $ git clone "$GIT_REPO_ORIGIN"
-  Cloning into 'repo-git'...
-  done.
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
-# Perform a shallow clone of the repo with depth = 2 and list the commits. This should work because the submodule is not
-# present at this depth
+# Shallow clones at depth 2 and 1 both work although the tip commit has a submodule
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=2
-  $ rm -rf $REPONAME
-
-# Perform a shallow clone of the repo with depth = 1 and list the commits. This should fail because we try to fetch the
-# size of the submodule
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1
+  $ monolode clone repo depth2 -- --depth=2 2>/dev/null
+  $ git -C depth2 rev-list --count HEAD
+  2
+  $ monolode clone repo depth1 -- --depth=1 2>/dev/null
+  $ git -C depth1 rev-list --count HEAD
+  1
+  $ git -C depth1 ls-tree --format='%(objectmode) %(objecttype) %(path)' HEAD repo-submodule
+  160000 commit repo-submodule

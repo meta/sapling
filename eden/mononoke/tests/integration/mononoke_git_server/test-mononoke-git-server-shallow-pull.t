@@ -4,10 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ export ENABLE_BOOKMARK_CACHE=1
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -15,7 +18,7 @@
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-# Create dummy commit on master_bookmark
+# Create dummy commit on main
   $ git commit -q --allow-empty -m "initial commit" 
 # Create branches R1 and R2
   $ git branch R1
@@ -32,14 +35,13 @@
   $ echo "File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D.File D." > fileD
   $ git add .
   $ git commit -qam "Adding fileC and fileD"
-  $ prev_head=$(git rev-parse HEAD)
 
 # Visualize the graph to verify its the right shape
   $ git log --all --decorate --oneline --graph
   * 47156f5 (R1) Adding fileA and fileB
   | * a9ff5f9 (HEAD -> R2) Adding fileC and fileD
   |/  
-  * 83ef99f (master_bookmark) initial commit
+  * 83ef99f (main) initial commit
 
 # Clone the repo with the changes made so far
   $ cd "$TESTTMP"
@@ -48,13 +50,14 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Clone the repo using Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
+  $ monolode clone repo repo 2>/dev/null
 
 # Add more changes to the origin repo
   $ cd "$GIT_REPO_ORIGIN"
@@ -85,12 +88,12 @@
   | * 47156f5 (R1) Adding fileA and fileB
   * | a9ff5f9 Adding fileC and fileD
   |/  
-  * 83ef99f (master_bookmark) initial commit
+  * 83ef99f (main) initial commit
 
 # Perform a shallow pull of the repo with depth = 2 and list the commits. Commit 12a34ee should NOT be present
 # since it exists at depth=3 and the client did not already have it after the clone
   $ cd $GIT_REPO
-  $ quiet git pull --depth=2
+  $ git pull -q --depth=2
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort
   18a6f40de35ce474e240faa7298ae2b5979751c8 commit 
   47156f5aa75771131c092593377d7e74d0c38baa commit 
@@ -99,13 +102,14 @@
   9089a8c5d6429a5dfa430d1abefd73234894c4df commit 
   a9ff5f932c4a81f710d754b02e20dcbb8236cc23 commit 
 # Capture the list of objects in the repo
-  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list 
+  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
 
-# Pull the latest changes from Mononoke and verify we get the same end state
-  $ cd $GIT_REPO
-# Wait for the warm bookmark cache to catch up with the latest changes
-  $ wait_for_git_bookmark_move HEAD $prev_head
-  $ quiet git_client pull --depth=2
+# Import the new commits into Mononoke, pull them into the Mononoke clone at the same depth, and verify we get
+# the same end state
+  $ cd "$TESTTMP"
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
+  $ cd "$TESTTMP/repo"
+  $ git pull -q --depth=2 2>/dev/null
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort
   18a6f40de35ce474e240faa7298ae2b5979751c8 commit 
   47156f5aa75771131c092593377d7e74d0c38baa commit 
@@ -116,4 +120,4 @@
 # Capture the list of objects in the repo
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/new_object_list
 # Validate that the objects match
-  $ diff -w $TESTTMP/new_object_list $TESTTMP/object_list
+  $ diff -u $TESTTMP/new_object_list $TESTTMP/object_list

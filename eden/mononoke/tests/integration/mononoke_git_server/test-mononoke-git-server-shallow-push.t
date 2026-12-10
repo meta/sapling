@@ -4,17 +4,20 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ GIT_REPO="${TESTTMP}/repo-git"
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-# Create dummy commit on master
+# Create dummy commit on main
   $ git commit -q --allow-empty -m "initial commit" 
 # Create branches R1 and R2
   $ git branch R1
@@ -48,23 +51,20 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Perform Mononoke clone with the depth of 1
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1
+  $ monolode clone repo repo -- --depth=1 2>/dev/null
 # Push to Mononoke from shallow cloned repo
-  $ cd $REPONAME
-  $ current_head=$(git rev-parse HEAD)
+  $ cd repo
   $ echo "newly added file" > new_file
   $ git add .
   $ git commit -qam "Commit with newly added file"
-  $ git_client push origin --all
+  $ git push origin --all
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
      18a6f40..3b8e8f3  R2 -> R2

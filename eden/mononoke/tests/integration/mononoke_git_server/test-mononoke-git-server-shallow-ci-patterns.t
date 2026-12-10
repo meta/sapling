@@ -4,6 +4,9 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+#require git
+
 # Test common CI/CD workflow patterns with shallow clones.
 # These are realistic scenarios that developers and CI systems encounter.
 #
@@ -13,16 +16,16 @@
 # 3. Shallow clone with specific commit checkout
 # 4. Shallow clone comparison with vanilla Git
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
 
 # Setup git repository simulating a real project
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-  $ git checkout -b master 2>/dev/null || true
 
 # Create initial project structure
   $ echo '{"name": "test-project", "version": "1.0.0"}' > package.json
@@ -58,15 +61,16 @@
   $ git add .
   $ git commit -qam "Add divide function"
 
-# Go back to master
-  $ git checkout -q master
+# Go back to main
+  $ git checkout -q main
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # ============================================================
 # TEST 1: CI pattern - shallow clone then fetch PR branch
@@ -74,7 +78,7 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1 ci_checkout
+  $ monolode clone repo ci_checkout -- --depth=1 2>/dev/null
   $ cd ci_checkout
 
 # Verify shallow clone
@@ -82,7 +86,7 @@
   1
 
 # Fetch the feature branch (PR branch)
-  $ git_client fetch origin refs/heads/feature/new-multiply:refs/heads/feature/new-multiply 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/feature/new-multiply:refs/heads/feature/new-multiply 2>&1 | grep -v "^remote:"
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
    * [new branch]      feature/new-multiply -> feature/new-multiply
 
@@ -104,19 +108,19 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1 multi_fetch
+  $ monolode clone repo multi_fetch -- --depth=1 2>/dev/null
   $ cd multi_fetch
 
 # First fetch
-  $ git_client fetch 2>&1 | grep -E "error|fatal" || echo "fetch 1 OK"
+  $ git fetch 2>&1 | grep -E "error|fatal" || echo "fetch 1 OK"
   fetch 1 OK
 
 # Second fetch (should be no-op)
-  $ git_client fetch 2>&1 | grep -E "error|fatal" || echo "fetch 2 OK"
+  $ git fetch 2>&1 | grep -E "error|fatal" || echo "fetch 2 OK"
   fetch 2 OK
 
 # Third fetch
-  $ git_client fetch 2>&1 | grep -E "error|fatal" || echo "fetch 3 OK"
+  $ git fetch 2>&1 | grep -E "error|fatal" || echo "fetch 3 OK"
   fetch 3 OK
 
 # Still have 1 commit
@@ -129,11 +133,11 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=10 specific_commit
+  $ monolode clone repo specific_commit -- --depth=10 2>/dev/null
   $ cd specific_commit
 
 # Get a commit hash from history
-  $ SPECIFIC_COMMIT=$(git log --oneline | grep "Add math" | cut -d' ' -f1)
+  $ SPECIFIC_COMMIT=$(git log --format=%h --grep="Add math")
 
 # Checkout specific commit
   $ git checkout -q $SPECIFIC_COMMIT
@@ -150,10 +154,10 @@
   $ cd "$TESTTMP"
 
 # Vanilla Git shallow clone
-  $ quiet git clone --depth=2 file://"$GIT_REPO_ORIGIN" vanilla_shallow
+  $ git clone -q --depth=2 file://"$GIT_REPO_ORIGIN" vanilla_shallow
 
 # Mononoke shallow clone
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=2 mononoke_shallow
+  $ monolode clone repo mononoke_shallow -- --depth=2 2>/dev/null
 
 # Compare commit counts
   $ cd vanilla_shallow && VANILLA_COUNT=$(git rev-list --count HEAD) && cd ..
@@ -163,5 +167,5 @@
   commit counts match
 
 # Compare file content at HEAD
-  $ diff <(cd vanilla_shallow && cat package.json) <(cd mononoke_shallow && cat package.json) && echo "package.json matches"
+  $ diff vanilla_shallow/package.json mononoke_shallow/package.json && echo "package.json matches"
   package.json matches

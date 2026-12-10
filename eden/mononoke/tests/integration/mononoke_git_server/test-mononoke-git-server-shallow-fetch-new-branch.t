@@ -4,6 +4,9 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+#require git
+
 # Test shallow clone followed by fetching additional branches.
 # This simulates CI patterns where you clone one branch then fetch others.
 #
@@ -12,16 +15,16 @@
 # 2. Shallow clone, then fetch a branch that extends from within shallow history
 # 3. Shallow clone with --single-branch, then fetch additional branches
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
 
 # Setup git repository with multiple branches from the start
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-  $ git checkout -b master 2>/dev/null || true
 
   $ echo "content1" > file1
   $ git add .
@@ -61,8 +64,8 @@
   $ git add .
   $ git commit -qam "FC4: Feature from C4"
 
-# Go back to master
-  $ git checkout -q master
+# Go back to main
+  $ git checkout -q main
 
 # Visualize the graph
   $ git log --all --oneline --graph | head -10
@@ -77,10 +80,11 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # ============================================================
 # TEST 1: Shallow clone default branch, then fetch feature branch from tip
@@ -88,10 +92,10 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=2
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=2 2>/dev/null
+  $ cd repo
 
-# Verify we have exactly 2 commits on master
+# Verify we have exactly 2 commits on main
   $ git rev-list --count HEAD
   2
 
@@ -99,12 +103,12 @@
   $ test -f .git/shallow && echo "shallow clone confirmed"
   shallow clone confirmed
 
-# Initially we only have master
+# Initially we only have main
   $ git branch -a | grep feature || echo "no feature branches"
   no feature branches
 
 # Fetch the feature branch that extends from tip
-  $ git_client fetch origin refs/heads/feature_from_tip:refs/heads/feature_from_tip 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/feature_from_tip:refs/heads/feature_from_tip 2>&1 | grep -v "^remote:"
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
    * [new branch]      feature_from_tip -> feature_from_tip
 
@@ -125,7 +129,7 @@
 # feature_from_c4 branches from C4, which is in our depth=2 history
 # ============================================================
 
-  $ git_client fetch origin refs/heads/feature_from_c4:refs/heads/feature_from_c4 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/feature_from_c4:refs/heads/feature_from_c4 2>&1 | grep -v "^remote:"
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
    * [new branch]      feature_from_c4 -> feature_from_c4
 
@@ -146,18 +150,18 @@
 # ============================================================
 
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=2 --single-branch single_then_all
+  $ monolode clone repo single_then_all -- --depth=2 --single-branch 2>/dev/null
   $ cd single_then_all
 
-# Initially only master
-  $ git branch -a | grep -c origin
+# Initially only main
+  $ git branch -a | grep origin | wc -l
   2
 
 # Fetch all branches explicitly
-  $ git_client fetch origin refs/heads/feature_from_c4:refs/heads/feature_from_c4 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/feature_from_c4:refs/heads/feature_from_c4 2>&1 | grep -v "^remote:"
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
    * [new branch]      feature_from_c4 -> feature_from_c4
-  $ git_client fetch origin refs/heads/feature_from_tip:refs/heads/feature_from_tip 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/feature_from_tip:refs/heads/feature_from_tip 2>&1 | grep -v "^remote:"
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
    * [new branch]      feature_from_tip -> feature_from_tip
 
@@ -169,6 +173,6 @@
 # TEST 4: Count total branches after all fetches in original clone
 # ============================================================
 
-  $ cd "$TESTTMP/$REPONAME"
+  $ cd "$TESTTMP/repo"
   $ git branch | wc -l
   3

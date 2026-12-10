@@ -4,10 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-# Preserve gitlinks; Mercurial-derived types cannot represent them.
-  $ DISABLED_DERIVED_DATA="filenodes hgchangesets hg_augmented_manifests" setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ ORIGIN="$TESTTMP/origin"
   $ mkdir "$ORIGIN"
   $ cd "$ORIGIN"
@@ -36,48 +39,49 @@
   $ git symbolic-ref HEAD refs/heads/gitlink-tip
 
   $ cd "$TESTTMP"
-  $ quiet gitimport "$ORIGIN" --generate-bookmarks full-repo
-  $ mononoke_git_service
+  $ gitimport -R repo --log-level WARN "$ORIGIN" --generate-bookmarks full-repo
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Read only explicit indexes in the small generated repositories. Keep packs so
 # new entries cannot be hidden by automatic repacking or unpacking.
   $ pack_objects () {
-  >   for idx in "$1"/.git/objects/pack/*.idx; do git show-index < "$idx"; done | awk '{print $2}' | sort -u
+  >   for idx in $1/.git/objects/pack/*.idx; do git show-index < "$idx"; done | grep -o -E '[0-9a-f]{40}' | sort -u
   > }
   $ new_pack_objects () {
-  >   for idx in "$1"/.git/objects/pack/*.idx; do
-  >     if ! grep -Fxq "$idx" "$2"; then git show-index < "$idx"; fi
-  >   done | awk '{print $2}' | sort -u
+  >   for idx in $1/.git/objects/pack/*.idx; do
+  >     if ! grep -q "^$idx\$" "$2"; then git show-index < "$idx"; fi
+  >   done | grep -o -E '[0-9a-f]{40}' | sort -u
   > }
   $ check_case () {
   >   branch="$1"
   >   native="$TESTTMP/native-$branch"
   >   mono="$TESTTMP/mono-$branch"
-  >   quiet git -c gc.auto=0 clone --no-checkout --no-tags --depth=1 --branch "$branch" "file://$ORIGIN" "$native" || return 1
-  >   quiet git_client -c gc.auto=0 clone --no-checkout --no-tags --depth=1 --branch "$branch" "$MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git" "$mono" || return 1
+  >   git clone -q -c gc.auto=0 --no-checkout --no-tags --depth=1 --branch "$branch" "file://$ORIGIN" "$native" || return 1
+  >   monolode clone repo "$mono" -- -c gc.auto=0 --no-checkout --no-tags --depth=1 --branch "$branch" 2>/dev/null || return 1
   >   for repo in "$native" "$mono"; do
   >     git -C "$repo" config gc.auto 0
   >     git -C "$repo" config maintenance.auto false
   >     git -C "$repo" config fetch.unpackLimit 1
-  >     printf '%s\n' "$repo"/.git/objects/pack/*.idx > "$repo.before-packs"
+  >     printf '%s\n' $repo/.git/objects/pack/*.idx > "$repo.before-packs"
   >     pack_objects "$repo" > "$repo.before-objects"
-  >     grep -Fxq "$STABLE" "$repo.before-objects" || return 1
+  >     grep -q "^$STABLE\$" "$repo.before-objects" || return 1
   >     if test "$branch" = historical-tip || test "$branch" = gitlink-tip; then
-  >       if grep -Fxq "$HISTORICAL" "$repo.before-objects"; then return 1; fi
+  >       if grep -q "^$HISTORICAL\$" "$repo.before-objects"; then return 1; fi
   >     fi
   >   done
-  >   quiet git -C "$native" fetch --no-tags --deepen=10 origin "$branch" || return 1
-  >   quiet git_client -C "$mono" fetch --no-tags --deepen=10 origin "$branch" || return 1
+  >   git -C "$native" fetch -q --no-tags --deepen=10 origin "$branch" || return 1
+  >   git -C "$mono" fetch -q --no-tags --deepen=10 origin "$branch" 2>/dev/null || return 1
   >   for repo in "$native" "$mono"; do
   >     new_pack_objects "$repo" "$repo.before-packs" > "$repo.new-objects"
-  >     test -s "$repo.new-objects" || return 1
-  >     if grep -Fxq "$STABLE" "$repo.new-objects"; then return 1; fi
+  >     grep -q . "$repo.new-objects" || return 1
+  >     if grep -q "^$STABLE\$" "$repo.new-objects"; then return 1; fi
   >     if test "$branch" = historical-tip || test "$branch" = gitlink-tip; then
-  >       grep -Fxq "$HISTORICAL" "$repo.new-objects" || return 1
+  >       grep -q "^$HISTORICAL\$" "$repo.new-objects" || return 1
   >     fi
   >     git -C "$repo" remote set-url origin "$TESTTMP/nonexistent-remote"
   >     GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "$HISTORICAL" || return 1
-  >     quiet env GIT_NO_LAZY_FETCH=1 git -C "$repo" fsck --strict || return 1
+  >     GIT_NO_LAZY_FETCH=1 git -C "$repo" fsck --strict > /dev/null 2>&1 || return 1
   >     GIT_NO_LAZY_FETCH=1 git -C "$repo" rev-list --parents HEAD > "$repo.graph" || return 1
   >   done
   >   diff "$native.graph" "$mono.graph" || return 1

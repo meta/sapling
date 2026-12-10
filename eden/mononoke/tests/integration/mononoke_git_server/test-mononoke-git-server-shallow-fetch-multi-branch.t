@@ -4,6 +4,9 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+#require git
+
 # Test for shallow fetch with multiple branches, including diverged branches.
 # This tests both linear history AND non-linear (diverged) branches:
 #
@@ -12,7 +15,7 @@
 #
 # Commit graph structure:
 #
-#   Main:     C1 -- C2 -- C3 -- C4 -- C5 -- C6 -- C7 (HEAD/master)
+#   Main:     C1 -- C2 -- C3 -- C4 -- C5 -- C6 -- C7 (HEAD/main)
 #              |     |     |     |
 #              |     |     |     +-- mid_branch (points to C4)
 #              |     |     +-------- ancient_branch (points to C3)
@@ -28,18 +31,16 @@
 # 1. Linear branches pointing to various commits below the boundary
 # 2. Diverged branches that have their own commits not in main's history
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ GIT_REPO="${TESTTMP}/repo-git"
 
 # Setup git repository with linear history
   $ mkdir -p "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
   $ git init -q
-# Force the initial branch to be called master for consistency
-  $ git checkout -b master 2>/dev/null || true
 
 # Create main branch with 7 commits
   $ echo "content1" > file1
@@ -85,7 +86,6 @@
 
 # Create diverged hotfix branch from C1 with its own commits
 # Use git checkout -b to create and switch to the branch
-  $ git checkout -q master
   $ git checkout -q -b hotfix_branch $COMMIT1
   $ echo "hotfix1" > hotfix_file1
   $ git add .
@@ -96,7 +96,6 @@
   $ HOTFIX_HEAD=$(git rev-parse HEAD)
 
 # Create diverged release branch from C3 with its own commits
-  $ git checkout -q master
   $ git checkout -q -b release_branch $COMMIT3
   $ echo "release1" > release_file1
   $ git add .
@@ -106,11 +105,11 @@
   $ git commit -qam "R2: Second release commit"
   $ RELEASE_HEAD=$(git rev-parse HEAD)
 
-# Go back to master to leave repo in clean state for gitimport
-  $ git checkout -q master
+# Go back to main to leave repo in clean state for gitimport
+  $ git checkout -q main
 
 # Verify we have correct branch structure
-  $ git log --oneline master | wc -l
+  $ git log --oneline main | wc -l
   7
   $ git log --oneline hotfix_branch | wc -l
   3
@@ -119,24 +118,20 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Enable the JustKnob for blocking indirect unshallow fetch
-  $ merge_just_knobs <<EOF
-  > {
-  >   "bools": {
-  >     "scm/mononoke:git_block_indirect_unshallow_fetch": true
-  >   }
-  > }
-  > EOF
+  $ monolode knobs set scm/mononoke:git_block_indirect_unshallow_fetch true
+  set scm/mononoke:git_block_indirect_unshallow_fetch (bools)
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Shallow clone with depth=1 (gets C7 only)
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=1 2>/dev/null
+  $ cd repo
 
 # Verify we have exactly 1 commit
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | wc -l
@@ -153,7 +148,7 @@
 # meaning the client is trying to indirectly unshallow the repo.
 # ============================================================
 
-  $ git_client fetch origin refs/heads/oldest_branch:refs/heads/oldest_branch 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/oldest_branch:refs/heads/oldest_branch 2>&1 | grep -v "^remote:"
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:
@@ -165,7 +160,7 @@
 # This should FAIL for the same reason as TEST 1.
 # ============================================================
 
-  $ git_client fetch origin refs/heads/older_branch:refs/heads/older_branch 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/older_branch:refs/heads/older_branch 2>&1 | grep -v "^remote:"
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:
@@ -177,7 +172,7 @@
 # This should FAIL for the same reason as TEST 1.
 # ============================================================
 
-  $ git_client fetch origin refs/heads/ancient_branch:refs/heads/ancient_branch 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/ancient_branch:refs/heads/ancient_branch 2>&1 | grep -v "^remote:"
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:
@@ -189,7 +184,7 @@
 # This should FAIL for the same reason as TEST 1.
 # ============================================================
 
-  $ git_client fetch origin refs/heads/mid_branch:refs/heads/mid_branch 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/mid_branch:refs/heads/mid_branch 2>&1 | grep -v "^remote:"
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:
@@ -206,7 +201,7 @@
 # that are ancestors of the shallow boundary.
 # ============================================================
 
-  $ git_client fetch origin refs/heads/hotfix_branch:refs/heads/hotfix_branch 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/hotfix_branch:refs/heads/hotfix_branch 2>&1 | grep -v "^remote:"
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:
@@ -221,7 +216,7 @@
 # commits (C1, C2, C3) below the shallow boundary.
 # ============================================================
 
-  $ git_client fetch origin refs/heads/release_branch:refs/heads/release_branch 2>&1 | grep -v "^remote:"
+  $ git fetch origin refs/heads/release_branch:refs/heads/release_branch 2>&1 | grep -v "^remote:"
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:

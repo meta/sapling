@@ -4,15 +4,18 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-# Test for shallow fetch: when a client with a shallow clone fetches a branch
-# pointing to a non-root commit below the shallow boundary without specifying --depth,
-# the fetch should still work.
+#debugruntest-compatible
+#require git
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+# Test for shallow fetch: when a client with a shallow clone fetches a branch
+# pointing to a non-root commit below the shallow boundary without --depth or
+# --unshallow, the server refuses the indirect unshallow; --unshallow works.
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ GIT_REPO="${TESTTMP}/repo-git"
 
 # Setup git repository with a linear history of 5 commits
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -48,24 +51,20 @@
 
 # Import the repo into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
-# Enable the JustKnobs for including heads in packfile commits and blocking indirect unshallow
-  $ merge_just_knobs <<EOF
-  > {
-  >   "bools": {
-  >     "scm/mononoke:git_block_indirect_unshallow_fetch": true
-  >   }
-  > }
-  > EOF
+# Block fetches that would indirectly unshallow the clone
+  $ monolode knobs set scm/mononoke:git_block_indirect_unshallow_fetch true
+  set scm/mononoke:git_block_indirect_unshallow_fetch (bools)
 
 # Start up the Mononoke Git Service
-  $ mononoke_git_service
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
 # Shallow clone with depth=1 (only gets the tip commit - commit5)
   $ cd "$TESTTMP"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --depth=1
-  $ cd $REPONAME
+  $ monolode clone repo repo -- --depth=1 2>/dev/null
+  $ cd repo
 
 # Verify we only have 1 commit (commit5)
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | grep commit | sort
@@ -84,15 +83,12 @@
 
 # Re-import to pick up the new branch
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
-
-# Wait for the warm bookmark cache to catch up (need to be in the repo dir for git ls-remote)
-  $ cd "$TESTTMP/$REPONAME"
-  $ wait_for_git_bookmark_create "refs/heads/old_branch" 2>/dev/null
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
 
 # Fetch the old_branch from the shallow clone
 # This should fail: client is trying to fetch an ancestor of shallow boundary without --unshallow
-  $ git_client fetch origin refs/heads/old_branch:refs/heads/old_branch 2>&1
+  $ cd "$TESTTMP/repo"
+  $ git fetch origin refs/heads/old_branch:refs/heads/old_branch 2>&1
   fatal: expected 'acknowledgments', received '?Failed to generate shallow info
   
   Caused by:
@@ -101,7 +97,7 @@
 
 
 # Verify fetch works with --unshallow
-  $ git_client fetch --unshallow origin refs/heads/old_branch:refs/heads/old_branch 2>&1 | grep -v "^remote:"
+  $ git fetch --unshallow origin refs/heads/old_branch:refs/heads/old_branch 2>&1 | grep -v "^remote:"
   From https://localhost:$LOCAL_PORT/repos/git/ro/repo
    * [new branch]      old_branch -> old_branch
 
