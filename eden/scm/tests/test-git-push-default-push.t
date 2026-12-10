@@ -52,3 +52,36 @@ and --rebase is an error
   $ sl push -q -r . --to main --rebase
   abort: Git pushes never rebase, so --rebase is not supported
   [255]
+
+:pushurl is used for Git pushes when defined
+
+  $ git init -q --bare -b main "$TESTTMP/repo-pushurl.git"
+  $ cat >> .sl/config << EOF
+  > [paths]
+  > default:pushurl = file://$TESTTMP/repo-pushurl.git
+  > EOF
+  $ echo 2 >> testfile
+  $ sl commit -m third
+  $ sl push -q -r . --to main --create
+
+The push went to the :pushurl repo, not the 'default' repo:
+
+  $ GIT_DIR="$TESTTMP/repo-pushurl.git" git log -1 --pretty=%s
+  third
+
+  $ GIT_DIR="$TESTTMP/repo-1.git" git log -1 --pretty=%s
+  second
+
+Pull still uses the main 'default' URL, not :pushurl:
+
+  $ cd ..
+  $ git clone -q "$TESTTMP/repo-1.git" other-repo
+  $ cd other-repo
+  $ echo other > otherfile
+  $ git add otherfile
+  $ git commit -q -m othercommit
+  $ git push -q origin main
+  $ cd ../client-repo
+  $ sl pull -q
+  $ sl log -r remote/main -T '{desc}\n'
+  othercommit
