@@ -63,16 +63,17 @@ One of these at `init` time, recorded in `binaries.txt`:
   the current binaries without rebuilding. Both save Monolode itself
   too (every other mode leaves a `bin/monolode` symlink).
 - `--prod` — fetch the production `fbpkg` packages and mount them
-  with squashfuse under `fbpkg/<name>/mnt`; the one-shot tools are
-  still Buck-built (they have no packages), and there are no LFS or
-  land service packages, so a `--prod` deployment has neither. `binaries refresh`
+  with squashfuse under `fbpkg/<name>/mnt`; the one-shot tools
+  (admin, testtool, scsc, gitimport, gitexport) are still Buck-built,
+  and there are no LFS or land service packages, so a `--prod`
+  deployment has neither. `binaries refresh`
   fetches every package, and unmounts every image it replaces,
   before swapping any, so a failure leaves the old binaries running.
-- `--bin-dir DIR` — use binaries already in a directory. `lfs_server`
-  and `land_service` may be absent (the land service does not exist
-  in open-source builds).
+- `--bin-dir DIR` — use binaries already in a directory. `lfs_server`,
+  `land_service`, `gitimport` and `gitexport` may be absent (the land
+  service does not exist in open-source builds).
 - `--binaries-file FILE` — read `name=path` lines from a file. As
-  with `--bin-dir`, `lfs_server` and `land_service` may be absent.
+  with `--bin-dir`, the optional binaries may be absent.
 
 Buck builds default to `@fbcode//mode/opt`. `--oss` selects
 `@fbcode//mode/dev-rust-oss`, `--dev` selects `@fbcode//mode/dev`,
@@ -152,6 +153,8 @@ monolode scsc log --repo REPO -B main   # scsc with SCS address + cert env set
 eval "$(monolode env)"       # SLAPI/SCS/GIT/LFS/LAND_SERVICE ports + scsc env
 monolode admin ...           # mononoke_admin with the local deployment's config flags
 monolode testtool drawdag -R repo --derive-all
+monolode gitimport -R REPO GIT_REPO_PATH full-repo   # import a local git repo
+monolode gitexport -R REPO -B main -p PATH -o OUT    # export paths as a git bundle
 monolode logs [-f] SERVICE
 monolode port SERVICE        # the port SERVICE is bound to
 monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
@@ -191,7 +194,11 @@ tests use the local server's commit cloud only when they opt in with
 keeps commit cloud inside `$TESTTMP`, and automatic backup is off.
 
 `admin` and `testtool` run at `--log-level WARN` unless the arguments
-pass `--log-level` or `--debug`. `debug scs bookmark-wait` polls SCS until the
+pass `--log-level` or `--debug`; `gitimport` and `gitexport` keep INFO,
+where they report what they imported. `gitimport` also gets
+`--git-command-path` (`git.real` where the host has it, else `git`) and
+the test client certificate for LFS servers, unless the arguments set
+them. The repo is always named in the arguments (`-R REPO`). `debug scs bookmark-wait` polls SCS until the
 bookmark exists (at `COMMIT`, if given) and prints where it points.
 
 `--hg` names the Mononoke commit-identity scheme (RawCommitIdentity
@@ -221,8 +228,8 @@ A Mononoke integration test can drive a local deployment instead of
 sourcing `library.sh`. Mark it `#debugruntest-compatible`; the test
 runner then provides `monolode` (with `MONOLODE_DIR` set to
 `$TESTTMP/deployment` and the staged binaries, certificates and
-JustKnobs passed through) and `scsc`, `testtool`, `admin` and
-`testtool_drawdag` commands that run through Monolode. External tools
+JustKnobs passed through) and `scsc`, `testtool`, `admin`, `gitimport`,
+`gitexport` and `testtool_drawdag` commands that run through Monolode. External tools
 need `#require` (for example `#require git`), and HTTP requests use
 the runner's `sslcurlas`. The test group's BUCK `deps` decide which
 binaries are staged, and so which services its tests can start;

@@ -47,7 +47,13 @@ MONOLODE_ENVVARS = [
     "MONONOKE_ADMIN",
     "MONONOKE_TESTTOOL",
     "SCS_CLIENT",
+    "MONONOKE_GITIMPORT",
+    "MONONOKE_GITEXPORT",
 ]
+
+# Monolode subcommands that run a tool, which takes the rest of the
+# command line after `--`.
+TOOLS = ("admin", "testtool", "scsc", "gitimport", "gitexport")
 
 # Set by the network-isolated test wrapper so that Configerator reads fail
 # fast instead of waiting for a proxy the namespace lacks. A test's
@@ -133,7 +139,7 @@ def setup_monolode(t: TestTmp):
         merged = stderr is stdout
         # For a tool, `--` hands the rest to it untouched, so a tool option
         # never reaches Monolode's own parser.
-        dashes = ["--"] if subcommand[0] in ("admin", "testtool", "scsc") else []
+        dashes = ["--"] if subcommand[0] in TOOLS else []
         proc = subprocess.run(
             [monolode, subcommand[0], *dashes, *subcommand[1:], *args],
             input=stdin.read(),
@@ -161,6 +167,16 @@ def setup_monolode(t: TestTmp):
         args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
     ) -> int:
         return run(["admin"], args, stdin, stdout, stderr, env)[0]
+
+    def gitimport(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        return run(["gitimport"], args, stdin, stdout, stderr, env)[0]
+
+    def gitexport(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        return run(["gitexport"], args, stdin, stdout, stderr, env)[0]
 
     def testtool_drawdag(
         args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
@@ -218,7 +234,15 @@ url=https://localhost:{port}/edenapi/
             )
         return 0
 
-    for command in [scsc, testtool, admin, testtool_drawdag, monolode_newserver]:
+    for command in [
+        scsc,
+        testtool,
+        admin,
+        gitimport,
+        gitexport,
+        testtool_drawdag,
+        monolode_newserver,
+    ]:
         t.command(command)
 
 

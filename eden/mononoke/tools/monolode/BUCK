@@ -38,6 +38,8 @@ cram_test(
         "MONOLODE_TEST_CERTS": "$(location //eden/mononoke/tests/integration/certs:oss_test_certs)"
         if rust_oss.is_oss_build()
         else "$(location //eden/mononoke/tests/integration/certs/facebook:test_certs)",
+        "MONOLODE_TEST_GITEXPORT": "$(exe_target //eden/mononoke/git/gitexport:gitexport)",
+        "MONOLODE_TEST_GITIMPORT": "$(exe_target //eden/mononoke/git/gitimport:gitimport)",
         "MONOLODE_TEST_GIT_SERVER": "$(exe_target //eden/mononoke/servers/git/git_server:git_server)",
         "MONOLODE_TEST_JUST_KNOBS": "$(location //eden/mononoke/common/mononoke_macros:test_just_knobs)",
         "MONOLODE_TEST_LAND_SERVICE": "$(exe_target //eden/mononoke/servers/land_service:land_service)",

@@ -108,13 +108,19 @@ impl LocalDeployment {
         if let Some(path) = self.binaries()?.remove(&binary) {
             return Ok(path);
         }
-        if self.state.binary_mode == BinaryMode::Env {
-            bail!(
+        match self.state.binary_mode {
+            BinaryMode::Env => bail!(
                 "no {binary} binary: this test group does not stage it ({}); add it to the group's deps in BUCK",
                 binary.staged_var()
-            );
+            ),
+            // A deployment built before the binary was added to the build.
+            BinaryMode::Buck | BinaryMode::Save | BinaryMode::Prod => {
+                bail!("no {binary} binary in binaries.txt; `monolode binaries refresh` builds it")
+            }
+            BinaryMode::BinDir | BinaryMode::File => {
+                bail!("no {binary} binary in binaries.txt")
+            }
         }
-        bail!("no {binary} binary in binaries.txt")
     }
     pub(crate) fn save_state(&self) -> Result<()> {
         let text = serde_json::to_string_pretty(&self.state)?;
@@ -159,13 +165,18 @@ pub(crate) enum Binary {
     Admin,
     Testtool,
     Scsc,
+    Gitimport,
+    Gitexport,
 }
 
 impl Binary {
     /// Whether a `--bin-dir` or `--binaries-file` may omit it: the
-    /// on-request-only services.
+    /// on-request-only services and the git import/export tools.
     pub(crate) fn is_optional(self) -> bool {
-        matches!(self, Self::LfsServer | Self::LandService)
+        matches!(
+            self,
+            Self::LfsServer | Self::LandService | Self::Gitimport | Self::Gitexport
+        )
     }
 
     /// The variable the Mononoke integration-test runner stages it in.
@@ -182,6 +193,8 @@ impl Binary {
             Self::Admin => "MONONOKE_ADMIN",
             Self::Testtool => "MONONOKE_TESTTOOL",
             Self::Scsc => "SCS_CLIENT",
+            Self::Gitimport => "MONONOKE_GITIMPORT",
+            Self::Gitexport => "MONONOKE_GITEXPORT",
         }
     }
 }
@@ -533,6 +546,14 @@ mod tests {
                 .to_string(),
             "no git_server binary in binaries.txt",
             "outside tests the message names no test machinery"
+        );
+        assert_eq!(
+            deployment(BinaryMode::Buck)
+                .binary(Binary::Gitimport)
+                .expect_err("built before gitimport was")
+                .to_string(),
+            "no gitimport binary in binaries.txt; `monolode binaries refresh` builds it",
+            "a build mode can obtain the binary by rebuilding"
         );
     }
 

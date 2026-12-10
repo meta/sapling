@@ -30,6 +30,8 @@ fi
 ln -sf "$(realpath "$MONOLODE_TEST_ADMIN")" bins/admin
 ln -sf "$(realpath "$MONOLODE_TEST_TESTTOOL")" bins/testtool
 ln -sf "$(realpath "$MONOLODE_TEST_SCSC")" bins/scsc
+ln -sf "$(realpath "$MONOLODE_TEST_GITIMPORT")" bins/gitimport
+ln -sf "$(realpath "$MONOLODE_TEST_GITEXPORT")" bins/gitexport
 
 CERTS="$(realpath "$MONOLODE_TEST_CERTS")"
 if [[ -f "$CERTS" ]]; then CERTS="$(dirname "$CERTS")"; fi

@@ -152,6 +152,12 @@ to `-B <bookmark>`. `list-manifest` takes manifest names (`unodes`,
 derived data names `-T` takes, and lists only a manifest that is already
 derived unless you pass `--derive`.
 
+To fill a Git repo from an existing git repository on disk, run
+`monolode gitimport -R mygitrepo --generate-bookmarks /path/to/git/repo full-repo`;
+running git servers serve the imported branches at once. `monolode
+gitexport -R mymononoke -B main -p some/dir -o /tmp/exported.bundle` writes
+the history of some paths as a git bundle (`git clone` it).
+
 ### 6. Editing repo config
 
 The Deployment is at `$MONOLODE_DIR/config/deployments/<name>.json`

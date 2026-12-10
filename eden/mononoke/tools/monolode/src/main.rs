@@ -96,6 +96,10 @@ enum Commands {
     Testtool(commands::passthrough::Args),
     /// Run scsc against the local deployment's SCS server
     Scsc(commands::passthrough::Args),
+    /// Run gitimport with the local deployment's config flags
+    Gitimport(commands::passthrough::Args),
+    /// Run gitexport with the local deployment's config flags
+    Gitexport(commands::passthrough::Args),
     /// Print the port a service is bound to
     Port(commands::port::Args),
     /// Observe server state (waits, debug interfaces)
@@ -158,6 +162,12 @@ fn main() -> Result<ExitCode> {
         }
         Commands::Scsc(args) => {
             return commands::passthrough::scsc(&find_deployment(cli.deployment_dir)?, args);
+        }
+        Commands::Gitimport(args) => {
+            return commands::passthrough::gitimport(&find_deployment(cli.deployment_dir)?, args);
+        }
+        Commands::Gitexport(args) => {
+            return commands::passthrough::gitexport(&find_deployment(cli.deployment_dir)?, args);
         }
         Commands::Port(args) => commands::port::run(&find_deployment(cli.deployment_dir)?, args),
         Commands::Debug { command } => match command {
