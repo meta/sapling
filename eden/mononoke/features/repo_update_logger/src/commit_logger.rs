@@ -47,6 +47,22 @@ use serde_derive::Serialize;
 #[cfg(fbcode_build)]
 use whence_logged::WhenceScribeLogged;
 
+#[cfg(fbcode_build)]
+use crate::commit_logger::facebook::external_ids::annotate_external_ids;
+#[cfg(fbcode_build)]
+use crate::commit_logger::facebook::external_ids::extract_external_id;
+#[cfg(not(fbcode_build))]
+use crate::commit_logger::oss::annotate_external_ids;
+#[cfg(not(fbcode_build))]
+use crate::commit_logger::oss::extract_external_id;
+
+#[cfg(fbcode_build)]
+mod facebook {
+    pub(super) mod external_ids;
+}
+#[cfg(not(fbcode_build))]
+mod oss;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommitInfo {
     changeset_id: ChangesetId,
@@ -54,6 +70,7 @@ pub struct CommitInfo {
     bubble_id: Option<NonZeroU64>,
     diff_id: Option<String>,
     changed_files_info: ChangedFilesInfo,
+    external_id: Option<u64>,
 }
 
 impl CommitInfo {
@@ -64,6 +81,7 @@ impl CommitInfo {
             bubble_id: bubble_id.map(Into::into),
             diff_id: extract_differential_revision(bcs.message()).map(ToString::to_string),
             changed_files_info: ChangedFilesInfo::new(bcs),
+            external_id: extract_external_id(bcs.message()),
         }
     }
 
@@ -197,6 +215,7 @@ impl PlainCommitInfo {
                     changed_files_size,
                     changed_paths,
                 },
+            external_id: _,
         } = commit_info;
         let repo_id = repo.repo_identity().id().id();
         let repo_name = repo.repo_identity().name().to_string();
@@ -379,6 +398,8 @@ pub async fn log_new_commits(
     if new_commit_logging_destination.is_none() {
         return;
     }
+
+    annotate_external_ids(ctx, repo.repo_identity().name(), bookmark, &commit_infos);
 
     let received_timestamp = Utc::now();
 

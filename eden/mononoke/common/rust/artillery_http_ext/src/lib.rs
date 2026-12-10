@@ -64,11 +64,15 @@ pub fn landed_commit_hashes_enabled(repo_name: &str) -> bool {
 }
 
 pub fn annotate_landed_commits(fb: FacebookInit, commits: &[(String, String)]) {
-    annotate_request_block(fb, &landed_commit_annotations(commits));
+    annotate_request_block(fb, &packed_annotations(LANDED_COMMIT_HASHES_KEY, commits));
 }
 
-fn landed_commit_annotations(commits: &[(String, String)]) -> Vec<(String, String)> {
-    commits
+pub fn annotate_packed(fb: FacebookInit, key: &str, entries: &[(String, String)]) {
+    annotate_request_block(fb, &packed_annotations(key, entries));
+}
+
+fn packed_annotations(key: &str, entries: &[(String, String)]) -> Vec<(String, String)> {
+    entries
         .iter()
         .map(|(changeset_id, hash)| format!("{changeset_id}:{hash}"))
         .fold(Vec::<String>::new(), |mut values, entry| {
@@ -84,8 +88,8 @@ fn landed_commit_annotations(commits: &[(String, String)]) -> Vec<(String, Strin
         .into_iter()
         .enumerate()
         .map(|(i, value)| match i {
-            0 => (LANDED_COMMIT_HASHES_KEY.to_owned(), value),
-            i => (format!("{LANDED_COMMIT_HASHES_KEY}.{i}"), value),
+            0 => (key.to_owned(), value),
+            i => (format!("{key}.{i}"), value),
         })
         .collect()
 }
@@ -131,7 +135,7 @@ mod tests {
     fn one_landed_commit_is_one_annotation() {
         let commits = commits(1);
         assert_eq!(
-            landed_commit_annotations(&commits),
+            packed_annotations(LANDED_COMMIT_HASHES_KEY, &commits),
             vec![(
                 "commit.hashes".to_owned(),
                 format!("{}:{}", commits[0].0, commits[0].1)
@@ -141,11 +145,11 @@ mod tests {
 
     #[mononoke::test]
     fn a_stack_past_512_bytes_continues_in_numbered_keys() {
-        let four = landed_commit_annotations(&commits(4));
+        let four = packed_annotations(LANDED_COMMIT_HASHES_KEY, &commits(4));
         assert_eq!(four.len(), 1, "four 105-byte entries fit in 512 bytes");
         assert_eq!(four[0].1.len(), 423);
 
-        let five = landed_commit_annotations(&commits(5));
+        let five = packed_annotations(LANDED_COMMIT_HASHES_KEY, &commits(5));
         assert_eq!(
             five.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
             vec!["commit.hashes", "commit.hashes.1"],
@@ -153,7 +157,7 @@ mod tests {
         );
 
         let hundred = commits(100);
-        let annotations = landed_commit_annotations(&hundred);
+        let annotations = packed_annotations(LANDED_COMMIT_HASHES_KEY, &hundred);
         assert_eq!(annotations.len(), 25);
         assert_eq!(annotations[24].0, "commit.hashes.24");
         assert!(annotations.iter().all(|(_, value)| value.len() <= 512));
@@ -165,8 +169,30 @@ mod tests {
     }
 
     #[mononoke::test]
+    fn entries_continue_under_the_callers_key() {
+        let entries: Vec<_> = (0..7u8)
+            .map(|i| {
+                (
+                    format!("{i:02x}").repeat(32),
+                    (7_050_337_640 + u64::from(i)).to_string(),
+                )
+            })
+            .collect();
+        let annotations = packed_annotations("some.key", &entries);
+        assert_eq!(
+            annotations
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["some.key", "some.key.1"],
+            "six 75-byte entries fill 455 bytes, so the seventh starts the next key"
+        );
+        assert_eq!(unpacked(&annotations), entries);
+    }
+
+    #[mononoke::test]
     fn no_landed_commits_no_annotation() {
-        assert!(landed_commit_annotations(&[]).is_empty());
+        assert!(packed_annotations(LANDED_COMMIT_HASHES_KEY, &[]).is_empty());
     }
 
     #[cfg(fbcode_build)]
@@ -239,7 +265,7 @@ mod tests {
         use trace_context::ObservabilityFlags;
         use trace_context::TraceContextStore;
 
-        let hashes = landed_commit_annotations(&commits(1));
+        let hashes = packed_annotations(LANDED_COMMIT_HASHES_KEY, &commits(1));
         assert!(
             !annotate_request_block(fb, &hashes),
             "an untraced request has no block to annotate"
