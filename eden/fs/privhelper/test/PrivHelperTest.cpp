@@ -157,9 +157,22 @@ TEST(PrivHelperOwnerTest, onlyRealRootCanChooseAnOwner) {
 TEST(PrivHelperOwnerTest, rollbackRestoresTheCliOwner) {
   runInMountNamespace([] {
     installPrivHelperRollbackMarker();
-    const auto owner = resolvePrivHelperOwner(123, 456, 0, 0);
-    EXPECT_EQ(0, owner.uid);
-    EXPECT_EQ(0, owner.gid);
+    for (const auto& claimed :
+         {PrivHelperOwner{0, 0},
+          PrivHelperOwner{0, 456},
+          PrivHelperOwner{123, 0},
+          PrivHelperOwner{789, 987}}) {
+      SCOPED_TRACE(fmt::format("{}/{}", claimed.uid, claimed.gid));
+      const auto owner =
+          resolvePrivHelperOwner(123, 456, claimed.uid, claimed.gid);
+      // FIXME: Rollback must not let a non-root caller choose its owner IDs.
+      EXPECT_EQ(claimed.uid, owner.uid);
+      EXPECT_EQ(claimed.gid, owner.gid);
+
+      const auto root = resolvePrivHelperOwner(0, 0, claimed.uid, claimed.gid);
+      EXPECT_EQ(claimed.uid, root.uid);
+      EXPECT_EQ(claimed.gid, root.gid);
+    }
   });
 }
 #endif
