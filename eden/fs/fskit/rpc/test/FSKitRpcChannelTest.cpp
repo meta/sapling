@@ -6,7 +6,9 @@
  */
 
 #include <fb303/ServiceData.h>
+#include <folly/ExceptionWrapper.h>
 #include <folly/File.h>
+#include <folly/Portability.h>
 #include <folly/futures/Future.h>
 #include <folly/io/IOBuf.h>
 #include <gtest/gtest.h>
@@ -24,10 +26,12 @@
 #include <condition_variable>
 #include <future>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <span>
+#include <system_error>
 #include <vector>
 
 #include "eden/common/utils/ProcessInfoCache.h"
@@ -47,6 +51,9 @@ using namespace std::chrono_literals;
 // getattr of this inode holds its dispatch thread until
 // releaseBlockedGetattrs().
 constexpr uint64_t kBlockedInode = 7;
+// Calls of this inode answer as the child does, once the test completes them.
+// They hold no thread meanwhile.
+constexpr uint64_t kPendingInode = 8;
 // A reclaim of this inode holds the thread that runs it, which for a one-way
 // Reclaim is the channel's reader, until releaseBlockedReclaims().
 constexpr uint64_t kBlockedReclaimInode = 9;
@@ -80,6 +87,11 @@ class MetadataDispatcher final : public FSKitDispatcher {
       blockedGetattrsCondition_.wait(
           lock, [this] { return blockedGetattrsReleased_; });
       return child_;
+    }
+    if (ino == InodeNumber{kPendingInode}) {
+      auto attributes = child_;
+      lock.unlock();
+      return pending(attributes);
     }
     if (ino == InodeNumber{1}) {
       return root_;
@@ -119,6 +131,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& /*context*/) override {
+    if (dir == InodeNumber{1} && name == PathComponent{"pending"}) {
+      std::unique_lock lock{mutex_};
+      LookupRes found{InodeNumber{42}, child_, PathComponent{"pending"}};
+      lock.unlock();
+      return pending(std::move(found));
+    }
     if (dir != InodeNumber{1} ||
         (name != PathComponent{"child"} && name != PathComponent{"CHILD"})) {
       throw std::system_error(ENOENT, std::generic_category());
@@ -419,6 +437,11 @@ class MetadataDispatcher final : public FSKitDispatcher {
         lock, 10s, [&] { return blockedGetattrsStarted_ >= count; });
   }
 
+  std::vector<std::pair<uint64_t, uint64_t>> reclaims() {
+    std::lock_guard guard{mutex_};
+    return reclaimed_;
+  }
+
   void releaseBlockedGetattrs() {
     {
       std::lock_guard guard{mutex_};
@@ -427,7 +450,68 @@ class MetadataDispatcher final : public FSKitDispatcher {
     blockedGetattrsCondition_.notify_all();
   }
 
+  // Calls of kPendingInode, and a lookup() of "pending" in the root, are
+  // pending calls. A call's index is its position in the order the calls
+  // were made, from 0. It keeps that index after it is completed.
+  bool waitForPendingCalls(
+      size_t count,
+      std::chrono::milliseconds timeout = 10s) {
+    std::unique_lock lock{mutex_};
+    return pendingCallsCondition_.wait_for(
+        lock, timeout, [&] { return pendingCalls_.size() >= count; });
+  }
+
+  void completePendingCall(size_t index) {
+    takePendingCall(index).setValue();
+  }
+
+  void failPendingCall(size_t index, folly::exception_wrapper error) {
+    takePendingCall(index).setException(std::move(error));
+  }
+
+  // Breaks the call's promise.
+  void dropPendingCall(size_t index) {
+    takePendingCall(index);
+  }
+
+  // Breaks every open promise and stops pending: later calls answer at once.
+  // For TearDown().
+  void dropPendingCalls() {
+    // Declared before the lock, so that the promises break after it is
+    // released.
+    std::vector<std::optional<folly::Promise<folly::Unit>>> calls;
+    std::lock_guard guard{mutex_};
+    pendingCallsDropped_ = true;
+    calls.swap(pendingCalls_);
+  }
+
  private:
+  // Answers `value` once the test completes the call.
+  template <typename T>
+  ImmediateFuture<T> pending(T value) {
+    std::unique_lock lock{mutex_};
+    if (pendingCallsDropped_) {
+      return ImmediateFuture<T>{std::move(value)};
+    }
+    auto future =
+        pendingCalls_.emplace_back(std::in_place).value().getSemiFuture();
+    lock.unlock();
+    pendingCallsCondition_.notify_all();
+    return std::move(future).deferValue(
+        [value = std::move(value)](folly::Unit) mutable {
+          return std::move(value);
+        });
+  }
+
+  // The promise is fulfilled after mutex_ is released, because what the
+  // channel does next can call this mock again.
+  folly::Promise<folly::Unit> takePendingCall(size_t index) {
+    std::lock_guard guard{mutex_};
+    auto promise = std::move(pendingCalls_.at(index).value());
+    pendingCalls_.at(index).reset();
+    return promise;
+  }
+
   ImmediateFuture<CreateRes> createChild(InodeNumber parent, mode_t mode) {
     if (parent != InodeNumber{1}) {
       throw std::system_error(ENOENT, std::generic_category());
@@ -477,6 +561,9 @@ class MetadataDispatcher final : public FSKitDispatcher {
   std::condition_variable blockedReclaimsCondition_;
   bool reclaimBlocked_{false};
   bool blockedReclaimsReleased_{false};
+  std::condition_variable pendingCallsCondition_;
+  std::vector<std::optional<folly::Promise<folly::Unit>>> pendingCalls_;
+  bool pendingCallsDropped_{false};
   struct stat root_{};
   struct stat child_{};
   struct stat overwritten_{};
@@ -570,9 +657,12 @@ Response readResponse(int fd) {
 class FSKitRpcChannelTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    setUpChannel(std::make_unique<MetadataDispatcher>());
+  }
+
+  void setUpChannel(std::unique_ptr<MetadataDispatcher> dispatcher) {
     int sockets[2];
     ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
-    auto dispatcher = std::make_unique<MetadataDispatcher>();
     dispatcher_ = dispatcher.get();
     daemonFd_ = sockets[0];
     channel_.reset(new FSKitRpcChannel(
@@ -586,11 +676,13 @@ class FSKitRpcChannelTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    // A test that failed half way can leave calls blocked in the mock. The
-    // session would then never end, and the wait below would time out.
-    if (channel_) {
+    // A test that failed half way can leave calls blocked or pending in the
+    // mock. The session would then never end, and the wait below would time
+    // out.
+    if (channel_ && dispatcher_) {
       dispatcher_->releaseBlockedGetattrs();
       dispatcher_->releaseBlockedReclaims();
+      dispatcher_->dropPendingCalls();
     }
     clientSocket_.close();
     if (stopFuture_) {
@@ -983,6 +1075,27 @@ TEST_F(FSKitRpcChannelTest, rejectsRequestsBeforeHello) {
   EXPECT_EQ(EPROTO, response.header.error);
 }
 
+class FSKitRpcChannelWithoutDispatcherTest : public FSKitRpcChannelTest {
+ protected:
+  void SetUp() override {
+    setUpChannel(nullptr);
+  }
+};
+
+TEST_F(FSKitRpcChannelWithoutDispatcherTest, getattrReturnsNotSupported) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest request;
+  request.set_inode(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 2, request.SerializeAsString()));
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto response = readResponse(clientSocket_.fd());
+  EXPECT_EQ(2, response.header.requestId);
+  EXPECT_EQ(EOPNOTSUPP, response.header.error);
+}
+
 TEST_F(FSKitRpcChannelTest, reclaimWithARequestIdIsAnswered) {
   completeHello();
   fskit::rpc::v1::ReclaimRequest reclaimRequest;
@@ -1228,6 +1341,109 @@ TEST_F(FSKitRpcChannelLimitTest, readerStopsAtTheInFlightLimit) {
   EXPECT_EQ(expectedReplies, replies);
   EXPECT_TRUE(dispatcher_->waitForReclaim(42, 2));
   EXPECT_EQ(1, counter(*dispatcher_, kLimitWaits) - waitsBefore);
+}
+
+TEST_F(FSKitRpcChannelTest, dispatchCountsReadyAndPendingResults) {
+  completeHello();
+  const auto immediateBefore =
+      counter(*dispatcher_, "fskit.rpc.dispatch_immediate.sum");
+  const auto deferredBefore =
+      counter(*dispatcher_, "fskit.rpc.dispatch_deferred.sum");
+  fskit::rpc::v1::GetAttributesRequest ready;
+  ready.set_inode(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, ready.SerializeAsString()));
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+
+  fskit::rpc::v1::GetAttributesRequest pending;
+  pending.set_inode(kPendingInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 11, pending.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  dispatcher_->completePendingCall(0);
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+
+  const auto immediate =
+      counter(*dispatcher_, "fskit.rpc.dispatch_immediate.sum") -
+      immediateBefore;
+  const auto deferred =
+      counter(*dispatcher_, "fskit.rpc.dispatch_deferred.sum") - deferredBefore;
+  EXPECT_EQ(2, immediate + deferred);
+  EXPECT_GE(deferred, 1);
+  // Debug and sanitizer builds defer every ImmediateFuture.
+  if (!folly::kIsDebug && !folly::kIsSanitize) {
+    EXPECT_EQ(1, immediate);
+  }
+}
+
+TEST_F(FSKitRpcChannelTest, pendingFailuresBecomeErrorReplies) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(kPendingInode);
+  const auto getattrPayload = getattrRequest.SerializeAsString();
+  // One at a time, so that pending call N is request N + 1.
+  for (uint64_t requestId = 1; requestId <= 3; ++requestId) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            fskit::rpc::Opcode::GetAttributes, requestId, getattrPayload));
+    ASSERT_TRUE(dispatcher_->waitForPendingCalls(requestId));
+  }
+  dispatcher_->failPendingCall(
+      0,
+      folly::make_exception_wrapper<std::system_error>(
+          ESTALE, std::generic_category()));
+  struct NonStdException {};
+  dispatcher_->failPendingCall(
+      1, folly::make_exception_wrapper<NonStdException>());
+  dispatcher_->dropPendingCall(2);
+
+  std::map<uint64_t, uint32_t> errors;
+  for (int reply = 0; reply < 3; ++reply) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    const auto response = readResponse(clientSocket_.fd());
+    errors[response.header.requestId] = response.header.error;
+  }
+  const std::map<uint64_t, uint32_t> expected{{1, ESTALE}, {2, EIO}, {3, EIO}};
+  EXPECT_EQ(expected, errors);
+
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 4));
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto ping = readResponse(clientSocket_.fd());
+  EXPECT_EQ(4, ping.header.requestId);
+  EXPECT_EQ(0, ping.header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, undeliveredLookupReplyReturnsItsReference) {
+  completeHello();
+  fskit::rpc::v1::LookupRequest lookupRequest;
+  lookupRequest.set_parent_inode(1);
+  lookupRequest.set_name("pending");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Lookup, 11, lookupRequest.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+
+  // The extension goes away while the lookup waits, so the reference that
+  // the reply carries never reaches it.
+  clientSocket_.close();
+  dispatcher_->completePendingCall(0);
+  std::move(*stopFuture_).get(10s);
+  stopFuture_.reset();
+  const auto reclaims = dispatcher_->reclaims();
+  EXPECT_EQ(
+      1,
+      std::count(
+          reclaims.begin(),
+          reclaims.end(),
+          std::pair<uint64_t, uint64_t>{42, 1}));
 }
 
 TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {

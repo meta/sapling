@@ -8,6 +8,7 @@
 #include "eden/fs/fskit/rpc/FSKitRpcChannel.h"
 
 #include <folly/Exception.h>
+#include <folly/ExceptionWrapper.h>
 #include <folly/chrono/Conv.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/executors/thread_factory/InitThreadFactory.h>
@@ -471,6 +472,28 @@ void setSendTimeout(int fd, std::chrono::nanoseconds timeout) {
         "Failed to set the FSKit RPC send deadline: {}",
         std::error_code{errno, std::generic_category()}.message());
   }
+}
+
+// The operations whose handler returns a Reply for finishRequest().
+bool returnsReply(fskit::rpc::Opcode opcode) {
+  switch (opcode) {
+    case fskit::rpc::Opcode::GetAttributes:
+    case fskit::rpc::Opcode::SetAttributes:
+    case fskit::rpc::Opcode::Lookup:
+    case fskit::rpc::Opcode::VerifyRoot:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// The errno a failed request is answered with.
+uint32_t replyError(const folly::exception_wrapper& error) {
+  if (const auto* systemError = error.get_exception<std::system_error>()) {
+    return static_cast<uint32_t>(systemError->code().value());
+  }
+  XLOGF(WARN, "FSKit RPC request failed: {}", error.what());
+  return EIO;
 }
 
 } // namespace
@@ -1153,16 +1176,11 @@ void FSKitRpcChannel::processSession() {
             maximumRequestsInFlight_);
         waitForRequestsInFlight(maximumRequestsInFlight_);
       }
-      dispatchPool_->add([this, request = std::move(request)]() mutable {
-        try {
-          dispatchRequest(std::move(request));
-        } catch (const std::exception& error) {
-          if (!stopRequested_.load(std::memory_order_acquire)) {
-            XLOGF(WARN, "FSKit RPC dispatch failed: {}", error.what());
-          }
-          requestStop();
-        }
-      });
+      dispatchPool_->add(
+          [this,
+           request = std::make_unique<Request>(std::move(request))]() mutable {
+            serveRequest(std::move(request));
+          });
     }
   } catch (const std::exception& error) {
     if (!stopRequested_.load(std::memory_order_acquire)) {
@@ -1197,6 +1215,83 @@ void FSKitRpcChannel::processSession() {
   finishSession(handOver);
 }
 
+void FSKitRpcChannel::serveRequest(std::unique_ptr<Request> request) {
+  if (!returnsReply(request->header.opcode)) {
+    try {
+      dispatchRequest(std::move(*request));
+    } catch (const std::exception& error) {
+      if (!stopRequested_.load(std::memory_order_acquire)) {
+        XLOGF(WARN, "FSKit RPC dispatch failed: {}", error.what());
+      }
+      requestStop();
+    }
+    return;
+  }
+  auto reply =
+      makeImmediateFutureWith([&] { return handleOperation(*request); });
+  if (dispatcher_) {
+    dispatcher_->getStats()->increment(
+        reply.isReady() ? &FSKitStats::rpcDispatchImmediate
+                        : &FSKitStats::rpcDispatchDeferred);
+  }
+  // Waits on this thread for a result that is not ready.
+  finishRequest(*request, std::move(reply).getTry());
+}
+
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleOperation(
+    Request& request) {
+  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
+    return Reply{.error = EOPNOTSUPP};
+  }
+  switch (request.header.opcode) {
+    case fskit::rpc::Opcode::GetAttributes:
+      return handleGetAttributes(request);
+    case fskit::rpc::Opcode::SetAttributes:
+      return handleSetAttributes(request);
+    case fskit::rpc::Opcode::Lookup:
+      return handleLookup(request);
+    case fskit::rpc::Opcode::VerifyRoot:
+      return handleVerifyRoot(request);
+    default:
+      return Reply{.error = EOPNOTSUPP};
+  }
+}
+
+void FSKitRpcChannel::finishRequest(
+    const Request& request,
+    folly::Try<Reply> result) noexcept {
+  Reply reply;
+  if (result.hasValue()) {
+    reply = std::move(result).value();
+  } else {
+    reply.error = replyError(result.exception());
+  }
+  if (!stopRequested_.load(std::memory_order_acquire)) {
+    try {
+      sendResponse(request.header, reply.payload, reply.error);
+      return;
+    } catch (const std::exception& error) {
+      XLOGF(
+          DBG2,
+          "FSKit RPC reply to request {} was not sent: {}",
+          request.header.requestId,
+          error.what());
+      // writeFrame() stops the session when a write fails. Whatever else
+      // leaves a request without a reply must stop it too.
+      requestStop();
+    }
+  } else if (reply.error != 0) {
+    XLOGF(
+        DBG2,
+        "FSKit RPC request {} failed with errno {} after the session stopped",
+        request.header.requestId,
+        reply.error);
+  }
+  if (reply.reference) {
+    dispatcher_->reclaim(*reply.reference, 1);
+  }
+}
+
 void FSKitRpcChannel::dispatchRequest(Request request) {
   try {
     if (request.header.kind == fskit::rpc::FrameKind::Acknowledgement) {
@@ -1209,18 +1304,6 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
         return;
       case fskit::rpc::Opcode::Ping:
         handlePing(request);
-        return;
-      case fskit::rpc::Opcode::GetAttributes:
-        handleGetAttributes(request);
-        return;
-      case fskit::rpc::Opcode::SetAttributes:
-        handleSetAttributes(request);
-        return;
-      case fskit::rpc::Opcode::Lookup:
-        handleLookup(request);
-        return;
-      case fskit::rpc::Opcode::VerifyRoot:
-        handleVerifyRoot(request);
         return;
       case fskit::rpc::Opcode::ReadDirectory:
         handleReadDirectory(request);
@@ -1347,27 +1430,22 @@ void FSKitRpcChannel::handlePing(const Request& request) {
   sendResponse(request.header, {});
 }
 
-void FSKitRpcChannel::handleGetAttributes(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleGetAttributes(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::GetAttributesRequest>(request.payload);
-  const auto attributes = std::move(dispatcher_->getattr(
-                                        requireInode(message.inode()),
-                                        ObjectFetchContext::getNullContext()))
-                              .get();
-  fskit::rpc::v1::GetAttributesResponse response;
-  *response.mutable_attributes() = makeAttributes(attributes);
-  sendResponse(request.header, response.SerializeAsString());
+  return dispatcher_
+      ->getattr(
+          requireInode(message.inode()), ObjectFetchContext::getNullContext())
+      .thenValue([](struct stat&& attributes) {
+        fskit::rpc::v1::GetAttributesResponse response;
+        *response.mutable_attributes() = makeAttributes(attributes);
+        return Reply{.payload = response.SerializeAsString()};
+      });
 }
 
-void FSKitRpcChannel::handleSetAttributes(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleSetAttributes(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::SetAttributesRequest>(request.payload);
   if (!message.has_attributes()) {
@@ -1389,58 +1467,61 @@ void FSKitRpcChannel::handleSetAttributes(const Request& request) {
   if (source.has_modification_time()) {
     desired.mtime = makeTimespec(source.modification_time());
   }
-  const auto attributes = std::move(dispatcher_->setattr(
-                                        requireInode(message.inode()),
-                                        desired,
-                                        ObjectFetchContext::getNullContext()))
-                              .get();
-  fskit::rpc::v1::SetAttributesResponse response;
-  *response.mutable_attributes() = makeAttributes(attributes);
-  sendResponse(request.header, response.SerializeAsString());
+  return dispatcher_
+      ->setattr(
+          requireInode(message.inode()),
+          desired,
+          ObjectFetchContext::getNullContext())
+      .thenValue([](struct stat&& attributes) {
+        fskit::rpc::v1::SetAttributesResponse response;
+        *response.mutable_attributes() = makeAttributes(attributes);
+        return Reply{.payload = response.SerializeAsString()};
+      });
 }
 
-void FSKitRpcChannel::handleLookup(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleLookup(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::LookupRequest>(request.payload);
-  auto [inode, attributes, storedName] =
-      std::move(dispatcher_->lookup(
-                    requireInode(message.parent_inode()),
-                    PathComponent{message.name()},
-                    ObjectFetchContext::getNullContext()))
-          .get();
-  fskit::rpc::v1::LookupResponse response;
-  *response.mutable_attributes() = makeAttributes(attributes);
-  response.mutable_attributes()->set_inode(inode.get());
-  response.set_reference_count(1);
-  if (storedName.view() != message.name()) {
-    response.set_name(storedName.asString());
-  }
-  try {
-    sendResponse(request.header, response.SerializeAsString());
-  } catch (...) {
-    dispatcher_->reclaim(inode, 1);
-    throw;
-  }
+  return dispatcher_
+      ->lookup(
+          requireInode(message.parent_inode()),
+          PathComponent{message.name()},
+          ObjectFetchContext::getNullContext())
+      .thenValue(
+          [this, requested = message.name()](
+              FSKitDispatcher::LookupRes&& child) -> Reply {
+            const auto& [inode, attributes, storedName] = child;
+            try {
+              fskit::rpc::v1::LookupResponse response;
+              *response.mutable_attributes() = makeAttributes(attributes);
+              response.mutable_attributes()->set_inode(inode.get());
+              response.set_reference_count(1);
+              if (storedName.view() != requested) {
+                response.set_name(storedName.asString());
+              }
+              return Reply{
+                  .payload = response.SerializeAsString(), .reference = inode};
+            } catch (...) {
+              dispatcher_->reclaim(inode, 1);
+              throw;
+            }
+          });
 }
 
-void FSKitRpcChannel::handleVerifyRoot(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleVerifyRoot(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::VerifyRootRequest>(request.payload);
-  const auto attributes = std::move(dispatcher_->getattr(
-                                        requireInode(message.root_inode()),
-                                        ObjectFetchContext::getNullContext()))
-                              .get();
-  fskit::rpc::v1::VerifyRootResponse response;
-  *response.mutable_attributes() = makeAttributes(attributes);
-  sendResponse(request.header, response.SerializeAsString());
+  return dispatcher_
+      ->getattr(
+          requireInode(message.root_inode()),
+          ObjectFetchContext::getNullContext())
+      .thenValue([](struct stat&& attributes) {
+        fskit::rpc::v1::VerifyRootResponse response;
+        *response.mutable_attributes() = makeAttributes(attributes);
+        return Reply{.payload = response.SerializeAsString()};
+      });
 }
 
 void FSKitRpcChannel::handleReadDirectory(const Request& request) {

@@ -58,6 +58,7 @@ cpp_library(
     deps = [
         "fbsource//third-party/protobuf:libprotobuf",
         "fbsource//xplat/folly:exception",
+        "fbsource//xplat/folly:exception_wrapper",
         "fbsource//xplat/folly:small_vector",
         "fbsource//xplat/folly/chrono:conv",
         "fbsource//xplat/folly/executors:cpu_thread_pool_executor",
@@ -75,6 +76,7 @@ cpp_library(
     exported_deps = [
         "fbsource//xplat/folly:file",
         "fbsource//xplat/folly:synchronized",
+        "fbsource//xplat/folly:try",
         "fbsource//xplat/folly/futures:core",
         ":protocol",
         "//eden/fs/inodes:fs_channel",

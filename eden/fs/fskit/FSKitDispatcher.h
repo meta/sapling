@@ -39,6 +39,9 @@ struct DesiredMetadata;
  * lookup and the entry-creating operations take an fs reference on the
  * returned inode, which the extension returns via reclaim() when the FSItem is
  * reclaimed.
+ *
+ * A caller may let go of the arguments it passes by reference as soon as a
+ * call returns, so an implementation copies what its continuations use.
  */
 class FSKitDispatcher {
  public:

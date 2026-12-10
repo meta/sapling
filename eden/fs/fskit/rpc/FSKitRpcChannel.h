@@ -9,6 +9,7 @@
 
 #include <folly/File.h>
 #include <folly/Synchronized.h>
+#include <folly/Try.h>
 #include <sys/stat.h>
 #include <atomic>
 #include <cerrno>
@@ -105,6 +106,15 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
     std::vector<uint8_t> raw;
   };
 
+  // What a handler leaves for finishRequest() to send.
+  struct Reply {
+    std::string payload;
+    uint32_t error{0};
+    // The fs reference this reply hands to the extension. finishRequest()
+    // returns it when the reply is not delivered.
+    std::optional<InodeNumber> reference;
+  };
+
   struct Invalidation {
     uint64_t sequence;
     InodeNumber inode;
@@ -132,13 +142,16 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
 
   void processSession();
   void waitForRequestsInFlight(size_t count);
+  void serveRequest(std::unique_ptr<Request> request);
+  ImmediateFuture<Reply> handleOperation(Request& request);
+  void finishRequest(const Request& request, folly::Try<Reply> result) noexcept;
   void dispatchRequest(Request request);
   void handleHello(const Request& request);
   void handlePing(const Request& request);
-  void handleGetAttributes(const Request& request);
-  void handleSetAttributes(const Request& request);
-  void handleLookup(const Request& request);
-  void handleVerifyRoot(const Request& request);
+  ImmediateFuture<Reply> handleGetAttributes(const Request& request);
+  ImmediateFuture<Reply> handleSetAttributes(const Request& request);
+  ImmediateFuture<Reply> handleLookup(const Request& request);
+  ImmediateFuture<Reply> handleVerifyRoot(const Request& request);
   void handleReadDirectory(const Request& request);
   void handleReadLink(const Request& request);
   void handleRead(const Request& request);
