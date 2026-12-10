@@ -43,7 +43,7 @@ audio_streams = { git = "https://github.com/google/crosvm", rev = "7644716341320
 backtrace = { git = "https://github.com/rust-lang/backtrace-rs", rev = "df979dcf80027eb047d7bb9e0874710c15009f31" }
 boring = { git = "https://github.com/signalapp/boring", rev = "1405df0a23a0335618f88ed328c76f67646b088f" }
 boring-sys = { git = "https://github.com/signalapp/boring", rev = "1405df0a23a0335618f88ed328c76f67646b088f" }
-c2pa = { git = "https://github.com/peekmoar/c2pa-rs", rev = "bc2e763f3333eb7aaa1f169b045c9bbf60b146f7" }
+c2pa = { git = "https://github.com/fbsource/c2pa-rs", rev = "ed00ca254f7dfde0ffed19051db5166764827baf" }
 console-api = { git = "https://github.com/tokio-rs/console", rev = "b59758e5a6effe3a9df3ec84a2f28d319d178234" }
 crypto-glue = { git = "https://github.com/kanidm/crypto-glue", rev = "ba2793ad17f183a0b07a668f0aafbb55d62fdd4d" }
 cxx = { git = "https://github.com/facebookexperimental/cxx.git", rev = "b835645da52253df462725516fbd460ef000d496" }
