@@ -83,6 +83,7 @@ message GetAttributesResponse {
 message SetAttributesRequest {
   uint64 inode = 1;
   SetAttributes attributes = 2;
+  fixed64 start_deadline_uptime_nanos = 16;
 }
 
 message SetAttributesResponse {
@@ -165,6 +166,7 @@ message WriteRequest {
   uint64 offset = 2;
   // Zero omits response attributes; nonzero requests the v1 attribute set.
   uint64 requested_attributes = 4;
+  fixed64 start_deadline_uptime_nanos = 16;
 }
 
 message WriteResponse {
@@ -183,12 +185,14 @@ message CreateRequest {
   uint64 parent_inode = 1;
   bytes name = 2;
   uint32 mode = 3;
+  fixed64 start_deadline_uptime_nanos = 16;
 }
 
 message SymlinkRequest {
   uint64 parent_inode = 1;
   bytes name = 2;
   bytes target = 3;
+  fixed64 start_deadline_uptime_nanos = 16;
 }
 
 message CreateResponse {
@@ -200,6 +204,7 @@ message CreateResponse {
 message RemoveRequest {
   uint64 parent_inode = 1;
   bytes name = 2;
+  fixed64 start_deadline_uptime_nanos = 16;
 }
 
 message RemoveResponse {
@@ -212,6 +217,7 @@ message RenameRequest {
   bytes source_name = 2;
   uint64 destination_parent_inode = 4;
   bytes destination_name = 5;
+  fixed64 start_deadline_uptime_nanos = 16;
 }
 
 message RenameResponse {

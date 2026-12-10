@@ -13,6 +13,17 @@ public struct FSKitRpcError: Error, Equatable {
   public let errnoValue: Int32
 }
 
+private protocol FSKitRpcMutation: SwiftProtobuf.Message {
+  var startDeadlineUptimeNanos: UInt64 { get set }
+}
+
+extension EdenFSKitRpcSetAttributesRequest: FSKitRpcMutation {}
+extension EdenFSKitRpcWriteRequest: FSKitRpcMutation {}
+extension EdenFSKitRpcCreateRequest: FSKitRpcMutation {}
+extension EdenFSKitRpcSymlinkRequest: FSKitRpcMutation {}
+extension EdenFSKitRpcRemoveRequest: FSKitRpcMutation {}
+extension EdenFSKitRpcRenameRequest: FSKitRpcMutation {}
+
 public final class FSKitRpcClient: @unchecked Sendable {
   private final class Pending {
     // A synchronous caller blocks here until the reader thread signals it.
@@ -332,9 +343,8 @@ public final class FSKitRpcClient: @unchecked Sendable {
     timeout: TimeInterval = 120,
     lateReply: ((Int32, Data) -> Void)? = nil
   ) throws -> Response {
-    let payload = try request.serializedData()
     let result = try call(
-      opcode, payload: payload, timeout: timeout, lateReply: lateReply)
+      opcode, request: request, timeout: timeout, lateReply: lateReply)
     return try Response(serializedData: result.payload)
   }
 
@@ -350,9 +360,8 @@ public final class FSKitRpcClient: @unchecked Sendable {
     guard raw.count <= Int(maximumWriteBytes) else {
       throw FSKitRpcError(errnoValue: E2BIG)
     }
-    let payload = try request.serializedData()
     let result = try call(
-      opcode, payload: payload, raw: raw, timeout: timeout, lateReply: nil)
+      opcode, request: request, raw: raw, timeout: timeout, lateReply: nil)
     return try Response(serializedData: result.payload)
   }
 
@@ -368,9 +377,8 @@ public final class FSKitRpcClient: @unchecked Sendable {
     into destination: UnsafeMutableRawBufferPointer,
     timeout: TimeInterval = 120
   ) throws -> (response: Response, rawBytes: Int) {
-    let payload = try request.serializedData()
     let result = try call(
-      opcode, payload: payload, rawDestination: destination, timeout: timeout,
+      opcode, request: request, rawDestination: destination, timeout: timeout,
       lateReply: nil)
     return (try Response(serializedData: result.payload), result.rawBytes)
   }
@@ -475,7 +483,7 @@ public final class FSKitRpcClient: @unchecked Sendable {
     var request = EdenFSKitRpcHelloRequest()
     request.minimumVersion = UInt32(fskitRpcProtocolVersion)
     request.maximumVersion = UInt32(fskitRpcProtocolVersion)
-    request.features = fskitRpcInvalidationAcksFeature | fskitRpcTakeoverFeature
+    request.features = fskitRpcInvalidationAcksFeature | fskitRpcMutationDeadlinesFeature
     request.maximumFrameBytes = UInt32(fskitRpcMaximumFrameBytes)
     request.maximumReadBytes = UInt32(fskitRpcMaximumReadBytes)
     request.maximumWriteBytes = UInt32(fskitRpcMaximumWriteBytes)
@@ -497,14 +505,25 @@ public final class FSKitRpcClient: @unchecked Sendable {
     maximumWriteBytes = response.maximumWriteBytes
   }
 
-  private func call(
+  private func call<Request: SwiftProtobuf.Message>(
     _ opcode: FSKitRpcOpcode,
-    payload: Data,
+    request: Request,
     raw: Data? = nil,
     rawDestination: UnsafeMutableRawBufferPointer? = nil,
     timeout: TimeInterval,
     lateReply: ((Int32, Data) -> Void)?
   ) throws -> (payload: Data, rawBytes: Int) {
+    let payload: Data
+    let startDeadline: DispatchTime?
+    if var mutation = request as? any FSKitRpcMutation {
+      let deadline = DispatchTime.now() + timeout
+      mutation.startDeadlineUptimeNanos = deadline.uptimeNanoseconds
+      payload = try mutation.serializedData()
+      startDeadline = deadline
+    } else {
+      payload = try request.serializedData()
+      startDeadline = nil
+    }
     let rawCount = raw?.count ?? 0
     guard
       payload.count <= Int(maximumFrameBytes) - fskitRpcFrameHeaderSize
@@ -540,7 +559,7 @@ public final class FSKitRpcClient: @unchecked Sendable {
       throw error
     }
 
-    if entry.semaphore.wait(timeout: .now() + timeout) != .success {
+    if entry.semaphore.wait(timeout: startDeadline ?? (.now() + timeout)) != .success {
       pendingLock.lock()
       if entry.completed {
         pendingLock.unlock()

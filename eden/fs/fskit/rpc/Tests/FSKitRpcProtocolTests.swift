@@ -202,12 +202,12 @@ final class FSKitRpcProtocolTests: XCTestCase {
     var hello = EdenFSKitRpcHelloRequest()
     hello.minimumVersion = 1
     hello.maximumVersion = 1
-    hello.features = fskitRpcInvalidationAcksFeature | fskitRpcTakeoverFeature
+    hello.features = fskitRpcInvalidationAcksFeature | fskitRpcMutationDeadlinesFeature
     hello.maximumFrameBytes = UInt32(fskitRpcMaximumFrameBytes)
     hello.maximumReadBytes = UInt32(fskitRpcMaximumReadBytes)
     hello.maximumWriteBytes = UInt32(fskitRpcMaximumWriteBytes)
     let expected = Data([
-      0x08, 0x01, 0x10, 0x01, 0x18, 0x03, 0x20, 0x80, 0x80, 0x80, 0x02,
+      0x08, 0x01, 0x10, 0x01, 0x18, 0x05, 0x20, 0x80, 0x80, 0x80, 0x02,
       0x28, 0x80, 0x80, 0x40, 0x30, 0x80, 0x80, 0x40,
     ])
 
@@ -314,6 +314,28 @@ final class FSKitRpcProtocolTests: XCTestCase {
     let result = completion.snapshot()
     XCTAssertEqual(result.0, [41: 41, 42: 42])
     XCTAssertTrue(result.1.isEmpty)
+  }
+
+  func testTimedOutRenameCarriesItsDeadline() throws {
+    let sockets = try makeSocketPair()
+    let client = try FSKitRpcClient(fileDescriptor: sockets.client, performHello: false)
+    defer {
+      client.shutdown()
+      close(sockets.server)
+    }
+
+    let before = DispatchTime.now()
+    XCTAssertThrowsError(
+      try client.call(
+        .rename, request: EdenFSKitRpcRenameRequest(),
+        response: EdenFSKitRpcRenameResponse.self, timeout: 0.01)
+    ) { error in
+      XCTAssertEqual((error as? FSKitRpcError)?.errnoValue, ETIMEDOUT)
+    }
+    let frame = try readFrame(sockets.server)
+    let rename = try EdenFSKitRpcRenameRequest(serializedData: frame.payload)
+    XCTAssertGreaterThanOrEqual(rename.startDeadlineUptimeNanos, (before + 0.01).uptimeNanoseconds)
+    XCTAssertLessThanOrEqual(rename.startDeadlineUptimeNanos, DispatchTime.now().uptimeNanoseconds)
   }
 
   func testClientTimesOutAndRejectsOversizedPayloads() throws {

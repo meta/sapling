@@ -19,9 +19,11 @@
 #include <google/protobuf/io/coded_stream.h>
 
 #include <dirent.h>
+#include <poll.h>
 #include <sys/event.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
@@ -40,6 +42,7 @@
 #include "eden/fs/fskit/FSKitDispatcher.h"
 #include "eden/fs/fskit/rpc/FSKitRpc.pb.h"
 #include "eden/fs/inodes/InodeMetadata.h"
+#include "eden/fs/takeover/TakeoverData.h"
 
 namespace facebook::eden {
 namespace {
@@ -51,6 +54,10 @@ constexpr size_t kDispatchQueueCapacity = 64;
 // Refuse peers that negotiate frames too small to carry a readdir page or an
 // invalidation batch.
 constexpr uint32_t kMinimumNegotiatedFrameBytes = 64 << 10;
+// What a fence fails with once the session is being handed over: the
+// acknowledgement it waits for goes to the channel that gets the socket.
+constexpr const char* kHandedOver = "FSKit RPC session is being handed over";
+
 // Darwin's unix-socket buffers default to 8KiB (net.local.stream.*space);
 // bulk frames run up to 1MiB of raw bytes, so each would otherwise drain
 // through the socket in ~8KiB producer/consumer wakeup cycles.
@@ -76,6 +83,13 @@ Message parseMessage(const std::vector<uint8_t>& payload) {
           payload.data(), static_cast<int>(payload.size()))) {
     throw std::system_error(
         EPROTO, std::generic_category(), "invalid FSKit RPC payload");
+  }
+  if constexpr (requires { message.start_deadline_uptime_nanos(); }) {
+    const auto deadline = message.start_deadline_uptime_nanos();
+    if (deadline != 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) {
+      throw std::system_error(
+          ETIMEDOUT, std::generic_category(), "FSKit RPC mutation expired");
+    }
   }
   return message;
 }
@@ -367,13 +381,22 @@ timespec makeTimespec(const fskit::rpc::v1::Timestamp& timestamp) {
 }
 
 struct FSKitRpcStopData final : FsStopData {
+  explicit FSKitRpcStopData(
+      std::optional<FSKitChannelData> takeoverData = std::nullopt)
+      : takeoverData{std::move(takeoverData)} {}
+
   bool isUnmounted() override {
-    return true;
+    return !takeoverData.has_value();
   }
 
   FsChannelInfo extractTakeoverInfo() override {
+    if (takeoverData) {
+      return std::move(*takeoverData);
+    }
     return FSKitChannelData{};
   }
+
+  std::optional<FSKitChannelData> takeoverData;
 };
 
 void writeFully(int fd, const iovec* input, size_t count) {
@@ -418,15 +441,15 @@ void writeFully(int fd, const iovec* input, size_t count) {
 // SO_SNDTIMEO bounds each sendmsg() call, so a slow peer that keeps draining
 // never trips it; only a peer that makes no progress for the whole timeout
 // does.
+//
+// A zero timeout is set as well. A socket that arrives in a takeover still has
+// the deadline of the daemon that gave it away, and zero clears it.
 void setSendTimeout(int fd, std::chrono::nanoseconds timeout) {
-  if (timeout == std::chrono::nanoseconds::zero()) {
-    return;
-  }
   const auto value = folly::to<struct timeval>(timeout);
   if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &value, sizeof(value)) != 0) {
     XLOGF(
         WARN,
-        "FSKit RPC sends will have no deadline: {}",
+        "Failed to set the FSKit RPC send deadline: {}",
         std::error_code{errno, std::generic_category()}.message());
   }
 }
@@ -444,22 +467,66 @@ void setSendTimeout(int fd, std::chrono::nanoseconds timeout) {
  */
 class FSKitRpcChannel::SessionReader {
  public:
-  explicit SessionReader(int fd) : fd_{fd} {
+  /**
+   * `unread` holds the bytes that the previous reader of this socket received
+   * and did not read. A daemon with a larger buffer could leave more than this
+   * one holds, so more is refused.
+   */
+  SessionReader(int fd, std::vector<uint8_t> unread) : fd_{fd} {
+    if (unread.size() > buffer_.size()) {
+      throw std::system_error(
+          EPROTONOSUPPORT,
+          std::generic_category(),
+          "too many unread bytes in the FSKit RPC takeover state");
+    }
     const int queue = ::kqueue();
     folly::checkUnixError(queue, "creating FSKit RPC kqueue");
     queue_ = folly::File{queue, /*ownsFd=*/true};
-    struct kevent change;
-    EV_SET(&change, fd_, EVFILT_READ, EV_ADD, 0, 0, nullptr);
-    while (::kevent(queue_.fd(), &change, 1, nullptr, 0, nullptr) < 0) {
+    std::array<struct kevent, 2> changes;
+    EV_SET(&changes[0], fd_, EVFILT_READ, EV_ADD, 0, 0, nullptr);
+    // Without EV_CLEAR the interrupt's event stays triggered. A wait that
+    // returns it and then receives a frame finds it again at the next wait.
+    EV_SET(&changes[1], kInterruptEvent, EVFILT_USER, EV_ADD, 0, 0, nullptr);
+    while (
+        ::kevent(
+            queue_.fd(), changes.data(), changes.size(), nullptr, 0, nullptr) <
+        0) {
       if (errno != EINTR) {
         folly::throwSystemError("registering FSKit RPC socket");
       }
     }
+    std::copy(unread.begin(), unread.end(), buffer_.begin());
+    end_ = unread.size();
+  }
+
+  /**
+   * Makes the read of the next frame's first bytes return false, whatever the
+   * buffer and the socket hold. Any thread may call this. A frame that has
+   * started is still read in full. The bytes after it stay in the buffer for
+   * takeBufferedBytes().
+   */
+  void interrupt() {
+    interruptRequested_.store(true, std::memory_order_release);
+    triggerInterruptEvent();
+  }
+
+  /** Whether a read returned false for interrupt(), not at the stream's end. */
+  bool interrupted() const {
+    return interrupted_;
+  }
+
+  /** Takes the bytes that were received and that no read has taken. */
+  std::vector<uint8_t> takeBufferedBytes() {
+    std::vector<uint8_t> bytes(
+        buffer_.begin() + begin_, buffer_.begin() + end_);
+    begin_ = end_;
+    return bytes;
   }
 
   /**
    * Fills `bytes`. `frameStart` says that these are the first bytes of a
-   * frame. The stream may end only there, and then this returns false.
+   * frame. The stream may end only there, and then this returns false, as it
+   * does there after interrupt().
    */
   bool readFully(std::span<uint8_t> bytes, bool frameStart) {
     if (frameStart) {
@@ -467,8 +534,15 @@ class FSKitRpcChannel::SessionReader {
     }
     size_t offset = 0;
     while (offset < bytes.size()) {
+      const bool betweenFrames = frameStart && offset == 0;
+      // Looked at again after a receive here, which can bring bytes that
+      // arrived with the interrupt.
+      if (betweenFrames &&
+          interruptRequested_.load(std::memory_order_acquire)) {
+        takeInterrupt();
+        return false;
+      }
       if (begin_ == end_) {
-        const bool betweenFrames = frameStart && offset == 0;
         // Between frames the socket is usually empty, and inside a frame the
         // rest is usually there. Once a receive inside a frame found nothing,
         // the peer is slower than this thread, and the rest of that frame
@@ -485,8 +559,10 @@ class FSKitRpcChannel::SessionReader {
         // destination.
         const bool direct = wanted >= buffer_.size();
         const auto received = direct
-            ? receiveSome(bytes.data() + offset, wanted, waitFirst)
-            : receiveSome(buffer_.data(), buffer_.size(), waitFirst);
+            ? receiveSome(
+                  bytes.data() + offset, wanted, waitFirst, betweenFrames)
+            : receiveSome(
+                  buffer_.data(), buffer_.size(), waitFirst, betweenFrames);
         if (received == 0) {
           if (betweenFrames) {
             return false;
@@ -502,6 +578,7 @@ class FSKitRpcChannel::SessionReader {
         }
         begin_ = 0;
         end_ = received;
+        continue;
       }
       const auto count = std::min(bytes.size() - offset, end_ - begin_);
       std::memcpy(bytes.data() + offset, buffer_.data() + begin_, count);
@@ -509,6 +586,11 @@ class FSKitRpcChannel::SessionReader {
       offset += count;
     }
     return true;
+  }
+
+  /** How many bytes were received that no read has taken. */
+  size_t bufferedBytes() const {
+    return end_ - begin_;
   }
 
  private:
@@ -522,11 +604,44 @@ class FSKitRpcChannel::SessionReader {
   }
 
   /**
-   * Receives at least one byte, or returns 0 at the end of the stream. Waits
-   * before the first receive when `waitFirst` is set, and after every receive
-   * that found nothing.
+   * Waits for the socket alone, while the interrupt's event would end every
+   * wait on the kqueue at once.
    */
-  size_t receiveSome(uint8_t* data, size_t size, bool waitFirst) {
+  void waitUntilSocketReadable() {
+    pollfd descriptor{.fd = fd_, .events = POLLIN, .revents = 0};
+    while (::poll(&descriptor, 1, -1) < 0) {
+      if (errno != EINTR) {
+        folly::throwSystemError("waiting on FSKit RPC socket");
+      }
+    }
+  }
+
+  void triggerInterruptEvent() {
+    struct kevent change;
+    EV_SET(&change, kInterruptEvent, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
+    while (::kevent(queue_.fd(), &change, 1, nullptr, 0, nullptr) < 0) {
+      if (errno != EINTR) {
+        XLOGF(
+            ERR,
+            "Failed to interrupt the FSKit RPC reader: {}",
+            std::error_code{errno, std::generic_category()}.message());
+        return;
+      }
+    }
+  }
+
+  /** The read that stops for interrupt() is the reader's last. */
+  void takeInterrupt() {
+    interrupted_ = true;
+  }
+
+  /**
+   * Receives at least one byte, or returns 0 at the end of the stream, and
+   * between frames after interrupt(). Waits before the first receive when
+   * `waitFirst` is set, and after every receive that found nothing.
+   */
+  size_t
+  receiveSome(uint8_t* data, size_t size, bool waitFirst, bool betweenFrames) {
     for (;;) {
       if (waitFirst) {
         waitUntilReadable();
@@ -536,6 +651,16 @@ class FSKitRpcChannel::SessionReader {
         return static_cast<size_t>(result);
       }
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (interruptRequested_.load(std::memory_order_acquire)) {
+          if (betweenFrames) {
+            takeInterrupt();
+            return 0;
+          }
+          // The rest of this frame comes first.
+          waitUntilSocketReadable();
+          waitFirst = false;
+          continue;
+        }
         starved_ = true;
         waitFirst = true;
         continue;
@@ -546,13 +671,18 @@ class FSKitRpcChannel::SessionReader {
     }
   }
 
+  static constexpr uintptr_t kInterruptEvent = 1;
+
   int fd_;
   // A kqueue that keeps its EVFILT_READ registration for the socket, where
-  // poll() sets one up on every call.
+  // poll() sets one up on every call. It also holds the EVFILT_USER event
+  // that interrupt() triggers.
   folly::File queue_;
   size_t begin_{0};
   size_t end_{0};
   bool starved_{false};
+  std::atomic<bool> interruptRequested_{false};
+  bool interrupted_{false};
   std::array<uint8_t, 16 << 10> buffer_;
 };
 
@@ -560,12 +690,14 @@ FSKitRpcChannel::FSKitRpcChannel(
     folly::File socket,
     std::unique_ptr<FSKitDispatcher> dispatcher,
     std::shared_ptr<ProcessInfoCache> processInfoCache,
-    std::chrono::nanoseconds peerTimeout)
+    std::chrono::nanoseconds peerTimeout,
+    std::optional<TakeoverState> takeoverState)
     : socket_{std::move(socket)},
       dispatcher_{std::move(dispatcher)},
       processAccessLog_{
           std::make_shared<ProcessAccessLog>(std::move(processInfoCache))},
-      peerTimeout_{peerTimeout} {
+      peerTimeout_{peerTimeout},
+      takeoverState_{std::move(takeoverState)} {
 #ifdef SO_NOSIGPIPE
   int enabled = 1;
   setsockopt(socket_.fd(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
@@ -607,6 +739,53 @@ const char* FSKitRpcChannel::getName() const {
 }
 
 folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
+  try {
+    // Before the threads start: the session thread reads through it, and
+    // takeoverStop() interrupts it.
+    reader_ = std::make_unique<SessionReader>(
+        socket_.fd(),
+        takeoverState_ ? std::move(takeoverState_->unreadBytes)
+                       : std::vector<uint8_t>{});
+  } catch (const std::exception&) {
+    return folly::makeFuture<StopFuture>(
+        folly::exception_wrapper{std::current_exception()});
+  }
+  if (takeoverState_) {
+    const auto version = takeoverState_->protocolVersion;
+    const auto features = takeoverState_->features;
+    const auto& limits = takeoverState_->limits;
+    // The extension sends frames, reads and writes up to the limits it agreed
+    // at Hello, so a daemon with smaller maxima can't serve the session.
+    if (version != fskit::rpc::kProtocolVersion ||
+        limits.frameBytes > fskit::rpc::kMaximumFrameBytes ||
+        limits.readBytes > fskit::rpc::kMaximumReadBytes ||
+        limits.writeBytes > fskit::rpc::kMaximumWriteBytes) {
+      return folly::makeFuture<StopFuture>(std::system_error(
+          EPROTONOSUPPORT,
+          std::generic_category(),
+          "unsupported FSKit RPC takeover state"));
+    }
+    helloComplete_.store(true, std::memory_order_release);
+    negotiatedFrameBytes_.store(limits.frameBytes, std::memory_order_release);
+    negotiatedReadBytes_.store(limits.readBytes, std::memory_order_release);
+    negotiatedWriteBytes_.store(limits.writeBytes, std::memory_order_release);
+    negotiatedFeatures_.store(features, std::memory_order_release);
+    const auto& sequences = takeoverState_->invalidationSequences;
+    {
+      auto state = invalidations_.wlock();
+      state->nextSequence = sequences.next;
+      state->lastSentSequence = sequences.lastSent;
+      state->highestAcknowledgedSequence = sequences.acknowledged;
+    }
+    XLOGF(
+        INFO,
+        "FSKit RPC session resumed with {} unread bytes; invalidations: next "
+        "{}, last sent {}, acknowledged {}",
+        reader_->bufferedBytes(),
+        sequences.next,
+        sequences.lastSent,
+        sequences.acknowledged);
+  }
   dispatchPool_ = std::make_unique<folly::CPUThreadPoolExecutor>(
       kDispatchThreadCount,
       std::make_unique<DispatchQueue>(kDispatchQueueCapacity),
@@ -637,7 +816,24 @@ folly::SemiFuture<folly::Unit> FSKitRpcChannel::unmount(
 }
 
 bool FSKitRpcChannel::takeoverStop() {
-  return false;
+  if (!canTakeover(TakeoverCapabilities::FSKIT)) {
+    return false;
+  }
+  if (takeoverRequested_.exchange(true, std::memory_order_acq_rel)) {
+    return true;
+  }
+  // The session thread stops reading before the next frame and hands the
+  // session over once the requests it read have finished. The extension is
+  // not told.
+  reader_->interrupt();
+  return true;
+}
+
+bool FSKitRpcChannel::canTakeover(uint64_t protocolCapabilities) const {
+  return helloComplete_.load(std::memory_order_acquire) &&
+      (negotiatedFeatures_.load(std::memory_order_acquire) &
+       fskit::rpc::kFeatureMutationDeadlines) != 0 &&
+      (protocolCapabilities & TakeoverCapabilities::FSKIT) != 0;
 }
 
 const std::shared_ptr<ProcessAccessLog>&
@@ -660,6 +856,11 @@ ImmediateFuture<folly::Unit> FSKitRpcChannel::completeInvalidations() {
     if (state->stopped) {
       return folly::Try<folly::Unit>{std::system_error(
           EIO, std::generic_category(), "FSKit RPC session stopped")};
+    }
+    // The flush thread still sends what is queued.
+    if (state->fencesClosed) {
+      return folly::Try<folly::Unit>{
+          std::system_error(EIO, std::generic_category(), kHandedOver)};
     }
     const auto sequence = state->nextSequence - 1;
     if (state->highestAcknowledgedSequence >= sequence) {
@@ -826,7 +1027,6 @@ void FSKitRpcChannel::flushPendingInvalidations() {
 
 void FSKitRpcChannel::processSession() {
   try {
-    reader_ = std::make_unique<SessionReader>(socket_.fd());
     while (!stopRequested_.load(std::memory_order_acquire)) {
       std::array<uint8_t, fskit::rpc::kFrameHeaderSize> headerBytes;
       if (!reader_->readFully(headerBytes, true)) {
@@ -904,15 +1104,31 @@ void FSKitRpcChannel::processSession() {
     }
   }
 
-  requestStop();
-  // The peer can't acknowledge anything anymore, and the join below can wait
-  // for a request that waits on a fetch. Failing here also stops the queue, so
-  // a request that is still running queues nothing and its fence fails at
-  // once.
-  failInvalidations();
+  // takeoverStop() stopped the reader before a frame: the session moves to
+  // the channel that gets the socket, with what the reader holds. A peer that
+  // has gone has nothing to keep.
+  const bool handingOver =
+      reader_->interrupted() && !stopRequested_.load(std::memory_order_acquire);
+  if (handingOver) {
+    closeFences();
+  } else {
+    requestStop();
+    // The peer can't acknowledge anything anymore, and the join below can wait
+    // for a request that waits on a fetch. Failing here also stops the queue,
+    // so a request that is still running queues nothing and its fence fails
+    // at once.
+    failInvalidations();
+  }
   dispatchPool_->join();
   dispatchPool_.reset();
-  finishSession();
+  std::optional<FSKitInvalidationSequences> handOver;
+  if (handingOver) {
+    handOver = stopInvalidationsForHandOver();
+    if (!handOver) {
+      requestStop();
+    }
+  }
+  finishSession(handOver);
 }
 
 void FSKitRpcChannel::dispatchRequest(Request request) {
@@ -1034,7 +1250,9 @@ void FSKitRpcChannel::handleHello(const Request& request) {
 
   fskit::rpc::v1::HelloResponse response;
   response.set_version(fskit::rpc::kProtocolVersion);
-  const auto features = hello.features() & fskit::rpc::kFeatureInvalidationAcks;
+  const auto features = hello.features() &
+      (fskit::rpc::kFeatureInvalidationAcks |
+       fskit::rpc::kFeatureMutationDeadlines);
   response.set_features(features);
   response.set_maximum_frame_bytes(frameBytes);
   response.set_maximum_read_bytes(readBytes);
@@ -1547,6 +1765,72 @@ void FSKitRpcChannel::handleInvalidationAck(const Request& request) {
   }
 }
 
+/**
+ * Runs on the session thread once the reader has stopped for takeoverStop(),
+ * before it waits for the requests it read. Fails the fences that wait, and
+ * every later one at once, because their acknowledgements go to the channel
+ * that gets the socket. So no fence deadline can end a session that is being
+ * handed over. Invalidations are still queued and sent.
+ */
+void FSKitRpcChannel::closeFences() {
+  std::vector<folly::Promise<folly::Unit>> waiters;
+  {
+    auto state = invalidations_.wlock();
+    state->fencesClosed = true;
+    for (auto& waiter : state->waiters) {
+      waiters.push_back(std::move(waiter.promise));
+    }
+    state->waiters.clear();
+  }
+  for (auto& promise : waiters) {
+    promise.setException(
+        std::system_error(EIO, std::generic_category(), kHandedOver));
+  }
+}
+
+/**
+ * Runs on the session thread after closeFences(), once every request has
+ * finished and the dispatch pool is joined, so no request can queue another
+ * invalidation. Sends what is queued and stops the queue under
+ * invalidationSendMutex_, after which this channel writes nothing on a socket
+ * that belongs to the channel that gets it. That channel numbers on from the
+ * sequences returned here, so it accepts the acknowledgements of the batches
+ * sent here. Returns nothing when the session can't be handed over.
+ */
+std::optional<FSKitInvalidationSequences>
+FSKitRpcChannel::stopInvalidationsForHandOver() {
+  std::lock_guard sendGuard{invalidationSendMutex_};
+  // Thrift work can still queue while a batch is sent.
+  for (;;) {
+    std::vector<Invalidation> pending;
+    {
+      auto state = invalidations_.wlock();
+      if (state->stopped || stopRequested_.load(std::memory_order_acquire)) {
+        return std::nullopt;
+      }
+      if (state->pending.empty()) {
+        state->stopped = true;
+        return FSKitInvalidationSequences{
+            .next = state->nextSequence,
+            .lastSent = state->lastSentSequence,
+            .acknowledged = state->highestAcknowledgedSequence,
+        };
+      }
+      pending.swap(state->pending);
+      state->lastSentSequence = pending.back().sequence;
+    }
+    try {
+      sendInvalidationBatch(std::move(pending));
+    } catch (const std::exception& error) {
+      XLOGF(
+          WARN,
+          "FSKit RPC takeover could not send its invalidations: {}",
+          error.what());
+      return std::nullopt;
+    }
+  }
+}
+
 void FSKitRpcChannel::sendResponse(
     const fskit::rpc::FrameHeader& request,
     std::string_view payload,
@@ -1729,10 +2013,46 @@ bool FSKitRpcChannel::failInvalidations(int error, bool onlyExpired) {
   return true;
 }
 
-void FSKitRpcChannel::finishSession() {
+void FSKitRpcChannel::finishSession(
+    std::optional<FSKitInvalidationSequences> handOver) {
   failInvalidations();
   if (!sessionFinished_.exchange(true, std::memory_order_acq_rel)) {
-    stopPromise_.setValue(std::make_unique<FSKitRpcStopData>());
+    std::optional<FSKitChannelData> takeoverData;
+    // Only the thread that first sets stopRequested_ may shut down or move
+    // the socket.
+    if (handOver && !stopRequested_.exchange(true, std::memory_order_acq_rel)) {
+      takeoverData = FSKitChannelData{
+          .fd = std::move(socket_),
+          .protocolVersion = fskit::rpc::kProtocolVersion,
+          .features = negotiatedFeatures_.load(std::memory_order_acquire),
+          .unreadBytes = reader_->takeBufferedBytes(),
+          .invalidationSequences = *handOver,
+          .limits =
+              FSKitRpcLimits{
+                  .frameBytes =
+                      negotiatedFrameBytes_.load(std::memory_order_acquire),
+                  .readBytes =
+                      negotiatedReadBytes_.load(std::memory_order_acquire),
+                  .writeBytes =
+                      negotiatedWriteBytes_.load(std::memory_order_acquire),
+              },
+      };
+      const auto& limits = takeoverData->limits;
+      XLOGF(
+          INFO,
+          "FSKit RPC session handed over with {} unread bytes; invalidations: "
+          "next {}, last sent {}, acknowledged {}; limits: frame {}, read {}, "
+          "write {}",
+          takeoverData->unreadBytes.size(),
+          handOver->next,
+          handOver->lastSent,
+          handOver->acknowledged,
+          limits.frameBytes,
+          limits.readBytes,
+          limits.writeBytes);
+    }
+    stopPromise_.setValue(
+        std::make_unique<FSKitRpcStopData>(std::move(takeoverData)));
   }
 }
 

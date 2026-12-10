@@ -23,8 +23,14 @@ inline constexpr uint32_t kMaximumWriteBytes = 1 << 20;
 
 inline constexpr uint16_t kKnownFlags = 0;
 
+// A session keeps its features across a takeover, and the daemon that takes
+// it over may be an older version that does not know all of them. A feature
+// that a session cannot do without needs a TakeoverCapabilities bit that
+// FSKitRpcChannel::canTakeover() checks, which refuses the restart before it
+// begins. Every other feature must still work against a daemon that does not
+// know it.
 inline constexpr uint64_t kFeatureInvalidationAcks = 1 << 0;
-inline constexpr uint64_t kFeatureTakeover = 1 << 1;
+inline constexpr uint64_t kFeatureMutationDeadlines = 1 << 2;
 
 enum class FrameKind : uint8_t {
   Request = 1,

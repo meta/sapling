@@ -89,3 +89,41 @@ fails with `ETIMEDOUT` and disconnects the session; otherwise a wedged
 extension would hang checkout and takeover indefinitely. The same timeout
 bounds each daemon send: a peer that accepts no bytes of a reply or
 notification for that long is disconnected, which fails outstanding fences.
+
+## Graceful takeover
+
+The extension takes no part in a graceful restart, and the RPC protocol has no
+message for one.
+
+Takeover requires the extension to advertise mutation deadlines (feature bit
+2) at Hello. On requests that write file data or change metadata or names,
+the extension sends its reply deadline in `start_deadline_uptime_nanos`,
+using the shared macOS uptime clock (`CLOCK_UPTIME_RAW`). If that deadline
+has passed when the daemon dispatches the request, it replies with
+`ETIMEDOUT` before starting the mutation. This covers requests left in the
+socket or the old reader's buffer. A mutation already in progress can finish.
+
+The old daemon's reader stops before the first byte of a frame. It looks for
+the stop before every frame, so an extension that keeps sending cannot keep it
+reading. A frame whose first byte it has read is read in full and served by the
+old daemon. The old daemon then fails the invalidation fences that wait, and
+every later fence at once, because their ACKs go to the receiving daemon;
+invalidations are still sent. It waits for the requests it read, with no
+deadline, sends the invalidations that are queued, stops its invalidation queue
+and writes nothing more. It transfers the still-connected socket with the RPC
+version, the negotiated feature bits and size limits, the bytes its reader
+received and did not read (whole frames, the start of a frame, or both), and
+three invalidation sequence numbers: the next one, the last one sent and the
+highest one acknowledged.
+
+The receiving daemon, or the old daemon itself after a takeover fails, reads
+those bytes first and then the socket, and numbers its invalidations on from
+the next sequence. It accepts the ACK of a batch that the old daemon sent. So
+the extension sees one contiguous sequence, and each request is answered once:
+by the old daemon if it read the request's first byte, otherwise by the
+receiving one. A session that the old daemon saw end before the transfer, at
+the end of the stream or in a read or a write that failed, is not handed over:
+it ends in the old daemon. Otherwise, when the extension closes the socket
+after the reader has stopped, the receiving daemon finds the end of the stream
+and ends the session. The daemon sends no invalidation batch ahead of its Hello
+response.

@@ -182,13 +182,13 @@ TEST(FSKitRpcProtocolTest, helloRequestMatchesCrossLanguageGoldenBytes) {
   v1::HelloRequest hello;
   hello.set_minimum_version(1);
   hello.set_maximum_version(1);
-  hello.set_features(kFeatureInvalidationAcks | kFeatureTakeover);
+  hello.set_features(kFeatureInvalidationAcks | kFeatureMutationDeadlines);
   hello.set_maximum_frame_bytes(kMaximumFrameBytes);
   hello.set_maximum_read_bytes(kMaximumReadBytes);
   hello.set_maximum_write_bytes(kMaximumWriteBytes);
 
   const std::string expected{
-      "\x08\x01\x10\x01\x18\x03\x20\x80\x80\x80\x02"
+      "\x08\x01\x10\x01\x18\x05\x20\x80\x80\x80\x02"
       "\x28\x80\x80\x40\x30\x80\x80\x40",
       19};
 

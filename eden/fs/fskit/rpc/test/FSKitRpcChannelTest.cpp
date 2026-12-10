@@ -12,7 +12,9 @@
 
 #include <dirent.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -33,6 +35,7 @@
 #include "eden/fs/fskit/rpc/FSKitRpcChannel.h"
 #include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
 #include "eden/fs/inodes/InodeMetadata.h"
+#include "eden/fs/takeover/TakeoverData.h"
 
 namespace facebook::eden {
 namespace {
@@ -42,6 +45,12 @@ using namespace std::chrono_literals;
 // getattr of this inode holds its dispatch thread until
 // releaseBlockedGetattrs().
 constexpr uint64_t kBlockedInode = 7;
+// A reclaim of this inode holds the thread that runs it, which for a one-way
+// Reclaim is the channel's reader, until releaseBlockedReclaims().
+constexpr uint64_t kBlockedReclaimInode = 9;
+// Reclaims of this inode mark how far the reader has read, for
+// waitForFramesRead().
+constexpr uint64_t kReadMarkInode = 10;
 
 class MetadataDispatcher final : public FSKitDispatcher {
  public:
@@ -362,10 +371,30 @@ class MetadataDispatcher final : public FSKitDispatcher {
 
   void reclaim(InodeNumber ino, uint64_t count) override {
     {
-      std::lock_guard guard{mutex_};
+      std::unique_lock lock{mutex_};
+      if (ino == InodeNumber{kBlockedReclaimInode}) {
+        reclaimBlocked_ = true;
+        blockedReclaimsCondition_.notify_all();
+        blockedReclaimsCondition_.wait(
+            lock, [this] { return blockedReclaimsReleased_; });
+      }
       reclaimed_.emplace_back(ino.get(), count);
     }
     reclaimedCondition_.notify_all();
+  }
+
+  bool waitForBlockedReclaim(std::chrono::milliseconds timeout = 10s) {
+    std::unique_lock lock{mutex_};
+    return blockedReclaimsCondition_.wait_for(
+        lock, timeout, [this] { return reclaimBlocked_; });
+  }
+
+  void releaseBlockedReclaims() {
+    {
+      std::lock_guard guard{mutex_};
+      blockedReclaimsReleased_ = true;
+    }
+    blockedReclaimsCondition_.notify_all();
   }
 
   bool waitForReclaim(
@@ -434,6 +463,9 @@ class MetadataDispatcher final : public FSKitDispatcher {
   std::condition_variable reclaimedCondition_;
   std::condition_variable blockedGetattrsCondition_;
   bool blockedGetattrsReleased_{false};
+  std::condition_variable blockedReclaimsCondition_;
+  bool reclaimBlocked_{false};
+  bool blockedReclaimsReleased_{false};
   struct stat root_{};
   struct stat child_{};
   struct stat overwritten_{};
@@ -531,6 +563,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
     ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
     auto dispatcher = std::make_unique<MetadataDispatcher>();
     dispatcher_ = dispatcher.get();
+    daemonFd_ = sockets[0];
     channel_.reset(new FSKitRpcChannel(
         folly::File{sockets[0], true},
         std::move(dispatcher),
@@ -541,6 +574,11 @@ class FSKitRpcChannelTest : public ::testing::Test {
   }
 
   void TearDown() override {
+    // A test that failed half way can leave calls blocked in the mock. The
+    // session would then never end, and the wait below would time out.
+    if (channel_) {
+      dispatcher_->releaseBlockedReclaims();
+    }
     clientSocket_.close();
     if (stopFuture_) {
       std::move(*stopFuture_).get(10s);
@@ -548,11 +586,109 @@ class FSKitRpcChannelTest : public ::testing::Test {
     channel_.reset();
   }
 
+  FsStopDataPtr waitForStop() {
+    auto stopData = std::move(*stopFuture_).get(10s);
+    stopFuture_.reset();
+    return stopData;
+  }
+
+  // Replaces the channel with the one built from the takeover data, as the
+  // next daemon does, or recover() after a failed takeover, and starts it.
+  folly::Future<FsChannel::StopFuture> startFromTakeover(
+      FSKitChannelData takeoverData) {
+    channel_.reset();
+    auto dispatcher = std::make_unique<MetadataDispatcher>();
+    dispatcher_ = dispatcher.get();
+    daemonFd_ = takeoverData.fd.fd();
+    channel_.reset(new FSKitRpcChannel(
+        std::move(takeoverData.fd),
+        std::move(dispatcher),
+        std::make_shared<ProcessInfoCache>(),
+        peerTimeout_,
+        FSKitRpcChannel::TakeoverState{
+            takeoverData.protocolVersion,
+            takeoverData.features,
+            std::move(takeoverData.unreadBytes),
+            takeoverData.invalidationSequences,
+            takeoverData.limits}));
+    return channel_->initialize();
+  }
+
+  void resumeFromTakeover(FSKitChannelData takeoverData) {
+    stopFuture_.emplace(startFromTakeover(std::move(takeoverData)).get());
+  }
+
+  // Waits for the session to stop for a takeover and takes the data that the
+  // next channel starts from. A session that doesn't stop fails the test
+  // instead of blocking it.
+  void handOff(FSKitChannelData& takeoverData) {
+    takeoverData =
+        std::get<FSKitChannelData>(waitForStop()->extractTakeoverInfo());
+    ASSERT_TRUE(takeoverData.fd);
+  }
+
+  // Writes `bytes` behind a one-way Reclaim that holds the reader, and asks
+  // for the stop while the Reclaim runs, so that the reader stops with
+  // `bytes` in its buffer. All of it fits the client socket's 8 KiB send
+  // buffer, so the one write queues it whole and the reader receives it with
+  // the Reclaim.
+  void stopWithBuffered(
+      std::span<const uint8_t> bytes,
+      FSKitChannelData& takeoverData) {
+    fskit::rpc::v1::ReclaimRequest reclaim;
+    auto* reference = reclaim.add_references();
+    reference->set_inode(kBlockedReclaimInode);
+    reference->set_count(1);
+    auto frames =
+        makeFrame(fskit::rpc::Opcode::Reclaim, 0, reclaim.SerializeAsString());
+    frames.insert(frames.end(), bytes.begin(), bytes.end());
+    ASSERT_LT(frames.size(), 8u << 10);
+    writeAll(clientSocket_.fd(), frames);
+    ASSERT_TRUE(dispatcher_->waitForBlockedReclaim());
+    ASSERT_TRUE(channel_->takeoverStop());
+    dispatcher_->releaseBlockedReclaims();
+    ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  }
+
+  // Reads invalidation batches until one ends at `last`, and checks that
+  // their sequences run on from `first`. A channel that sends nothing fails
+  // the test instead of blocking it.
+  void readInvalidations(uint64_t first, uint64_t last) {
+    auto expected = first;
+    while (expected <= last) {
+      ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+      const auto notification = readResponse(clientSocket_.fd());
+      ASSERT_EQ(
+          fskit::rpc::Opcode::InvalidationBatch, notification.header.opcode);
+      fskit::rpc::v1::InvalidationBatch batch;
+      ASSERT_TRUE(batch.ParseFromString(notification.payload));
+      for (const auto& invalidation : batch.invalidations()) {
+        ASSERT_EQ(expected++, invalidation.sequence());
+      }
+    }
+  }
+
+  // Returns once the reader has read every frame written before. The reader
+  // runs a one-way Reclaim itself, in order, so it has read those frames once
+  // the dispatcher has the Reclaim written behind them.
+  void waitForFramesRead() {
+    fskit::rpc::v1::ReclaimRequest reclaim;
+    auto* reference = reclaim.add_references();
+    reference->set_inode(kReadMarkInode);
+    reference->set_count(++readMarks_);
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(fskit::rpc::Opcode::Reclaim, 0, reclaim.SerializeAsString()));
+    ASSERT_TRUE(dispatcher_->waitForReclaim(kReadMarkInode, readMarks_));
+  }
+
   std::string helloPayload() {
     fskit::rpc::v1::HelloRequest hello;
     hello.set_minimum_version(1);
     hello.set_maximum_version(1);
-    hello.set_features(fskit::rpc::kFeatureInvalidationAcks);
+    hello.set_features(
+        fskit::rpc::kFeatureInvalidationAcks |
+        fskit::rpc::kFeatureMutationDeadlines);
     hello.set_maximum_frame_bytes(fskit::rpc::kMaximumFrameBytes);
     hello.set_maximum_read_bytes(fskit::rpc::kMaximumReadBytes);
     hello.set_maximum_write_bytes(fskit::rpc::kMaximumWriteBytes);
@@ -568,8 +704,29 @@ class FSKitRpcChannelTest : public ::testing::Test {
     ASSERT_EQ(0, response.header.error);
   }
 
+  void sendAcknowledgement(
+      fskit::rpc::Opcode opcode,
+      std::string_view payload) {
+    writeAll(
+        clientSocket_.fd(),
+        makeFrame(
+            opcode, 0, payload, {}, fskit::rpc::FrameKind::Acknowledgement));
+  }
+
+  void sendInvalidationAck(uint64_t sequence) {
+    fskit::rpc::v1::InvalidationAck acknowledgement;
+    acknowledgement.set_highest_contiguous_sequence(sequence);
+    sendAcknowledgement(
+        fskit::rpc::Opcode::InvalidationAck,
+        acknowledgement.SerializeAsString());
+  }
+
   std::chrono::nanoseconds peerTimeout_{1min};
   folly::File clientSocket_;
+  // The channel's end of the socket; the channel owns it.
+  int daemonFd_{-1};
+  // The Reclaims that waitForFramesRead() has written.
+  uint64_t readMarks_{0};
   MetadataDispatcher* dispatcher_;
   std::unique_ptr<FSKitRpcChannel, FsChannelDeleter> channel_;
   std::optional<FsChannel::StopFuture> stopFuture_;
@@ -582,8 +739,10 @@ class FSKitRpcChannelTimeoutTest : public FSKitRpcChannelTest {
   }
 };
 
-int systemErrorCode(const folly::Try<folly::Unit>& result) {
-  const auto* error = result.tryGetExceptionObject<std::system_error>();
+template <typename T>
+int systemErrorCode(const folly::Try<T>& result) {
+  const auto* error =
+      result.template tryGetExceptionObject<std::system_error>();
   return error ? error->code().value() : 0;
 }
 
@@ -603,7 +762,10 @@ TEST_F(FSKitRpcChannelTest, fragmentedHelloNegotiatesVersionAndLimits) {
   EXPECT_EQ(fskit::rpc::kMaximumFrameBytes, hello.maximum_frame_bytes());
   EXPECT_EQ(fskit::rpc::kMaximumReadBytes, hello.maximum_read_bytes());
   EXPECT_EQ(fskit::rpc::kMaximumWriteBytes, hello.maximum_write_bytes());
-  EXPECT_EQ(fskit::rpc::kFeatureInvalidationAcks, hello.features());
+  EXPECT_EQ(
+      fskit::rpc::kFeatureInvalidationAcks |
+          fskit::rpc::kFeatureMutationDeadlines,
+      hello.features());
 }
 
 TEST_F(FSKitRpcChannelTest, coalescedPipelinedPingsUseRequestIds) {
@@ -2229,6 +2391,411 @@ TEST_F(FSKitRpcChannelTimeoutTest, fenceExpiresWhilePeerIsStillReading) {
   EXPECT_EQ(ETIMEDOUT, fence.get());
 }
 
+TEST_F(FSKitRpcChannelTest, takeoverNeedsHelloAndTheFsKitCapability) {
+  EXPECT_FALSE(channel_->canTakeover(TakeoverCapabilities::FSKIT));
+  EXPECT_FALSE(channel_->takeoverStop());
+  completeHello();
+  EXPECT_FALSE(channel_->canTakeover(
+      kSupportedCapabilities & ~TakeoverCapabilities::FSKIT));
+  EXPECT_TRUE(channel_->canTakeover(TakeoverCapabilities::FSKIT));
+}
+
+TEST_F(FSKitRpcChannelTest, handOffCarriesUnreadFramesToTheNextChannel) {
+  completeHello();
+  const auto initialContents = dispatcher_->contents();
+  fskit::rpc::v1::WriteRequest write;
+  write.set_inode(42);
+  // Larger than the reader's buffer, so that the next channel reads it from
+  // the carried bytes, its buffer and straight from the socket.
+  const std::string data(20 << 10, 'w');
+  const auto writeFrame =
+      makeFrame(fskit::rpc::Opcode::Write, 4, write.SerializeAsString(), data);
+  // Two whole frames and the first part of a third.
+  const size_t cut = 1 << 10;
+  auto unread = makeFrame(fskit::rpc::Opcode::Ping, 2);
+  const auto ping = makeFrame(fskit::rpc::Opcode::Ping, 3);
+  unread.insert(unread.end(), ping.begin(), ping.end());
+  unread.insert(unread.end(), writeFrame.begin(), writeFrame.begin() + cut);
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(stopWithBuffered(unread, takeoverData));
+
+  // The old channel applied the Reclaim before the cut, served nothing after
+  // it and wrote nothing.
+  EXPECT_TRUE(dispatcher_->waitForReclaim(kBlockedReclaimInode, 1));
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 0ms));
+  EXPECT_EQ(initialContents, dispatcher_->contents());
+  EXPECT_EQ(unread, takeoverData.unreadBytes);
+
+  resumeFromTakeover(std::move(takeoverData));
+  writeAll(
+      clientSocket_.fd(), std::span<const uint8_t>{writeFrame}.subspan(cut));
+  std::multiset<uint64_t> answered;
+  for (int response = 0; response < 3; ++response) {
+    const auto answer = readResponse(clientSocket_.fd());
+    EXPECT_EQ(0, answer.header.error);
+    answered.insert(answer.header.requestId);
+  }
+  EXPECT_EQ((std::multiset<uint64_t>{2, 3, 4}), answered);
+  EXPECT_EQ(data, dispatcher_->contents());
+  // Nothing was served twice: the next answer is to the next request.
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 5));
+  EXPECT_EQ(5, readResponse(clientSocket_.fd()).header.requestId);
+}
+
+TEST_F(FSKitRpcChannelTest, takeoverNeedsClientMutationDeadlines) {
+  fskit::rpc::v1::HelloRequest hello;
+  ASSERT_TRUE(hello.ParseFromString(helloPayload()));
+  hello.set_features(fskit::rpc::kFeatureInvalidationAcks);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Hello, 1, hello.SerializeAsString()));
+  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  EXPECT_FALSE(channel_->takeoverStop());
+}
+
+TEST_F(FSKitRpcChannelTest, handOffSkipsAnExpiredRename) {
+  completeHello();
+  ASSERT_TRUE(channel_->takeoverStop());
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+
+  fskit::rpc::v1::RenameRequest rename;
+  rename.set_source_parent_inode(1);
+  rename.set_source_name("child");
+  rename.set_destination_parent_inode(1);
+  rename.set_destination_name("renamed");
+  rename.set_start_deadline_uptime_nanos(
+      clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rename, 2, rename.SerializeAsString()));
+  resumeFromTakeover(std::move(takeoverData));
+  EXPECT_EQ(ETIMEDOUT, readResponse(clientSocket_.fd()).header.error);
+  EXPECT_EQ(0, dispatcher_->renames());
+
+  rename.set_start_deadline_uptime_nanos(std::numeric_limits<uint64_t>::max());
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Rename, 3, rename.SerializeAsString()));
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  EXPECT_EQ(1, dispatcher_->renames());
+}
+
+TEST_F(FSKitRpcChannelTest, frameOfTheMaximumSizeStartsInTheUnreadBytes) {
+  completeHello();
+  // A Write of the largest negotiated size, whose payload fills the frame to
+  // the largest size a frame can have with a field that the parser skips.
+  std::string raw(fskit::rpc::kMaximumWriteBytes, '\0');
+  for (size_t i = 0; i < raw.size(); ++i) {
+    raw[i] = static_cast<char>((i * 7) ^ (i >> 12));
+  }
+  fskit::rpc::v1::WriteRequest write;
+  write.set_inode(42);
+  auto payload = write.SerializeAsString();
+  const size_t payloadBytes = fskit::rpc::kMaximumFrameBytes -
+      fskit::rpc::kFrameHeaderSize - raw.size();
+  // Field 15, length-delimited, with a length that takes four varint bytes.
+  constexpr size_t kPaddingHeaderBytes = 5;
+  auto padding = payloadBytes - payload.size() - kPaddingHeaderBytes;
+  payload.push_back(static_cast<char>((15 << 3) | 2));
+  for (int byte = 0; byte < 4; ++byte) {
+    payload.push_back(
+        static_cast<char>((padding & 0x7f) | (byte < 3 ? 0x80 : 0)));
+    padding >>= 7;
+  }
+  ASSERT_EQ(0, padding);
+  payload.resize(payloadBytes, 'p');
+  const auto frame = makeFrame(fskit::rpc::Opcode::Write, 4, payload, raw);
+  ASSERT_EQ(fskit::rpc::kMaximumFrameBytes, frame.size());
+
+  const size_t cut = 4 << 10;
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(stopWithBuffered(
+      std::span<const uint8_t>{frame}.first(cut), takeoverData));
+  EXPECT_EQ(cut, takeoverData.unreadBytes.size());
+
+  resumeFromTakeover(std::move(takeoverData));
+  writeAll(clientSocket_.fd(), std::span<const uint8_t>{frame}.subspan(cut));
+  const auto answer = readResponse(clientSocket_.fd());
+  EXPECT_EQ(4, answer.header.requestId);
+  ASSERT_EQ(0, answer.header.error);
+  fskit::rpc::v1::WriteResponse written;
+  ASSERT_TRUE(written.ParseFromString(answer.payload));
+  EXPECT_EQ(raw.size(), written.written());
+  EXPECT_TRUE(raw == dispatcher_->contents());
+}
+
+TEST_F(FSKitRpcChannelTest, frameThatStraddlesTheStopIsServedByTheOldChannel) {
+  completeHello();
+  const auto initialContents = dispatcher_->contents();
+  fskit::rpc::v1::WriteRequest write;
+  write.set_inode(42);
+  const std::string data(64 << 10, 's');
+  const auto frame =
+      makeFrame(fskit::rpc::Opcode::Write, 10, write.SerializeAsString(), data);
+  // More of the frame than the reader's buffer holds. Once the channel's end
+  // of the socket holds none of it, the reader has received all of it, so it
+  // has read the frame's header.
+  const size_t first = 20 << 10;
+  writeAll(clientSocket_.fd(), std::span<const uint8_t>{frame}.first(first));
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  for (;;) {
+    int queued = -1;
+    ASSERT_EQ(0, ::ioctl(daemonFd_, FIONREAD, &queued));
+    if (queued == 0) {
+      break;
+    }
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+    std::this_thread::yield();
+  }
+  ASSERT_TRUE(channel_->takeoverStop());
+  writeAll(clientSocket_.fd(), std::span<const uint8_t>{frame}.subspan(first));
+
+  const auto answer = readResponse(clientSocket_.fd());
+  EXPECT_EQ(fskit::rpc::Opcode::Write, answer.header.opcode);
+  EXPECT_EQ(10, answer.header.requestId);
+  EXPECT_EQ(0, answer.header.error);
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  EXPECT_TRUE(takeoverData.unreadBytes.empty());
+  EXPECT_EQ(data, dispatcher_->contents());
+
+  resumeFromTakeover(std::move(takeoverData));
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 11));
+  EXPECT_EQ(11, readResponse(clientSocket_.fd()).header.requestId);
+  EXPECT_EQ(initialContents, dispatcher_->contents());
+}
+
+TEST_F(FSKitRpcChannelTest, handOffContinuesTheInvalidationSequence) {
+  completeHello();
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(1, 2));
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kBlockedInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, getattr.SerializeAsString()));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+
+  ASSERT_TRUE(channel_->takeoverStop());
+  // Sent after the stop request, so the next channel reads it.
+  sendInvalidationAck(2);
+  // Stands in for an invalidation that the request queues after the stop
+  // request.
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  dispatcher_->releaseBlockedGetattrs();
+
+  // The old channel answers the request and sends that invalidation before
+  // it hands the session over.
+  std::set<fskit::rpc::Opcode> opcodes;
+  uint64_t sequence = 0;
+  for (int frame = 0; frame < 2; ++frame) {
+    ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+    const auto answer = readResponse(clientSocket_.fd());
+    opcodes.insert(answer.header.opcode);
+    if (answer.header.opcode == fskit::rpc::Opcode::InvalidationBatch) {
+      fskit::rpc::v1::InvalidationBatch batch;
+      ASSERT_TRUE(batch.ParseFromString(answer.payload));
+      ASSERT_EQ(1, batch.invalidations_size());
+      sequence = batch.invalidations(0).sequence();
+    }
+  }
+  EXPECT_EQ(
+      (std::set{
+          fskit::rpc::Opcode::GetAttributes,
+          fskit::rpc::Opcode::InvalidationBatch}),
+      opcodes);
+  EXPECT_EQ(3, sequence);
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  EXPECT_EQ(4, takeoverData.invalidationSequences.next);
+  EXPECT_EQ(3, takeoverData.invalidationSequences.lastSent);
+  EXPECT_EQ(0, takeoverData.invalidationSequences.acknowledged);
+
+  resumeFromTakeover(std::move(takeoverData));
+  // Waits for the acknowledgement of sequence 3, which the old channel sent.
+  // An acknowledgement that the next channel refused would end the session
+  // and fail the fence.
+  auto fence = channel_->completeInvalidations();
+  sendInvalidationAck(3);
+  std::move(fence).get(10s);
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(4, 4));
+}
+
+TEST_F(FSKitRpcChannelTest, fenceWaitingWhenTheReaderStopsFailsAtOnce) {
+  completeHello();
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto fence = channel_->completeInvalidations();
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(1, 1));
+  // Holds the hand-off.
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kBlockedInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, getattr.SerializeAsString()));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+
+  ASSERT_TRUE(channel_->takeoverStop());
+  // The fence fails while the request is still held.
+  EXPECT_EQ(EIO, systemErrorCode(std::move(fence).getTry(10s)));
+  EXPECT_FALSE(stopFuture_->isReady());
+
+  dispatcher_->releaseBlockedGetattrs();
+  EXPECT_EQ(10, readResponse(clientSocket_.fd()).header.requestId);
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  // The session goes on in the next channel, which takes the
+  // acknowledgement.
+  resumeFromTakeover(std::move(takeoverData));
+  auto resumedFence = channel_->completeInvalidations();
+  sendInvalidationAck(1);
+  std::move(resumedFence).get(10s);
+}
+
+TEST_F(FSKitRpcChannelTest, fenceAfterTheReaderStopsFailsAtOnce) {
+  completeHello();
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto first = channel_->completeInvalidations();
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(1, 1));
+  // Holds the hand-off.
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kBlockedInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, getattr.SerializeAsString()));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+  ASSERT_TRUE(channel_->takeoverStop());
+  // That fence fails once the reader has stopped.
+  EXPECT_EQ(EIO, systemErrorCode(std::move(first).getTry(10s)));
+
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  EXPECT_EQ(
+      EIO, systemErrorCode(channel_->completeInvalidations().getTry(10s)));
+  // Its invalidation is still sent, by this channel.
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(2, 2));
+  dispatcher_->releaseBlockedGetattrs();
+  EXPECT_EQ(10, readResponse(clientSocket_.fd()).header.requestId);
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  EXPECT_EQ(3, takeoverData.invalidationSequences.next);
+  EXPECT_EQ(2, takeoverData.invalidationSequences.lastSent);
+}
+
+TEST_F(
+    FSKitRpcChannelTest,
+    sessionWhoseReplyFailsDuringTheHandOffIsNotHandedOver) {
+  completeHello();
+  channel_->invalidateInode(InodeNumber{42}, 0, 0);
+  auto fence = channel_->completeInvalidations();
+  ASSERT_NO_FATAL_FAILURE(readInvalidations(1, 1));
+  // Holds the hand-off.
+  fskit::rpc::v1::GetAttributesRequest getattr;
+  getattr.set_inode(kBlockedInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, getattr.SerializeAsString()));
+  ASSERT_NO_FATAL_FAILURE(waitForFramesRead());
+  ASSERT_TRUE(channel_->takeoverStop());
+  // The fence fails once the reader has stopped for the hand-off.
+  EXPECT_EQ(EIO, systemErrorCode(std::move(fence).getTry(10s)));
+
+  // The request's reply can't be written once the peer has closed.
+  clientSocket_.close();
+  dispatcher_->releaseBlockedGetattrs();
+
+  auto stopData = waitForStop();
+  EXPECT_TRUE(stopData->isUnmounted());
+  EXPECT_FALSE(std::get<FSKitChannelData>(stopData->extractTakeoverInfo()).fd);
+}
+
+TEST_F(FSKitRpcChannelTest, unmountRacingTakeoverKeepsAHandedOffSocketOpen) {
+  completeHello();
+  ASSERT_TRUE(channel_->takeoverStop());
+  channel_->unmount(UnmountOptions{}).get(10s);
+
+  auto stopData = waitForStop();
+  // The peer has read the Hello reply. Only EOF can make it readable now.
+  EXPECT_EQ(stopData->isUnmounted(), isReadable(clientSocket_.fd(), 0ms));
+}
+
+TEST_F(FSKitRpcChannelTest, unreadBytesBeyondTheReaderBufferAreRefused) {
+  completeHello();
+  ASSERT_TRUE(channel_->takeoverStop());
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  // A daemon whose reader has a larger buffer could hand over more.
+  takeoverData.unreadBytes.resize((16 << 10) + 1);
+
+  EXPECT_EQ(
+      EPROTONOSUPPORT,
+      systemErrorCode(startFromTakeover(std::move(takeoverData)).getTry(10s)));
+}
+
+TEST_F(FSKitRpcChannelTest, handOffCarriesTheNegotiatedLimits) {
+  fskit::rpc::v1::HelloRequest hello;
+  ASSERT_TRUE(hello.ParseFromString(helloPayload()));
+  hello.set_maximum_write_bytes(4);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Hello, 1, hello.SerializeAsString()));
+  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  ASSERT_TRUE(channel_->takeoverStop());
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+
+  // The next channel takes writes up to the size the extension agreed to,
+  // and refuses larger ones.
+  resumeFromTakeover(std::move(takeoverData));
+  fskit::rpc::v1::WriteRequest write;
+  write.set_inode(42);
+  const auto payload = write.SerializeAsString();
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Write, 2, payload, "1234"));
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Write, 3, payload, "12345"));
+  EXPECT_EQ(EINVAL, readResponse(clientSocket_.fd()).header.error);
+}
+
+TEST_F(FSKitRpcChannelTest, limitsOverThisDaemonsMaximaAreRefused) {
+  completeHello();
+  ASSERT_TRUE(channel_->takeoverStop());
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  // A daemon with larger maxima could have agreed to more.
+  takeoverData.limits.writeBytes = fskit::rpc::kMaximumWriteBytes + 1;
+
+  EXPECT_EQ(
+      EPROTONOSUPPORT,
+      systemErrorCode(startFromTakeover(std::move(takeoverData)).getTry(10s)));
+}
+
+TEST_F(FSKitRpcChannelTest, handOffNeedsNothingFromASilentPeer) {
+  completeHello();
+  // From here on the peer sends nothing, as a stopped extension.
+  ASSERT_TRUE(channel_->takeoverStop());
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  EXPECT_TRUE(takeoverData.unreadBytes.empty());
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 0ms));
+
+  // Neither channel writes anything for the hand-off: the first frame that
+  // the peer reads answers its next request.
+  resumeFromTakeover(std::move(takeoverData));
+  writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 2));
+  const auto answer = readResponse(clientSocket_.fd());
+  EXPECT_EQ(fskit::rpc::Opcode::Ping, answer.header.opcode);
+  EXPECT_EQ(2, answer.header.requestId);
+}
+
 TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {
   const auto frame = fskit::rpc::encodeFrameHeader(
       fskit::rpc::FrameHeader{
@@ -2246,6 +2813,34 @@ TEST_F(FSKitRpcChannelTest, malformedFrameDisconnectsSession) {
   auto stopData = std::move(*stopFuture_).get(10s);
   stopFuture_.reset();
   EXPECT_TRUE(stopData->isUnmounted());
+}
+
+TEST_F(FSKitRpcChannelTest, takeoverWithoutAPeerTimeoutClearsTheSendDeadline) {
+  completeHello();
+  ASSERT_TRUE(channel_->takeoverStop());
+  FSKitChannelData takeoverData;
+  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
+  // A second descriptor of the socket, because the next channel owns the
+  // first one.
+  const auto socketCopy = takeoverData.fd.dup();
+  const auto sendTimeout = [&socketCopy] {
+    timeval value{.tv_sec = -1, .tv_usec = -1};
+    socklen_t length = sizeof(value);
+    EXPECT_EQ(
+        0,
+        getsockopt(socketCopy.fd(), SOL_SOCKET, SO_SNDTIMEO, &value, &length));
+    return value;
+  };
+  EXPECT_EQ(
+      std::chrono::duration_cast<std::chrono::seconds>(peerTimeout_).count(),
+      sendTimeout().tv_sec);
+
+  peerTimeout_ = 0ns;
+  resumeFromTakeover(std::move(takeoverData));
+
+  const auto cleared = sendTimeout();
+  EXPECT_EQ(0, cleared.tv_sec);
+  EXPECT_EQ(0, cleared.tv_usec);
 }
 
 } // namespace

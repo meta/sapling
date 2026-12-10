@@ -40,11 +40,24 @@ class FSKitDispatcher;
 
 class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
  public:
+  /** The session that a channel built from FSKitChannelData resumes. */
+  struct TakeoverState {
+    uint32_t protocolVersion;
+    uint64_t features;
+    std::vector<uint8_t> unreadBytes;
+    // This channel numbers its invalidations on from these, so the
+    // extension needs no reset and an acknowledgement of a batch that the
+    // previous channel sent is valid here.
+    FSKitInvalidationSequences invalidationSequences{};
+    FSKitRpcLimits limits{};
+  };
+
   FSKitRpcChannel(
       folly::File socket,
       std::unique_ptr<FSKitDispatcher> dispatcher,
       std::shared_ptr<ProcessInfoCache> processInfoCache,
-      std::chrono::nanoseconds peerTimeout);
+      std::chrono::nanoseconds peerTimeout,
+      std::optional<TakeoverState> takeoverState = std::nullopt);
 
   void destroy() override;
   const char* getName() const override;
@@ -52,6 +65,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   [[nodiscard]] folly::SemiFuture<folly::Unit> unmount(
       UnmountOptions options) override;
   bool takeoverStop() override;
+  bool canTakeover(uint64_t protocolCapabilities) const override;
   const std::shared_ptr<ProcessAccessLog>& getProcessAccessLog() override;
   [[nodiscard]] ImmediateFuture<folly::Unit> waitForPendingWrites() override;
   [[nodiscard]] folly::coro::now_task<folly::Unit> co_waitForPendingWrites()
@@ -94,6 +108,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
     uint64_t nextSequence{1};
     uint64_t lastSentSequence{0};
     uint64_t highestAcknowledgedSequence{0};
+    // Set by closeFences(): completeInvalidations() fails at once.
+    bool fencesClosed{false};
     bool stopped{false};
     std::vector<Invalidation> pending;
     std::vector<InvalidationWaiter> waiters;
@@ -120,6 +136,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   void handleRename(const Request& request);
   void handleReclaim(const Request& request);
   void handleInvalidationAck(const Request& request);
+  void closeFences();
+  std::optional<FSKitInvalidationSequences> stopInvalidationsForHandOver();
   void sendCreateResponse(
       const Request& request,
       InodeNumber child,
@@ -132,7 +150,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
       const folly::IOBuf* raw = nullptr);
   void writeFrame(const iovec* buffers, size_t count);
   void requestStop();
-  void finishSession();
+  // With `handOver`, gives the session to the channel that gets the socket.
+  void finishSession(std::optional<FSKitInvalidationSequences> handOver);
   void invalidationFlushLoop();
   void invalidationDeadlineLoop();
   void wakeInvalidationFlush();
@@ -152,6 +171,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   std::unique_ptr<FSKitDispatcher> dispatcher_;
   std::shared_ptr<ProcessAccessLog> processAccessLog_;
   std::chrono::nanoseconds peerTimeout_;
+  std::optional<TakeoverState> takeoverState_;
   folly::Promise<FsStopDataPtr> stopPromise_;
   std::thread sessionThread_;
   std::thread invalidationFlushThread_;
@@ -162,7 +182,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   bool invalidationFlushWake_{false};
   bool invalidationFlushStop_{false};
   std::unique_ptr<folly::CPUThreadPoolExecutor> dispatchPool_;
-  // Created and used by the session thread.
+  // Created by initialize() before the threads start. The session thread
+  // reads through it, and takeoverStop() interrupts it.
   std::unique_ptr<SessionReader> reader_;
   std::mutex writeMutex_;
   std::mutex invalidationSendMutex_;
@@ -173,6 +194,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   std::atomic<uint32_t> negotiatedReadBytes_{fskit::rpc::kMaximumReadBytes};
   std::atomic<uint32_t> negotiatedWriteBytes_{fskit::rpc::kMaximumWriteBytes};
   std::atomic<uint64_t> negotiatedFeatures_{0};
+  std::atomic<bool> takeoverRequested_{false};
   std::atomic<bool> sessionFinished_{false};
 };
 

@@ -70,6 +70,7 @@ cpp_library(
         "//eden/common/utils:process_info_cache",
         "//eden/fs/fskit:dispatcher",
         "//eden/fs/inodes:inode_metadata",
+        "//eden/fs/takeover:takeover",
     ],
     exported_deps = [
         "fbsource//xplat/folly:file",
