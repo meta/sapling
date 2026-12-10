@@ -345,7 +345,7 @@ impl MononokeAppBuilder {
             "A repo filter can't be used on a sharded job: ShardManager decides its repos"
         );
 
-        let app = MononokeApp::new(
+        let mut app = MononokeApp::new(
             self.fb,
             config_mode,
             self.default_service,

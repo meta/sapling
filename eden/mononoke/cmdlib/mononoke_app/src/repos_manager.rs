@@ -5,6 +5,8 @@
  * GNU General Public License version 2.
  */
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
@@ -15,6 +17,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
@@ -69,6 +72,8 @@ use mononoke_repos::RepoLoader;
 use repo_factory::RepoFactory;
 use repo_factory::RepoFactoryBuilder;
 use repos::RepoSpec;
+use serde::Serialize;
+use serde_json::Value;
 use stats::prelude::*;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
@@ -76,6 +81,10 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
+
+use crate::debug_socket::DebugCommands;
+use crate::debug_socket::DebugRegistration;
+use crate::debug_socket::ReloadError;
 
 /// How many repos are built at once, at startup and per reconcile pass. Repo
 /// construction is CPU-heavy, so this trades startup time against CPU spikes.
@@ -152,6 +161,8 @@ pub struct MononokeReposManager<Repo> {
     reconcile_driver: Arc<ReconcileDriver<Repo>>,
     // Background reconcile loop; aborted on Drop. None without split-loading.
     reconcile_loop_handle: Option<JoinHandle<()>>,
+    // Keeps the `config` reload served while this manager lives.
+    config_reload: Option<DebugRegistration>,
 }
 
 /// The repos a manager serves by itself: those reconcile builds and drops.
@@ -343,12 +354,13 @@ impl<Repo> MononokeReposManager<Repo> {
             repo_factory: repo_factory.clone(),
             repos: repos.clone(),
             redaction_disabled,
-            reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            reconcile_state: Arc::new(ArcSwap::from_pointee(ReconcileState::default())),
             splay_state: Mutex::new(SplayState::default()),
             spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
             managed,
             killswitch: reconcile_killswitch(service_name.as_ref()),
+            config_changes: Arc::new(AtomicU64::new(0)),
         });
         let mut mgr = MononokeReposManager {
             repos,
@@ -358,6 +370,7 @@ impl<Repo> MononokeReposManager<Repo> {
             repo_names_in_tier: repo_names_in_tier.clone(),
             reconcile_driver,
             reconcile_loop_handle: None,
+            config_reload: None,
         };
         mgr.populate_repos(repo_names).await?;
         let update_receiver = Arc::new(MononokeConfigUpdateReceiver::new(
@@ -375,6 +388,7 @@ impl<Repo> MononokeReposManager<Repo> {
             let trigger = Arc::new(Notify::new());
             mgr.configs.register_for_update(Arc::new(ReconcileTrigger {
                 notify: trigger.clone(),
+                changes: mgr.reconcile_driver.config_changes.clone(),
             }) as Arc<dyn ConfigUpdateReceiver>);
             mgr.reconcile_loop_handle =
                 Some(spawn_reconcile_loop(mgr.reconcile_driver.clone(), trigger));
@@ -534,6 +548,28 @@ impl<Repo> MononokeReposManager<Repo> {
             + 'static,
     {
         self.reconcile_driver.pass().await
+    }
+
+    /// Serves the `config` reload on `commands` while this manager lives, if
+    /// it reconciles config changes in the background.
+    pub(crate) fn serve_config_reload(&mut self, commands: &DebugCommands) -> Result<()>
+    where
+        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
+            + RepoConfigRef
+            + CommonConfigRef
+            + Send
+            + Sync
+            + 'static,
+    {
+        if self.reconcile_loop_handle.is_none() {
+            return Ok(());
+        }
+        let driver = self.reconcile_driver.clone();
+        self.config_reload = Some(commands.register_reload("config", move || {
+            let driver = driver.clone();
+            async move { driver.reload().await }
+        })?);
+        Ok(())
     }
 
     async fn populate_repos<Names>(&self, repo_names: Names) -> Result<()>
@@ -857,7 +893,7 @@ struct ReconcileDriver<Repo> {
     redaction_disabled: bool,
     // Per-repo reconcile state (loaded generation or last failure), keyed by
     // name. Empty until reconcile runs; driven by the config_reconcile crate.
-    reconcile_state: Arc<ArcSwap<HashMap<String, RepoState>>>,
+    reconcile_state: Arc<ArcSwap<ReconcileState>>,
     // Carried between passes so rebuilds after a shared-config change keep
     // their offsets, and so the loop wakes when the next one is due.
     splay_state: Mutex<SplayState>,
@@ -872,6 +908,18 @@ struct ReconcileDriver<Repo> {
     // A boolean knob that, while true, makes every pass a no-op, so the
     // service stops applying config changes without a restart.
     killswitch: Option<&'static str>,
+    // Config changes applied so far, counted by `ReconcileTrigger`, so a reload
+    // can tell whether one arrived while its pass ran.
+    config_changes: Arc<AtomicU64>,
+}
+
+/// What the last reconcile pass left. Stored as one value so a reader sees
+/// every failed repo with its error.
+#[derive(Default)]
+struct ReconcileState {
+    repos: HashMap<String, RepoState>,
+    /// Why each repo held as failed last failed to build.
+    build_errors: HashMap<String, String>,
 }
 
 /// Stops the LFS server applying repo config changes while it is true.
@@ -892,6 +940,17 @@ struct SplayState {
     shared_gens_seen: SharedGensSeen,
     next_due: Option<Instant>,
     deferred: usize,
+}
+
+/// What a reconcile pass does when another is running.
+#[derive(Clone, Copy)]
+enum WhenRunning {
+    /// Skip, as the background loop does. It loses no change to a reload's
+    /// pass: a reload runs another pass if a change arrived while its pass ran.
+    Skip,
+    /// Wait for it, then run, as a reload does: the running pass may have
+    /// started before the change the reload waits for.
+    Wait,
 }
 
 /// Single-flight guard: run `body` under `lock` iff it is free (`try_lock`), else
@@ -920,6 +979,11 @@ where
     /// One reconciliation pass, shared by the background loop and `reconcile`.
     /// No-op when there is no tier/manifest.
     async fn pass(&self) -> Result<()> {
+        self.pass_unless_running(WhenRunning::Skip).await
+    }
+
+    /// One reconciliation pass, which skips or waits for one already running.
+    async fn pass_unless_running(&self, when_running: WhenRunning) -> Result<()> {
         // Needs a tier + manifest to parse specs and know membership.
         let Some(tier) = self.configs.tier_name().map(str::to_owned) else {
             return Ok(());
@@ -934,12 +998,10 @@ where
             return Ok(());
         }
 
-        // Single-flight: skip if a pass is already running. The loop is the only
-        // caller today and is sequential, so this can't currently contend; it
-        // keeps the pub reconcile() entry safe if ever driven concurrently. The
-        // tokio Mutex is await-safe, so the guard is held across the whole pass.
-        // A held lock means "skip this pass", which is a success (Ok(())).
-        run_exclusive(&self.reconcile_lock, move || async move {
+        // Single-flight: the loop and a reload can contend, and the loop skips
+        // a pass while another runs. The tokio Mutex is await-safe, so the
+        // guard is held across the whole pass.
+        let body = move || async move {
             // Includes moves a manifest change could not make because the spec
             // was not yet at its new path.
             match self.configs.follow_moved_repo_specs() {
@@ -991,6 +1053,7 @@ where
                 unchanged: AtomicUsize::new(0),
             };
             let current = self.reconcile_state.load_full();
+            let current = &current.repos;
             let splay = Splay {
                 window: Duration::from_secs(justknobs::get_as::<u64>(RELOAD_SPLAY_KNOB, None)),
                 now: Instant::now(),
@@ -1004,7 +1067,7 @@ where
             let outcome = match config_reconcile::reconcile(
                 &config,
                 &manager,
-                &current,
+                current,
                 REPOS_MANAGER_CONCURRENCY,
                 splay,
                 shared_gens_seen,
@@ -1055,7 +1118,20 @@ where
                 next_due: outcome.next_due,
                 deferred: outcome.deferred,
             };
-            self.reconcile_state.store(Arc::new(outcome.next_state));
+            let mut build_errors = self.reconcile_state.load().build_errors.clone();
+            build_errors.retain(|name, _| {
+                matches!(outcome.next_state.get(name), Some(RepoState::Failed { .. }))
+            });
+            build_errors.extend(
+                outcome
+                    .failed
+                    .iter()
+                    .map(|(name, e)| (name.clone(), format!("{e:#}"))),
+            );
+            self.reconcile_state.store(Arc::new(ReconcileState {
+                repos: outcome.next_state,
+                build_errors,
+            }));
             self.unload_idle_repos();
 
             // Evict spec-hash cache entries for repos no longer in the manifest.
@@ -1071,9 +1147,17 @@ where
             }
 
             Ok(())
-        })
-        .await
-        .unwrap_or(Ok(()))
+        };
+        match when_running {
+            // A held lock means "skip this pass", which is a success (Ok(())).
+            WhenRunning::Skip => run_exclusive(&self.reconcile_lock, body)
+                .await
+                .unwrap_or(Ok(())),
+            WhenRunning::Wait => {
+                let _guard = self.reconcile_lock.lock().await;
+                body().await
+            }
+        }
     }
 
     /// Unloads the built deep-sharded repos that nothing has used for their
@@ -1104,6 +1188,231 @@ where
             let mut scuba = self.repo_factory.env.scuba_sample_builder.clone();
             scuba.add("repo", name.as_str());
             scuba.log_with_msg("Lazy repo unloaded", None);
+        }
+    }
+
+    /// Re-reads the configs now, then reconciles until a pass completes with
+    /// no config change arriving while it ran and no splayed rebuild waiting.
+    /// Repos built only on request stay unbuilt, and a repo whose build failed
+    /// is reported, not waited for.
+    async fn reload(&self) -> Result<Value, ReloadError> {
+        if let Some(knob) = self.killswitch
+            && justknobs::eval(knob, None, None)
+        {
+            return Err(anyhow!("Repo config reloading is switched off by {knob}").into());
+        }
+        let rejected = reload_passes(|| self.reload_pass()).await?;
+        let (repos, failed) = self.reloaded_repos();
+        let state = serde_json::to_value(ReloadedRepos { repos })
+            .context("Failed to serialize the repo states")?;
+        let failed =
+            (!failed.is_empty()).then(|| anyhow!("Repos failed to build: {}", failed.join(", ")));
+        match (rejected, failed) {
+            (None, None) => Ok(state),
+            (Some(error), None) | (None, Some(error)) => Err(ReloadError::with_state(error, state)),
+            (Some(rejected), Some(failed)) => Err(ReloadError::with_state(
+                rejected.context(format!("{failed:#}")),
+                state,
+            )),
+        }
+    }
+
+    /// One pass of a reload. Unlike the background loop's, it waits for a
+    /// pass that is running instead of skipping.
+    async fn reload_pass(&self) -> Result<ReloadPass> {
+        // An edit the config watcher rejected is reported once reconcile has
+        // applied the rest.
+        let rejected = self.configs.refresh_now().await.err();
+        let seen = self.config_changes.load(Ordering::SeqCst);
+        if let Err(error) = self.pass_unless_running(WhenRunning::Wait).await {
+            return Err(with_rejections(
+                error,
+                rejected.iter().map(|e| format!("{e:#}")),
+            ));
+        }
+        let next_due = self
+            .splay_state
+            .lock()
+            .expect("splay_state poisoned")
+            .next_due;
+        Ok(ReloadPass {
+            changed: self.config_changes.load(Ordering::SeqCst) != seen,
+            next_due,
+            rejected,
+        })
+    }
+
+    /// Every repo the manifest lists or this manager holds, as reconcile left
+    /// it, and the names of those whose last build failed.
+    fn reloaded_repos(&self) -> (BTreeMap<String, RepoReport>, Vec<String>) {
+        let snapshot = self.reconcile_state.load_full();
+        let (state, build_errors) = (&snapshot.repos, &snapshot.build_errors);
+        let loaded: HashSet<String> = self.repos.iter_loaded_names().collect();
+        let listed: Vec<String> = self.configs.manifest().map_or_else(Vec::new, |manifest| {
+            manifest
+                .repos()
+                .iter()
+                .map(|entry| entry.repo_name.clone())
+                .collect()
+        });
+        let names: BTreeSet<String> = listed
+            .into_iter()
+            .chain(loaded.iter().cloned())
+            .chain(state.keys().cloned())
+            .collect();
+        let repos: BTreeMap<String, RepoReport> = names
+            .into_iter()
+            .map(|name| {
+                let report = match state.get(&name) {
+                    Some(RepoState::Failed { serving, .. }) => RepoReport::Failed {
+                        serving: serving.map(GenerationReport::from),
+                        // Stored with the state by the pass that failed it.
+                        error: build_errors
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(|| "the build failed".to_owned()),
+                    },
+                    loaded_state if loaded.contains(&name) => RepoReport::Built {
+                        generation: match loaded_state {
+                            Some(RepoState::Loaded { generation }) => {
+                                Some(GenerationReport::from(*generation))
+                            }
+                            _ => None,
+                        },
+                    },
+                    _ if self.is_disabled(&name) => RepoReport::Disabled,
+                    _ => RepoReport::NotBuilt,
+                };
+                (name, report)
+            })
+            .collect();
+        let failed = repos
+            .iter()
+            .filter(|(_, report)| matches!(report, RepoReport::Failed { .. }))
+            .map(|(name, _)| name.clone())
+            .collect();
+        (repos, failed)
+    }
+
+    /// Whether the manifest or the repo's spec disables it.
+    fn is_disabled(&self, name: &str) -> bool {
+        self.configs.is_disabled(name)
+            || self
+                .configs
+                .live_repo_spec(name)
+                .is_some_and(|(spec, _)| !spec.enabled)
+    }
+}
+
+/// What one reload pass found.
+struct ReloadPass {
+    /// A config change was applied while the pass ran.
+    changed: bool,
+    /// When the next splayed rebuild is due, if one is waiting.
+    next_due: Option<Instant>,
+    /// Why the config watcher rejected an edit the pass re-read, if it did.
+    rejected: Option<anyhow::Error>,
+}
+
+/// Runs `pass` until one finds that no config change arrived while it ran
+/// and no splayed rebuild is waiting, sleeping until a waiting one is due.
+/// Returns every edit a pass rejected.
+async fn reload_passes<F, Fut>(mut pass: F) -> Result<Option<anyhow::Error>>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<ReloadPass>>,
+{
+    // A rejection can show in one pass only, such as a receiver failing on a
+    // manifest that later passes see as applied, so keep each one.
+    let mut rejected: Vec<String> = Vec::new();
+    // Waiting for splayed rebuilds is bounded by the splay window, so only
+    // passes a config change arrived during count towards giving up.
+    let mut changed_passes = 0;
+    while changed_passes < RELOAD_MAX_PASSES {
+        let ReloadPass {
+            changed,
+            next_due,
+            rejected: this_pass,
+        } = pass()
+            .await
+            .map_err(|error| with_rejections(error, rejected.iter().cloned()))?;
+        if let Some(error) = this_pass.map(|e| format!("{e:#}")) {
+            if !rejected.contains(&error) {
+                rejected.push(error);
+            }
+        }
+        match (changed, next_due) {
+            (true, _) => changed_passes += 1,
+            (false, Some(due)) => tokio::time::sleep_until(due.into()).await,
+            (false, None) => {
+                return Ok((!rejected.is_empty()).then(|| anyhow!("{}", rejected.join("; "))));
+            }
+        }
+    }
+    Err(with_rejections(
+        anyhow!("The configs kept changing during {RELOAD_MAX_PASSES} reconcile passes"),
+        rejected.into_iter(),
+    ))
+}
+
+/// How many reconcile passes with a config change arriving during them a
+/// reload runs before it gives up.
+const RELOAD_MAX_PASSES: usize = 20;
+
+/// `error`, noting the edits the config watcher rejected before it, which a
+/// failed pass would otherwise drop.
+fn with_rejections(error: anyhow::Error, rejected: impl Iterator<Item = String>) -> anyhow::Error {
+    let rejected: Vec<String> = rejected.collect();
+    if rejected.is_empty() {
+        return error;
+    }
+    error.context(format!(
+        "Reconcile failed after the config watcher rejected: {}",
+        rejected.join("; ")
+    ))
+}
+
+/// The state a `config` reload reports.
+#[derive(Serialize)]
+struct ReloadedRepos {
+    repos: BTreeMap<String, RepoReport>,
+}
+
+/// A repo as a `config` reload reports it: `{"state": ..., ...}`, with the
+/// generation it serves (as reconcile recorded it at build time) flattened in.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum RepoReport {
+    /// Built and serving.
+    Built {
+        #[serde(flatten)]
+        generation: Option<GenerationReport>,
+    },
+    /// Disabled, so not served.
+    Disabled,
+    /// Its last build failed; the next pass retries it. A rebuild that
+    /// failed keeps serving the earlier build.
+    Failed {
+        #[serde(flatten)]
+        serving: Option<GenerationReport>,
+        error: String,
+    },
+    /// Not built here: it builds on its first request, or another job serves it.
+    NotBuilt,
+}
+
+/// A generation's hashes in hex.
+#[derive(Debug, Serialize)]
+struct GenerationReport {
+    spec_hash: String,
+    shared_gen: String,
+}
+
+impl From<RepoGeneration> for GenerationReport {
+    fn from(generation: RepoGeneration) -> Self {
+        Self {
+            spec_hash: format!("{:016x}", generation.spec_hash),
+            shared_gen: format!("{:016x}", generation.shared_gen),
         }
     }
 }
@@ -1270,9 +1579,11 @@ where
 }
 
 /// A `ConfigUpdateReceiver` that wakes the reconcile loop on any config change
-/// (bulk or per-repo). `notify_one` coalesces changes into one wake.
+/// (bulk or per-repo), and counts the change for a reload. `notify_one`
+/// coalesces changes into one wake.
 struct ReconcileTrigger {
     notify: Arc<Notify>,
+    changes: Arc<AtomicU64>,
 }
 
 #[async_trait]
@@ -1282,11 +1593,13 @@ impl ConfigUpdateReceiver for ReconcileTrigger {
         _repo_configs: Arc<RepoConfigs>,
         _storage_configs: Arc<StorageConfigs>,
     ) -> Result<()> {
+        self.changes.fetch_add(1, Ordering::SeqCst);
         self.notify.notify_one();
         Ok(())
     }
 
     async fn apply_repo_update(&self, _repo_name: &str, _repo_config: &RepoConfig) -> Result<()> {
+        self.changes.fetch_add(1, Ordering::SeqCst);
         self.notify.notify_one();
         Ok(())
     }

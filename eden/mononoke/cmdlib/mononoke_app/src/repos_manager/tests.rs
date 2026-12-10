@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -63,12 +64,16 @@ use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
 use super::FactoryRepoLoader;
+use super::GenerationReport;
 use super::LFS_RECONCILE_KILLSWITCH_KNOB;
 use super::ManagedRepos;
 use super::MononokeConfigUpdateReceiver;
 use super::ReconcileConfigSource;
 use super::ReconcileDriver;
+use super::ReconcileState;
 use super::ReconcileTrigger;
+use super::ReloadPass;
+use super::RepoReport;
 use super::SharedInputs;
 use super::SplayState;
 use super::build_within;
@@ -79,11 +84,13 @@ use super::next_wake;
 use super::poll_traced;
 use super::reconcile_killswitch;
 use super::reconcile_loop;
+use super::reload_passes;
 use super::repo_names_from_manifest;
 use super::retain_live_cache_entries;
 use super::run_exclusive;
 use super::scheme_from_config_path;
 use super::tick_interval_secs;
+use crate::debug_socket::ReloadError;
 
 #[mononoke::test]
 fn test_tick_interval_honors_knob_and_floors_zero() {
@@ -115,6 +122,7 @@ async fn test_reconcile_trigger_wakes_on_bulk_update() {
     let notify = Arc::new(Notify::new());
     let trigger = ReconcileTrigger {
         notify: notify.clone(),
+        changes: Arc::new(AtomicU64::new(0)),
     };
     trigger
         .apply_update(empty_cache(), storage())
@@ -132,6 +140,7 @@ async fn test_reconcile_trigger_wakes_on_per_repo_update() {
     let notify = Arc::new(Notify::new());
     let trigger = ReconcileTrigger {
         notify: notify.clone(),
+        changes: Arc::new(AtomicU64::new(0)),
     };
     trigger
         .apply_repo_update("some_repo", &RepoConfig::default())
@@ -1067,11 +1076,12 @@ impl ReconcileFixture {
             repos: repos.clone(),
             redaction_disabled: false,
             managed: ManagedRepos::Manifest,
-            reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            reconcile_state: Arc::new(ArcSwap::from_pointee(ReconcileState::default())),
             splay_state: Mutex::new(SplayState::default()),
             spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
             killswitch: None,
+            config_changes: Arc::new(AtomicU64::new(0)),
         };
         Ok(Self {
             source,
@@ -1151,7 +1161,7 @@ async fn first_request_build_during_a_spec_change(
         "the repo is still building"
     );
     assert!(
-        !driver.reconcile_state.load().contains_key("a"),
+        !driver.reconcile_state.load().repos.contains_key("a"),
         "reconcile records no generation for a repo that is building"
     );
 
@@ -1168,7 +1178,7 @@ async fn first_request_build_during_a_spec_change(
     fx.pass().await?;
     assert!(
         matches!(
-            driver.reconcile_state.load().get("a"),
+            driver.reconcile_state.load().repos.get("a"),
             Some(RepoState::Loaded { .. })
         ),
         "reconcile records the generation it applied"
@@ -1269,11 +1279,12 @@ async fn idle_lazy_repo_after_passes(
         repos: repos.clone(),
         redaction_disabled: false,
         managed: ManagedRepos::Manifest,
-        reconcile_state: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+        reconcile_state: Arc::new(ArcSwap::from_pointee(ReconcileState::default())),
         splay_state: Mutex::new(SplayState::default()),
         spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
         reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
         killswitch: None,
+        config_changes: Arc::new(AtomicU64::new(0)),
     };
     let pass = |window: i64| {
         with_just_knobs_async(
@@ -1487,6 +1498,445 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
         entries,
         vec![("other".to_string(), false), ("served".to_string(), true)]
     );
+}
+
+// --- reload ----------------------------------------------------------------
+
+#[mononoke::test]
+async fn test_reload_passes_until_no_change_arrives_during_one() -> Result<()> {
+    let passes = AtomicUsize::new(0);
+    reload_passes(|| {
+        let pass = passes.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Ok(ReloadPass {
+                changed: pass < 2,
+                next_due: None,
+                rejected: None,
+            })
+        }
+    })
+    .await?;
+    assert_eq!(
+        passes.load(Ordering::SeqCst),
+        3,
+        "a change arrived during the first two passes, and none during the third"
+    );
+    Ok(())
+}
+
+#[mononoke::test]
+async fn test_reload_passes_waits_for_a_splayed_rebuild() -> Result<()> {
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let due = std::time::Instant::now() + Duration::from_secs(600);
+    let passes = AtomicUsize::new(0);
+    reload_passes(|| {
+        let pass = passes.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Ok(ReloadPass {
+                changed: false,
+                next_due: (pass == 0).then_some(due),
+                rejected: None,
+            })
+        }
+    })
+    .await?;
+    assert_eq!(
+        passes.load(Ordering::SeqCst),
+        2,
+        "a pass ran once it was due"
+    );
+    assert!(
+        start.elapsed() >= Duration::from_secs(600),
+        "the reload waited for the splayed rebuild"
+    );
+    Ok(())
+}
+
+#[mononoke::test]
+async fn test_reload_passes_keeps_a_rejection_from_an_earlier_pass() -> Result<()> {
+    let passes = AtomicUsize::new(0);
+    let rejected = reload_passes(|| {
+        let pass = passes.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Ok(ReloadPass {
+                changed: pass == 0,
+                next_due: None,
+                rejected: (pass == 0).then(|| anyhow::anyhow!("rejected once")),
+            })
+        }
+    })
+    .await?;
+    assert_eq!(
+        rejected.map(|e| format!("{e:#}")).as_deref(),
+        Some("rejected once"),
+        "the first pass's rejection is reported though the last pass had none"
+    );
+    Ok(())
+}
+
+#[mononoke::test]
+async fn test_reload_passes_keeps_earlier_rejections_when_a_pass_fails() {
+    let passes = AtomicUsize::new(0);
+    let error = reload_passes(|| {
+        let pass = passes.fetch_add(1, Ordering::SeqCst);
+        async move {
+            match pass {
+                0 => Ok(ReloadPass {
+                    changed: true,
+                    next_due: None,
+                    rejected: Some(anyhow::anyhow!("rejected once")),
+                }),
+                _ => Err(anyhow::anyhow!("no manifest")),
+            }
+        }
+    })
+    .await
+    .expect_err("the second pass fails");
+    let message = format!("{error:#}");
+    assert!(message.contains("no manifest"), "{message}");
+    assert!(
+        message.contains("rejected once"),
+        "the first pass's rejection is kept: {message}"
+    );
+}
+
+#[mononoke::test]
+async fn test_reload_passes_stops_at_a_failed_pass() {
+    let result = reload_passes(|| async { Err(anyhow::anyhow!("no manifest")) }).await;
+    assert!(result.is_err());
+}
+
+#[mononoke::test]
+async fn test_reconcile_trigger_counts_changes() -> Result<()> {
+    let changes = Arc::new(AtomicU64::new(0));
+    let trigger = ReconcileTrigger {
+        notify: Arc::new(Notify::new()),
+        changes: changes.clone(),
+    };
+    trigger.apply_update(empty_cache(), storage()).await?;
+    trigger
+        .apply_repo_update("some_repo", &RepoConfig::default())
+        .await?;
+    assert_eq!(changes.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+/// A spec for repo `name` (id `repo_id`) with `acl` as its ACL, on `storage`.
+fn spec_on(repo_id: i32, name: &str, acl: &str, storage: &str) -> String {
+    let mut spec: repos::RepoSpec = serde_json::from_str(&spec_json(repo_id, name, true)).unwrap();
+    spec.hipster_acl = acl.to_string();
+    spec.repo_config = Some(repos::RawRepoConfig {
+        storage_config: Some(storage.to_string()),
+        ..Default::default()
+    });
+    serde_json::to_string(&spec).unwrap()
+}
+
+/// The repos manager's reconcile over a manifest of shallow repos with these
+/// specs (ids 1.. in order), plus `lazy`, deep-sharded so it builds only on
+/// request. The store is polled hourly, so only a reload reads an edit.
+struct ReloadFixture {
+    source: Arc<TestSource>,
+    repos: Arc<MononokeRepos<ConfigOnlyRepo>>,
+    driver: ReconcileDriver<ConfigOnlyRepo>,
+}
+
+impl ReloadFixture {
+    fn new(fb: FacebookInit, specs: &[(&str, String)]) -> Result<Self> {
+        let mut entries: Vec<(&str, String)> = specs
+            .iter()
+            .map(|(name, _)| (*name, git_path(name)))
+            .collect();
+        entries.push(("lazy", git_path("lazy")));
+        let mut manifest: TierManifest = serde_json::from_str(&manifest_json(&entries))?;
+        for (i, entry) in manifest.repos.iter_mut().enumerate() {
+            entry.repo_id = i as i32 + 1;
+            entry.is_deep_sharded = entry.repo_name == "lazy";
+        }
+        let source = Arc::new(TestSource::new());
+        source.insert_config(
+            MANIFEST_PATH,
+            &serde_json::to_string(&manifest)?,
+            ModificationTime::UnixTimestamp(0),
+        );
+        for (name, spec) in specs {
+            source.insert_config(&git_path(name), spec, ModificationTime::UnixTimestamp(0));
+        }
+        source.insert_config(
+            &git_path("lazy"),
+            &spec_json(specs.len() as i32 + 1, "lazy", true),
+            ModificationTime::UnixTimestamp(0),
+        );
+        let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
+        let configs = Arc::new(MononokeConfigs::new(
+            TIER,
+            &store,
+            tokio::runtime::Handle::current(),
+            None,
+        )?);
+        let repo_factory = Arc::new(RepoFactory::new(
+            Arc::new(MononokeEnvironment::for_test(fb, &store)),
+            configs.clone(),
+        ));
+        let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
+            configs: configs.clone(),
+            repo_factory: repo_factory.clone(),
+            redaction_disabled: false,
+            build_permits: Arc::new(Semaphore::new(1)),
+        })));
+        repos.add_lazy_repo("lazy", specs.len() as i32 + 1);
+        let changes = Arc::new(AtomicU64::new(0));
+        configs.register_for_update(Arc::new(ReconcileTrigger {
+            notify: Arc::new(Notify::new()),
+            changes: changes.clone(),
+        }));
+        let driver = ReconcileDriver {
+            configs,
+            repo_factory,
+            repos: repos.clone(),
+            redaction_disabled: false,
+            managed: ManagedRepos::Manifest,
+            reconcile_state: Arc::new(ArcSwap::from_pointee(ReconcileState::default())),
+            splay_state: Mutex::new(SplayState::default()),
+            spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
+            reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_changes: changes,
+            killswitch: None,
+        };
+        Ok(Self {
+            source,
+            repos,
+            driver,
+        })
+    }
+
+    /// Edits a config without telling the store, as a write the poller has
+    /// not seen yet.
+    fn edit(&self, path: &str, content: &str, timestamp: u64) {
+        self.source
+            .insert_config(path, content, ModificationTime::UnixTimestamp(timestamp));
+        self.source.insert_to_refresh(path.to_string());
+    }
+
+    fn acl(&self, name: &str) -> Option<String> {
+        self.repos
+            .get_by_name(name)
+            .and_then(|repo| repo.repo_config().hipster_acl.clone())
+    }
+}
+
+/// The reported state of each repo, and the reported repos.
+fn repo_states(state: &serde_json::Value) -> HashMap<String, String> {
+    state["repos"]
+        .as_object()
+        .expect("the state lists the repos")
+        .iter()
+        .map(|(name, repo)| {
+            (
+                name.clone(),
+                repo["state"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+#[mononoke::fbinit_test]
+async fn test_reload_builds_and_reports_the_repos(fb: FacebookInit) -> Result<()> {
+    let fx = ReloadFixture::new(
+        fb,
+        &[
+            ("a", spec_on(1, "a", "acl_1", STORAGE)),
+            ("off", spec_json(2, "off", false)),
+        ],
+    )?;
+    let state = fx.driver.reload().await.expect("nothing failed");
+    assert_eq!(
+        repo_states(&state),
+        HashMap::from([
+            ("a".to_string(), "built".to_string()),
+            ("off".to_string(), "disabled".to_string()),
+            ("lazy".to_string(), "not_built".to_string()),
+        ]),
+        "a repo built only on request stays unbuilt: {state}"
+    );
+    let a = &state["repos"]["a"];
+    assert_eq!(a["spec_hash"].as_str().map(str::len), Some(16), "{a}");
+    assert_eq!(a["shared_gen"].as_str().map(str::len), Some(16), "{a}");
+    assert!(a.get("error").is_none(), "{a}");
+    assert!(state["repos"]["lazy"].get("spec_hash").is_none());
+    assert_eq!(fx.acl("a").as_deref(), Some("acl_1"));
+
+    // An edit the poller has not read yet is applied by the next reload.
+    fx.edit(&git_path("a"), &spec_on(1, "a", "acl_2", STORAGE), 1);
+    let edited = fx.driver.reload().await.expect("nothing failed");
+    assert_eq!(fx.acl("a").as_deref(), Some("acl_2"));
+    assert_ne!(
+        edited["repos"]["a"]["spec_hash"], a["spec_hash"],
+        "the spec hash follows the edit"
+    );
+    assert_eq!(
+        edited["repos"]["a"]["shared_gen"], a["shared_gen"],
+        "the shared configs did not change"
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_reload_reports_a_failed_build(fb: FacebookInit) -> Result<()> {
+    let fx = ReloadFixture::new(
+        fb,
+        &[
+            ("a", spec_on(1, "a", "acl_1", STORAGE)),
+            ("broken", spec_on(2, "broken", "acl_1", "missing_storage")),
+        ],
+    )?;
+    let Err(ReloadError { error, state }) = fx.driver.reload().await else {
+        panic!("a repo that does not build fails the reload");
+    };
+    assert_eq!(format!("{error:#}"), "Repos failed to build: broken");
+    let state = state.expect("a failed reload still reports the repos");
+    assert_eq!(
+        repo_states(&state)["a"],
+        "built",
+        "the others are built: {state}"
+    );
+    let broken = &state["repos"]["broken"];
+    assert_eq!(broken["state"], "failed");
+    assert!(
+        broken["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("missing_storage")),
+        "the error says why: {broken}"
+    );
+    assert!(
+        broken.get("spec_hash").is_none(),
+        "it never built, so it serves no generation: {broken}"
+    );
+
+    // Fixing the spec reloads it.
+    fx.edit(
+        &git_path("broken"),
+        &spec_on(2, "broken", "acl_1", STORAGE),
+        1,
+    );
+    let fixed = fx.driver.reload().await.expect("nothing failed");
+    assert_eq!(repo_states(&fixed)["broken"], "built");
+    Ok(())
+}
+
+// While the killswitch is on, a reload fails rather than report repos it
+// did not reconcile.
+#[mononoke::fbinit_test]
+async fn test_reload_fails_while_the_killswitch_is_on(fb: FacebookInit) -> Result<()> {
+    let mut fx = ReloadFixture::new(fb, &[("a", spec_on(1, "a", "acl_1", STORAGE))])?;
+    fx.driver.killswitch = reconcile_killswitch(Some(&ShardedService::LargeFilesService));
+    let reload = |killed: bool| {
+        with_just_knobs_async(
+            JustKnobsInMemory::new(HashMap::from([(
+                LFS_RECONCILE_KILLSWITCH_KNOB.to_string(),
+                KnobVal::Bool(killed),
+            )])),
+            fx.driver.reload().boxed(),
+        )
+    };
+    let Err(ReloadError { error, state }) = reload(true).await else {
+        panic!("a reload fails while the killswitch is on");
+    };
+    assert_eq!(
+        format!("{error:#}"),
+        "Repo config reloading is switched off by scm/mononoke:lfs_server_disable_config_reconcile"
+    );
+    assert!(state.is_none(), "it reports no repos");
+    assert_eq!(fx.acl("a"), None, "nothing was built");
+
+    let state = reload(false).await.expect("nothing failed");
+    assert_eq!(repo_states(&state)["a"], "built");
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn test_reload_waits_for_a_running_pass(fb: FacebookInit) -> Result<()> {
+    let fx = ReloadFixture::new(fb, &[("a", spec_on(1, "a", "acl_1", STORAGE))])?;
+    let running = fx.driver.reconcile_lock.lock().await;
+    let reload = fx.driver.reload();
+    futures::pin_mut!(reload);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut reload)
+            .await
+            .is_err(),
+        "the reload waits while a pass runs"
+    );
+    assert!(fx.repos.get_by_name("a").is_none(), "nothing was built yet");
+    drop(running);
+    let state = reload.await.expect("nothing failed");
+    assert_eq!(repo_states(&state)["a"], "built");
+    Ok(())
+}
+
+#[mononoke::test]
+fn test_repo_reports_name_their_state_in_snake_case() {
+    let generation = GenerationReport {
+        spec_hash: "00000000000000aa".to_owned(),
+        shared_gen: "00000000000000bb".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_value([
+            RepoReport::Built {
+                generation: Some(generation),
+            },
+            RepoReport::Disabled,
+            RepoReport::Failed {
+                serving: None,
+                error: "no storage".to_owned(),
+            },
+            RepoReport::NotBuilt,
+        ])
+        .unwrap(),
+        serde_json::json!([
+            {"state": "built", "spec_hash": "00000000000000aa", "shared_gen": "00000000000000bb"},
+            {"state": "disabled"},
+            {"state": "failed", "error": "no storage"},
+            {"state": "not_built"},
+        ])
+    );
+}
+
+#[mononoke::test]
+async fn test_reload_passes_waits_out_many_splayed_rebuilds() -> Result<()> {
+    tokio::time::pause();
+    let passes = AtomicUsize::new(0);
+    reload_passes(|| {
+        let pass = passes.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Ok(ReloadPass {
+                changed: false,
+                next_due: (pass < 30).then(|| std::time::Instant::now() + Duration::from_secs(1)),
+                rejected: None,
+            })
+        }
+    })
+    .await?;
+    assert_eq!(
+        passes.load(Ordering::SeqCst),
+        31,
+        "waiting for splayed rebuilds does not count as configs changing"
+    );
+    Ok(())
+}
+
+#[mononoke::test]
+async fn test_reload_passes_gives_up_while_configs_keep_changing() {
+    let result = reload_passes(|| async {
+        Ok(ReloadPass {
+            changed: true,
+            next_due: None,
+            rejected: None,
+        })
+    })
+    .await;
+    let error = result.expect_err("a reload does not run forever");
+    assert!(format!("{error:#}").contains("kept changing"), "{error:#}");
 }
 
 // --- build_within ----------------------------------------------------------

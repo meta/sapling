@@ -10,7 +10,6 @@ rust_library(
         "fbsource//third-party/rust:proptest",
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:tempfile",
-        "//eden/mononoke/common/mononoke_macros:mononoke_macros",
     ],
     deps = [
         "fbsource//third-party/rust:anyhow",
@@ -24,6 +23,7 @@ rust_library(
         "//common/rust/shed/cloned:cloned",
         "//common/rust/shed/stats:stats",
         "//configerator/structs/scm/mononoke/repos:repos-rust",
+        "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",
         "//eden/mononoke/metaconfig:metaconfig_parser",
         "//eden/mononoke/metaconfig:metaconfig_types",

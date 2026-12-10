@@ -47,6 +47,7 @@ use repos::RepoSpec;
 use repos::TierRepoEntry;
 use stats::prelude::*;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -82,6 +83,10 @@ type PerRepoFuture = Pin<Box<dyn std::future::Future<Output = PerRepoWaitResult>
 /// `Err` when the handle is dropped — see comment on `handle_per_repo_fire`).
 pub(crate) enum RepoHandleEvent {
     Added(String, ConfigUpdateWatcher<RepoSpec>),
+    /// Apply whatever the config handles hold now, then acknowledge, so a
+    /// caller that forced a re-read knows it has been applied, or why some
+    /// of it was not.
+    Flush(oneshot::Sender<Result<()>>),
 }
 
 /// Where the watcher sources bulk config from: the manifest (a tier's, or a
@@ -205,7 +210,7 @@ async fn apply_per_repo_update(
     source: RepoConfigSource,
     repo_configs: &Swappable<RepoConfigs>,
     update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
-) -> bool {
+) -> Result<()> {
     // (a) Patch the bulk RepoConfigs Arc via rcu. The closure runs at least
     // once and re-runs on any concurrent writer's CAS failure, so this is
     // safe against the other rcu writer (`get_or_load_repo_config`) without
@@ -236,14 +241,19 @@ async fn apply_per_repo_update(
         .cloned()
         .map(|r| dispatch_apply_repo_update(r, repo_name.to_owned(), new_config.clone()))
         .collect();
-    let mut had_failure = false;
+    let mut first_failure = None;
     while let Some(result) = futs.next().await {
         if let Err(e) = result {
             error!("apply_repo_update for repo {repo_name} failed on a receiver: {e:?}");
-            had_failure = true;
+            first_failure.get_or_insert(e);
         }
     }
-    !had_failure
+    match first_failure {
+        None => Ok(()),
+        Some(e) => Err(e.context(format!(
+            "The config of {repo_name} was applied, but a receiver failed to act on it"
+        ))),
+    }
 }
 
 /// Unified config watcher: monitors the tier manifest and a dynamic set of
@@ -310,6 +320,63 @@ pub(crate) async fn unified_config_watcher(
                             &mut per_repo_wait_futures,
                         );
                     }
+                    Some(RepoHandleEvent::Flush(applied)) => {
+                        // Applies what the handles hold now instead of waiting
+                        // for their watchers to fire, so the acknowledgement
+                        // follows every change the caller's re-read found.
+                        let mut rejected = run_reload_pass(
+                            &config_source,
+                            &repo_handles,
+                            &config_store,
+                            &repo_configs,
+                            &storage_configs,
+                            &update_receivers,
+                            &mut state,
+                            &mut prev_specs,
+                            &mut per_repo_wait_futures,
+                        )
+                        .await;
+                        // A receiver that failed on the manifest in use
+                        // still holds an older config.
+                        rejected.extend(
+                            state
+                                .receiver_failures
+                                .iter()
+                                .map(|failure| anyhow!("{failure}")),
+                        );
+                        // As each watcher firing would, drop the repos whose
+                        // spec no longer serves this tier before applying the rest.
+                        if drop_repos_that_stopped_serving(
+                            &config_source.tier,
+                            state.prev_manifest.as_deref(),
+                            &repo_handles,
+                            &repo_configs,
+                            &mut prev_specs,
+                        ) {
+                            rejected.extend(
+                                notify_receivers(
+                                    repo_configs.load_full(),
+                                    &storage_configs,
+                                    &update_receivers,
+                                    false,
+                                )
+                                .await,
+                            );
+                        }
+                        rejected.extend(
+                            apply_repo_specs(
+                                &repo_handles,
+                                &config_source.tier,
+                                state.prev_manifest.as_deref(),
+                                &repo_configs,
+                                &update_receivers,
+                                &mut prev_specs,
+                            )
+                            .await,
+                        );
+                        // The caller may have stopped waiting.
+                        let _ = applied.send(flush_result(rejected));
+                    }
                     None => {
                         // Sender side dropped — disable this arm so wait_for_event parks.
                         repo_handle_event_rx = None;
@@ -370,6 +437,10 @@ struct ReloadState {
     /// Parse results from the last committed manifest pass, each valid against the shared configs
     /// its spec names in `prev_manifest`.
     parsed_specs: HashMap<String, ParsedSpec>,
+    /// How receivers failed on `prev_manifest`. Every flush reports these
+    /// until a later manifest reaches every receiver, as passes skip a
+    /// manifest already committed.
+    receiver_failures: Vec<String>,
 }
 
 /// A `RepoSpec` and the `RepoConfig` it parsed into, so an unchanged spec skips the re-parse.
@@ -381,7 +452,9 @@ struct ParsedSpec {
     entry: Arc<RepoConfigEntry>,
 }
 
-/// One reload pass; everything fallible returns before the commit.
+/// One reload pass; everything fallible returns before the commit. Returns
+/// what it rejected and keeps receiver failures in `state`, all already
+/// logged: only a flush reports them to a caller.
 #[expect(
     clippy::too_many_arguments,
     reason = "pass body extracted from the watcher loop for testability; \
@@ -397,7 +470,7 @@ async fn run_reload_pass(
     state: &mut ReloadState,
     prev_specs: &mut HashMap<String, Arc<RepoSpec>>,
     per_repo_wait_futures: &mut FuturesUnordered<PerRepoFuture>,
-) {
+) -> Vec<anyhow::Error> {
     run_manifest_reload_pass(
         &config_source.manifest,
         &config_source.tier,
@@ -431,12 +504,12 @@ async fn run_manifest_reload_pass(
     state: &mut ReloadState,
     prev_specs: &mut HashMap<String, Arc<RepoSpec>>,
     per_repo_wait_futures: &mut FuturesUnordered<PerRepoFuture>,
-) {
+) -> Vec<anyhow::Error> {
     let current_manifest = manifest_source.get();
     if !content_changed(&state.prev_manifest, &current_manifest) {
         STATS::spurious_reload_suppressed.add_value(1);
         debug!("Config version bumped but content identical, skipping reload");
-        return;
+        return Vec::new();
     }
 
     // The first pass only seeds state; a real change is worth an info line.
@@ -457,7 +530,9 @@ async fn run_manifest_reload_pass(
             );
             STATS::manifest_common_parse_failure.add_value(1);
             STATS::refresh_failure_count.add_value(1);
-            return;
+            return vec![
+                e.context("The manifest does not parse, so the previous config stays in use"),
+            ];
         }
     };
 
@@ -484,7 +559,9 @@ async fn run_manifest_reload_pass(
             // Don't advance prev_manifest: transient failures retry on the next fire.
             error!("Failed to sync repo handles: {e:?}");
             STATS::refresh_failure_count.add_value(1);
-            return;
+            return vec![e.context(
+                "Failed to subscribe to the manifest's repos, so the previous config stays in use",
+            )];
         }
     }
 
@@ -497,6 +574,7 @@ async fn run_manifest_reload_pass(
 
     // Rebuilt every pass so repos that left the manifest or failed to parse drop out.
     let mut parsed_specs = HashMap::with_capacity(current_manifest.repos().len());
+    let mut rejected = Vec::new();
 
     // Scoped so the repo_handles read guard is dropped before any await below.
     let (merged, handle_names) = {
@@ -505,7 +583,7 @@ async fn run_manifest_reload_pass(
             Err(e) => {
                 error!("Failed to read repo handles lock: {e:?}");
                 STATS::refresh_failure_count.add_value(1);
-                return;
+                return vec![anyhow!("The repo handles lock is poisoned: {e}")];
             }
         };
         // Served snapshot for per-repo keep-last-known-good below.
@@ -585,6 +663,10 @@ async fn run_manifest_reload_pass(
                     Err(e) => {
                         error!("Keeping the last served config, if any: {e:?}");
                         STATS::per_repo_refresh_failure_count.add_value(1);
+                        rejected.push(e.context(format!(
+                            "The spec of {} does not parse, so its previous config stays in use",
+                            entry.repo_name
+                        )));
                         // Keep-last-known-good: never drop a served repo on a transient failure.
                         if let Some(served_entry) = served.repos.get(&entry.repo_name) {
                             repos.insert(entry.repo_name.clone(), served_entry.clone());
@@ -622,13 +704,17 @@ async fn run_manifest_reload_pass(
     state.prev_manifest = Some(current_manifest);
     state.parsed_specs = parsed_specs;
     storage_configs.store(storage);
-    notify_receivers(
+    state.receiver_failures = notify_receivers(
         repo_configs.load_full(),
         storage_configs,
         update_receivers,
         bootstrap,
     )
-    .await;
+    .await
+    .iter()
+    .map(|failure| format!("{failure:#}"))
+    .collect();
+    rejected
 }
 
 /// Fan the committed bulk update out to receivers and bump the refresh stats.
@@ -637,7 +723,7 @@ async fn notify_receivers(
     storage_configs: &Swappable<StorageConfigs>,
     update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
     bootstrap: bool,
-) {
+) -> Vec<anyhow::Error> {
     let current_storage = storage_configs.load_full();
     let receivers = update_receivers.load();
     let results = join_all(
@@ -646,13 +732,16 @@ async fn notify_receivers(
             .map(|r| r.apply_update(new_configs.clone(), current_storage.clone())),
     )
     .await;
-    let had_failure = results.iter().any(|r| r.is_err());
-    for (i, result) in results.iter().enumerate() {
-        if let Err(e) = result {
+    let failures: Vec<anyhow::Error> = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, result)| {
+            let e = result.err()?;
             error!("Config update receiver {i} failed: {e:?}");
-        }
-    }
-    if had_failure {
+            Some(e.context("The config update was applied, but a receiver failed to act on it"))
+        })
+        .collect();
+    if !failures.is_empty() {
         STATS::refresh_failure_count.add_value(1);
     } else {
         if bootstrap {
@@ -664,6 +753,7 @@ async fn notify_receivers(
         // Keep the timeseries alive for OneDetection alerting
         STATS::refresh_failure_count.add_value(0);
     }
+    failures
 }
 
 /// Body of the per-repo `select!` arm — extracted so the main loop reads as
@@ -709,6 +799,97 @@ async fn handle_per_repo_fire(
         debug!("Per-repo watcher for {name} closed: {e:?}");
         return;
     }
+
+    // A rejected spec is logged where it is rejected.
+    if let SpecUpdate::Unchanged = apply_repo_spec(
+        &name,
+        &subscription,
+        tier_name,
+        prev_manifest,
+        repo_configs,
+        update_receivers,
+        prev_specs,
+    )
+    .await
+    {
+        STATS::spurious_reload_suppressed.add_value(1);
+        debug!("Per-repo config content unchanged for {name}, skipping reload");
+    }
+    // Re-push so we observe the next update for this watcher.
+    per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
+}
+
+/// Applies the spec of every subscribed repo whose content differs from the
+/// last applied, as its watcher firing would.
+async fn apply_repo_specs(
+    repo_handles: &RepoHandles,
+    tier_name: &str,
+    prev_manifest: Option<&ServiceManifest>,
+    repo_configs: &Swappable<RepoConfigs>,
+    update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
+    prev_specs: &mut HashMap<String, Arc<RepoSpec>>,
+) -> Vec<anyhow::Error> {
+    let handles: Vec<(String, RepoSpecHandle)> = match repo_handles.read() {
+        Ok(handles) => handles
+            .iter()
+            .map(|(name, subscription)| (name.clone(), subscription.clone()))
+            .collect(),
+        Err(e) => {
+            error!("repo_handles lock poisoned applying repo specs: {e:?}");
+            return vec![anyhow!("The repo handles lock is poisoned: {e}")];
+        }
+    };
+    let mut rejected = Vec::new();
+    for (name, subscription) in handles {
+        if let SpecUpdate::Rejected(e) = apply_repo_spec(
+            &name,
+            &subscription,
+            Some(tier_name),
+            prev_manifest,
+            repo_configs,
+            update_receivers,
+            prev_specs,
+        )
+        .await
+        {
+            rejected.push(e);
+        }
+    }
+    rejected
+}
+
+/// What applying a repo's current spec did.
+enum SpecUpdate {
+    /// Its content is the one last applied.
+    Unchanged,
+    /// Applied, or left for the bulk pass that applies the manifest naming it.
+    Handled,
+    /// Not applied, or applied with a receiver failing on it. Already logged.
+    Rejected(anyhow::Error),
+}
+
+/// What a flush acknowledges: the changes it could not apply, if any.
+fn flush_result(rejected: Vec<anyhow::Error>) -> Result<()> {
+    if rejected.is_empty() {
+        return Ok(());
+    }
+    let reasons: Vec<String> = rejected.iter().map(|e| format!("{e:#}")).collect();
+    Err(anyhow!(
+        "Config changes were rejected or not fully applied: {}",
+        reasons.join("; ")
+    ))
+}
+
+/// Applies the spec `name`'s `subscription` holds now.
+async fn apply_repo_spec(
+    name: &str,
+    subscription: &RepoSpecHandle,
+    tier_name: Option<&str>,
+    prev_manifest: Option<&ServiceManifest>,
+    repo_configs: &Swappable<RepoConfigs>,
+    update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
+    prev_specs: &mut HashMap<String, Arc<RepoSpec>>,
+) -> SpecUpdate {
     // One snapshot of the repo's current handle gives the spec and its version,
     // at least as new as the fire. A fire from a handle the repo no longer reads
     // (its spec moved) can't bring back the old spec.
@@ -716,21 +897,19 @@ async fn handle_per_repo_fire(
 
     // Skip spurious version bumps: identical RepoSpec content -> no parse/rebuild
     // (repo_factory::build re-preloads the commit graph). Raw compare.
-    if !spec_content_changed(prev_specs.get(&name), &spec) {
-        STATS::spurious_reload_suppressed.add_value(1);
-        debug!("Per-repo config content unchanged for {name}, skipping reload");
+    if !spec_content_changed(prev_specs.get(name), &spec) {
         // Repoint at the new Arc (same content) to release the old allocation
         // and keep sharing storage with the live handle instead of pinning a dup.
-        prev_specs.insert(name.clone(), spec);
-        per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
-        return;
+        prev_specs.insert(name.to_owned(), spec);
+        return SpecUpdate::Unchanged;
     }
 
     let Some(tier) = tier_name else {
         error!("Per-repo watcher fired without tier_name set (repo {name}); skipping");
         STATS::per_repo_refresh_failure_count.add_value(1);
-        per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
-        return;
+        return SpecUpdate::Rejected(anyhow!(
+            "No tier is set to apply the spec of {name} against"
+        ));
     };
     let Some(manifest_for_storage) = prev_manifest else {
         // Manifest watcher hasn't fired yet — we have no storage_config to use
@@ -739,10 +918,9 @@ async fn handle_per_repo_fire(
         debug!(
             "Per-repo watcher fired for {name} before manifest_watcher; deferring to bulk reload"
         );
-        per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
-        return;
+        return SpecUpdate::Handled;
     };
-    if !subscription.source.decided_by_spec() && manifest_for_storage.repo(&name).is_none() {
+    if !subscription.source.decided_by_spec() && manifest_for_storage.repo(name).is_none() {
         // Subscribed from a newer manifest whose bulk pass hasn't committed, so
         // there is no entry to check the spec's repo id against. The bulk pass
         // that commits it reloads the spec. A repo found by name has no entry,
@@ -750,15 +928,14 @@ async fn handle_per_repo_fire(
         debug!(
             "Per-repo watcher fired for {name}, which the applied manifest lacks; deferring to bulk reload"
         );
-        per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
-        return;
+        return SpecUpdate::Handled;
     }
 
     // Cheap Arc clone; repo_config consumes the original below.
     let applied_spec = spec.clone();
     let new_config = match subscription.source.repo_config(
         manifest_for_storage,
-        &name,
+        name,
         Arc::unwrap_or_clone(spec),
         tier,
     ) {
@@ -766,30 +943,30 @@ async fn handle_per_repo_fire(
         Err(e) => {
             error!("Per-repo config refresh failed: {e:?}");
             STATS::per_repo_refresh_failure_count.add_value(1);
-            per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
-            return;
+            return SpecUpdate::Rejected(e.context(format!(
+                "The spec of {name} does not parse, so its previous config stays in use"
+            )));
         }
     };
     // Version reflects the last content-changing parse: spurious bumps are deduped above.
     let source = source_of(version_info);
 
     info!("Per-repo config refresh: {name}");
-    let succeeded =
-        apply_per_repo_update(&name, new_config, source, repo_configs, update_receivers).await;
-    if succeeded {
-        STATS::per_repo_refresh_count.add_value(1);
-        // Record applied content for dedup, but only once a receiver exists to act
-        // on it. The watcher runs before receivers register at startup; advancing
-        // then would dedup away the healing reload that fires once they do, leaving
-        // the repo on stale config. Failures don't advance either, so they retry.
-        if !update_receivers.load().is_empty() {
-            prev_specs.insert(name.clone(), applied_spec);
-        }
-    } else {
+    let applied =
+        apply_per_repo_update(name, new_config, source, repo_configs, update_receivers).await;
+    if let Err(e) = applied {
         STATS::per_repo_refresh_failure_count.add_value(1);
+        return SpecUpdate::Rejected(e);
     }
-    // Re-push so we observe the next update for this watcher.
-    per_repo_wait_futures.push(Box::pin(wait_one(name, watcher)));
+    STATS::per_repo_refresh_count.add_value(1);
+    // Record applied content for dedup, but only once a receiver exists to act
+    // on it. The watcher runs before receivers register at startup; advancing
+    // then would dedup away the healing reload that fires once they do, leaving
+    // the repo on stale config. Failures don't advance either, so they retry.
+    if !update_receivers.load().is_empty() {
+        prev_specs.insert(name.to_owned(), applied_spec);
+    }
+    SpecUpdate::Handled
 }
 
 /// Drops `name` when its source decides by its spec and the spec, or the
@@ -825,6 +1002,35 @@ fn drop_repo_that_stopped_serving(
         next
     });
     true
+}
+
+/// Runs [`drop_repo_that_stopped_serving`] for every subscribed repo, and
+/// forgets the applied spec of each one it drops. Returns whether it dropped
+/// any.
+fn drop_repos_that_stopped_serving(
+    tier: &str,
+    manifest: Option<&ServiceManifest>,
+    repo_handles: &RepoHandles,
+    repo_configs: &Swappable<RepoConfigs>,
+    prev_specs: &mut HashMap<String, Arc<RepoSpec>>,
+) -> bool {
+    // A poisoned lock is reported by the specs pass that follows.
+    let Ok(names) = repo_handles
+        .read()
+        .map(|handles| handles.keys().cloned().collect::<Vec<_>>())
+    else {
+        return false;
+    };
+    let dropped: Vec<String> = names
+        .into_iter()
+        .filter(|name| {
+            drop_repo_that_stopped_serving(name, tier, manifest, repo_handles, repo_configs)
+        })
+        .collect();
+    for name in &dropped {
+        prev_specs.remove(name);
+    }
+    !dropped.is_empty()
 }
 
 /// Adds preload handles for new non-deep-sharded entries; removes handles

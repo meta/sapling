@@ -408,7 +408,16 @@ async fn failed_build_is_non_destructive() {
     )
     .await
     .unwrap();
-    assert_eq!(outcome.failed, vec!["r".to_string()]);
+    let failed: Vec<(&str, String)> = outcome
+        .failed
+        .iter()
+        .map(|(name, e)| (name.as_str(), e.to_string()))
+        .collect();
+    assert_eq!(
+        failed,
+        vec![("r", "simulated build failure for r".to_string())],
+        "the failure says why"
+    );
     match outcome.next_state.get("r") {
         Some(RepoState::Failed { serving, attempts }) => {
             assert_eq!(

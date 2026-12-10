@@ -111,6 +111,8 @@ pub struct MononokeApp {
     repo_factory: Arc<RepoFactory>,
     quiescing: Arc<AtomicBool>,
     debug_commands: DebugCommands,
+    /// Whether `--debug-socket` serves `debug_commands`.
+    serves_debug_commands: bool,
 }
 
 impl BaseApp for MononokeApp {
@@ -150,6 +152,7 @@ impl MononokeApp {
             repo_factory,
             quiescing: Arc::new(AtomicBool::new(false)),
             debug_commands: DebugCommands::default(),
+            serves_debug_commands: false,
         })
     }
 
@@ -175,8 +178,10 @@ impl MononokeApp {
     }
 
     /// Serves this app's debug commands on a Unix domain socket at `path`.
-    pub(crate) fn serve_debug_commands(&self, path: &Path) -> Result<()> {
-        debug_socket::serve(path, self.debug_commands.clone(), &self.env.runtime)
+    pub(crate) fn serve_debug_commands(&mut self, path: &Path) -> Result<()> {
+        debug_socket::serve(path, self.debug_commands.clone(), &self.env.runtime)?;
+        self.serves_debug_commands = true;
+        Ok(())
     }
 
     /// Start the monitoring server for the provided service.
@@ -945,7 +950,7 @@ impl MononokeApp {
             ManagedRepos::Named(names) => names.iter().cloned().collect(),
         };
         let start = Instant::now();
-        let repos_mgr = MononokeReposManager::new_with_redaction_disabled(
+        let mut repos_mgr = MononokeReposManager::new_with_redaction_disabled(
             self.configs.clone(),
             self.repo_factory().clone(),
             service,
@@ -954,6 +959,11 @@ impl MononokeApp {
             managed,
         )
         .await?;
+        if self.serves_debug_commands
+            && let Err(e) = repos_mgr.serve_config_reload(&self.debug_commands)
+        {
+            warn!("Cannot serve the repo config reload on the debug socket: {e:#}");
+        }
         info!(
             "All repos initialized. It took: {} seconds",
             start.elapsed().as_secs()

@@ -226,6 +226,55 @@ async fn test_spec_change_drops_unlisted_repo_that_stopped_serving() {
     assert!(!fx.repo_configs.load().repos.contains_key(UNLISTED_REPO));
 }
 
+// A flush drops an unlisted repo whose spec stopped serving this tier before applying the
+// rest, as the spec change would, and keeps the repos that still serve.
+#[mononoke::test]
+async fn test_flush_drops_unlisted_repo_that_stopped_serving() {
+    const X_PATH: &str = "test/repos/x";
+
+    let v0 = good_manifest("tier_v0", vec![spec_entry("repo/x", 1, X_PATH)]);
+    let mut fx = ReloadFixture::new(&v0, &[]);
+    fx.put_spec(X_PATH, &valid_repo_spec_json(1, "repo/x"), 0);
+    serve_unlisted(&fx, &unlisted_spec(&["test_tier"]));
+    with_just_knobs_async(unlisted_repos_knob(true), fx.run().boxed()).await;
+    let mut prev_specs: HashMap<String, Arc<RepoSpec>> =
+        HashMap::from([(UNLISTED_REPO.to_string(), Arc::new(RepoSpec::default()))]);
+    let drop_stopped = |fx: &ReloadFixture, prev_specs: &mut HashMap<String, Arc<RepoSpec>>| {
+        with_just_knobs(unlisted_repos_knob(true), || {
+            drop_repos_that_stopped_serving(
+                "test_tier",
+                fx.state.prev_manifest.as_deref(),
+                &fx.repo_handles,
+                &fx.repo_configs,
+                prev_specs,
+            )
+        })
+    };
+    assert!(
+        !drop_stopped(&fx, &mut prev_specs),
+        "repos that still serve this tier must be kept",
+    );
+
+    fx.put_spec(
+        &unlisted_entity_path(),
+        &spec_json(&unlisted_spec(&["other_tier"])),
+        1,
+    );
+
+    assert!(drop_stopped(&fx, &mut prev_specs));
+    assert_eq!(handle_source(&fx, UNLISTED_REPO), None);
+    assert!(!fx.repo_configs.load().repos.contains_key(UNLISTED_REPO));
+    assert!(
+        !prev_specs.contains_key(UNLISTED_REPO),
+        "a dropped repo's applied spec must be forgotten, so a later return re-applies it",
+    );
+    assert_eq!(
+        handle_source(&fx, "repo/x"),
+        Some(SpecSource::Listed),
+        "a listed repo is the manifest's to drop",
+    );
+}
+
 // A spec change never drops a listed repo, even one whose spec no longer names this tier:
 // the manifest decides.
 #[mononoke::test]

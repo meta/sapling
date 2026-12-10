@@ -49,6 +49,7 @@ use metaconfig_parser::configerator_manifest_handle;
 use metaconfig_parser::deployment_config_handle;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
+use mononoke_macros::mononoke;
 use mononoke_types::RepositoryId;
 use regex::Regex;
 use repos::MononokeService;
@@ -56,6 +57,7 @@ use repos::RepoSpec;
 use stats::prelude::*;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::error;
 use tracing::info;
@@ -502,6 +504,32 @@ impl MononokeConfigs {
             .get_with_source(repo_name)
             .map(|(_, source)| source.clone())
             .unwrap_or_default()
+    }
+
+    /// Re-reads this job's configs now instead of at the next poll, and returns
+    /// once every change read has been applied and its receivers notified, or
+    /// with an error naming the changes that were rejected.
+    /// For tools and tests that wait for an edit to take effect; static
+    /// configs have nothing to re-read.
+    pub async fn refresh_now(&self) -> Result<()> {
+        let (Some(store), Some(events)) = (
+            self.repo_config_store.clone(),
+            self.repo_handle_event_tx.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        // The store holds the manifest's handle for as long as this job runs,
+        // so the update never waits for a first handle to be registered.
+        mononoke::spawn_blocking(move || store.force_update_configs())
+            .await
+            .context("Failed to re-read the configs")?;
+        let (applied_tx, applied_rx) = oneshot::channel();
+        events
+            .send(RepoHandleEvent::Flush(applied_tx))
+            .map_err(|_| anyhow!("The config watcher has stopped"))?;
+        applied_rx
+            .await
+            .context("The config watcher stopped before applying the configs")?
     }
 
     /// Register an instance of ConfigUpdateReceiver to receive notifications of updates to

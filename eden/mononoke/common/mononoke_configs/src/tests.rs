@@ -1479,3 +1479,187 @@ fn test_remove_repo_config_handle_keeps_synced_repos() {
     assert!(handles.contains_key("shallow"));
     assert!(cfg.repo_configs.load().repos.contains_key("shallow"));
 }
+
+// --- Forced refresh ---
+
+/// Counts the updates a receiver is notified of.
+#[derive(Default)]
+struct CountingReceiver {
+    bulk: std::sync::atomic::AtomicUsize,
+    per_repo: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ConfigUpdateReceiver for CountingReceiver {
+    async fn apply_update(&self, _: Arc<RepoConfigs>, _: Arc<StorageConfigs>) -> Result<()> {
+        self.bulk.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn apply_repo_update(&self, _: &str, _: &RepoConfig) -> Result<()> {
+        self.per_repo
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl CountingReceiver {
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.bulk.load(std::sync::atomic::Ordering::SeqCst),
+            self.per_repo.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+}
+
+// A forced refresh applies spec and manifest edits without waiting for the
+// poller, and notifies receivers before it returns.
+#[mononoke::test]
+fn test_refresh_now_applies_edits_before_returning() {
+    let spec_path = "test/repos/good";
+    let manifest = |trusted_tier: &str| {
+        serde_json::to_string(&TierManifest {
+            repos: vec![TierRepoEntry {
+                is_deep_sharded: false,
+                ..entry("good", 1, spec_path)
+            }],
+            storage: test_storage_map(),
+            common: test_raw_common_config(trusted_tier),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let source = Arc::new(TestSource::new());
+    source.insert_config(
+        TEST_MANIFEST_PATH,
+        &manifest("old_tier"),
+        ModificationTime::UnixTimestamp(0),
+    );
+    source.insert_config(
+        spec_path,
+        &marked_repo_spec_json(1, "good", "old_acl"),
+        ModificationTime::UnixTimestamp(0),
+    );
+    // Polled hourly, so only a forced refresh picks the edits up.
+    let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
+    let rt = test_runtime();
+    let cfg = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone(), None)
+        .expect("manifest mode must construct");
+    let receiver = Arc::new(CountingReceiver::default());
+    cfg.register_for_update(receiver.clone());
+    let acl = |cfg: &MononokeConfigs| {
+        cfg.repo_configs()
+            .get("good")
+            .and_then(|config| config.hipster_acl.clone())
+    };
+    let tier = |cfg: &MononokeConfigs| {
+        cfg.repo_configs()
+            .common
+            .trusted_parties_hipster_tier
+            .clone()
+    };
+
+    rt.block_on(cfg.refresh_now()).expect("refreshes");
+    assert_eq!(
+        acl(&cfg).as_deref(),
+        Some("old_acl"),
+        "the bootstrap is applied"
+    );
+    let (bulk, per_repo) = receiver.counts();
+
+    for (path, content) in [
+        (spec_path, marked_repo_spec_json(1, "good", "new_acl")),
+        (TEST_MANIFEST_PATH, manifest("new_tier")),
+    ] {
+        source.insert_config(path, &content, ModificationTime::UnixTimestamp(1));
+        source.insert_to_refresh(path.to_string());
+    }
+    assert_eq!(
+        acl(&cfg).as_deref(),
+        Some("old_acl"),
+        "nothing polled the edits"
+    );
+
+    rt.block_on(cfg.refresh_now()).expect("refreshes");
+    assert_eq!(acl(&cfg).as_deref(), Some("new_acl"));
+    assert_eq!(tier(&cfg).as_deref(), Some("new_tier"));
+    let (bulk_after, per_repo_after) = receiver.counts();
+    assert!(bulk_after > bulk, "the manifest change was notified");
+    assert!(per_repo_after > per_repo, "the spec change was notified");
+}
+
+// A forced refresh reports an edit it could not apply, and the previous
+// config stays in use until the edit is fixed.
+#[mononoke::test]
+fn test_refresh_now_reports_an_edit_it_could_not_apply() {
+    let spec_path = "test/repos/good";
+    let source = Arc::new(TestSource::new());
+    source.insert_config(
+        TEST_MANIFEST_PATH,
+        &serde_json::to_string(&TierManifest {
+            repos: vec![TierRepoEntry {
+                is_deep_sharded: false,
+                ..entry("good", 1, spec_path)
+            }],
+            storage: test_storage_map(),
+            common: test_raw_common_config("tier"),
+            ..Default::default()
+        })
+        .unwrap(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    source.insert_config(
+        spec_path,
+        &marked_repo_spec_json(1, "good", "old_acl"),
+        ModificationTime::UnixTimestamp(0),
+    );
+    // Polled hourly, so only a forced refresh picks the edits up.
+    let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
+    let rt = test_runtime();
+    let cfg = MononokeConfigs::new(TEST_TIER, &store, rt.handle().clone(), None)
+        .expect("manifest mode must construct");
+    let acl = |cfg: &MononokeConfigs| {
+        cfg.repo_configs()
+            .get("good")
+            .and_then(|config| config.hipster_acl.clone())
+    };
+    rt.block_on(cfg.refresh_now()).expect("refreshes");
+
+    let mut broken: RepoSpec =
+        serde_json::from_str(&marked_repo_spec_json(1, "good", "new_acl")).unwrap();
+    broken.repo_config = Some(RawRepoConfig {
+        storage_config: Some("no_such_storage".to_string()),
+        ..Default::default()
+    });
+    source.insert_config(
+        spec_path,
+        &spec_json(&broken),
+        ModificationTime::UnixTimestamp(1),
+    );
+    source.insert_to_refresh(spec_path.to_string());
+    let error = rt
+        .block_on(cfg.refresh_now())
+        .expect_err("a spec naming a missing storage is rejected");
+    assert!(
+        format!("{error:#}").contains("The spec of good does not parse"),
+        "the error names the spec: {error:#}"
+    );
+    assert_eq!(acl(&cfg).as_deref(), Some("old_acl"), "the old spec stays");
+
+    source.insert_config(
+        spec_path,
+        &marked_repo_spec_json(1, "good", "fixed_acl"),
+        ModificationTime::UnixTimestamp(2),
+    );
+    source.insert_to_refresh(spec_path.to_string());
+    rt.block_on(cfg.refresh_now())
+        .expect("the fixed spec applies");
+    assert_eq!(acl(&cfg).as_deref(), Some("fixed_acl"));
+}
+
+#[mononoke::test]
+fn test_refresh_now_of_static_configs_is_a_no_op() {
+    test_runtime()
+        .block_on(empty_configs().refresh_now())
+        .expect("static configs have nothing to re-read");
+}

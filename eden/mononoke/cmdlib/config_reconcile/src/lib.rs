@@ -171,7 +171,8 @@ pub struct ReconcileOutcome {
     pub built: usize,
     pub rebuilt: usize,
     pub dropped: usize,
-    pub failed: Vec<String>,
+    /// Repos whose build failed this pass, with why.
+    pub failed: Vec<(String, anyhow::Error)>,
     /// Loaded repos waiting for their splay offset.
     pub deferred: usize,
     /// When the earliest waiting repo is due; `None` when none is waiting.
@@ -372,14 +373,14 @@ pub async fn reconcile<C: ConfigSource, M: RepoManager>(
             }
             // Deep repo absent at apply (ShardManager dropped it mid-build) — skip.
             Ok(None) => {}
-            Err(_) => {
+            Err(e) => {
                 let (serving, attempts) = match state.get(&name) {
                     Some(RepoState::Failed { serving, attempts }) => (*serving, attempts + 1),
                     Some(RepoState::Loaded { generation }) => (Some(*generation), 1),
                     None => (None, 1),
                 };
                 state.insert(name.clone(), RepoState::Failed { serving, attempts });
-                outcome.failed.push(name);
+                outcome.failed.push((name, e));
             }
         }
     }
