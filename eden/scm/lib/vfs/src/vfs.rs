@@ -1274,6 +1274,212 @@ mod tests {
     }
 
     #[test]
+    fn test_failed_write_to_protected_file() {
+        for dot_dir in [".sl", ".hg"] {
+            for destructive in [false, true] {
+                for flag in [
+                    UpdateFlag::Regular,
+                    UpdateFlag::Executable,
+                    UpdateFlag::Symlink,
+                ] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let vfs = VFS::new_inner(tmp.path().to_path_buf(), destructive).unwrap();
+                    let name = format!("{dot_dir}/config");
+                    let file = tmp.path().join(&name);
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(&file, b"protected contents").unwrap();
+
+                    let err = vfs
+                        .write(
+                            RepoPath::from_str(&name).unwrap(),
+                            Blob::from_static(b"replacement"),
+                            flag,
+                        )
+                        .unwrap_err();
+                    assert!(
+                        err.downcast_ref::<crate::pathauditor::AuditError>()
+                            .is_some()
+                    );
+                    // FIXME: Rejecting a protected path must not remove its existing file.
+                    assert!(!file.exists(), "{dot_dir}, {destructive}, {flag:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_failed_write_to_protected_directory() {
+        for dot_dir in [".sl", ".hg"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let vfs = VFS::new_destructive(tmp.path().to_path_buf()).unwrap();
+            let directory = tmp.path().join(dot_dir);
+            fs::create_dir_all(directory.join("store")).unwrap();
+            fs::write(directory.join("store/data"), b"protected contents").unwrap();
+
+            assert!(
+                vfs.write(
+                    RepoPath::from_str(dot_dir).unwrap(),
+                    Blob::from_static(b"replacement"),
+                    UpdateFlag::Regular,
+                )
+                .is_err()
+            );
+            // FIXME: An audit failure must not trigger recursive metadata deletion.
+            assert!(!directory.exists());
+        }
+    }
+
+    #[test]
+    fn test_clear_conflicts_on_protected_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vfs = VFS::new_destructive(tmp.path().to_path_buf()).unwrap();
+        let directory = tmp.path().join(".sl");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("config"), b"protected contents").unwrap();
+
+        // FIXME: Conflict cleanup must enforce the same component audit as writes.
+        assert!(
+            vfs.clear_conflicts(RepoPath::from_str(".sl").unwrap())
+                .is_ok()
+        );
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn test_invalid_symlink_data_keeps_existing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vfs = VFS::new_destructive(tmp.path().to_path_buf()).unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, b"original contents").unwrap();
+
+        assert!(
+            vfs.write(
+                RepoPath::from_str("file").unwrap(),
+                Blob::from_static(b"\xff"),
+                UpdateFlag::Symlink,
+            )
+            .is_err()
+        );
+        // FIXME: Invalid data is not a filesystem conflict and must not remove the file.
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_nul_symlink_data_keeps_existing_file() {
+        for destructive in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let vfs = VFS::new_inner(tmp.path().to_path_buf(), destructive).unwrap();
+            assert!(vfs.supports_symlinks());
+            let file = tmp.path().join("file");
+            fs::write(&file, b"original contents").unwrap();
+
+            let err = vfs
+                .write(
+                    RepoPath::from_str("file").unwrap(),
+                    Blob::from_static(b"invalid\0target"),
+                    UpdateFlag::Symlink,
+                )
+                .unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            // FIXME: An invalid symlink target must not remove the existing file.
+            assert!(!file.exists(), "destructive={destructive}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_invalid_native_symlink_targets_keep_existing_destination() {
+        for target in [
+            Vec::new(),
+            vec![b'a'; 4096],
+            vec![b'a'; 4097],
+            "雪".repeat(1366).into_bytes(),
+        ] {
+            for destructive in [false, true] {
+                for directory in [false, true] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let vfs = VFS::new_inner(tmp.path().to_path_buf(), destructive).unwrap();
+                    assert!(vfs.supports_symlinks());
+                    let destination = tmp.path().join("destination");
+                    let data_file = if directory {
+                        fs::create_dir(&destination).unwrap();
+                        destination.join("contents")
+                    } else {
+                        destination
+                    };
+                    fs::write(&data_file, b"original contents").unwrap();
+                    assert!(
+                        vfs.write(
+                            RepoPath::from_str("destination").unwrap(),
+                            Blob::Bytes(target.clone().into()),
+                            UpdateFlag::Symlink,
+                        )
+                        .is_err()
+                    );
+                    if directory && !destructive {
+                        assert_eq!(fs::read(&data_file).unwrap(), b"original contents");
+                    } else {
+                        // FIXME: Invalid native targets must not trigger destination deletion.
+                        assert!(!data_file.exists());
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_invalid_native_symlink_target_keeps_ancestor_file() {
+        for target in [Vec::new(), vec![b'a'; 4096]] {
+            let tmp = tempfile::tempdir().unwrap();
+            let vfs = VFS::new_destructive(tmp.path().to_path_buf()).unwrap();
+            assert!(vfs.supports_symlinks());
+            let ancestor = tmp.path().join("ancestor");
+            fs::write(&ancestor, b"original contents").unwrap();
+            assert!(
+                vfs.write(
+                    RepoPath::from_str("ancestor/link").unwrap(),
+                    Blob::Bytes(target.into()),
+                    UpdateFlag::Symlink,
+                )
+                .is_err()
+            );
+            // FIXME: Validate native targets before removing an ancestor conflict.
+            assert!(ancestor.is_dir());
+        }
+    }
+
+    #[test]
+    fn test_plain_symlink_files_preserve_arbitrary_utf8_payloads() {
+        for target in [
+            Vec::new(),
+            vec![b'a'; 4096],
+            vec![b'a'; 4097],
+            b"nul\0target".to_vec(),
+        ] {
+            for destructive in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut vfs = VFS::new_inner(tmp.path().to_path_buf(), destructive).unwrap();
+                Arc::get_mut(&mut vfs.inner).unwrap().supports_symlinks = OnceLock::from(false);
+                let file = tmp.path().join("file");
+                fs::write(&file, b"original contents").unwrap();
+                vfs.write(
+                    RepoPath::from_str("file").unwrap(),
+                    Blob::Bytes(target.clone().into()),
+                    UpdateFlag::Symlink,
+                )
+                .unwrap();
+                assert!(fs::symlink_metadata(&file).unwrap().file_type().is_file());
+                assert_eq!(fs::read(file).unwrap(), target);
+            }
+        }
+    }
+
+    #[test]
     fn test_open_reads_file() {
         let tmp = tempfile::tempdir().unwrap();
         let vfs = VFS::new_destructive(tmp.path().to_path_buf()).unwrap();
