@@ -308,9 +308,9 @@ impl<Repo> MononokeReposManager<Repo> {
     pub(crate) async fn new_with_redaction_disabled<Names>(
         configs: Arc<MononokeConfigs>,
         repo_factory: Arc<RepoFactory>,
-        // Retained for the app.rs open_named_managed_repos API; reconcile derives
-        // deep-sharding from the manifest, so the receiver no longer needs it.
-        _service_name: Option<ShardedService>,
+        // Reconcile derives deep-sharding from the manifest; the service only
+        // picks a killswitch for its reconcile passes.
+        service_name: Option<ShardedService>,
         repo_names: Names,
         redaction_disabled: bool,
         managed: ManagedRepos,
@@ -348,6 +348,7 @@ impl<Repo> MononokeReposManager<Repo> {
             spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
             managed,
+            killswitch: reconcile_killswitch(service_name.as_ref()),
         });
         let mut mgr = MononokeReposManager {
             repos,
@@ -868,6 +869,21 @@ struct ReconcileDriver<Repo> {
     reconcile_lock: Arc<tokio::sync::Mutex<()>>,
     // The repos reconcile builds and drops.
     managed: ManagedRepos,
+    // A boolean knob that, while true, makes every pass a no-op, so the
+    // service stops applying config changes without a restart.
+    killswitch: Option<&'static str>,
+}
+
+/// Stops the LFS server applying repo config changes while it is true.
+const LFS_RECONCILE_KILLSWITCH_KNOB: &str = "scm/mononoke:lfs_server_disable_config_reconcile";
+
+/// The killswitch for `service`'s reconcile passes, for services that have
+/// one.
+fn reconcile_killswitch(service: Option<&ShardedService>) -> Option<&'static str> {
+    match service? {
+        ShardedService::LargeFilesService => Some(LFS_RECONCILE_KILLSWITCH_KNOB),
+        _ => None,
+    }
 }
 
 /// What one reconcile pass leaves for the next about a splayed shared-config change.
@@ -909,6 +925,12 @@ where
             return Ok(());
         };
         if self.configs.manifest().is_none() {
+            return Ok(());
+        }
+        // Read on every pass, so switching it applies without a restart.
+        if let Some(knob) = self.killswitch
+            && justknobs::eval(knob, None, None)
+        {
             return Ok(());
         }
 

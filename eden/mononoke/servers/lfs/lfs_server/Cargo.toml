@@ -41,7 +41,6 @@ metadata = { version = "0.1.0", path = "../../../common/metadata" }
 mime = "0.3.18"
 mononoke_app = { version = "0.1.0", path = "../../../cmdlib/mononoke_app" }
 mononoke_macros = { version = "0.1.0", path = "../../../common/mononoke_macros" }
-mononoke_repos = { version = "0.1.0", path = "../../../common/mononoke_repos" }
 mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 ods_counters = { version = "0.1.0", path = "../../../common/ods_counters" }
 openssl = "0.10.80"

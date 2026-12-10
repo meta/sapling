@@ -48,6 +48,7 @@ use metaconfig_types::RepoConfigSource;
 use metaconfig_types::ShardedService;
 use mononoke_app::MononokeApp;
 use mononoke_app::MononokeAppBuilder;
+use mononoke_app::MononokeReposManager;
 use mononoke_app::MononokeService;
 use mononoke_app::args::ReadonlyArgs;
 use mononoke_app::args::RepoFilterAppExtension;
@@ -56,7 +57,6 @@ use mononoke_app::args::TLSArgs;
 use mononoke_app::args::parse_config_spec_to_path;
 use mononoke_app::monitoring::AliveService;
 use mononoke_app::monitoring::MonitoringAppExtension;
-use mononoke_repos::MononokeRepos;
 use repo_blobstore::RepoBlobstore;
 use repo_identity::RepoIdentity;
 use repo_permission_checker::RepoPermissionChecker;
@@ -187,20 +187,23 @@ struct LfsServerArgs {
 
 #[derive(Clone)]
 pub struct LfsRepos {
-    pub(crate) repos: Arc<MononokeRepos<Repo>>,
+    /// Held for the life of the server: while it lives, its reconcile loop
+    /// rebuilds a repo in its collection when the repo's config changes.
+    manager: Arc<MononokeReposManager<Repo>>,
 }
 
 impl LfsRepos {
     pub(crate) async fn new(app: &MononokeApp) -> Result<Self> {
-        let repos_mgr = app
+        let manager = app
             .open_managed_repos(Some(ShardedService::LargeFilesService))
             .await?;
-        let repos = repos_mgr.repos().clone();
-        Ok(Self { repos })
+        Ok(Self {
+            manager: Arc::new(manager),
+        })
     }
 
     pub(crate) fn get(&self, repo_name: &str) -> Option<Arc<Repo>> {
-        self.repos.get_by_name(repo_name)
+        self.manager.repos().get_by_name(repo_name)
     }
 }
 

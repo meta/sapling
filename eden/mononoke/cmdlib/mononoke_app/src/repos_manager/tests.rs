@@ -63,6 +63,7 @@ use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
 use super::FactoryRepoLoader;
+use super::LFS_RECONCILE_KILLSWITCH_KNOB;
 use super::ManagedRepos;
 use super::MononokeConfigUpdateReceiver;
 use super::ReconcileConfigSource;
@@ -76,6 +77,7 @@ use super::lazy_for_service;
 use super::memoized_spec_hash;
 use super::next_wake;
 use super::poll_traced;
+use super::reconcile_killswitch;
 use super::reconcile_loop;
 use super::repo_names_from_manifest;
 use super::retain_live_cache_entries;
@@ -1069,6 +1071,7 @@ impl ReconcileFixture {
             splay_state: Mutex::new(SplayState::default()),
             spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
+            killswitch: None,
         };
         Ok(Self {
             source,
@@ -1270,6 +1273,7 @@ async fn idle_lazy_repo_after_passes(
         splay_state: Mutex::new(SplayState::default()),
         spec_hash_cache: Arc::new(Mutex::new(HashMap::new())),
         reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
+        killswitch: None,
     };
     let pass = |window: i64| {
         with_just_knobs_async(
@@ -1344,6 +1348,50 @@ async fn test_reconcile_rebuilds_a_repo_whose_spec_moved(fb: FacebookInit) -> Re
         Some("new_acl")
     );
     assert!(!Arc::ptr_eq(&serving, &first), "rebuilt");
+    Ok(())
+}
+
+// While a manager's killswitch is on, its passes apply nothing; switching it
+// off applies what changed meanwhile, without a restart.
+#[mononoke::fbinit_test]
+async fn test_reconcile_applies_nothing_while_its_killswitch_is_on(fb: FacebookInit) -> Result<()> {
+    let mut fx = ReconcileFixture::new(fb, &git_path("a"), &spec_with_acl("old_acl"), |inner| {
+        Arc::new(inner)
+    })?;
+    fx.driver.killswitch = reconcile_killswitch(Some(&ShardedService::LargeFilesService));
+    let pass = |killed: bool| {
+        with_just_knobs_async(
+            JustKnobsInMemory::new(HashMap::from([(
+                LFS_RECONCILE_KILLSWITCH_KNOB.to_string(),
+                KnobVal::Bool(killed),
+            )])),
+            fx.driver.pass().boxed(),
+        )
+    };
+    fx.repos.add_lazy_repo("a", 1);
+    let first = fx.repos.get("a").await?.expect("the repo is served");
+    pass(false).await?;
+
+    fx.update(&git_path("a"), &spec_with_acl("new_acl"), 1);
+    pass(true).await?;
+    let serving = fx.repos.get_by_name("a").expect("still served");
+    assert!(
+        Arc::ptr_eq(&serving, &first),
+        "not rebuilt while the killswitch is on"
+    );
+
+    pass(false).await?;
+    let serving = fx.repos.get_by_name("a").expect("still served");
+    assert_eq!(
+        serving.repo_config().hipster_acl.as_deref(),
+        Some("new_acl"),
+        "rebuilt once it is off"
+    );
+    assert_eq!(
+        reconcile_killswitch(Some(&ShardedService::SourceControlService)),
+        None,
+        "services without a killswitch always reconcile"
+    );
     Ok(())
 }
 
