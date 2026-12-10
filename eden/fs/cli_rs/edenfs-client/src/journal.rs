@@ -20,6 +20,7 @@ use crate::client::Client;
 use crate::client::EdenFsClient;
 use crate::methods::EdenThriftMethod;
 use crate::types::JournalPosition;
+use crate::types::SyncBehavior;
 use crate::utils::get_mount_point;
 
 fn translate_stream_journal_changed_error(error: StreamJournalChangedStreamError) -> EdenFsError {
@@ -44,6 +45,29 @@ impl EdenFsClient {
         })
         .await
         .map(|p| p.into())
+        .from_err()
+    }
+
+    /// Waits until EdenFS has applied the working copy changes the OS already reported for the mount,
+    /// so a journal position sampled afterwards covers them. On Windows EdenFS processes those
+    /// notifications asynchronously.
+    pub async fn synchronize_working_copy(
+        &self,
+        mount_point: &Option<PathBuf>,
+        sync: SyncBehavior,
+    ) -> Result<()> {
+        let mount_point = bytes_from_path(get_mount_point(mount_point)?)?;
+        let params = thrift_types::edenfs::SynchronizeWorkingCopyParams {
+            sync: sync.into(),
+            ..Default::default()
+        };
+        self.with_thrift(|thrift| {
+            (
+                thrift.synchronizeWorkingCopy(&mount_point, &params),
+                EdenThriftMethod::SynchronizeWorkingCopy,
+            )
+        })
+        .await
         .from_err()
     }
 

@@ -967,6 +967,7 @@ impl EdenFsClient {
             last: Instant,
             throttle: Duration,
             pending_updates: bool,
+            catch_up: bool,
             should_exit: bool,
         }
 
@@ -989,6 +990,9 @@ impl EdenFsClient {
             last: Instant::now(),
             throttle: Duration::from_millis(throttle_time_ms),
             pending_updates: false,
+            // The subscription reports only journal changes made after it was registered, so the
+            // changes between `position` and then are fetched once before waiting on it.
+            catch_up: true,
             should_exit: false,
         };
 
@@ -997,45 +1001,49 @@ impl EdenFsClient {
             tokio::pin!(timer);
 
             while !state.should_exit {
-                tokio::select! {
-                    // Wait on the following cases
-                    // 1. The we get a notification from the subscription
-                    // 2. The pending updates timer expires
-                    // 3. Another signal is received
-                    result = state.subscription.next() => {
-                        match result {
-                            // if the stream is ended somehow, we terminate as well
-                            None => break,
-                            // if any error happened during the stream, log them
-                            Some(Err(e)) => {
-                                tracing::error!(?e, "error while processing subscription");
-                                state.should_exit = true;
-                                return Some((Err(e), state));
-                            },
-                            // If we have recently(within throttle ms) sent an update, set a
-                            // timer to check again when throttle time is up if we aren't already
-                            // waiting on a timer
-                            Some(Ok(_)) => {
-                                if state.last.elapsed() < state.throttle && !state.pending_updates {
-                                    // set timer to check again when throttle time is up
-                                    state.pending_updates = true;
-                                    timer.as_mut().reset((Instant::now() + state.throttle).into());
-                                    continue;
+                if std::mem::take(&mut state.catch_up) {
+                    state.pending_updates = true;
+                } else {
+                    tokio::select! {
+                        // Wait on the following cases
+                        // 1. The we get a notification from the subscription
+                        // 2. The pending updates timer expires
+                        // 3. Another signal is received
+                        result = state.subscription.next() => {
+                            match result {
+                                // if the stream is ended somehow, we terminate as well
+                                None => break,
+                                // if any error happened during the stream, log them
+                                Some(Err(e)) => {
+                                    tracing::error!(?e, "error while processing subscription");
+                                    state.should_exit = true;
+                                    return Some((Err(e), state));
+                                },
+                                // If we have recently(within throttle ms) sent an update, set a
+                                // timer to check again when throttle time is up if we aren't already
+                                // waiting on a timer
+                                Some(Ok(_)) => {
+                                    if state.last.elapsed() < state.throttle && !state.pending_updates {
+                                        // set timer to check again when throttle time is up
+                                        state.pending_updates = true;
+                                        timer.as_mut().reset((Instant::now() + state.throttle).into());
+                                        continue;
+                                    }
                                 }
                             }
-                        }
-                    },
-                    // Pending updates timer expired. If we haven't gotten a subscription notification in
-                    // the meantime, check for updates now. Set the timer back to the max value in either case.
-                    () = &mut timer => {
-                        // Set timer to the maximum value to prevent repeated wakeups since timers are not consumed
-                        timer.as_mut().reset((Instant::now() + SLEEP_MAX).into());
-                        if !state.pending_updates {
-                            continue;
-                        }
-                    },
-                    // in all other cases, we terminate
-                    else => break,
+                        },
+                        // Pending updates timer expired. If we haven't gotten a subscription notification in
+                        // the meantime, check for updates now. Set the timer back to the max value in either case.
+                        () = &mut timer => {
+                            // Set timer to the maximum value to prevent repeated wakeups since timers are not consumed
+                            timer.as_mut().reset((Instant::now() + SLEEP_MAX).into());
+                            if !state.pending_updates {
+                                continue;
+                            }
+                        },
+                        // in all other cases, we terminate
+                        else => break,
+                    }
                 }
 
                 state.pending_updates = false;
@@ -1224,8 +1232,14 @@ mod tests {
         let position = changes_since_result.to_position.clone();
         changes_since_result.to_position.sequence_number += 10;
         let expected_result = changes_since_result.clone();
+        let mut calls = 0;
         mock_service.expect_changesSinceV2().returning(move |_| {
-            let expected_result = expected_result.clone();
+            calls += 1;
+            let mut expected_result = expected_result.clone();
+            if calls > 1 {
+                // The catch-up fetch returned the change; nothing new since.
+                expected_result.changes.clear();
+            }
             make_boxed_future_result(Ok(expected_result.into()))
         });
 
@@ -1282,6 +1296,11 @@ mod tests {
 
         // setup mock_service to return results when changesSinceV2 is called
         let position = changes_since_result.to_position.clone();
+        let mut no_changes = changes_since_result.clone();
+        no_changes.changes.clear();
+        mock_service
+            .expect_changesSinceV2()
+            .returning(move |_| make_boxed_future_result(Ok(no_changes.clone().into())));
 
         // move mock_service into client
         mock_client.set_thrift_service(Arc::new(mock_service));
@@ -1395,6 +1414,61 @@ mod tests {
 
         let result = res_iter.next().unwrap();
         assert!(result.is_err());
+
+        Ok(())
+    }
+
+    #[fbinit::test]
+    async fn test_stream_changes_since_catches_up_without_a_notification() -> Result<()> {
+        let config_dir = get_config_dir(&None, &None)?;
+        let use_case = Arc::new(UseCase::new(&config_dir, UseCaseId::EdenFsTests));
+        let mut client = EdenFsClient::new(use_case, PathBuf::new());
+        let mock_client = &mut *client;
+        let mut mock_service = MockEdenFsService::new();
+
+        // Changes were journaled after `position` but before the subscription was registered, so
+        // the subscription never reports them.
+        mock_service.expect_streamJournalChanged().returning(|_| {
+            let notifications: BoxStream<
+                'static,
+                Result<
+                    thrift_types::edenfs::JournalPosition,
+                    thrift_streaming_clients::errors::StreamJournalChangedStreamError,
+                >,
+            > = futures::stream::pending().boxed();
+            make_boxed_future_result(Ok(notifications))
+        });
+        let mut changes_since_result = make_changes_since_result();
+        let position = changes_since_result.to_position.clone();
+        changes_since_result.to_position.sequence_number += 10;
+        let expected_result = changes_since_result.clone();
+        mock_service
+            .expect_changesSinceV2()
+            .returning(move |_| make_boxed_future_result(Ok(expected_result.clone().into())));
+        mock_client.set_thrift_service(Arc::new(mock_service));
+
+        // An explicit mount: with none, the client looks for the repository containing the
+        // working directory, which a test sandbox need not be inside.
+        let mount_point = Some(std::env::temp_dir());
+        let mut stream = client
+            .stream_changes_since(
+                &mount_point,
+                0,
+                position,
+                &None,
+                &None,
+                &None,
+                &None,
+                &None,
+                false,
+                false,
+            )
+            .await?;
+        let first = tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("the changes made before the subscription arrive without a notification")
+            .expect("the stream yields them");
+        assert_eq!(first?, changes_since_result);
 
         Ok(())
     }
