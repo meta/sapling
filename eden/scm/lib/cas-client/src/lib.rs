@@ -37,6 +37,13 @@ impl CasRequestTimeout {
     }
 }
 
+/// The error of a failed request that several fetches waited for, as one of
+/// the fetches that do not report it. The circuit breaker counts a request's
+/// failure once, for the fetch that got the request's own error.
+#[derive(Debug, Error)]
+#[error("{0}")]
+pub struct CasSharedFailure(pub String);
+
 /// Creates the registered CAS client, if one is available in this process.
 pub fn new(config: Arc<dyn Config>) -> Result<Option<Arc<CasFetchManager>>> {
     match factory::call_constructor::<_, Arc<dyn CasClient>>(&config as &dyn Config) {

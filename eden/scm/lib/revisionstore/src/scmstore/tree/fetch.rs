@@ -326,6 +326,7 @@ impl<'a> FetchState<'a> {
                 bar.increase_position(1);
                 let Some(keys) = pending.remove(&digest) else {
                     healthy = false;
+                    guard.reject();
                     tracing::error!(
                         target: "cas_client",
                         ?digest,
@@ -361,6 +362,7 @@ impl<'a> FetchState<'a> {
                     Ok(tree) => tree,
                     Err(error) => {
                         healthy = false;
+                        guard.reject();
                         let key_count = keys.len();
                         errors += key_count;
                         tracing::warn!(
@@ -385,6 +387,7 @@ impl<'a> FetchState<'a> {
                     let matches = tree_hgid == key.hgid;
                     if !matches {
                         healthy = false;
+                        guard.reject();
                         errors += 1;
                         tracing::warn!(
                             target: "cas_client",

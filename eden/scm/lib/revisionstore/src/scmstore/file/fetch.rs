@@ -843,6 +843,7 @@ impl<'a> FetchState<'a> {
                     bar.increase_position(1);
                     let Some(keys) = pending.remove(&digest) else {
                         healthy = false;
+                        guard.reject();
                         tracing::error!(
                             target: "cas_client",
                             ?digest,

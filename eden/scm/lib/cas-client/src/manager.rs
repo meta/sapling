@@ -6,6 +6,8 @@
  */
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,6 +25,7 @@ use crate::CasClient;
 use crate::CasDigest;
 use crate::CasDigestType;
 use crate::CasRequestTimeout;
+use crate::CasSharedFailure;
 
 const DEFAULT_MAX_BLOB_SIZE_BYTES: u64 = 1024 * 1024;
 const DEFAULT_FAILURE_THRESHOLD: u32 = 3;
@@ -115,16 +118,70 @@ impl CasFetchManager {
             BREAKER_SKIPPED.increment();
             return None;
         };
+        let failures = Arc::new(CasFailureTracker::default());
         let guard = CasFetchGuard {
             manager: self,
             generation: Some(generation),
+            failures: failures.clone(),
         };
         let batches = self
             .client
             .fetch(digests, digest_type)
-            .inspect(record_timeout)
+            .inspect(move |result| {
+                record_timeout(result);
+                failures.record(result);
+            })
             .boxed();
         Some((guard, batches))
+    }
+}
+
+/// A fetch's failure state, ordered by precedence: `promote` keeps the higher
+/// of two states, so `Own` overrides `SharedOnly`, which overrides `None`.
+#[repr(u8)]
+enum CasFailureState {
+    /// No error from the stream or the caller.
+    None = 0,
+    /// Only failures of requests that another fetch reports.
+    SharedOnly = 1,
+    /// A request's own error, a digest error, or data the caller rejected.
+    Own = 2,
+}
+
+/// Tracks a fetch's `CasFailureState`, so that the breaker counts a failed
+/// request once.
+struct CasFailureTracker(AtomicU8);
+
+impl Default for CasFailureTracker {
+    fn default() -> Self {
+        Self(AtomicU8::new(CasFailureState::None as u8))
+    }
+}
+
+impl CasFailureTracker {
+    fn record(&self, result: &Result<CasBatch>) {
+        let state = match result {
+            Err(error) if error.is::<CasSharedFailure>() => CasFailureState::SharedOnly,
+            Err(_) => CasFailureState::Own,
+            Ok(batch) if batch.results.iter().any(|(_, result)| result.is_err()) => {
+                CasFailureState::Own
+            }
+            Ok(_) => return,
+        };
+        self.promote(state);
+    }
+
+    fn record_own(&self) {
+        self.promote(CasFailureState::Own);
+    }
+
+    fn promote(&self, state: CasFailureState) {
+        self.0.fetch_max(state as u8, Ordering::Relaxed);
+    }
+
+    /// Whether every error was a failure another fetch reports.
+    fn only_shared(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == CasFailureState::SharedOnly as u8
     }
 }
 
@@ -174,9 +231,18 @@ impl CasFetchManagerBuilder {
 pub struct CasFetchGuard<'a> {
     manager: &'a CasFetchManager,
     generation: Option<u64>,
+    failures: Arc<CasFailureTracker>,
 }
 
 impl CasFetchGuard<'_> {
+    /// Records that the caller rejected data CAS returned, such as an
+    /// unrequested digest or content that fails validation. The fetch then
+    /// counts as failed even if a request it shared also failed: the fetch
+    /// that reports that failure knows nothing of this one.
+    pub fn reject(&self) {
+        self.failures.record_own();
+    }
+
     /// Records the fetch outcome and completes the guard.
     pub fn finish(mut self, outcome: CasFetchOutcome) {
         self.record(outcome);
@@ -186,6 +252,10 @@ impl CasFetchGuard<'_> {
         let Some(generation) = self.generation.take() else {
             return;
         };
+        if matches!(outcome, CasFetchOutcome::Failed) && self.failures.only_shared() {
+            // Another fetch reports the failure of the request they shared.
+            return;
+        }
         self.manager
             .breaker
             .lock()
@@ -472,6 +542,64 @@ mod tests {
             FETCH_TIMEOUTS.value(),
             timeout_count + 1,
             "manager should count timeout errors"
+        );
+    }
+
+    /// A client whose fetches yield the given batches.
+    struct ScriptedClient(fn() -> Vec<Result<CasBatch>>);
+
+    impl CasClient for ScriptedClient {
+        fn fetch<'a>(
+            &'a self,
+            _digests: &'a [CasDigest],
+            _digest_type: CasDigestType,
+        ) -> BoxStream<'a, Result<CasBatch>> {
+            futures::stream::iter((self.0)()).boxed()
+        }
+    }
+
+    #[test]
+    fn counts_a_shared_request_failure_once() {
+        let counts_as_failure = |batches: fn() -> Vec<Result<CasBatch>>, rejected: bool| {
+            let manager = CasFetchManager::builder(Arc::new(ScriptedClient(batches)))
+                .failure_threshold(1)
+                .build();
+            let digests = [digest(1)];
+            let (guard, batches) = manager
+                .fetch(&digests, CasDigestType::File)
+                .expect("closed breaker should start the fetch");
+            let _ = futures::executor::block_on_stream(batches).count();
+            if rejected {
+                guard.reject();
+            }
+            guard.finish(CasFetchOutcome::Failed);
+            manager.fetch(&digests, CasDigestType::File).is_none()
+        };
+        let shared_failure = || vec![Err(CasSharedFailure("timed out".to_owned()).into())];
+        assert!(
+            !counts_as_failure(shared_failure, false),
+            "a failure another fetch reports should not count again"
+        );
+        assert!(
+            counts_as_failure(|| vec![Err(anyhow::anyhow!("timed out"))], false),
+            "a request's own failure should count"
+        );
+        assert!(
+            counts_as_failure(
+                || vec![
+                    Ok(CasBatch {
+                        backend_stats: Default::default(),
+                        results: vec![(digest(1), Err(anyhow::anyhow!("corrupt blob")))],
+                    }),
+                    Err(CasSharedFailure("timed out".to_owned()).into()),
+                ],
+                false
+            ),
+            "a fetch with an error of its own should count even if it also shares a failure"
+        );
+        assert!(
+            counts_as_failure(shared_failure, true),
+            "a fetch that rejected data should count even if it also shares a failure"
         );
     }
 

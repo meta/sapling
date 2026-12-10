@@ -1452,6 +1452,7 @@ mod tests {
     use cas_client::CasDigest;
     use cas_client::CasDigestType;
     use cas_client::CasFetchManager;
+    use cas_client::CasSharedFailure;
     use futures::StreamExt;
     use futures::stream;
     use futures::stream::BoxStream;
@@ -1871,6 +1872,84 @@ mod tests {
             .into_iter()
             .collect();
         Ok((results, tree_cache))
+    }
+
+    /// Serves `content` for every digest, then fails as a request this fetch
+    /// shared with another fetch, which reports that failure.
+    struct SharedFailureCasClient {
+        content: Bytes,
+    }
+
+    impl CasClient for SharedFailureCasClient {
+        fn fetch<'a>(
+            &'a self,
+            digests: &'a [CasDigest],
+            _digest_type: CasDigestType,
+        ) -> BoxStream<'a, Result<CasBatch>> {
+            let results = digests
+                .iter()
+                .map(|digest| (*digest, Ok(Some(Blob::Bytes(self.content.clone())))))
+                .collect();
+            stream::iter([
+                Ok(CasBatch {
+                    backend_stats: Default::default(),
+                    results,
+                }),
+                Err(CasSharedFailure("timed out".to_owned()).into()),
+            ])
+            .boxed()
+        }
+    }
+
+    #[test]
+    fn test_rejected_cas_tree_counts_as_failed_despite_a_shared_failure() -> Result<()> {
+        let hgid = HgId::from_hex(b"1111111111111111111111111111111111111111")?;
+        let digest = CasDigest {
+            hash: "2222222222222222222222222222222222222222222222222222222222222222".parse()?,
+            size: 10,
+        };
+        let aux_dir = TempDir::new()?;
+        let tree_aux_store = Arc::new(TreeAuxStore::new(
+            &BTreeMap::<&str, &str>::new(),
+            aux_dir.path(),
+            StoreType::Rotated,
+        )?);
+        tree_aux_store.put(
+            hgid,
+            &TreeAuxData {
+                augmented_manifest_id: digest.hash,
+                augmented_manifest_size: digest.size,
+            },
+        )?;
+        let cas_manager = Arc::new(
+            CasFetchManager::builder(Arc::new(SharedFailureCasClient {
+                content: Bytes::from_static(b"not a tree"),
+            }))
+            .failure_threshold(1)
+            .build(),
+        );
+        let mut store = TreeStore::empty();
+        store.tree_aux_store = Some(tree_aux_store);
+        store.cas_manager = Some(cas_manager.clone());
+
+        let results: Vec<_> = store
+            .fetch_batch(
+                FetchContext::new(FetchMode::AllowRemote),
+                std::iter::once(Key::new(RepoPathBuf::from_string("dir".to_string())?, hgid)),
+                TreeAttributes::CONTENT,
+            )
+            .into_iter()
+            .collect();
+
+        assert!(
+            results[0].is_err(),
+            "a tree that does not decode is rejected"
+        );
+        assert!(
+            cas_manager.fetch(&[digest], CasDigestType::Tree).is_none(),
+            "the rejected tree should open the circuit breaker, though the shared failure is another fetch's to count"
+        );
+        Ok(())
     }
 
     #[test]
