@@ -4,54 +4,83 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#require jq
+#debugruntest-compatible
 
-  $ hook_test_setup \
-  >  block_content_pattern \
-  >    <(echo 'config_json="{\"pattern\":\"([@]nocommit)\",\"message\":\"File contains ${1}\"}"') \
-  >  block_commit_message_pattern \
-  >    <(echo 'config_json="{\"pattern\":\"([@]nocommit)\",\"message\":\"Message contains ${1}\"}"')
+#include "lib-hook-repo.t"
 
-  $ hg up tip
-  3 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  $ cat > block_content_pattern.json <<EOF
+  > {"pattern": "([@]nocommit)", "message": "File contains \${1}"}
+  > EOF
+  $ cat > block_commit_message_pattern.json <<EOF
+  > {"pattern": "([@]nocommit)", "message": "Message contains \${1}"}
+  > EOF
+  $ monolode config set -R repo \
+  >   'repo_config.hook_definitions={
+  >     "block_content_pattern": {"options_json": '"$(jq tojson block_content_pattern.json)"'},
+  >     "block_commit_message_pattern": {"options_json": '"$(jq tojson block_commit_message_pattern.json)"'}
+  >   }' \
+  >   'repo_config.bookmark_rules={
+  >     "main": {
+  >       "includes": [{"name": "main"}],
+  >       "hooks": {"block_content_pattern": true, "block_commit_message_pattern": true}
+  >     }
+  >   }'
+  set repo_config.hook_definitions in the RepoSpec for repo
+  set repo_config.bookmark_rules in the RepoSpec for repo
 
-No marker, should work
+#include "lib-hook-client.t"
+
+  $ sl up tip
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+
+A commit without the marker is accepted.
 
   $ echo "foo" > foo
-  $ hg ci -Aqm 1
-  $ hg push -r . --to master_bookmark
-  pushing rev b27569b9b813 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  updating bookmark master_bookmark
+  $ sl ci -Aqm 1
+  $ sl push -r . --to main
+  pushing rev b27569b9b813 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (0a489c6e2d2c, b27569b9b813] (1 commit) to remote bookmark main
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to b27569b9b813
 
-Has marker in the title
+A commit message with the marker is rejected.
 
   $ echo "foo" >> foo
-  $ hg ci -Aqm $"My imperfect commit\nI've used @""nocommit so it's never commited"
-  $ hg push -r . --to master_bookmark
-  pushing rev c47f23c6877c to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     block_commit_message_pattern for c47f23c6877c12dc04d6123604338f60359ad73b: Message contains [@]nocommit (re)
-  abort: unexpected EOL, expected netstring digit
+  $ sl ci -Aqm "My imperfect commit\nI've used @""nocommit so it's never commited"
+  $ sl push -r . --to main
+  pushing rev c47f23c6877c to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (b27569b9b813, c47f23c6877c] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    block_commit_message_pattern for a37d2b5419cd298ad8dd0c4f1a6e26f521678fbba54f7e0faaa622c6dea44cd5: Message contains [@]nocommit (re)
   [255]
-  $ hg hide -q .
+  $ sl hide -q .
 
-Has marker in a file, should fail
+So is a file with the marker.
 
   $ echo "bar @""nocommit" > foo
-  $ hg ci -Aqm 1
-  $ hg push -r . --to master_bookmark
-  pushing rev 439123601c36 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     block_content_pattern for 439123601c36d157e6d3be53a1bbce33592ccdf3: File contains [@]nocommit: foo (re)
-  abort: unexpected EOL, expected netstring digit
+  $ sl ci -Aqm 1
+  $ sl push -r . --to main
+  pushing rev 439123601c36 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (b27569b9b813, 439123601c36] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    block_content_pattern for a1fbf87464da1af79c010fafb8b3a449eab397df823dab9b28a52142b13b3aae: File contains [@]nocommit: foo (re)
   [255]

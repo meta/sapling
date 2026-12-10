@@ -4,41 +4,55 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#require jq
+#debugruntest-compatible
 
-  $ hook_test_setup \
-  > limit_commit_size <(
-  >   cat <<CONF
-  > config_json='''{
+#include "lib-hook-repo.t"
+
+  $ cat > limit_commit_size.json <<EOF
+  > {
   >   "changed_files_limit": 5,
   >   "too_many_files_message": "Too many files: \${count} > \${limit}.",
   >   "too_large_message": "Too large: \${size} > \${limit}."
-  > }'''
-  > CONF
-  > )
+  > }
+  > EOF
+  $ monolode config set -R repo \
+  >   'repo_config.hook_definitions={"limit_commit_size": {"options_json": '"$(jq tojson limit_commit_size.json)"'}}' \
+  >   'repo_config.bookmark_rules={"main": {"includes": [{"name": "main"}], "hooks": {"limit_commit_size": true}}}'
+  set repo_config.hook_definitions in the RepoSpec for repo
+  set repo_config.bookmark_rules in the RepoSpec for repo
 
-Small commit, one file changed
-  $ hg up -q "min(all())"
+#include "lib-hook-client.t"
+
+A commit that changes one file is accepted.
+  $ sl up -q "min(all())"
   $ echo file > file
-  $ hg ci -Aqm 1
-  $ hg push -r . --to master_bookmark
-  pushing rev 2102434fc586 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  updating bookmark master_bookmark
+  $ sl ci -Aqm 1
+  $ sl push -r . --to main
+  pushing rev 2102434fc586 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 2102434fc586] (1 commit) to remote bookmark main
+  2 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 34ceef74fa18
 
 
-Large commit, a lot of files changed
+A commit that changes more files than the limit is rejected.
   $ for x in $(seq 6); do echo $x > $x; done
-  $ hg ci -Aqm 2
-  $ hg push -r . --to master_bookmark
-  pushing rev f422eb1076af to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     limit_commit_size for f422eb1076af36a91dcd23d84705f033014bba34: Too many files: 6 > 5.
-  abort: unexpected EOL, expected netstring digit
+  $ sl ci -Aqm 2
+  $ sl push -r . --to main
+  pushing rev 8c02b0fa1e78 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 6 files for upload
+  edenapi: uploaded 6 files
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (34ceef74fa18, 8c02b0fa1e78] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    limit_commit_size for 90531a9a0e12c4635ed3a86e384181a59e5cbfecbac14bfa2cc462409bc61dc8: Too many files: 6 > 5.
   [255]

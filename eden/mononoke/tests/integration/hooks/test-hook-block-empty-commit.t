@@ -4,30 +4,43 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ hook_test_setup \
-  > block_empty_commit
+#debugruntest-compatible
 
-  $ hg up -q tip
+#include "lib-hook-repo.t"
 
-  $ echo 1 > 1 && hg -q addremove && hg ci -m empty
-  $ hg revert -r ".^" 1 && hg commit --amend
-  $ hg push -r . --to master_bookmark
-  pushing rev 86565fe0334c to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     block_empty_commit for 86565fe0334c5e08c8ebc2fd57d96d9ed0986e7d: You must include file changes in your commit for it to land
-  abort: unexpected EOL, expected netstring digit
+  $ monolode config set -R repo \
+  >   'repo_config.hook_definitions={"block_empty_commit": {}}' \
+  >   'repo_config.bookmark_rules={"main": {"includes": [{"name": "main"}], "hooks": {"block_empty_commit": true}}}'
+  set repo_config.hook_definitions in the RepoSpec for repo
+  set repo_config.bookmark_rules in the RepoSpec for repo
+
+#include "lib-hook-client.t"
+
+  $ sl up -q tip
+
+  $ echo 1 > 1 && sl -q addremove && sl ci -m empty
+  $ sl revert -r ".^" 1 && sl commit --amend
+  $ sl push -r . --to main
+  pushing rev 86565fe0334c to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 0 trees for upload
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (0a489c6e2d2c, 86565fe0334c] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    block_empty_commit for 88c0e778de3278141c2b41a1226caddf51525dc4cff25139b3522c305cee0323: You must include file changes in your commit for it to land
   [255]
 
-  $ echo 1 > 1 && hg addremove && hg ci --amend -m nonempty
+  $ echo 1 > 1 && sl addremove && sl ci --amend -m nonempty
   adding 1
-  $ hg push -r . --to master_bookmark
-  pushing rev 4d6d9aeac877 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  updating bookmark master_bookmark
+  $ sl push -r . --to main
+  pushing rev 4d6d9aeac877 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (0a489c6e2d2c, 4d6d9aeac877] (1 commit) to remote bookmark main
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 4d6d9aeac877

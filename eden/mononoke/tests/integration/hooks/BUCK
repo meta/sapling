@@ -1,9 +1,23 @@
+load("@fbcode_macros//build_defs:export_files.bzl", "export_file")
 load(
     "//eden/mononoke/tests/integration/facebook:fb_manifest_deps.bzl",
     "dott_test",
 )
 
 oncall("scm_server_infra")
+
+# Shared with the facebook/hooks tests, which include them.
+export_file(
+    name = "lib-hook-client.t",
+    mode = "reference",
+    visibility = ["//eden/mononoke/tests/integration/facebook/hooks:"],
+)
+
+export_file(
+    name = "lib-hook-repo.t",
+    mode = "reference",
+    visibility = ["//eden/mononoke/tests/integration/facebook/hooks:"],
+)
 
 dott_test(
     name = "hooks",

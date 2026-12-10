@@ -4,98 +4,110 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ hook_test_setup \
-  > block_merge_commits <( \
-  >   cat <<CONF
-  > config_json='''{
+#require jq
+#debugruntest-compatible
+
+#include "lib-hook-repo.t"
+
+  $ cat > block_merge_commits.json <<EOF
+  > {
   >  "disable_merge_bypass": true,
   >  "disable_merge_bypass_on_bookmarks": [
-  >     "master_bookmark"
+  >     "main"
   >  ],
   >  "commit_message_bypass_tag": "@merge-commit"
-  > }'''
-  > CONF
-  > )
+  > }
+  > EOF
+  $ monolode config set -R repo \
+  >   'repo_config.hook_definitions={"block_merge_commits": {"options_json": '"$(jq tojson block_merge_commits.json)"'}}' \
+  >   'repo_config.bookmark_rules={"main": {"includes": [{"name": "main"}], "hooks": {"block_merge_commits": true}}}'
+  set repo_config.hook_definitions in the RepoSpec for repo
+  set repo_config.bookmark_rules in the RepoSpec for repo
 
-  $ setconfig remotenames.selectivepulldefault=master_bookmark,feature_bookmark
+#include "lib-hook-client.t"
+
+  $ setconfig remotenames.selectivepulldefault=main,feature
 
 
-  $ hg up -q tip
-  $ echo file1 > file1 && hg -q addremove && hg commit -m "file1"
-  $ hg push -r . --to master_bookmark
-  pushing rev 3c7ceb974a6f to destination mono:repo bookmark master_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  updating bookmark master_bookmark
+  $ sl up -q tip
+  $ echo file1 > file1 && sl -q addremove && sl commit -m "file1"
+  $ sl push -r . --to main
+  pushing rev 3c7ceb974a6f to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (0a489c6e2d2c, 3c7ceb974a6f] (1 commit) to remote bookmark main
+  0 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 3c7ceb974a6f
  
 
-  $ hg prev
+  $ sl prev
   0 files updated, 0 files merged, 1 files removed, 0 files unresolved
   [0a489c] c
-  $ echo file2 > file2 && hg -q addremove && hg commit -m "file2"
-  $ hg push -r . --to feature_bookmark --create
-  pushing rev 71d10e5fbc60 to destination mono:repo bookmark feature_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  exporting bookmark feature_bookmark
+  $ echo file2 > file2 && sl -q addremove && sl commit -m "file2"
+  $ sl push -r . --to feature --create
+  pushing rev 71d10e5fbc60 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark feature
+  edenapi: queue 1 commit for upload
+  edenapi: queue 1 file for upload
+  edenapi: uploaded 1 file
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  creating remote bookmark feature
 
-  $ hg checkout master_bookmark
+  $ sl checkout main
   1 files updated, 0 files merged, 1 files removed, 0 files unresolved
-  $ hg merge feature_bookmark
+  $ sl merge feature
   1 files updated, 0 files merged, 0 files removed, 0 files unresolved
   (branch merge, don't forget to commit)
-  $ hg commit -m "merge commit"
-Should fail
-  $ hg push -r . --to master_bookmark
-  pushing rev 3b564bf6febc to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     block_merge_commits for 3b564bf6febcf080fa12039f93c70dfce5eaa796: You must not commit merge commits
-  abort: unexpected EOL, expected netstring digit
+  $ sl commit -m "merge commit"
+The merge commit is rejected.
+  $ sl push -r . --to main
+  pushing rev 3b564bf6febc to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (3c7ceb974a6f, 3b564bf6febc] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    block_merge_commits for 045c30cf13a7ae933d7c173a0ca1cc382e8e42505e59a961e2541a5eac710e14: You must not commit merge commits
   [255]
 
-  $ hg metaedit -m "commit message with bypass @merge-commit in message"
-  $ hg push -r . --to master_bookmark
-  pushing rev 1275765c7903 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     block_merge_commits for 1275765c7903f2c109380a6d47bab8bebf29b7e9: This repository can't have merge commits
-  abort: unexpected EOL, expected netstring digit
+  $ sl metaedit -m "commit message with bypass @merge-commit in message"
+  $ sl push -r . --to main
+  pushing rev 1275765c7903 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 0 trees for upload
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (3c7ceb974a6f, 1275765c7903] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    block_merge_commits for 51446a935a031750698885b8418c0486bd46d856e24bb27ebf511c47b76a85ad: This repository can't have merge commits
   [255]
 
-Disable the repository level merge bypass disable to test bookmark level merge
-bypass disable.
-  $ hook_test_setup \
-  > block_merge_commits <( \
-  >   cat <<CONF
-  > config_json='''{
+Allow the bypass repository-wide but keep it disabled on main, and
+restart the server to load the new hook config.
+  $ cat > block_merge_commits.json <<EOF
+  > {
   >  "disable_merge_bypass": false,
   >  "disable_merge_bypass_on_bookmarks": [
-  >     "master_bookmark"
+  >     "main"
   >  ],
   >  "commit_message_bypass_tag": "@merge-commit"
-  > }'''
-  > CONF
-  > )
-  abort: destination 'repo2' is not empty
-  $ force_update_configerator
+  > }
+  > EOF
+  $ monolode config set -R repo 'repo_config.hook_definitions.block_merge_commits.options_json='"$(jq tojson block_merge_commits.json)" --wait
+  set repo_config.hook_definitions.block_merge_commits.options_json in the RepoSpec for repo
+  slapi: reloaded config
 
-  $ hg push -r . --to master_bookmark
-  pushing rev 1275765c7903 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     block_merge_commits for 1275765c7903f2c109380a6d47bab8bebf29b7e9: This bookmark can't have merge commits
-  abort: unexpected EOL, expected netstring digit
+  $ sl push -r . --to main
+  pushing rev 1275765c7903 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  pushrebasing stack (3c7ceb974a6f, 1275765c7903] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    block_merge_commits for 51446a935a031750698885b8418c0486bd46d856e24bb27ebf511c47b76a85ad: This bookmark can't have merge commits
   [255]
 
