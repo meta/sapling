@@ -1,7 +1,11 @@
 # (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ setup_common_config blob_files
+#debugruntest-compatible
+#require git
+
+#include "lib-gitimport.t"
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO="$TESTTMP/repo-git"
   $ mkdir "$GIT_REPO"
   $ cd "$GIT_REPO"
@@ -17,9 +21,9 @@
   $ git tag -a -m moved moved "$A"
   $ git tag -a -m kept kept "$A"
   $ cd "$TESTTMP"
-  $ function import() { gitimport "$GIT_REPO" --generate-bookmarks --suppress-ref-mapping --bypass-non-fast-forward --cleanup-mononoke-bookmarks full-repo > /dev/null 2> "$TESTTMP/import.log" || { cat "$TESTTMP/import.log"; return 1; }; }
-  $ function tag_mappings() { sqlite3 "$TESTTMP/monsql/sqlite_dbs" "SELECT CAST(tag_name AS TEXT) FROM bonsai_tag_mapping ORDER BY tag_name"; }
-  $ function bookmark_is() { test "$(sqlite3 "$TESTTMP/monsql/sqlite_dbs" "SELECT lower(hex(g.git_sha1)) FROM bookmarks b JOIN bonsai_git_mapping g ON b.changeset_id=g.bcs_id AND b.repo_id=g.repo_id WHERE CAST(b.name AS TEXT)='$1'")" = "$2"; }
+  $ function import() { gitimport -R repo "$GIT_REPO" --generate-bookmarks --suppress-ref-mapping --bypass-non-fast-forward --cleanup-mononoke-bookmarks full-repo > /dev/null 2> "$TESTTMP/import.log" || { cat "$TESTTMP/import.log"; return 1; }; }
+  $ function tag_mappings() { sql "SELECT CAST(tag_name AS TEXT) FROM bonsai_tag_mapping ORDER BY tag_name"; }
+  $ function bookmark_is() { local name="$1"; test "$(sql "SELECT lower(hex(g.git_sha1)) FROM bookmarks b JOIN bonsai_git_mapping g ON b.changeset_id=g.bcs_id AND b.repo_id=g.repo_id WHERE CAST(b.name AS TEXT)='$name'")" = "$2"; }
 
 Both annotated tags get a tag mapping row.
 

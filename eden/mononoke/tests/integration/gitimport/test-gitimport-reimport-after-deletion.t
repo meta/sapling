@@ -4,13 +4,14 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ ENABLED_DERIVED_DATA='["filenodes", "hgchangesets"]' setup_common_config
+#debugruntest-compatible
+#require git
+
+#include "lib-gitimport.t"
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ HG_REPO="${TESTTMP}/repo"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO_ORIGIN"
@@ -23,8 +24,8 @@
   $ git tag -a -m "changing tag" changing_tag
   $ git checkout -b "another_branch"
   Switched to a new branch 'another_branch'
-  $ git checkout master_bookmark
-  Switched to branch 'master_bookmark'
+  $ git checkout main
+  Switched to branch 'main'
   $ tagged_commit=$(git rev-parse HEAD)
 # Create a recursive tag to check if it gets imported
   $ git config advice.nestedTag false
@@ -37,7 +38,7 @@
   $ git fetch "$GIT_REPO_ORIGIN" +refs/*:refs/* --prune -u
   From $TESTTMP/origin/repo-git
    - [deleted]         (none)         -> origin/another_branch
-   - [deleted]         (none)         -> origin/master_bookmark
+   - [deleted]         (none)         -> origin/main
   *refs/remotes/origin/HEAD has become dangling* (glob)
    * [new branch]      another_branch -> another_branch
   $ git branch "a_ref_prefixed_by_remotes_origin"
@@ -49,11 +50,11 @@
 
 # Import it into Mononoke. Note: cleanup-mononoke-bookmarks does nothing here, but we want to show that it doesn't.
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --concurrency 100 --generate-bookmarks --cleanup-mononoke-bookmarks full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
+  $ gitimport -R repo "$GIT_REPO" --concurrency 100 --generate-bookmarks --cleanup-mononoke-bookmarks full-repo
+  [INFO] using repo "repo" repoid RepositoryId(1)
   [INFO] GitRepo:$TESTTMP/repo-git commit 1 of 1 - Oid:8ce3eae4 => Bid:032cd4dc
   [INFO] Ref: "refs/heads/another_branch": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
+  [INFO] Ref: "refs/heads/main": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Ref: "refs/remotes/origin/a_ref_prefixed_by_remotes_origin": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Ref: "refs/tags/changing_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Ref: "refs/tags/first_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
@@ -62,7 +63,7 @@
   [INFO] Initialized repo: repo (1/1)
   [INFO] All repos initialized. It took: * seconds (glob)
   [INFO] Bookmark: "heads/another_branch": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
-  [INFO] Bookmark: "heads/master_bookmark": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
+  [INFO] Bookmark: "heads/main": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
   [INFO] Bookmark: "remotes/origin/a_ref_prefixed_by_remotes_origin": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
   [INFO] Bookmark: "tags/changing_tag": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
   [INFO] Bookmark: "tags/first_tag": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
@@ -83,20 +84,20 @@
    - [deleted]         another_branch
 
 # For now, the tag and ref are still in Mononoke
-  $ mononoke_admin bookmarks -R repo get tags/first_tag
+  $ admin bookmarks -R repo get tags/first_tag
   Metadata changeset for tag bookmark tags/first_tag: 
   5ca579c0e3ebea708371b65ce559e5a51b231ad1b6f3cdfd874ca27362a2a6a8
   Changeset pointed to by the tag bookmark tags/first_tag
   032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044
-  $ mononoke_admin bookmarks -R repo get heads/another_branch
+  $ admin bookmarks -R repo get heads/another_branch
   032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044
 
 # Re-import
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --generate-bookmarks --cleanup-mononoke-bookmarks full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
+  $ gitimport -R repo "$GIT_REPO" --generate-bookmarks --cleanup-mononoke-bookmarks full-repo
+  [INFO] using repo "repo" repoid RepositoryId(1)
   [INFO] GitRepo:$TESTTMP/repo-git 1 of 1 commit(s) already exist
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
+  [INFO] Ref: "refs/heads/main": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Ref: "refs/remotes/origin/a_ref_prefixed_by_remotes_origin": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Ref: "refs/tags/changing_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Ref: "refs/tags/recursive_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
@@ -107,7 +108,7 @@
   [INFO] Bookmark: "tags/first_tag": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (deleted)
 
 # The tag and ref are no longer in Mononoke
-  $ mononoke_admin bookmarks -R repo get tags/first_tag
+  $ admin bookmarks -R repo get tags/first_tag
   (not set)
-  $ mononoke_admin bookmarks -R repo get heads/another_branch
+  $ admin bookmarks -R repo get heads/another_branch
   (not set)

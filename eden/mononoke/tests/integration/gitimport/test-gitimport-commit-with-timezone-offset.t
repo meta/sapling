@@ -4,9 +4,13 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
+#require git
+
+#include "lib-gitimport.t"
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ setup_common_config blob_files
 
 # Setup git repository
   $ mkdir -p "$GIT_REPO"
@@ -17,7 +21,7 @@
 # Create a commit that has a timezone offset
   $ git commit -qa -m "Commit with offset date time"
   $ git commit --amend --no-edit --date="12/12/12 4:40p +0800"
-  [master_bookmark 9695b5c] Commit with offset date time
+  [main 9695b5c] Commit with offset date time
    Date: Wed Dec 12 04:40:00 2012 +0800
    1 file changed, 1 insertion(+)
    create mode 100644 file1
@@ -37,15 +41,15 @@
   +this is file1
 
 # Import it into Mononoke
-  $ gitimport "$GIT_REPO" --concurrency 1 full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
+  $ gitimport -R repo "$GIT_REPO" --concurrency 1 full-repo
+  [INFO] using repo "repo" repoid RepositoryId(1)
   [INFO] GitRepo:$TESTTMP/repo-git commit 1 of 1 - Oid:9695b5ce => Bid:53be2f28
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8)))
+  [INFO] Ref: "refs/heads/main": Some(ChangesetId(Blake2(53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8)))
 
 
 # Derive the git commit for this commit
-  $ mononoke_admin derived-data -R repo derive --rederive -T git_commits -i 53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8
-  $ mononoke_admin git-objects -R repo fetch --id 9695b5ce077c0fba96f8e75694a4c02e4813bb87
+  $ admin derived-data -R repo derive --rederive -T git_commits -i 53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8
+  $ admin git-objects -R repo fetch --id 9695b5ce077c0fba96f8e75694a4c02e4813bb87
   The object is a Git Commit
   
   CommitRef {
@@ -57,7 +61,7 @@
       message: "Commit with offset date time\n",
       extra_headers: [],
   }
-  $ mononoke_admin fetch -R repo -i 53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8
+  $ admin fetch -R repo -i 53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8
   BonsaiChangesetId: 53be2f28390c43721be5fc1cdd54f24e1bc7875e0774b2e1bf9b4da150b21fa8
   Author: mononoke <mononoke@mononoke>
   Message: Commit with offset date time

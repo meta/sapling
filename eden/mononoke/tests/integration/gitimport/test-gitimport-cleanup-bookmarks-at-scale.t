@@ -9,9 +9,12 @@
 # short batch, and convergence -- the shape of a mirrored repo whose branch
 # set was narrowed after thousands of refs had already been imported.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
+#debugruntest-compatible
+#require git
+
+#include "lib-gitimport.t"
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
 
 # Setup git repository: one commit, one long-lived branch, 250 disposable ones.
   $ GIT_REPO="${TESTTMP}/repo-git"
@@ -23,27 +26,26 @@
   $ git commit -qam "Add file1"
   $ for i in $(seq -w 1 250); do git update-ref "refs/heads/scale/b$i" HEAD; done
 
-# Import everything. 251 bookmarks: master_bookmark + the 250 scale branches.
+# Import everything. 251 bookmarks: main + the 250 scale branches.
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --concurrency 100 --generate-bookmarks --suppress-ref-mapping full-repo 2>&1 | grep -c "(created)"
+  $ gitimport -R repo "$GIT_REPO" --concurrency 100 --generate-bookmarks --suppress-ref-mapping full-repo 2>&1 | grep "(created)" | wc -l
   251
 
-# Drop every scale branch from git; master_bookmark stays.
+# Drop every scale branch from git; main stays.
   $ cd "$GIT_REPO"
   $ for i in $(seq -w 1 250); do git update-ref -d "refs/heads/scale/b$i"; done
 
 # Cleanup deletes all 250 in batches, and only those.
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --generate-bookmarks --suppress-ref-mapping --cleanup-mononoke-bookmarks full-repo 2>&1 | grep -c "(deleted)"
+  $ gitimport -R repo "$GIT_REPO" --generate-bookmarks --suppress-ref-mapping --cleanup-mononoke-bookmarks full-repo 2>&1 | grep "(deleted)" | wc -l
   250
-  $ mononoke_admin bookmarks -R repo get heads/master_bookmark
+  $ admin bookmarks -R repo get heads/main
   032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044
-  $ mononoke_admin bookmarks -R repo get heads/scale/b001
+  $ admin bookmarks -R repo get heads/scale/b001
   (not set)
-  $ mononoke_admin bookmarks -R repo get heads/scale/b250
+  $ admin bookmarks -R repo get heads/scale/b250
   (not set)
 
 # A second cleanup run has nothing left to delete.
-  $ gitimport "$GIT_REPO" --generate-bookmarks --suppress-ref-mapping --cleanup-mononoke-bookmarks full-repo 2>&1 | grep -c "(deleted)"
+  $ gitimport -R repo "$GIT_REPO" --generate-bookmarks --suppress-ref-mapping --cleanup-mononoke-bookmarks full-repo 2>&1 | grep "(deleted)" | wc -l
   0
-  [1]

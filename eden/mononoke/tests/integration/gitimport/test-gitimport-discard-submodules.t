@@ -4,12 +4,15 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ setup_common_config blob_files
+#debugruntest-compatible
+#require git
+
+#include "lib-gitimport.t"
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO_SUBMODULE="${TESTTMP}/origin/repo-submodule"
   $ GIT_REPO="${TESTTMP}/repo-git"
-  $ HG_REPO="${TESTTMP}/repo"
   $ BUNDLE_PATH="${TESTTMP}/repo_bundle.bundle"
 
 
@@ -52,7 +55,7 @@
   $ cd $GIT_REPO
   $ git fetch "$GIT_REPO_ORIGIN" +refs/*:refs/* --prune -u
   From $TESTTMP/origin/repo-git
-   - [deleted]         (none)     -> origin/master_bookmark
+   - [deleted]         (none)     -> origin/main
   *refs/remotes/origin/HEAD has become dangling* (glob)
   $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
   $ cat $TESTTMP/object_list
@@ -71,7 +74,7 @@
 # Get the repository log
   $ git log --pretty=format:"%h %an %s %D" > $TESTTMP/repo_log
   $ cat $TESTTMP/repo_log
-  fbae2e7 mononoke Add a new submodule HEAD -> master_bookmark, tag: empty_tag
+  fbae2e7 mononoke Add a new submodule HEAD -> main, tag: empty_tag
   e8615d6 mononoke Add file2 
   8ce3eae mononoke Add file1 tag: first_tag (no-eol)
 
@@ -105,21 +108,21 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ gitimport "$GIT_REPO" --generate-bookmarks --discard-submodules full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
+  $ gitimport -R repo "$GIT_REPO" --generate-bookmarks --discard-submodules full-repo
+  [INFO] using repo "repo" repoid RepositoryId(1)
   [INFO] GitRepo:$TESTTMP/repo-git commit 3 of 3 - Oid:fbae2e73 => Bid:4cd77220
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e)))
+  [INFO] Ref: "refs/heads/main": Some(ChangesetId(Blake2(4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e)))
   [INFO] Ref: "refs/tags/empty_tag": Some(ChangesetId(Blake2(4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e)))
   [INFO] Ref: "refs/tags/first_tag": Some(ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)))
   [INFO] Initializing repo: repo
   [INFO] Initialized repo: repo (1/1)
   [INFO] All repos initialized. It took: * seconds (glob)
-  [INFO] Bookmark: "heads/master_bookmark": ChangesetId(Blake2(4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e)) (created)
+  [INFO] Bookmark: "heads/main": ChangesetId(Blake2(4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e)) (created)
   [INFO] Bookmark: "tags/empty_tag": ChangesetId(Blake2(4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e)) (created)
   [INFO] Bookmark: "tags/first_tag": ChangesetId(Blake2(032cd4dce0406f1c1dd1362b6c3c9f9bdfa82f2fc5615e237a890be4fe08b044)) (created)
 
 # We can see that the bonsai changesets graph we created looks correct
-  $ mononoke_admin changelog -R repo graph -i 4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e -M -I
+  $ admin changelog -R repo graph -i 4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e -M -I
   o  message: Add a new submodule
   │  , id: 4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e
   │
@@ -132,7 +135,7 @@
 # Look at the commit that introduced the submodule:
 # While the edit to the normal file: `.gitmodules` is preserved, the addition of the submodule itself was removed
 # from the commit at import time.
-  $ mononoke_admin fetch -R repo -i 4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e
+  $ admin fetch -R repo -i 4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e
   BonsaiChangesetId: 4cd77220f6dcf9154b8cd4dc0f33b72b19a765d73a770cce612ee094191e7d9e
   Author: mononoke <mononoke@mononoke>
   Message: Add a new submodule
@@ -143,7 +146,7 @@
 
 
 # Generate Git Bundle for the submodule discarded repo
-  $ mononoke_admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
+  $ admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
 
 # Clone the repo from the bundle
   $ cd $TESTTMP

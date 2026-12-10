@@ -4,29 +4,24 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ . "${TEST_FIXTURES}/library-git-lfs.sh"
-  $ setup_common_config blob_files
-Without that bit gitimport is unable to set bookmarks
+#debugruntest-compatible
+#require git
 
-Use common repo setup
-  $ test_repos_for_git_lfs_import
+#include "lib-gitimport.t"
+#include "lib-gitimport-lfs.t"
 
 Git Import
-  $ gitimport "$GIT_REPO_SERVER" --generate-bookmarks --concurrency 100 --derive-hg full-repo
-  [INFO] using repo "repo" repoid RepositoryId(0)
+  $ gitimport -R repo "$GIT_REPO_SERVER" --generate-bookmarks --concurrency 100 full-repo
+  [INFO] using repo "repo" repoid RepositoryId(1)
   [INFO] GitRepo:$TESTTMP/repo-git-server commit 3 of 3 - Oid:c13a0ad2 => Bid:63ca8c6f
-  [INFO] Hg: Sha1(cd1f06e78e52e64d693fe02d19cf3a427ab1c7f4): HgManifestId(HgNodeHash(Sha1(0ed5ff2a892144296f5abaca61b5759c7f69b551)))
-  [INFO] Hg: Sha1(ec907399950a922e347f484167d9597485acf6a3): HgManifestId(HgNodeHash(Sha1(a754e6297b9438be3c3463bd07f635a7bb26eb39)))
-  [INFO] Hg: Sha1(c13a0ad234813977286c5827533de22af7f04fc5): HgManifestId(HgNodeHash(Sha1(8c3afe88bfee82fe7eaa26c061875ce6395f9a98)))
-  [INFO] Ref: "refs/heads/master_bookmark": Some(ChangesetId(Blake2(63ca8c6ff5810be0626a3d9d84f08e39ff4236b6e9907cc2aeaaba73d520a0c7)))
+  [INFO] Ref: "refs/heads/main": Some(ChangesetId(Blake2(63ca8c6ff5810be0626a3d9d84f08e39ff4236b6e9907cc2aeaaba73d520a0c7)))
   [INFO] Initializing repo: repo
   [INFO] Initialized repo: repo (1/1)
   [INFO] All repos initialized. It took: * seconds (glob)
-  [INFO] Bookmark: "heads/master_bookmark": ChangesetId(Blake2(63ca8c6ff5810be0626a3d9d84f08e39ff4236b6e9907cc2aeaaba73d520a0c7)) (created)
+  [INFO] Bookmark: "heads/main": ChangesetId(Blake2(63ca8c6ff5810be0626a3d9d84f08e39ff4236b6e9907cc2aeaaba73d520a0c7)) (created)
 
 We store full file contents for non-LFS file
-  $ mononoke_admin fetch -R repo -B heads/master_bookmark --path small_file
+  $ admin fetch -R repo -B heads/main --path small_file
   File-Type: regular
   Size: 8
   Content-Id: 5db7cda483f4d35a023d447b8210bd317497193813e9b7ac57268f525277b509
@@ -39,7 +34,7 @@ We store full file contents for non-LFS file
 
 
 We store just LFS pointer for LFS file
-  $ mononoke_admin fetch -R repo -B heads/master_bookmark --path large_file
+  $ admin fetch -R repo -B heads/main --path large_file
   File-Type: regular
   Size: 127
   Content-Id: 46eb1ec21f0a347eb1397b55b6b9bc3cd5a39bf5898728251c25679f987fff57
@@ -54,7 +49,7 @@ We store just LFS pointer for LFS file
 
 
 
-  $ mononoke_admin fetch -R repo -B heads/master_bookmark --path large_file_non_canonical_pointer
+  $ admin fetch -R repo -B heads/main --path large_file_non_canonical_pointer
   File-Type: regular
   Size: 126
   Content-Id: 0356a836e448b746fa1f83ebdfd27d039bdf6038168d4fdba6074633d1af82a4
@@ -69,31 +64,31 @@ We store just LFS pointer for LFS file
 
 
 This repo has just 3 file content blobs stored (small + two LFS pointers)
-  $ ls "$TESTTMP"/blobstore/blobs/blob-repo0000.content.*
-  $TESTTMP/blobstore/blobs/blob-repo0000.content.blake2.0356a836e448b746fa1f83ebdfd27d039bdf6038168d4fdba6074633d1af82a4
-  $TESTTMP/blobstore/blobs/blob-repo0000.content.blake2.46eb1ec21f0a347eb1397b55b6b9bc3cd5a39bf5898728251c25679f987fff57
-  $TESTTMP/blobstore/blobs/blob-repo0000.content.blake2.5db7cda483f4d35a023d447b8210bd317497193813e9b7ac57268f525277b509
+  $ ls "$MONOLODE_DIR"/data/blobs/blobs | grep "^blob-repo0001.content.blake2"
+  blob-repo0001.content.blake2.0356a836e448b746fa1f83ebdfd27d039bdf6038168d4fdba6074633d1af82a4
+  blob-repo0001.content.blake2.46eb1ec21f0a347eb1397b55b6b9bc3cd5a39bf5898728251c25679f987fff57
+  blob-repo0001.content.blake2.5db7cda483f4d35a023d447b8210bd317497193813e9b7ac57268f525277b509
 
 The actual file content is not uploaded to the repo (this is the hash from pointer)
-  $ mononoke_admin filestore -R repo fetch  --content-sha256 6c54a4de10537e482e9f91281fb85ab614e0e0f62307047f9b9f3ccea2de8204
+  $ admin filestore -R repo fetch  --content-sha256 6c54a4de10537e482e9f91281fb85ab614e0e0f62307047f9b9f3ccea2de8204
   Error: Content not found
   [1]
 
-But it's available on the separate lfs server
-  $ mononoke_admin filestore -R legacy_lfs fetch --content-sha256 6c54a4de10537e482e9f91281fb85ab614e0e0f62307047f9b9f3ccea2de8204
+But it's still available on legacy_lfs
+  $ admin filestore -R legacy_lfs fetch --content-sha256 6c54a4de10537e482e9f91281fb85ab614e0e0f62307047f9b9f3ccea2de8204
   laaaaaaaaaarge file
 
 Show that we still have all the original git objects
   $ BUNDLE_PATH="${TESTTMP}/repo_bundle.bundle"
   $ GIT_REPO_FROM_BUNDLE="${TESTTMP}/repo-git-from-bundle"
-  $ mononoke_admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
+  $ admin git-bundle create from-repo -R repo --output-location "$BUNDLE_PATH"
   $ git clone "$BUNDLE_PATH" "$GIT_REPO_FROM_BUNDLE"
   Cloning into '$TESTTMP/repo-git-from-bundle'...
 
-  $ mononoke_admin filestore -R repo fetch --content-git-sha1 8910fc3d7dae273e6ffd1d3982af8dfc418af416
+  $ admin filestore -R repo fetch --content-git-sha1 8910fc3d7dae273e6ffd1d3982af8dfc418af416
   sml fle
 
-  $ mononoke_admin filestore -R repo fetch --content-git-sha1 1ab2b3357e304fef596198d92807d8d7e3580f0d
+  $ admin filestore -R repo fetch --content-git-sha1 1ab2b3357e304fef596198d92807d8d7e3580f0d
   version https://git-lfs.github.com/spec/v1
   oid sha256:6c54a4de10537e482e9f91281fb85ab614e0e0f62307047f9b9f3ccea2de8204
   size 20

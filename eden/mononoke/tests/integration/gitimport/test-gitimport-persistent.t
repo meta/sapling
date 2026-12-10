@@ -1,9 +1,13 @@
 # (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
 
-  $ . "$TEST_FIXTURES/library.sh"
-  $ COMMIT_IDENTITY_SCHEME=3 GIT_LFS_INTERPRET_POINTERS=1 setup_common_config blob_files
-  $ render_mononoke_config
-  $ printf '%s\0' "$MONONOKE_GITIMPORT" "${CACHE_ARGS[@]}" "${COMMON_ARGS[@]}" --repo-id "$REPOID" --config-tier "$MONONOKE_CONFIG_TIER" --tracing-test-format --persist-partial-mappings > "$TESTTMP/importer-argv"
+#debugruntest-compatible
+#require git python3
+
+#include "lib-gitimport.t"
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
+  $ monolode config set -R repo repo_config.git_configs.git_lfs_interpret_pointers=true
+  set repo_config.git_configs.git_lfs_interpret_pointers in the RepoSpec for repo
 
 Use a local GitHub LFS Batch server and dummy tokens. One importer handles multiple
 imports, token rotation, a mapped rewind, bookmark repair and ref subsets before
@@ -66,7 +70,7 @@ completion, and leave the importer serving.
   >                GIT_AUTHOR_DATE="2000-01-01T00:00:00+0000", GIT_COMMITTER_DATE="2000-01-01T00:00:00+0000")
   > def git(*args):
   >     return subprocess.check_output(["git", "-C", str(repo), *args], env=git_env).decode().strip()
-  > git("init", "-q", "-b", "master_bookmark")
+  > git("init", "-q")
   > def commit_payload(data, available=True):
   >     oid = hashlib.sha256(data).hexdigest()
   >     if available:
@@ -78,9 +82,8 @@ completion, and leave the importer serving.
   > first, oid_one = commit_payload(b"first persistent LFS payload\n")
   > git("branch", "release")
   > (root / "oid-one").write_text(oid_one)
-  > argv = [os.fsdecode(part) for part in (root / "importer-argv").read_bytes().split(b"\0") if part]
-  > argv += ["--git-command-path", "git", str(repo), "--persistent", "--generate-bookmarks", "--suppress-ref-mapping",
-  >          "--bypass-non-fast-forward", "--include-refs", "refs/heads/master_bookmark,refs/heads/release",
+  > argv = ["monolode", "gitimport", "--", "-R", "repo", "--persist-partial-mappings", str(repo), "--persistent", "--generate-bookmarks", "--suppress-ref-mapping",
+  >          "--bypass-non-fast-forward", "--include-refs", "refs/heads/main,refs/heads/release",
   >          "--github-lfs-url", base_url + "/objects/batch", "--github-lfs-token-file", str(token_file),
   >          "--github-lfs-no-https-proxy", "--lfs-import-max-attempts", "1", "--log-import-phases", "incremental"]
   > allowed = {"main_entered", "startup", "open_repo", "discover_commits", "import_contents", "resolve_refs",
@@ -146,21 +149,30 @@ completion, and leave the importer serving.
   >         assert reason in stderr, stderr
   >         assert "dummy-token" not in stderr, stderr
   >         return stderr
+  >     def importer(self):
+  >         # The importer runs under monolode: find it among the session's processes.
+  >         table = [line.split(None, 2) for line in subprocess.run(["ps", "-e", "-o", "pid=,ppid=,comm="], capture_output=True, text=True).stdout.splitlines()]
+  >         pids = {str(self.proc.pid)}
+  >         while (more := {pid for pid, ppid, _ in table if ppid in pids} - pids):
+  >             pids |= more
+  >         [pid] = [pid for pid, _, comm in table if pid in pids and comm.startswith("gitimport")]
+  >         return pid
   >     def readers_drained(self):
+  >         importer = self.importer()
   >         deadline = time.monotonic() + 10
   >         while True:
-  >             children = subprocess.run(["ps", "--ppid", str(self.proc.pid), "-o", "comm="], capture_output=True).stdout
+  >             children = subprocess.run(["ps", "--ppid", importer, "-o", "comm="], capture_output=True).stdout
   >             if not children.strip():
   >                 return
   >             assert time.monotonic() < deadline, "per-request Git readers leaked: " + repr(children)
   >             time.sleep(0.05)
   > def sql(query, args=()):
-  >     with sqlite3.connect(root / "monsql/sqlite_dbs") as db:
+  >     with sqlite3.connect(os.environ["MONOLODE_DIR"] + "/data/sqlite/sqlite_dbs") as db:
   >         return db.execute(query, args).fetchall()
-  > def bookmark(name="master_bookmark"):
+  > def bookmark(name="main"):
   >     return sql("SELECT lower(hex(g.git_sha1)) FROM bookmarks b JOIN bonsai_git_mapping g ON b.changeset_id=g.bcs_id AND b.repo_id=g.repo_id WHERE CAST(b.name AS TEXT)=?", ("heads/" + name,))[0][0]
   > def snapshot(main):
-  >     return {"refs/heads/master_bookmark": main, "refs/heads/release": first}
+  >     return {"refs/heads/main": main, "refs/heads/release": first}
   > try:
   >     session = Session()
   >     phases = session.request("warm", {})
@@ -184,10 +196,10 @@ completion, and leave the importer serving.
   >     before = sql("SELECT count(*) FROM bookmarks_update_log")[0][0]
   >     session.request("import", snapshot(second))
   >     assert sql("SELECT count(*) FROM bookmarks_update_log")[0][0] == before
-  >     git("update-ref", "refs/heads/master_bookmark", first)
+  >     git("update-ref", "refs/heads/main", first)
   >     session.request("import", snapshot(first))
   >     assert bookmark() == first
-  >     sql("UPDATE bookmarks SET changeset_id=(SELECT bcs_id FROM bonsai_git_mapping WHERE lower(hex(git_sha1))=?) WHERE CAST(name AS TEXT)='heads/master_bookmark'", (second,))
+  >     sql("UPDATE bookmarks SET changeset_id=(SELECT bcs_id FROM bonsai_git_mapping WHERE lower(hex(git_sha1))=?) WHERE CAST(name AS TEXT)='heads/main'", (second,))
   >     session.request("import", snapshot(first))
   >     assert bookmark() == first
   >     git("update-ref", "refs/heads/release", second)
@@ -246,7 +258,7 @@ completion, and leave the importer serving.
 
 Verify actual Mononoke filestore bytes, independent of the mock's download log.
 
-  $ mononoke_admin filestore -R repo fetch --content-sha256 "$(cat "$TESTTMP/oid-one")"
+  $ admin filestore -R repo fetch --content-sha256 "$(cat "$TESTTMP/oid-one")"
   first persistent LFS payload
-  $ mononoke_admin filestore -R repo fetch --content-sha256 "$(cat "$TESTTMP/oid-two")"
+  $ admin filestore -R repo fetch --content-sha256 "$(cat "$TESTTMP/oid-two")"
   second persistent LFS payload
