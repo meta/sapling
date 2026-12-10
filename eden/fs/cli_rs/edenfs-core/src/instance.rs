@@ -208,8 +208,9 @@ impl EdenFsInstance {
 
     /// Loads and returns the EdenFS configuration.
     ///
-    /// This method loads the configuration from the system-wide and user-specific
-    /// configuration files.
+    /// This method loads the configuration from the system-wide, dynamic and
+    /// user-specific configuration files. It gives the state directory of this
+    /// instance to `edenfs_config::load_config()`.
     ///
     /// # Returns
     ///
@@ -246,6 +247,7 @@ impl EdenFsInstance {
     pub fn get_config(&self) -> Result<EdenFsConfig> {
         edenfs_config::load_config(
             &self.etc_eden_dir,
+            &self.config_dir,
             self.home_dir.as_ref().map(|x| x.as_ref()),
         )
     }
@@ -918,6 +920,42 @@ impl EdenFsInstance {
 
         // Lock will be released when _lock is dropped
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+    use crate::daemon::DisconnectedDaemon;
+
+    #[test]
+    fn test_get_config_reads_the_state_dir_file_of_the_instance() {
+        let temp = tempfile::tempdir().expect("should create a temp dir");
+        let etc_eden_dir = temp.path().join("etc_eden");
+        let config_dir = temp.path().join("state");
+        std::fs::create_dir_all(&etc_eden_dir).expect("should create the etc eden dir");
+        std::fs::create_dir_all(config_dir.join("config"))
+            .expect("should create the config dir in the state dir");
+        std::fs::write(
+            etc_eden_dir.join("edenfs_dynamic.rc"),
+            "[config]\nedenconfig-read-state-dir = true\nenable-config-manager = true\nconfig-manager-dry-run = false\n[test]\nsource = 'etc-eden'\n",
+        )
+        .expect("should write the etc eden file");
+        std::fs::write(
+            config_dir.join("config").join("edenfs_dynamic.rc"),
+            "[test]\nsource = 'state-dir'\n",
+        )
+        .expect("should write the state directory file");
+        let instance = EdenFsInstance::with_daemon(
+            config_dir,
+            etc_eden_dir,
+            None,
+            Arc::new(DisconnectedDaemon),
+        );
+
+        let config = instance.get_config().expect("should load the config");
+
+        assert_eq!(config.other["test"]["source"].as_str(), Some("state-dir"));
     }
 }
 

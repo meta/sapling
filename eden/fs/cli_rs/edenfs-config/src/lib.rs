@@ -81,6 +81,18 @@ pub struct Config {
     pub other: toml::value::Table,
 }
 
+impl Config {
+    /// Returns true when `edenconfig-read-state-dir` is true,
+    /// `enable-config-manager` is true and `config-manager-dry-run` is false.
+    /// When a key is not set, `config-manager-dry-run` counts as true and the
+    /// other two keys count as false.
+    fn reads_state_dir(&self) -> bool {
+        self.edenconfig_read_state_dir.unwrap_or(false)
+            && self.enable_config_manager.unwrap_or(false)
+            && !self.config_manager_dry_run.unwrap_or(true)
+    }
+}
+
 #[derive(Serialize, Deserialize, StackConfig, Debug)]
 pub struct EdenFsConfig {
     #[stack(nested)]
@@ -96,7 +108,7 @@ pub struct EdenFsConfig {
     #[stack(nested)]
     pub redirections: Redirections,
 
-    #[stack(merge = "merge_table")]
+    #[stack(merge = "merge_table", default)]
     #[serde(flatten)]
     /// A catch-all field for unused configuration fields. If you need
     /// to use any configurations, define them above instead of reading from
@@ -217,15 +229,45 @@ pub fn load_user(loader: &mut EdenFsConfigLoader, home_dir: &Path) -> Result<()>
     load_path(loader, &home_rc)
 }
 
+/// Loads the EdenFS config from the system, dynamic and user config files.
+///
+/// First loads the config with `<etc_eden_dir>/edenfs_dynamic.rc` as the
+/// dynamic config file. When this config turns on
+/// `config:edenconfig-read-state-dir` and write mode, and
+/// `<config_dir>/config/edenfs_dynamic.rc` exists, loads the config again with
+/// that file as the dynamic config file.
+///
+/// * `etc_eden_dir` - the system config directory, for example `/etc/eden`
+/// * `config_dir` - the EdenFS state directory
+/// * `home_dir` - the home directory that contains `.edenrc`
+///
+/// Returns the merged config, or the error of the config build.
 pub fn load_config(
     etc_eden_dir: &Path,
+    config_dir: &Path,
     home_dir: Option<&Path>,
 ) -> Result<EdenFsConfig, EdenFsError> {
-    load_config_with_dynamic(
+    let etc_config = load_config_with_dynamic(
         etc_eden_dir,
         &etc_eden_dir.join(DYNAMIC_CONFIG_FILE),
         home_dir,
-    )
+    )?;
+    let state_dir_file = config_dir.join("config").join(DYNAMIC_CONFIG_FILE);
+    if !etc_config.config.reads_state_dir() || !file_exists(&state_dir_file) {
+        return Ok(etc_config);
+    }
+
+    event!(Level::DEBUG, state_dir_file = ?state_dir_file, "Loading the state directory dynamic config");
+    load_config_with_dynamic(etc_eden_dir, &state_dir_file, home_dir)
+}
+
+/// Returns true if a file exists at `path`. Writes a `WARN` log line and
+/// returns false when the check fails.
+fn file_exists(path: &Path) -> bool {
+    path.try_exists().unwrap_or_else(|e| {
+        event!(Level::WARN, path = ?path, "Unable to check the config file: {:?}", e);
+        false
+    })
 }
 
 /// Loads the config from the system config files in `etc_eden_dir`,
@@ -289,6 +331,7 @@ fn load_config_with_dynamic(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Display;
     use std::path::PathBuf;
 
     use tempfile::TempDir;
@@ -296,10 +339,12 @@ mod tests {
 
     use super::*;
 
-    /// An etc eden directory and a home directory in a temporary directory.
+    /// An etc eden directory, a state directory and a home directory in a
+    /// temporary directory.
     struct ConfigDirs {
         _temp: TempDir,
         etc_eden_dir: PathBuf,
+        config_dir: PathBuf,
         home_dir: PathBuf,
     }
 
@@ -307,12 +352,16 @@ mod tests {
         fn new() -> Self {
             let temp = tempfile::tempdir().expect("should create a temp dir");
             let etc_eden_dir = temp.path().join("etc_eden");
+            let config_dir = temp.path().join("state");
             let home_dir = temp.path().join("home");
             std::fs::create_dir_all(&etc_eden_dir).expect("should create the etc eden dir");
+            std::fs::create_dir_all(config_dir.join("config"))
+                .expect("should create the config dir in the state dir");
             std::fs::create_dir_all(&home_dir).expect("should create the home dir");
             Self {
                 _temp: temp,
                 etc_eden_dir,
+                config_dir,
                 home_dir,
             }
         }
@@ -322,14 +371,50 @@ mod tests {
                 .expect("should write the system config");
         }
 
+        fn write_state_dir_file(&self) {
+            self.write_state_dir_file_with(&reader_switch(true, false, "state-dir"));
+        }
+
+        fn write_state_dir_file_with(&self, content: &str) {
+            std::fs::write(
+                self.config_dir.join("config").join(DYNAMIC_CONFIG_FILE),
+                content,
+            )
+            .expect("should write the state directory file");
+        }
+
+        fn write_user_file(&self, content: &str) {
+            std::fs::write(self.home_dir.join(".edenrc"), content)
+                .expect("should write the user config file");
+        }
+
         fn write_etc_dynamic_file(&self, content: &str) {
             std::fs::write(self.etc_eden_dir.join(DYNAMIC_CONFIG_FILE), content)
                 .expect("should write the etc eden file");
         }
 
         fn load(&self) -> EdenFsConfig {
-            load_config(&self.etc_eden_dir, Some(&self.home_dir)).expect("should load the config")
+            load_config(&self.etc_eden_dir, &self.config_dir, Some(&self.home_dir))
+                .expect("should load the config")
         }
+    }
+
+    /// Returns a config file with `config_lines` in its `[config]` section and
+    /// `test.source = source`.
+    fn config_file(config_lines: &str, source: &str) -> String {
+        format!("[config]\n{config_lines}[test]\nsource = '{source}'\n")
+    }
+
+    /// Returns a config file that sets `edenconfig-read-state-dir`,
+    /// `enable-config-manager = true`, `config-manager-dry-run` and
+    /// `test.source`.
+    fn reader_switch(read_state_dir: impl Display, dry_run: bool, source: &str) -> String {
+        config_file(
+            &format!(
+                "edenconfig-read-state-dir = {read_state_dir}\nenable-config-manager = true\nconfig-manager-dry-run = {dry_run}\n"
+            ),
+            source,
+        )
     }
 
     /// Returns `test.source` of `config`.
@@ -458,6 +543,108 @@ mod tests {
     }
 
     #[test]
+    fn test_switch_off_reads_etc_dynamic_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch(false, false, "etc-eden"));
+        dirs.write_state_dir_file();
+        assert_eq!(source(&dirs.load()), Some("etc-eden"));
+    }
+
+    #[test]
+    fn test_switch_on_and_write_mode_reads_state_dir_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&format!(
+            "{}[etc-only]\nloaded = true\n",
+            reader_switch(true, false, "etc-eden")
+        ));
+        dirs.write_state_dir_file();
+        let config = dirs.load();
+        assert_eq!(source(&config), Some("state-dir"));
+        assert!(
+            config.other.get("etc-only").is_none(),
+            "the config should not have the values of the etc eden file"
+        );
+    }
+
+    #[test]
+    fn test_string_switch_reads_state_dir_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch("'true'", false, "etc-eden"));
+        dirs.write_state_dir_file();
+        assert_eq!(source(&dirs.load()), Some("state-dir"));
+    }
+
+    #[test]
+    fn test_switch_on_and_dry_run_reads_etc_dynamic_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch(true, true, "etc-eden"));
+        dirs.write_state_dir_file();
+        assert_eq!(source(&dirs.load()), Some("etc-eden"));
+    }
+
+    #[test]
+    fn test_switch_on_without_state_dir_file_reads_etc_dynamic_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch(true, false, "etc-eden"));
+        assert_eq!(source(&dirs.load()), Some("etc-eden"));
+    }
+
+    #[test]
+    fn test_no_etc_dynamic_file_ignores_state_dir_file() {
+        let dirs = ConfigDirs::new();
+        dirs.write_state_dir_file();
+        assert_eq!(
+            source(&dirs.load()),
+            None,
+            "the switch in the state directory file should have no effect"
+        );
+    }
+
+    #[test]
+    fn test_user_config_turns_off_switch() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch(true, false, "etc-eden"));
+        dirs.write_state_dir_file();
+        dirs.write_user_file("[config]\nedenconfig-read-state-dir = false\n");
+        assert_eq!(source(&dirs.load()), Some("etc-eden"));
+    }
+
+    #[test]
+    fn test_config_manager_off_or_unset_key_reads_etc_dynamic_file() {
+        for config_lines in [
+            "enable-config-manager = true\nconfig-manager-dry-run = false\n",
+            "edenconfig-read-state-dir = true\nconfig-manager-dry-run = false\n",
+            "edenconfig-read-state-dir = true\nenable-config-manager = false\nconfig-manager-dry-run = false\n",
+            "edenconfig-read-state-dir = true\nenable-config-manager = true\n",
+        ] {
+            let dirs = ConfigDirs::new();
+            dirs.write_etc_dynamic_file(&config_file(config_lines, "etc-eden"));
+            dirs.write_state_dir_file();
+            assert_eq!(source(&dirs.load()), Some("etc-eden"), "{config_lines}");
+        }
+    }
+
+    #[test]
+    fn test_state_dir_file_cannot_turn_off_switch() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch(true, false, "etc-eden"));
+        dirs.write_state_dir_file_with(&reader_switch(false, true, "state-dir"));
+        assert_eq!(source(&dirs.load()), Some("state-dir"));
+    }
+
+    #[test]
+    fn test_state_dir_file_that_does_not_parse_is_still_chosen() {
+        let dirs = ConfigDirs::new();
+        dirs.write_etc_dynamic_file(&reader_switch(true, false, "etc-eden"));
+        dirs.write_state_dir_file_with("[test\n");
+        assert_eq!(
+            source(&dirs.load()),
+            None,
+            "the config should not have the values of the etc eden file"
+        );
+    }
+
+    #[test]
     fn test_load_config_reads_etc_dynamic_file() {
         let dirs = ConfigDirs::new();
         dirs.write_etc_dynamic_file("[test]\nsource = 'etc-eden'\n");
@@ -481,7 +668,8 @@ mod tests {
             Some("user"),
             "the user file should override the system file and the etc eden file"
         );
-        let config = load_config(&dirs.etc_eden_dir, None).expect("should load the config");
+        let config = load_config(&dirs.etc_eden_dir, &dirs.config_dir, None)
+            .expect("should load the config");
         assert_eq!(
             source(&config),
             Some("etc-eden"),
