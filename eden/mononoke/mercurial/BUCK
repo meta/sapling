@@ -17,11 +17,11 @@ rust_library(
         "//common/rust/shed/failure_ext:failure_ext",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
     ],
+    test_labels = ["tpx-rust-no-backtrace-workaround"],
     # A test inside this target is using #[should_panic], setting the backtrace
     # to false here, otherwise the test binary will try to extract the backtrace
     # and the test will fail with leak sanitizer.
-    test_env = {"RUST_BACKTRACE": "0"},
-    test_labels = ["tpx-rust-no-backtrace-workaround"],
+    test_run_env = {"RUST_BACKTRACE": "0"},
     test_srcs = glob([
         "revlog/bundle2/fixtures/*",
         "revlog/*/*.bin",
