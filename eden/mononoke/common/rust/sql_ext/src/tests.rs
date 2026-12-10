@@ -1127,6 +1127,73 @@ mod facebook {
         check_union_list_query(fb, connection).await
     }
 
+    #[mononoke::test]
+    fn test_client_request_info_sql_comment() -> Result<()> {
+        use crate::_macro_internal::client_request_info_sql_comment;
+
+        let cri = ClientRequestInfo::new_ext(ClientEntryPoint::Tests, r"a*/b/*c\*d".to_string());
+        let comment = client_request_info_sql_comment(&cri)?;
+        assert!(
+            !comment.contains("*/") && !comment.contains("/*"),
+            "the comment must not contain a comment delimiter: {comment}"
+        );
+        assert_eq!(
+            serde_json::from_str::<ClientRequestInfo>(&comment)?,
+            cri,
+            "the comment still parses to the same value"
+        );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_correlator_cannot_end_query_comment_mysql(fb: FacebookInit) -> Result<()> {
+        let master_sql_connection: sql::Connection = setup_mysql_test_connection(
+            fb,
+            Some(
+                "CREATE TABLE IF NOT EXISTS union_list_test(
+                     repo_id INT UNSIGNED NOT NULL,
+                     name VARCHAR(255) NOT NULL,
+                     id BIGINT NOT NULL,
+                     PRIMARY KEY (repo_id, name, id)
+                 )",
+            ),
+            InstanceRequirement::Master,
+        )
+        .await?;
+        let connection = Connection {
+            inner: master_sql_connection,
+            shard_name: TEST_XDB_NAME.to_string(),
+        };
+
+        let cri = ClientRequestInfo::new_ext(
+            ClientEntryPoint::Tests,
+            "*/ SELECT 45, NULL, 'injected', 0 UNION ALL /*".to_string(),
+        );
+        let mut metadata = Metadata::default();
+        metadata.add_client_info(ClientInfo::new_with_client_request_info(cri));
+        let sql_query_tel = SqlQueryTelemetry::new(fb, metadata, None);
+
+        let rows =
+            TestQuery::query(&connection, sql_query_tel.clone(), &"a".to_string(), &1).await?;
+        assert_eq!(
+            rows,
+            vec![(44, None, "a".to_string(), 1)],
+            "only the real query runs"
+        );
+
+        let absent = "absent".to_string();
+        let rows = UnionListMaxId::query(
+            &connection,
+            sql_query_tel,
+            &RepositoryId::new(1),
+            std::slice::from_ref(&absent),
+        )
+        .await?;
+        assert_eq!(rows, vec![(absent, None)], "only the real query runs");
+
+        Ok(())
+    }
+
     /// Runs a query that always fails with `make_err()` through the retry wrapper and returns
     /// how many times it was executed.
     async fn count_executions_of_failing_query(

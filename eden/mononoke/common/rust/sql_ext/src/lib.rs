@@ -85,6 +85,7 @@ pub mod _macro_internal {
     pub use crate::hasher::XxHash3_128;
     pub use crate::mononoke_queries::CacheData;
     pub use crate::mononoke_queries::CachedQueryResult;
+    pub use crate::mononoke_queries::client_request_info_sql_comment;
     pub use crate::mononoke_queries::query_with_consistency_no_cache;
     pub use crate::mononoke_queries::query_with_retry;
     pub use crate::mononoke_queries::query_with_retry_no_cache;

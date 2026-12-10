@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use caching_ext::*;
+use clientinfo::ClientRequestInfo;
 use futures_retry::retry;
 use itertools::Itertools;
 use maplit::hashmap;
@@ -142,7 +143,7 @@ macro_rules! mononoke_queries {
                 let repo_ids = $crate::extract_repo_ids_from_queries!($($pname: $ptype; )*);
 
                 let client_request_info = sql_query_tel.client_request_info()
-                    .map(|cri| serde_json::to_string(cri)).transpose()?;
+                    .map(client_request_info_sql_comment).transpose()?;
 
                 let ((res, opt_tel, fut_stats), attempt) = query_with_retry_no_cache(
                     |_attempt| {
@@ -430,7 +431,7 @@ macro_rules! mononoke_queries {
                 let repo_ids = $crate::extract_repo_ids_from_queries!($($pname: $ptype; )*);
 
                 let client_request_info = sql_query_tel.client_request_info()
-                    .map(|cri| serde_json::to_string(cri)).transpose()?;
+                    .map(client_request_info_sql_comment).transpose()?;
 
                 let ((res, opt_tel, fut_stats), attempt) = query_with_retry_no_cache(
                     |_attempt| {
@@ -499,7 +500,7 @@ macro_rules! mononoke_queries {
                 } = transaction;
 
                 let cri_str = sql_query_tel.client_request_info()
-                    .map(|cri| serde_json::to_string(cri)).transpose()?;
+                    .map(client_request_info_sql_comment).transpose()?;
 
                 let (fut_stats, (sql_txn, (res, opt_tel))) = _execute_query_with_transaction(
                     sql_txn,
@@ -811,7 +812,7 @@ macro_rules! mononoke_queries {
                     let repo_ids = $crate::extract_repo_ids_from_queries!($($pname: $ptype; )*);
 
                     let client_request_info = sql_query_tel.client_request_info()
-                        .map(|cri| serde_json::to_string(cri)).transpose()?;
+                        .map(client_request_info_sql_comment).transpose()?;
 
                     let ((res, opt_tel, fut_stats), attempt) = query_with_retry_no_cache(
                         |_attempt| {
@@ -1047,7 +1048,7 @@ macro_rules! mononoke_queries {
                             let cri = sql_query_tel.client_request_info();
                             async move {
                                 // Convert ClientRequestInfo to string if present
-                                let cri_str = cri.map(|cri| serde_json::to_string(&cri)).transpose()?;
+                                let cri_str = cri.map(client_request_info_sql_comment).transpose()?;
 
 
                                 let (fut_stats, (res, opt_tel)) = [<$name Impl>]::commented_query(
@@ -1159,7 +1160,7 @@ macro_rules! mononoke_queries {
                     let query_name = stringify!($name);
                     let cri = sql_query_tel.client_request_info();
                     // Convert ClientRequestInfo to string if present
-                    let cri_str = cri.map(|cri| serde_json::to_string(&cri)).transpose()?;
+                    let cri_str = cri.map(client_request_info_sql_comment).transpose()?;
                     let shard_name = connection.shard_name();
 
                     let granularity = TelemetryGranularity::Query;
@@ -1225,7 +1226,7 @@ macro_rules! mononoke_queries {
 
                     let cri = sql_query_tel.client_request_info();
                     // Convert ClientRequestInfo to string if present
-                    let cri_str = cri.map(|cri| serde_json::to_string(&cri)).transpose()?;
+                    let cri_str = cri.map(client_request_info_sql_comment).transpose()?;
 
                     let granularity = TelemetryGranularity::TransactionQuery;
 
@@ -1336,7 +1337,7 @@ macro_rules! mononoke_queries {
                     let query_name = stringify!($name);
                     let cri = sql_query_tel.client_request_info();
                     // Convert ClientRequestInfo to string if present
-                    let cri_str = cri.map(|cri| serde_json::to_string(&cri)).transpose()?;
+                    let cri_str = cri.map(client_request_info_sql_comment).transpose()?;
                     let shard_name = connection.shard_name();
 
                     let granularity = TelemetryGranularity::Query;
@@ -1394,7 +1395,7 @@ macro_rules! mononoke_queries {
 
                     let cri = sql_query_tel.client_request_info();
                     // Convert ClientRequestInfo to string if present
-                    let cri_str = cri.map(|cri| serde_json::to_string(&cri)).transpose()?;
+                    let cri_str = cri.map(client_request_info_sql_comment).transpose()?;
 
                     let granularity = TelemetryGranularity::TransactionQuery;
 
@@ -1470,7 +1471,7 @@ macro_rules! read_query_with_transaction {
         } = $transaction;
 
         let cri = sql_query_tel.client_request_info();
-        let cri_str = cri.map(|cri| serde_json::to_string(&cri)).transpose()?;
+        let cri_str = cri.map(client_request_info_sql_comment).transpose()?;
 
         let (fut_stats, (sql_txn, (res, opt_tel))) = paste::expr! {
             [<$name Impl>]::commented_query_with_transaction(
@@ -1534,6 +1535,14 @@ macro_rules! extract_repo_ids_from_queries {
     ($pname:ident: $ptype:ty; $($rest:tt)*) => {
         $crate::extract_repo_ids_from_queries!($($rest)*)
     };
+}
+
+/// Renders `cri` for the comment that prefixes each MySQL query. Clients choose
+/// the correlator, so every `*` becomes the JSON escape `\u002a`: the text can
+/// neither end the comment nor open a nested one, and still parses to the same
+/// value.
+pub fn client_request_info_sql_comment(cri: &ClientRequestInfo) -> Result<String> {
+    Ok(serde_json::to_string(cri)?.replace('*', "\\u002a"))
 }
 
 #[cfg(fbcode_build)]
