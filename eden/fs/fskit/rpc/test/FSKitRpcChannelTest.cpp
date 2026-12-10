@@ -148,6 +148,9 @@ class MetadataDispatcher final : public FSKitDispatcher {
   ImmediateFuture<std::string> readlink(
       InodeNumber ino,
       const ObjectFetchContextPtr&) override {
+    if (ino == InodeNumber{kPendingInode}) {
+      return pending(std::string{"target"});
+    }
     if (ino != InodeNumber{42}) {
       throw std::system_error(ENOENT, std::generic_category());
     }
@@ -159,10 +162,11 @@ class MetadataDispatcher final : public FSKitDispatcher {
       size_t size,
       FileOffset offset,
       const ObjectFetchContextPtr&) override {
-    if (ino != InodeNumber{42} || offset < 0) {
+    if ((ino != InodeNumber{42} && ino != InodeNumber{kPendingInode}) ||
+        offset < 0) {
       throw std::system_error(EINVAL, std::generic_category());
     }
-    std::lock_guard guard{mutex_};
+    std::unique_lock lock{mutex_};
     const auto start = std::min(static_cast<size_t>(offset), contents_.size());
     const auto length = std::min(size, contents_.size() - start);
     // Two segments, so that a read reply carries an IOBuf chain.
@@ -171,7 +175,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
     data->appendToChain(
         folly::IOBuf::copyBuffer(
             contents_.data() + start + first, length - first));
-    return ReadRes{std::move(data), start + length == contents_.size()};
+    ReadRes result{std::move(data), start + length == contents_.size()};
+    lock.unlock();
+    if (ino == InodeNumber{kPendingInode}) {
+      return pending(std::move(result));
+    }
+    return result;
   }
 
   ImmediateFuture<size_t> write(
@@ -179,10 +188,11 @@ class MetadataDispatcher final : public FSKitDispatcher {
       std::unique_ptr<folly::IOBuf> data,
       FileOffset offset,
       const ObjectFetchContextPtr&) override {
-    if (ino != InodeNumber{42} || offset < 0) {
+    if ((ino != InodeNumber{42} && ino != InodeNumber{kPendingInode}) ||
+        offset < 0) {
       throw std::system_error(EINVAL, std::generic_category());
     }
-    std::lock_guard guard{mutex_};
+    std::unique_lock lock{mutex_};
     const auto range = data->coalesce();
     const auto start = static_cast<size_t>(offset);
     if (contents_.size() < start) {
@@ -194,6 +204,10 @@ class MetadataDispatcher final : public FSKitDispatcher {
         reinterpret_cast<const char*>(range.data()),
         range.size());
     child_.st_size = contents_.size();
+    lock.unlock();
+    if (ino == InodeNumber{kPendingInode}) {
+      return pending(range.size());
+    }
     return range.size();
   }
 
@@ -450,9 +464,10 @@ class MetadataDispatcher final : public FSKitDispatcher {
     blockedGetattrsCondition_.notify_all();
   }
 
-  // Calls of kPendingInode, and a lookup() of "pending" in the root, are
-  // pending calls. A call's index is its position in the order the calls
-  // were made, from 0. It keeps that index after it is completed.
+  // getattr(), readlink(), read() and write() of kPendingInode, and a
+  // lookup() of "pending" in the root, are pending calls. A call's
+  // index is its position in the order the calls were made, from 0. It keeps
+  // that index after it is completed.
   bool waitForPendingCalls(
       size_t count,
       std::chrono::milliseconds timeout = 10s) {
@@ -1444,6 +1459,50 @@ TEST_F(FSKitRpcChannelTest, undeliveredLookupReplyReturnsItsReference) {
           reclaims.begin(),
           reclaims.end(),
           std::pair<uint64_t, uint64_t>{42, 1}));
+}
+
+TEST_F(FSKitRpcChannelTest, pendingReadKeepsItsDataUntilTheReply) {
+  completeHello();
+  fskit::rpc::v1::ReadRequest readRequest;
+  readRequest.set_inode(kPendingInode);
+  readRequest.set_size(5);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Read, 12, readRequest.SerializeAsString()));
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  dispatcher_->completePendingCall(0);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto readFrame = readResponse(clientSocket_.fd());
+  EXPECT_EQ(0, readFrame.header.error);
+  EXPECT_EQ("hello", readFrame.raw);
+}
+
+TEST_F(FSKitRpcChannelTest, pendingReadLinkStatsAfterTheTarget) {
+  completeHello();
+  fskit::rpc::v1::ReadLinkRequest readLinkRequest;
+  readLinkRequest.set_inode(kPendingInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::ReadLink,
+          10,
+          readLinkRequest.SerializeAsString()));
+  // The getattr waits for the readlink.
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
+  EXPECT_FALSE(dispatcher_->waitForPendingCalls(2, 250ms));
+
+  dispatcher_->completePendingCall(0);
+  ASSERT_TRUE(dispatcher_->waitForPendingCalls(2));
+  dispatcher_->completePendingCall(1);
+
+  ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
+  const auto readLinkFrame = readResponse(clientSocket_.fd());
+  ASSERT_EQ(0, readLinkFrame.header.error);
+  fskit::rpc::v1::ReadLinkResponse readLinkResponse;
+  ASSERT_TRUE(readLinkResponse.ParseFromString(readLinkFrame.payload));
+  EXPECT_EQ("target", readLinkResponse.target());
+  EXPECT_TRUE(readLinkResponse.has_attributes());
 }
 
 TEST_F(FSKitRpcChannelTest, invalidInodeReturnsErrno) {

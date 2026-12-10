@@ -381,6 +381,61 @@ size_t maximumEntryBytes(const FSKitDispatcher::ReaddirEntry& entry) {
       entry.name.size();
 }
 
+/**
+ * Writes `page` as a ReadDirectoryResponse of at most `maximumPayload` bytes.
+ * Returns the buffer and the length of what it wrote.
+ */
+std::pair<std::unique_ptr<uint8_t[]>, size_t> encodeReaddirPage(
+    const FSKitDispatcher::ReaddirRes& page,
+    size_t maximumPayload) {
+  using fskit::rpc::v1::ReadDirectoryResponse;
+  // The verifier and the eof flag follow the entries on the wire. Their room
+  // is set aside first, counted with the eof flag the page came with.
+  const size_t trailerSize =
+      (page.verifier != 0 ? 1 + WireOutput::VarintSize64(page.verifier) : 0) +
+      (page.isEof ? 2 : 0);
+  if (trailerSize > maximumPayload) {
+    throw std::system_error(
+        EOVERFLOW,
+        std::generic_category(),
+        "FSKit RPC readdir response limit is too small");
+  }
+  size_t bound = trailerSize;
+  for (const auto& entry : page.entries) {
+    bound += maximumEntryBytes(entry);
+  }
+  const auto capacity = std::min<size_t>(bound, maximumPayload);
+  // The reply takes at most `capacity` bytes. The buffer is kEntryRoom bytes
+  // longer, so that writeEntry() finds room for every entry that fits before
+  // `entriesEnd`.
+  auto payload =
+      std::make_unique_for_overwrite<uint8_t[]>(capacity + kEntryRoom);
+  uint8_t* const end = payload.get() + capacity + kEntryRoom;
+  uint8_t* const entriesEnd = payload.get() + (capacity - trailerSize);
+  uint8_t* out = payload.get();
+  bool isEof = page.isEof;
+  for (const auto& entry : page.entries) {
+    uint8_t* const next = writeEntry(entry, out, end);
+    if (next > entriesEnd) {
+      isEof = false;
+      if (out == payload.get()) {
+        throw std::system_error(
+            EOVERFLOW,
+            std::generic_category(),
+            "FSKit RPC readdir entry exceeds response limit");
+      }
+      break;
+    }
+    out = next;
+  }
+  out = writeVarintField(
+      ReadDirectoryResponse::kVerifierFieldNumber, page.verifier, out);
+  out = writeVarintField(
+      ReadDirectoryResponse::kEofFieldNumber, isEof ? 1 : 0, out);
+  const auto length = static_cast<size_t>(out - payload.get());
+  return {std::move(payload), length};
+}
+
 InodeNumber requireInode(uint64_t inode) {
   if (inode == 0) {
     throw std::system_error(
@@ -481,6 +536,11 @@ bool returnsReply(fskit::rpc::Opcode opcode) {
     case fskit::rpc::Opcode::SetAttributes:
     case fskit::rpc::Opcode::Lookup:
     case fskit::rpc::Opcode::VerifyRoot:
+    case fskit::rpc::Opcode::ReadDirectory:
+    case fskit::rpc::Opcode::ReadLink:
+    case fskit::rpc::Opcode::Read:
+    case fskit::rpc::Opcode::Write:
+    case fskit::rpc::Opcode::Fsync:
       return true;
     default:
       return false;
@@ -1252,6 +1312,16 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleOperation(
       return handleLookup(request);
     case fskit::rpc::Opcode::VerifyRoot:
       return handleVerifyRoot(request);
+    case fskit::rpc::Opcode::ReadDirectory:
+      return handleReadDirectory(request);
+    case fskit::rpc::Opcode::ReadLink:
+      return handleReadLink(request);
+    case fskit::rpc::Opcode::Read:
+      return handleRead(request);
+    case fskit::rpc::Opcode::Write:
+      return handleWrite(request);
+    case fskit::rpc::Opcode::Fsync:
+      return handleFsync(request);
     default:
       return Reply{.error = EOPNOTSUPP};
   }
@@ -1267,8 +1337,14 @@ void FSKitRpcChannel::finishRequest(
     reply.error = replyError(result.exception());
   }
   if (!stopRequested_.load(std::memory_order_acquire)) {
+    std::string_view payload{reply.payload};
+    if (reply.encoded) {
+      payload = {
+          reinterpret_cast<const char*>(reply.encoded.get()),
+          reply.encodedLength};
+    }
     try {
-      sendResponse(request.header, reply.payload, reply.error);
+      sendResponse(request.header, payload, reply.error, reply.raw.get());
       return;
     } catch (const std::exception& error) {
       XLOGF(
@@ -1304,21 +1380,6 @@ void FSKitRpcChannel::dispatchRequest(Request request) {
         return;
       case fskit::rpc::Opcode::Ping:
         handlePing(request);
-        return;
-      case fskit::rpc::Opcode::ReadDirectory:
-        handleReadDirectory(request);
-        return;
-      case fskit::rpc::Opcode::ReadLink:
-        handleReadLink(request);
-        return;
-      case fskit::rpc::Opcode::Read:
-        handleRead(request);
-        return;
-      case fskit::rpc::Opcode::Write:
-        handleWrite(request);
-        return;
-      case fskit::rpc::Opcode::Fsync:
-        handleFsync(request);
         return;
       case fskit::rpc::Opcode::Create:
         handleCreate(request);
@@ -1524,11 +1585,8 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleVerifyRoot(
       });
 }
 
-void FSKitRpcChannel::handleReadDirectory(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleReadDirectory(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::ReadDirectoryRequest>(request.payload);
   if (message.cookie() >
@@ -1542,93 +1600,39 @@ void FSKitRpcChannel::handleReadDirectory(const Request& request) {
       fskit::rpc::kMaximumFrameBytes - fskit::rpc::kFrameHeaderSize);
   const auto budget =
       readdirBudget(maximumPayload, message.requested_attributes() != 0);
-  const auto page = std::move(dispatcher_->readdir(
-                                  requireInode(message.directory_inode()),
-                                  static_cast<FileOffset>(message.cookie()),
-                                  256,
-                                  budget,
-                                  message.requested_attributes(),
-                                  ObjectFetchContext::getNullContext()))
-                        .get();
-
-  using fskit::rpc::v1::ReadDirectoryResponse;
-  // The verifier and the eof flag follow the entries on the wire. Their room
-  // is set aside first, counted with the eof flag the page came with.
-  const size_t trailerSize =
-      (page.verifier != 0 ? 1 + WireOutput::VarintSize64(page.verifier) : 0) +
-      (page.isEof ? 2 : 0);
-  if (trailerSize > maximumPayload) {
-    throw std::system_error(
-        EOVERFLOW,
-        std::generic_category(),
-        "FSKit RPC readdir response limit is too small");
-  }
-  size_t bound = trailerSize;
-  for (const auto& entry : page.entries) {
-    bound += maximumEntryBytes(entry);
-  }
-  const auto capacity = std::min<size_t>(bound, maximumPayload);
-  // The reply takes at most `capacity` bytes. The buffer is kEntryRoom bytes
-  // longer, so that writeEntry() finds room for every entry that fits before
-  // `entriesEnd`.
-  const auto payload =
-      std::make_unique_for_overwrite<uint8_t[]>(capacity + kEntryRoom);
-  uint8_t* const end = payload.get() + capacity + kEntryRoom;
-  uint8_t* const entriesEnd = payload.get() + (capacity - trailerSize);
-  uint8_t* out = payload.get();
-  bool isEof = page.isEof;
-  for (const auto& entry : page.entries) {
-    uint8_t* const next = writeEntry(entry, out, end);
-    if (next > entriesEnd) {
-      isEof = false;
-      if (out == payload.get()) {
-        throw std::system_error(
-            EOVERFLOW,
-            std::generic_category(),
-            "FSKit RPC readdir entry exceeds response limit");
-      }
-      break;
-    }
-    out = next;
-  }
-  out = writeVarintField(
-      ReadDirectoryResponse::kVerifierFieldNumber, page.verifier, out);
-  out = writeVarintField(
-      ReadDirectoryResponse::kEofFieldNumber, isEof ? 1 : 0, out);
-  sendResponse(
-      request.header,
-      std::string_view{
-          reinterpret_cast<const char*>(payload.get()),
-          static_cast<size_t>(out - payload.get())});
+  return dispatcher_
+      ->readdir(
+          requireInode(message.directory_inode()),
+          static_cast<FileOffset>(message.cookie()),
+          256,
+          budget,
+          message.requested_attributes(),
+          ObjectFetchContext::getNullContext())
+      .thenValue([maximumPayload](FSKitDispatcher::ReaddirRes&& page) {
+        auto [payload, length] = encodeReaddirPage(page, maximumPayload);
+        return Reply{.encoded = std::move(payload), .encodedLength = length};
+      });
 }
 
-void FSKitRpcChannel::handleReadLink(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleReadLink(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::ReadLinkRequest>(request.payload);
   const auto inode = requireInode(message.inode());
-  const auto target =
-      std::move(
-          dispatcher_->readlink(inode, ObjectFetchContext::getNullContext()))
-          .get();
-  const auto attributes =
-      std::move(
-          dispatcher_->getattr(inode, ObjectFetchContext::getNullContext()))
-          .get();
-  fskit::rpc::v1::ReadLinkResponse response;
-  response.set_target(target);
-  *response.mutable_attributes() = makeAttributes(attributes);
-  sendResponse(request.header, response.SerializeAsString());
+  return dispatcher_->readlink(inode, ObjectFetchContext::getNullContext())
+      .thenValue([this, inode](std::string&& target) {
+        return dispatcher_->getattr(inode, ObjectFetchContext::getNullContext())
+            .thenValue([target = std::move(target)](struct stat&& attributes) {
+              fskit::rpc::v1::ReadLinkResponse response;
+              response.set_target(target);
+              *response.mutable_attributes() = makeAttributes(attributes);
+              return Reply{.payload = response.SerializeAsString()};
+            });
+      });
 }
 
-void FSKitRpcChannel::handleRead(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleRead(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::ReadRequest>(request.payload);
   if (message.size() > negotiatedReadBytes_.load(std::memory_order_acquire) ||
@@ -1638,31 +1642,37 @@ void FSKitRpcChannel::handleRead(const Request& request) {
         EINVAL, std::generic_category(), "invalid FSKit RPC read request");
   }
   const auto inode = requireInode(message.inode());
-  auto readResult = std::move(dispatcher_->read(
-                                  inode,
-                                  message.size(),
-                                  static_cast<FileOffset>(message.offset()),
-                                  ObjectFetchContext::getNullContext()))
-                        .get();
-  fskit::rpc::v1::ReadResponse response;
-  if (message.requested_attributes() != 0) {
-    const auto attributes =
-        std::move(
-            dispatcher_->getattr(inode, ObjectFetchContext::getNullContext()))
-            .get();
-    *response.mutable_attributes() = makeAttributes(attributes);
-  }
+  auto contents = dispatcher_->read(
+      inode,
+      message.size(),
+      static_cast<FileOffset>(message.offset()),
+      ObjectFetchContext::getNullContext());
   // The file data rides as raw frame bytes straight from the dispatcher's
   // IOBuf chain; it never passes through Protobuf.
-  sendResponse(
-      request.header, response.SerializeAsString(), 0, readResult.data.get());
+  if (message.requested_attributes() == 0) {
+    return std::move(contents).thenValue(
+        [](FSKitDispatcher::ReadRes&& readResult) {
+          return Reply{
+              .payload = fskit::rpc::v1::ReadResponse{}.SerializeAsString(),
+              .raw = std::move(readResult.data)};
+        });
+  }
+  return std::move(contents).thenValue(
+      [this, inode](FSKitDispatcher::ReadRes&& readResult) {
+        return dispatcher_->getattr(inode, ObjectFetchContext::getNullContext())
+            .thenValue([data = std::move(readResult.data)](
+                           struct stat&& attributes) mutable {
+              fskit::rpc::v1::ReadResponse response;
+              *response.mutable_attributes() = makeAttributes(attributes);
+              return Reply{
+                  .payload = response.SerializeAsString(),
+                  .raw = std::move(data)};
+            });
+      });
 }
 
-void FSKitRpcChannel::handleWrite(Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleWrite(
+    Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::WriteRequest>(request.payload);
   if (request.raw.size() >
@@ -1685,39 +1695,41 @@ void FSKitRpcChannel::handleWrite(Request& request) {
         delete static_cast<std::vector<uint8_t>*>(userData);
       },
       raw.release());
-  const auto written = std::move(dispatcher_->write(
-                                     inode,
-                                     std::move(data),
-                                     static_cast<FileOffset>(message.offset()),
-                                     ObjectFetchContext::getNullContext()))
-                           .get();
-  fskit::rpc::v1::WriteResponse response;
-  response.set_written(static_cast<uint32_t>(written));
-  if (message.requested_attributes() != 0) {
-    const auto attributes =
-        std::move(
-            dispatcher_->getattr(inode, ObjectFetchContext::getNullContext()))
-            .get();
-    *response.mutable_attributes() = makeAttributes(attributes);
+  auto applied = dispatcher_->write(
+      inode,
+      std::move(data),
+      static_cast<FileOffset>(message.offset()),
+      ObjectFetchContext::getNullContext());
+  if (message.requested_attributes() == 0) {
+    return std::move(applied).thenValue([](size_t written) {
+      fskit::rpc::v1::WriteResponse response;
+      response.set_written(static_cast<uint32_t>(written));
+      return Reply{.payload = response.SerializeAsString()};
+    });
   }
-  sendResponse(request.header, response.SerializeAsString());
+  return std::move(applied).thenValue([this, inode](size_t written) {
+    return dispatcher_->getattr(inode, ObjectFetchContext::getNullContext())
+        .thenValue([written](struct stat&& attributes) {
+          fskit::rpc::v1::WriteResponse response;
+          response.set_written(static_cast<uint32_t>(written));
+          *response.mutable_attributes() = makeAttributes(attributes);
+          return Reply{.payload = response.SerializeAsString()};
+        });
+  });
 }
 
-void FSKitRpcChannel::handleFsync(const Request& request) {
-  if (!helloComplete_.load(std::memory_order_acquire) || !dispatcher_) {
-    sendResponse(request.header, {}, EOPNOTSUPP);
-    return;
-  }
+ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleFsync(
+    const Request& request) {
   const auto message =
       parseMessage<fskit::rpc::v1::FsyncRequest>(request.payload);
   const auto inode = requireInode(message.inode());
-  std::move(
-      dispatcher_->fsync(
-          inode, message.data_only(), ObjectFetchContext::getNullContext()))
-      .get();
-  // The extension discards post-fsync attributes, so none are fetched.
-  fskit::rpc::v1::FsyncResponse response;
-  sendResponse(request.header, response.SerializeAsString());
+  return dispatcher_
+      ->fsync(inode, message.data_only(), ObjectFetchContext::getNullContext())
+      .thenValue([](folly::Unit) {
+        // The extension discards post-fsync attributes, so none are fetched.
+        return Reply{
+            .payload = fskit::rpc::v1::FsyncResponse{}.SerializeAsString()};
+      });
 }
 
 void FSKitRpcChannel::handleCreate(const Request& request) {

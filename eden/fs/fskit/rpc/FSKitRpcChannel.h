@@ -109,6 +109,10 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   // What a handler leaves for finishRequest() to send.
   struct Reply {
     std::string payload;
+    // A payload written by hand, sent instead of `payload` when it is set.
+    std::unique_ptr<uint8_t[]> encoded;
+    size_t encodedLength{0};
+    std::unique_ptr<folly::IOBuf> raw;
     uint32_t error{0};
     // The fs reference this reply hands to the extension. finishRequest()
     // returns it when the reply is not delivered.
@@ -152,11 +156,11 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   ImmediateFuture<Reply> handleSetAttributes(const Request& request);
   ImmediateFuture<Reply> handleLookup(const Request& request);
   ImmediateFuture<Reply> handleVerifyRoot(const Request& request);
-  void handleReadDirectory(const Request& request);
-  void handleReadLink(const Request& request);
-  void handleRead(const Request& request);
-  void handleWrite(Request& request);
-  void handleFsync(const Request& request);
+  ImmediateFuture<Reply> handleReadDirectory(const Request& request);
+  ImmediateFuture<Reply> handleReadLink(const Request& request);
+  ImmediateFuture<Reply> handleRead(const Request& request);
+  ImmediateFuture<Reply> handleWrite(Request& request);
+  ImmediateFuture<Reply> handleFsync(const Request& request);
   void handleCreate(const Request& request);
   void handleMkdir(const Request& request);
   void handleSymlink(const Request& request);
