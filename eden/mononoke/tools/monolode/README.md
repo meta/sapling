@@ -154,6 +154,14 @@ it instead of sleeping or restarting. Services started from binaries
 that predate `--debug-socket`, such as older production packages, have
 no socket, so `--wait` and `debug reload` fail while one runs.
 
+`monolode acls get [PATH...]` prints the deployment's ACL file
+(`acls.json`, read by every service and tool) or values from it, and
+`monolode acls set PATH=VALUE...` edits it, checking that the ACL
+provider can still read it; with `--wait` it returns once running
+services have reloaded it. For example, `monolode acls set --wait
+"groups.NAME=$(monolode acls get repos.default.actions.read)"` makes a
+group of the test client identities.
+
 `create-repo --git` records Mononoke as the repo's git source of truth,
 which the git server needs to take pushes. `monolode source-of-truth
 REPO` prints it; `monolode source-of-truth REPO metagit` (or `mononoke`,

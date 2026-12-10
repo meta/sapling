@@ -15,6 +15,7 @@ git_source_of_truth = { version = "0.1.0", path = "../../repo_attributes/git_sou
 git_symbolic_refs = { version = "0.1.0", path = "../../repo_attributes/git_symbolic_refs" }
 libc = "0.2.186"
 metaconfig_parser = { version = "0.1.0", path = "../../metaconfig/parser" }
+permission_checker = { version = "0.1.0", path = "../../common/permission_checker" }
 repos = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/repos" }
 rusqlite = { version = "0.40.0", features = ["backup", "blob", "bundled", "column_decltype", "fallible_uint", "functions", "limits", "modern_sqlite", "serde_json", "session", "vtab"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }

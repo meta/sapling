@@ -25,6 +25,7 @@ mod config;
 mod deployment;
 mod facebook;
 mod git_db;
+mod json_path;
 mod reload;
 mod services;
 #[cfg(test)]
@@ -72,6 +73,11 @@ enum Commands {
     Knobs {
         #[command(subcommand)]
         command: commands::knobs::Commands,
+    },
+    /// Inspect and modify the local ACL file
+    Acls {
+        #[command(subcommand)]
+        command: commands::acls::Commands,
     },
     /// Start services (slapi, scs and git by default); waits until each is up
     Start(commands::start::StartArgs),
@@ -136,6 +142,9 @@ fn main() -> Result<ExitCode> {
         }
         Commands::Knobs { command } => {
             commands::knobs::run(&find_deployment(cli.deployment_dir)?, command)
+        }
+        Commands::Acls { command } => {
+            commands::acls::run(&find_deployment(cli.deployment_dir)?, command)
         }
         Commands::Start(args) => {
             commands::start::start(&mut find_deployment(cli.deployment_dir)?, args)

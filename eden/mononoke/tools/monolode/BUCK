@@ -19,6 +19,7 @@ rust_binary(
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:strum",
         "//configerator/structs/scm/mononoke/repos:repos-rust",
+        "//eden/mononoke/common/permission_checker:permission_checker",
         "//eden/mononoke/common/sql_construct:sql_construct",
         "//eden/mononoke/metaconfig:metaconfig_parser",
         "//eden/mononoke/repo_attributes/git_source_of_truth:git_source_of_truth",

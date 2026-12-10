@@ -22,9 +22,8 @@
 # Only members of the SCM_PERF_ANALYSIS group may fetch it
   $ sslcurlas client0 -s -o /dev/null -w "%{http_code}" "https://localhost:$GIT_PORT/flamegraph"
   403 (no-eol)
-  $ jq '.groups.SCM_PERF_ANALYSIS = .repos.default.actions.read' "$MONOLODE_DIR/acls.json" > acls.json
-  $ mv acls.json "$MONOLODE_DIR/acls.json"
-  $ monolode debug reload acls
+  $ monolode acls set --wait "groups.SCM_PERF_ANALYSIS=$(monolode acls get repos.default.actions.read)"
+  set groups.SCM_PERF_ANALYSIS in acls.json
   git: reloaded acls
 
 # Then the endpoint returns an SVG

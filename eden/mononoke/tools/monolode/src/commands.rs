@@ -15,6 +15,7 @@
 use std::process::ExitCode;
 use std::process::ExitStatus;
 
+pub(crate) mod acls;
 pub(crate) mod binaries;
 pub(crate) mod client;
 pub(crate) mod config;
