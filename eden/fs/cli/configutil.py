@@ -10,6 +10,7 @@
 import collections
 import configparser
 import errno
+import logging
 import os
 import sys
 from pathlib import Path
@@ -33,6 +34,8 @@ from typing import (
 import toml
 
 from .configinterpolator import EdenConfigInterpolator
+
+log: logging.Logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
@@ -318,6 +321,60 @@ def _toml_value(value: Union[bool, str]) -> str:
     return value_toml.rstrip()
 
 
+def _read_config_bool(parser: EdenConfigParser, option: str, default: bool) -> bool:
+    """Return the bool value of `config.<option>`.
+
+    Reads a bool, the string `"true"` and the string `"false"` as a bool.
+    Returns `default` when the option is not set or has another value.
+    """
+    try:
+        return parser.get_bool("config", option, default=default)
+    except UnexpectedType as ex:
+        if ex.value in ("true", "false"):
+            return ex.value == "true"
+        log.warning(f"Using {default} for config.{option}: {ex}")
+        return default
+
+
+def _file_exists(path: Path) -> bool:
+    """Return True if a file exists at `path`.
+
+    Returns False and logs a warning when the check fails.
+    """
+    try:
+        return path.exists()
+    except OSError as ex:
+        log.warning(f"Not reading {path}: {ex}")
+        return False
+
+
+def get_dynamic_config_path(
+    etc_eden_dir: Path, state_dir: Path, etc_config: EdenConfigParser
+) -> Path:
+    """Return the dynamic config file to read.
+
+    `etc_config` is the config with `<etc_eden_dir>/edenfs_dynamic.rc` as its
+    dynamic config file. The result is `<state_dir>/config/edenfs_dynamic.rc`
+    when all of these conditions are true:
+
+    - `etc_config` sets `config.edenconfig-read-state-dir` to true.
+    - `etc_config` sets `config.enable-config-manager` to true and
+      `config.config-manager-dry-run` to false.
+    - The file exists.
+
+    Else the result is `<etc_eden_dir>/edenfs_dynamic.rc`.
+    """
+    state_dir_path = state_dir / "config" / "edenfs_dynamic.rc"
+    if (
+        _read_config_bool(etc_config, "edenconfig-read-state-dir", False)
+        and _read_config_bool(etc_config, "enable-config-manager", False)
+        and not _read_config_bool(etc_config, "config-manager-dry-run", True)
+        and _file_exists(state_dir_path)
+    ):
+        return state_dir_path
+    return etc_eden_dir / "edenfs_dynamic.rc"
+
+
 # Lightweight Eden config reading without needing EdenInstance
 # Used by tools like edenfs_config_manager that need to read telemetry
 # config before EdenFS is running
@@ -422,8 +479,8 @@ def load_eden_config(
             # Ignore missing config files, matching EdenInstance.read_configs()
             continue
         except Exception:
-            # Silently ignore parse errors to match EdenInstance behavior
-            # (it logs a warning, but we don't have a logger here)
+            # Skip a file that does not parse. EdenInstance.read_configs() also
+            # skips it, but logs a warning.
             continue
 
     return parser

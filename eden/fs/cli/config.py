@@ -359,7 +359,7 @@ class EdenInstance(AbstractEdenInstance):
     _telemetry_logger: Optional[telemetry.TelemetryLogger] = None
     _home_dir: Path
     _user_config_path: Path
-    _dynamic_config_path: Path
+    _dynamic_config_path: Optional[Path]
     _system_config_path: Path
     _config_dir: Path
 
@@ -373,7 +373,7 @@ class EdenInstance(AbstractEdenInstance):
         self._etc_eden_dir = Path(etc_eden_dir or DEFAULT_ETC_EDEN_DIR)
         self._home_dir = Path(home_dir) if home_dir is not None else util.get_home_dir()
         self._user_config_path = self._home_dir / USER_CONFIG
-        self._dynamic_config_path = self._etc_eden_dir / DYNAMIC_CONFIG
+        self._dynamic_config_path = None
         self._system_config_path = self._etc_eden_dir / SYSTEM_CONFIG
         self._interpolate_dict = interpolate_dict
 
@@ -477,7 +477,20 @@ class EdenInstance(AbstractEdenInstance):
             }
 
     def get_rc_files(self) -> List[Path]:
-        return self._get_rc_files(self._dynamic_config_path)
+        return self._get_rc_files(self._get_dynamic_config_path())
+
+    def _get_dynamic_config_path(self) -> Path:
+        """Return the dynamic config file. The first call chooses the file."""
+        dynamic_config_path = self._dynamic_config_path
+        if dynamic_config_path is None:
+            etc_config = self.read_configs(
+                self._get_rc_files(self._etc_eden_dir / DYNAMIC_CONFIG)
+            )
+            dynamic_config_path = configutil.get_dynamic_config_path(
+                self._etc_eden_dir, self._config_dir, etc_config
+            )
+            self._dynamic_config_path = dynamic_config_path
+        return dynamic_config_path
 
     def _get_rc_files(self, dynamic_config_path: Optional[Path]) -> List[Path]:
         """Return the config files in load order.

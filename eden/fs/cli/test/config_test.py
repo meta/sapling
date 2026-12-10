@@ -7,6 +7,7 @@
 # pyre-strict
 
 import configparser
+import errno
 import io
 import json
 import os
@@ -17,7 +18,7 @@ import sys
 import unittest
 from collections import namedtuple
 from pathlib import Path
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Union
 from unittest.mock import MagicMock, Mock, patch
 
 import toml
@@ -112,6 +113,27 @@ def get_toml_test_file_system_rc() -> str:
 scribe-cat = "/bad/path/to/scribe_cat"
 """
     return cfg_file
+
+
+def get_toml_test_file_reader_switch(
+    source: str,
+    read_state_dir: Union[bool, str, None] = True,
+    enable: Union[bool, str, None] = True,
+    dry_run: Union[bool, str, None] = False,
+) -> str:
+    config = {
+        "edenconfig-read-state-dir": read_state_dir,
+        "enable-config-manager": enable,
+        "config-manager-dry-run": dry_run,
+    }
+    return toml.dumps(
+        {
+            "config": {
+                key: value for key, value in config.items() if value is not None
+            },
+            "test": {"source": source},
+        }
+    )
 
 
 class TomlConfigTest(EdenTestCaseBase):
@@ -404,6 +426,162 @@ prefetching-enable = true
             cfg = self.get_config_without_config_dir()
 
         self.assertEqual(cfg.state_dir, (self._home_dir / ".eden").resolve())
+
+    def state_dir_dynamic_config_path(self) -> Path:
+        return self._state_dir.resolve() / "config" / "edenfs_dynamic.rc"
+
+    def write_state_dir_dynamic_config(
+        self, content: str = get_toml_test_file_reader_switch("state-dir")
+    ) -> None:
+        path = self.state_dir_dynamic_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    def write_etc_reader_switch(
+        self,
+        read_state_dir: Union[bool, str, None] = True,
+        enable: Union[bool, str, None] = True,
+        dry_run: Union[bool, str, None] = False,
+    ) -> None:
+        self.write_etc_dynamic_config(
+            get_toml_test_file_reader_switch(
+                "etc-eden", read_state_dir, enable, dry_run
+            )
+        )
+
+    def assert_dynamic_source(self, expected: str) -> None:
+        self.assertEqual(
+            self.get_config().get_config_value("test.source", default=""), expected
+        )
+
+    def test_switch_off_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch(read_state_dir=False)
+        self.write_state_dir_dynamic_config()
+        self.assert_dynamic_source("etc-eden")
+
+    def test_switch_on_and_write_mode_reads_state_dir_file(self) -> None:
+        self.write_etc_reader_switch()
+        self.write_state_dir_dynamic_config()
+
+        cfg = self.get_config()
+
+        self.assertEqual(cfg.get_config_value("test.source", default=""), "state-dir")
+        self.assertIn(self.state_dir_dynamic_config_path(), cfg.get_rc_files())
+        self.assertNotIn(self._etc_eden_dir / "edenfs_dynamic.rc", cfg.get_rc_files())
+
+    def test_switch_on_and_dry_run_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch(dry_run=True)
+        self.write_state_dir_dynamic_config()
+        self.assert_dynamic_source("etc-eden")
+
+    def test_config_manager_off_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch(enable=False)
+        self.write_state_dir_dynamic_config()
+        self.assert_dynamic_source("etc-eden")
+
+    def test_missing_key_has_its_default(self) -> None:
+        self.write_state_dir_dynamic_config()
+        for missing, content in (
+            (
+                "switch",
+                get_toml_test_file_reader_switch("etc-eden", read_state_dir=None),
+            ),
+            ("enable", get_toml_test_file_reader_switch("etc-eden", enable=None)),
+            ("dry-run", get_toml_test_file_reader_switch("etc-eden", dry_run=None)),
+        ):
+            with self.subTest(missing=missing):
+                self.write_etc_dynamic_config(content)
+                self.assert_dynamic_source("etc-eden")
+
+    def test_switch_on_without_state_dir_file_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch()
+        self.assert_dynamic_source("etc-eden")
+
+    def test_no_etc_eden_file_ignores_state_dir_file(self) -> None:
+        self.write_state_dir_dynamic_config()
+        self.assert_dynamic_source("")
+
+    def test_user_config_turns_off_switch(self) -> None:
+        self.write_etc_reader_switch()
+        self.write_state_dir_dynamic_config()
+        self.write_user_config(
+            toml.dumps({"config": {"edenconfig-read-state-dir": False}})
+        )
+        self.assert_dynamic_source("etc-eden")
+
+    def test_state_dir_file_cannot_turn_off_switch(self) -> None:
+        self.write_etc_reader_switch()
+        self.write_state_dir_dynamic_config(
+            get_toml_test_file_reader_switch(
+                "state-dir", read_state_dir=False, dry_run=True
+            )
+        )
+        self.assert_dynamic_source("state-dir")
+
+    def test_state_dir_file_that_does_not_parse_is_still_chosen(self) -> None:
+        self.write_etc_reader_switch()
+        self.write_state_dir_dynamic_config("[invalid\n")
+
+        cfg = self.get_config()
+
+        self.assertEqual(cfg.get_config_value("test.source", default=""), "")
+        self.assertIn(self.state_dir_dynamic_config_path(), cfg.get_rc_files())
+
+    def test_state_dir_file_that_cannot_be_checked_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch()
+        self.write_state_dir_dynamic_config()
+        state_dir_path = self.state_dir_dynamic_config_path()
+        original_stat = Path.stat
+
+        def stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path == state_dir_path:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return original_stat(path, follow_symlinks=follow_symlinks)
+
+        with patch.object(Path, "stat", stat):
+            with self.assertLogs(configutil.log, level="WARNING") as logs:
+                self.assert_dynamic_source("etc-eden")
+
+        self.assertIn(str(state_dir_path), "\n".join(logs.output))
+
+    def test_string_values_read_state_dir_file(self) -> None:
+        self.write_etc_reader_switch(
+            read_state_dir="true", enable="true", dry_run="false"
+        )
+        self.write_state_dir_dynamic_config()
+        self.assert_dynamic_source("state-dir")
+
+    def test_string_dry_run_true_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch(dry_run="true")
+        self.write_state_dir_dynamic_config()
+        self.assert_dynamic_source("etc-eden")
+
+    def test_value_that_is_not_a_bool_has_its_default(self) -> None:
+        self.write_etc_reader_switch(read_state_dir="yes")
+        self.write_state_dir_dynamic_config()
+
+        with self.assertLogs(configutil.log, level="WARNING") as logs:
+            self.assert_dynamic_source("etc-eden")
+
+        self.assertIn("config.edenconfig-read-state-dir", "\n".join(logs.output))
+
+    def test_constructor_does_not_read_config_files(self) -> None:
+        self.write_etc_dynamic_config("config = true\n")
+
+        cfg = self.get_config()
+
+        with self.assertRaisesRegex(Exception, "Malformed config"):
+            cfg.get_config_value("test.source", default="")
+
+    def test_load_eden_config_reads_etc_eden_file(self) -> None:
+        self.write_etc_reader_switch()
+        self.write_state_dir_dynamic_config()
+
+        parser = configutil.load_eden_config(
+            self._etc_eden_dir, self._home_dir, self._interpolate_dict
+        )
+
+        self.assertEqual(parser.get_str("test", "source", default=""), "etc-eden")
 
     def test_combine_mount_info_skips_missing_configured_checkout_state(self) -> None:
         cfg = self.get_config()
