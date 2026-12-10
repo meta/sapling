@@ -118,7 +118,12 @@ and `set` accept the names too); on a terminal the repo's own values
 are bold and preset values dimmed. `--raw` shows the
 RepoSpec as written, and `--json` prints JSON. Keys that do not exist
 in the config schema are rejected, including fields inside object
-values passed to `set` and in `edit` saves.
+values passed to `set` and in `edit` saves. `set` writes only the
+fields it is given, so the rest stay inherited, except where the schema
+does not let a RepoSpec leave a field unset: setting
+`repo_config.filestore.chunk_size` also copies the repo's current
+`concurrency` into the RepoSpec, which would otherwise override the
+preset's with its default. This goes once those fields become optional.
 
 Edits are validated (parsed as the generated thrift types and through
 the metaconfig parser) before anything is written. Running servers

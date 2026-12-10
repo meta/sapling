@@ -400,11 +400,91 @@ fn check_doc(target: &Target, doc: &Value) -> Result<()> {
     }
 }
 
+/// After a change to a RepoSpec, copy the repo's previous values into the
+/// fields the change forced the RepoSpec to set: fields that are not
+/// optional in the schema, inside a struct the change makes the RepoSpec
+/// set. A RepoSpec cannot leave them unset, so they would arrive as their
+/// defaults and override the preset's values.
+///
+/// A workaround until repo config structs have only optional fields
+/// (T292398771); then there are no such fields.
+fn keep_inherited(before: &Value, doc: &mut Value, effective: Effective<'_>) -> Result<()> {
+    let already = forced_fields(before)?;
+    let added: Vec<Vec<String>> = forced_fields(doc)?
+        .into_iter()
+        .filter(|path| !already.contains(path))
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    // Resolved only now, so a change that forces no field works on a
+    // RepoSpec that does not resolve.
+    let inherited = effective(before)?;
+    for path in added {
+        let Some(value) = value_at(&inherited, &path).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let (field, parents) = path.split_last().expect("a field path is never empty");
+        parents
+            .iter()
+            .try_fold(&mut *doc, |node, key| node.get_mut(key.as_str()))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| anyhow!("{} is not set in the RepoSpec", parents.join(".")))?
+            .insert(field.clone(), value.clone());
+    }
+    Ok(())
+}
+
+/// The paths of the fields under `repo_config` that `doc`, a RepoSpec,
+/// leaves unset but that come back from its round trip through the config
+/// type: those of a struct it sets that are not optional in the schema.
+fn forced_fields(doc: &Value) -> Result<Vec<Vec<String>>> {
+    let typed = serde_json::to_value(serde_json::from_value::<repos::RepoSpec>(doc.clone())?)?;
+    let mut out = Vec::new();
+    if let (Some(set), Some(typed)) = (doc.get("repo_config"), typed.get("repo_config")) {
+        added_keys(set, typed, &mut vec!["repo_config".to_owned()], &mut out);
+    }
+    Ok(out)
+}
+
+/// The paths of the values `typed` holds that `set` leaves unset. Lists are
+/// not searched: a layer replaces a list whole, so nothing in one is
+/// inherited.
+fn added_keys(set: &Value, typed: &Value, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    let (Value::Object(set), Value::Object(typed)) = (set, typed) else {
+        return;
+    };
+    for (key, value) in typed.iter().filter(|(_, value)| !value.is_null()) {
+        path.push(key.clone());
+        match set.get(key) {
+            None | Some(Value::Null) => out.push(path.clone()),
+            Some(set_value) => added_keys(set_value, value, path, out),
+        }
+        path.pop();
+    }
+}
+
+/// The value at `path`, a list of object keys, in `doc`.
+fn value_at<'a>(doc: &'a Value, path: &[String]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(doc, |node, key| node.get(key.as_str()))
+}
+
+/// Resolves a RepoSpec, as it stands, into the repo's effective document.
+type Effective<'a> = &'a dyn Fn(&Value) -> Result<Value>;
+
 /// Apply `key=value` pairs to `doc` in order. The document must fit its
 /// schema to begin with, and each value must leave it valid before the
 /// next key is checked, so a bad value is reported against its own key
-/// rather than a later one or a fault already in the document.
-fn apply_pairs(target: &Target, doc: &mut Value, pairs: &[String]) -> Result<Vec<String>> {
+/// rather than a later one or a fault already in the document. For a
+/// RepoSpec, `effective` gives the repo's effective document, which fields
+/// a value forces the RepoSpec to set take their values from.
+fn apply_pairs(
+    target: &Target,
+    doc: &mut Value,
+    pairs: &[String],
+    effective: Option<Effective<'_>>,
+) -> Result<Vec<String>> {
     check_doc(target, doc)
         .context("the config already does not fit its schema; correct it with `config edit`")?;
     let slots = enum_slots(target);
@@ -420,8 +500,12 @@ fn apply_pairs(target: &Target, doc: &mut Value, pairs: &[String]) -> Result<Vec
         slots
             .names_to_numbers(&mut key_parts(&stored), &mut value)
             .with_context(|| format!("invalid value for {key}"))?;
+        let before = doc.clone();
         dotted_set(doc, &stored, value)?;
         check_doc(target, doc).with_context(|| format!("invalid value for {key}: {raw}"))?;
+        if let Some(effective) = effective {
+            keep_inherited(&before, doc, effective)?;
+        }
         applied.push(key.to_owned());
     }
     Ok(applied)
@@ -734,7 +818,22 @@ pub(crate) fn run(
             }
             let path = target.path(deployment);
             let mut doc = config::read_json(&path)?;
-            let applied = apply_pairs(&target, &mut doc, &args.pairs)?;
+            let effective = |repo: &str, spec: &Value| -> Result<Value> {
+                let (effective, _) =
+                    effective_repo(&deployment.state.deployment, &manifest, repo, spec.clone())
+                        .context("the RepoSpec does not resolve; correct it with `config edit`")?;
+                Ok(effective)
+            };
+            let effective_for_repo = match &target {
+                Target::Deployment => None,
+                Target::Repo(repo) => Some(move |spec: &Value| effective(repo, spec)),
+            };
+            let applied = apply_pairs(
+                &target,
+                &mut doc,
+                &args.pairs,
+                effective_for_repo.as_ref().map(|f| f as Effective<'_>),
+            )?;
             // Validate the whole local deployment config, not just the
             // edited document.
             match &target {
@@ -955,6 +1054,7 @@ mod tests {
             &repo,
             &mut spec,
             &["default_commit_identity_scheme=GIT".to_owned()],
+            None,
         )
         .expect("a named enum value");
         assert_eq!(spec["default_commit_identity_scheme"], 3);
@@ -964,9 +1064,135 @@ mod tests {
             &Target::Deployment,
             &mut deployment,
             &["services.SCS_SERVER.legacy_tier=other".to_owned()],
+            None,
         )
         .expect("an enum map key given by name");
         assert_eq!(deployment["services"]["3"]["legacy_tier"], "other");
+    }
+
+    #[test]
+    fn set_keeps_the_preset_values_of_a_struct_it_changes() {
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        let repo = Target::Repo("repo".to_owned());
+        let mut spec = config::hg_repo_spec("repo", 1);
+        let effective = |spec: &Value| {
+            effective_repo("test", &deployment, "repo", spec.clone())
+                .expect("effective config")
+                .0
+        };
+        let preset_concurrency =
+            effective(&spec)["repo_config"]["filestore"]["concurrency"].clone();
+        assert_ne!(preset_concurrency, 0, "the preset sets a concurrency");
+
+        apply_pairs(
+            &repo,
+            &mut spec,
+            &[
+                "repo_config.filestore.chunk_size=10".to_owned(),
+                "repo_config.lfs.threshold=1000".to_owned(),
+            ],
+            Some(&|spec: &Value| Ok(effective(spec))),
+        )
+        .expect("set one field of each struct");
+        let after = effective(&spec);
+        assert_eq!(after["repo_config"]["filestore"]["chunk_size"], 10);
+        assert_eq!(
+            after["repo_config"]["filestore"]["concurrency"], preset_concurrency,
+            "the struct's other field keeps the preset's value, not its default"
+        );
+        assert_eq!(after["repo_config"]["lfs"]["threshold"], 1000);
+        assert_eq!(
+            spec["repo_config"]["filestore"],
+            serde_json::json!({"chunk_size": 10, "concurrency": preset_concurrency}),
+            "only the field the schema does not let the RepoSpec leave unset is copied"
+        );
+        assert_eq!(
+            spec["repo_config"]["lfs"],
+            serde_json::json!({"threshold": 1000}),
+            "a struct of optional fields copies nothing"
+        );
+        assert!(
+            spec["repo_config"].get("storage_config").is_none(),
+            "nothing outside the changed structs is copied into the RepoSpec"
+        );
+    }
+
+    #[test]
+    fn set_leaves_the_rest_of_a_struct_of_optional_fields_inherited() {
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        let repo = Target::Repo("repo".to_owned());
+        let mut spec = config::hg_repo_spec("repo", 1);
+        let effective = |spec: &Value| {
+            effective_repo("test", &deployment, "repo", spec.clone())
+                .expect("effective config")
+                .0
+        };
+        let types = |doc: &Value| doc["repo_config"]["derived_data_config"]["types"].clone();
+        let preset_types = types(&effective(&spec));
+        assert!(
+            preset_types.get("inferred_copy_from").is_none(),
+            "the preset leaves inferred_copy_from out"
+        );
+
+        apply_pairs(
+            &repo,
+            &mut spec,
+            &["repo_config.derived_data_config.types.inferred_copy_from.regenerations.r1.state=ENABLED"
+                .to_owned()],
+            Some(&|spec: &Value| Ok(effective(spec))),
+        )
+        .expect("enable a derived data type");
+        assert_eq!(
+            spec["repo_config"]["derived_data_config"],
+            serde_json::json!({"types": {"inferred_copy_from": {"regenerations": {"r1": {"state": 8}}}}}),
+            "the RepoSpec sets only the field being changed"
+        );
+        let after = types(&effective(&spec));
+        for (name, settings) in preset_types.as_object().expect("types map") {
+            assert_eq!(
+                &after[name], settings,
+                "the preset's {name} is still inherited"
+            );
+        }
+        assert!(after.get("inferred_copy_from").is_some());
+    }
+
+    #[test]
+    fn set_resolves_the_repo_only_for_a_field_it_must_fill() {
+        let deployment = config::empty_deployment(std::path::Path::new("/tmp/d"), "test");
+        let repo = Target::Repo("repo".to_owned());
+        let mut spec = config::hg_repo_spec("repo", 1);
+        spec["preset"] = Value::String("missing".to_owned());
+        let effective = |spec: &Value| -> Result<Value> {
+            let (effective, _) = effective_repo("test", &deployment, "repo", spec.clone())
+                .context("the RepoSpec does not resolve; correct it with `config edit`")?;
+            Ok(effective)
+        };
+
+        for key in [
+            "default_commit_identity_scheme=GIT",
+            "repo_config.lfs.threshold=1000",
+        ] {
+            apply_pairs(
+                &repo,
+                &mut spec.clone(),
+                &[key.to_owned()],
+                Some(&effective),
+            )
+            .unwrap_or_else(|e| panic!("{key} forces no field, so needs nothing resolved: {e:#}"));
+        }
+
+        let err = apply_pairs(
+            &repo,
+            &mut spec,
+            &["repo_config.filestore.chunk_size=10".to_owned()],
+            Some(&effective),
+        )
+        .expect_err("filling the filestore concurrency needs the preset");
+        assert!(
+            format!("{err:#}").contains("correct it with `config edit`"),
+            "{err:#}"
+        );
     }
 
     #[test]
@@ -1036,6 +1262,7 @@ mod tests {
                 "repo_config.lfs.threshold=abc".to_owned(),
                 "repo_config.infinitepush.allow_writes=true".to_owned(),
             ],
+            None,
         )
         .expect_err("threshold is a number");
         let err = format!("{err:#}");
@@ -1053,6 +1280,7 @@ mod tests {
                 "repo_config.lfs.threshold=1000".to_owned(),
                 "repo_config.infinitepush.allow_writes=true".to_owned(),
             ],
+            None,
         )
         .expect("both keys and values are valid");
         assert_eq!(spec["repo_config"]["lfs"]["threshold"], 1000);
@@ -1065,6 +1293,7 @@ mod tests {
             &repo,
             &mut spec,
             &["repo_config.lfs.threshold=1000".to_owned()],
+            None,
         )
         .expect_err("the spec already holds an unknown field");
         let err = format!("{err:#}");
@@ -1144,6 +1373,7 @@ mod tests {
             &repo,
             &mut spec.clone(),
             &[r#"repo_config.lfs={"thrshold": 1000}"#.to_owned()],
+            None,
         )
         .expect_err("misspelt field inside an object value");
         assert!(
