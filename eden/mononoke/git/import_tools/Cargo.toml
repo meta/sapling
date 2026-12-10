@@ -33,7 +33,7 @@ git_types = { version = "0.1.0", path = "../git_types" }
 gix-actor = "0.45.0"
 gix-hash = { version = "0.29.0", features = ["sha1"] }
 gix-object = "0.67.0"
-http = "1.5.0"
+http = "1.6.0"
 http-body-util = "0.1.5"
 hyper-openssl = { version = "0.10.3", features = ["client-legacy", "tokio"] }
 hyper-proxy2 = { version = "0.1", features = ["rustls"], default-features = false }

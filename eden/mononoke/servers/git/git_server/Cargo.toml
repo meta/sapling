@@ -39,7 +39,7 @@ gix-transport = "0.63.0"
 gotham = "0.8.1"
 gotham_derive = "0.8.1"
 gotham_ext = { version = "0.1.0", path = "../../../common/gotham_ext" }
-http = "1.5.0"
+http = "1.6.0"
 http-body-util = "0.1.5"
 import_direct = { version = "0.1.0", path = "../../../git/import_direct" }
 import_tools = { version = "0.1.0", path = "../../../git/import_tools" }

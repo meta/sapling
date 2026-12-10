@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.104"
 faster-hex = "2.0.0"
-http = "1.5.0"
+http = "1.6.0"
 mime = "0.3.18"
 quickcheck = "1.1"
 serde = { version = "1.0.229", features = ["derive", "rc"] }

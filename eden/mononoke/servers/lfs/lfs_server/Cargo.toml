@@ -27,7 +27,7 @@ gotham = "0.8.1"
 gotham_derive = "0.8.1"
 gotham_ext = { version = "0.1.0", path = "../../../common/gotham_ext" }
 hostname = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-http = "1.5.0"
+http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper-openssl = { version = "0.10.3", features = ["client-legacy", "tokio"] }

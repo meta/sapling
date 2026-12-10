@@ -55,7 +55,7 @@ tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [dev-dependencies]
-http = "1.5.0"
+http = "1.6.0"
 rand_chacha = "0.10"
 tempfile = "3.27.0"
 url = "2.5.8"

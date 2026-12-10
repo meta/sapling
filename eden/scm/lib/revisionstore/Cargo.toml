@@ -22,7 +22,7 @@ flume = "0.12.0"
 fn-error-context = "0.2"
 fs-err = "3.3.2"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
-http = "1.5.0"
+http = "1.6.0"
 lfs_protocol = { version = "0.1.0", path = "../../../mononoke/common/lfs_protocol" }
 manifest-augmented-tree = { version = "0.1.0", path = "../manifest-augmented-tree" }
 moka = { version = "0.12.16", features = ["future", "sync"] }

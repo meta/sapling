@@ -26,7 +26,7 @@ futures_stats = { version = "0.1.0", git = "https://github.com/facebookexperimen
 gotham_ext = { version = "0.1.0", path = "../../../../common/gotham_ext" }
 hgproto = { version = "0.1.0", path = "../../../../common/hgproto" }
 hostname = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-http = "1.5.0"
+http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "=1.11.0", features = ["client", "http1", "http2"] }

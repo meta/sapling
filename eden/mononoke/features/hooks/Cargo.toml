@@ -30,7 +30,7 @@ fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rus
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 gix-config = { version = "0.63.0", features = ["sha1"] }
 hook_manager = { version = "0.1.0", path = "../../repo_attributes/hook_manager/hook_manager" }
-http = "1.5.0"
+http = "1.6.0"
 http-body-util = "0.1.5"
 hyper-tls = "0.6"
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "server-auto", "service", "tokio"] }
