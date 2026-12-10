@@ -313,6 +313,120 @@ impl RepoLoader<i32> for FailingLoader {
     }
 }
 
+/// For a rebuild that must not run.
+async fn never_built() -> Result<i32> {
+    panic!("must not build")
+}
+
+#[mononoke::test]
+async fn test_rebuild_if_present_rebuilds_a_built_repo() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add("foo", 1, 100);
+    let serving = repos.get_by_name("foo").unwrap();
+
+    let repo = repos
+        .rebuild_if_present("foo", &serving, async { Ok(42) })
+        .await
+        .unwrap();
+    assert_eq!(repo.as_deref(), Some(&42));
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&42));
+}
+
+#[mononoke::test]
+async fn test_rebuild_if_present_leaves_an_absent_or_unbuilt_repo_alone() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add_lazy_repo("foo", 1);
+    let serving = Arc::new(100);
+
+    assert!(
+        repos
+            .rebuild_if_present("bar", &serving, never_built())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repos
+            .rebuild_if_present("foo", &serving, never_built())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(repos.get_by_name("bar").is_none());
+    assert!(
+        repos.get_by_name("foo").is_none(),
+        "a rebuild must not build a lazy placeholder"
+    );
+}
+
+#[mononoke::test]
+async fn test_rebuild_if_present_does_not_resurrect_a_repo_removed_mid_build() {
+    let gate = Arc::new(Gate::default());
+    let repos = Arc::new(MononokeRepos::new());
+    repos.add("foo", 1, 100);
+
+    let rebuild = {
+        let repos = Arc::clone(&repos);
+        let serving = repos.get_by_name("foo").unwrap();
+        let build = GatedLoader(Arc::clone(&gate)).load("foo".to_string());
+        mononoke::spawn_task(async move { repos.rebuild_if_present("foo", &serving, build).await })
+    };
+    gate.started.notified().await;
+
+    repos.remove("foo");
+    gate.release.notify_one();
+
+    assert!(rebuild.await.unwrap().unwrap().is_none());
+    assert!(repos.get_by_name("foo").is_none(), "removed repo came back");
+    assert_eq!(repos.iter_names().count(), 0);
+}
+
+#[mononoke::test]
+async fn test_rebuild_if_present_serves_the_old_repo_until_the_new_one_is_built() {
+    let gate = Arc::new(Gate::default());
+    let repos = Arc::new(MononokeRepos::new());
+    repos.add("foo", 1, 100);
+
+    let rebuild = {
+        let repos = Arc::clone(&repos);
+        let serving = repos.get_by_name("foo").unwrap();
+        let build = GatedLoader(Arc::clone(&gate)).load("foo".to_string());
+        mononoke::spawn_task(async move { repos.rebuild_if_present("foo", &serving, build).await })
+    };
+    gate.started.notified().await;
+    assert_eq!(
+        repos.get_by_name("foo").as_deref(),
+        Some(&100),
+        "readers keep the old repo while its replacement builds"
+    );
+
+    gate.release.notify_one();
+    assert_eq!(rebuild.await.unwrap().unwrap().as_deref(), Some(&42));
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&42));
+}
+
+#[mononoke::test]
+async fn test_a_failed_rebuild_keeps_the_old_repo_without_a_hold() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add("foo", 1, 100);
+    let serving = repos.get_by_name("foo").unwrap();
+
+    assert!(
+        repos
+            .rebuild_if_present("foo", &serving, FailingLoader.load("foo".to_string()))
+            .await
+            .is_err()
+    );
+    assert_eq!(repos.get_by_name("foo").as_deref(), Some(&100));
+
+    // No failure hold: the next rebuild runs.
+    let repo = repos
+        .rebuild_if_present("foo", &serving, async { Ok(42) })
+        .await
+        .unwrap();
+    assert_eq!(repo.as_deref(), Some(&42));
+}
+
 const IDLE_WINDOW: Duration = Duration::from_secs(60);
 
 /// A lazy collection with `foo` built as `100`.

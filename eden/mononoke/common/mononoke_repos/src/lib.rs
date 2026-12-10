@@ -6,6 +6,7 @@
  */
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -445,6 +446,43 @@ impl<R> MononokeRepos<R> {
             return false;
         };
         repo_slot.unload_if_idle(window, now)
+    }
+
+    /// Builds `serving`, the repo built here for `repo_name`, again with
+    /// `build`, and swaps the new repo in. The old repo keeps serving until
+    /// then, and stays if the build fails. `None`, without swapping, unless the
+    /// repo's slot still serves `serving` once the build finishes, and without
+    /// building if it no longer does when called: a rebuild never builds an
+    /// unbuilt repo nor resurrects a removed one, and replaces only the repo
+    /// its caller compared against, never one the repo was added again or
+    /// rebuilt with meanwhile.
+    ///
+    /// Runs on the caller's task, outside the slot's single-flight: there is
+    /// nothing to share, as a built slot has no build in flight.
+    pub async fn rebuild_if_present(
+        &self,
+        repo_name: &str,
+        serving: &Arc<R>,
+        build: impl Future<Output = Result<R>>,
+    ) -> Result<Option<Arc<R>>> {
+        let Some(repo_slot) = self.name_to_repo_map.load().get(repo_name).cloned() else {
+            return Ok(None);
+        };
+        if !repo_slot
+            .peek_loaded()
+            .is_some_and(|current| Arc::ptr_eq(&current, serving))
+        {
+            return Ok(None);
+        }
+
+        let repo = Arc::new(build.await?);
+        let replaced = repo_slot.replace(serving, Arc::clone(&repo));
+        let still_present = self
+            .name_to_repo_map
+            .load()
+            .get(repo_name)
+            .is_some_and(|current| Arc::ptr_eq(current, &repo_slot));
+        Ok((replaced && still_present).then_some(repo))
     }
 }
 
