@@ -22,6 +22,7 @@ rust_binary(
         "//eden/mononoke/common/sql_construct:sql_construct",
         "//eden/mononoke/metaconfig:metaconfig_parser",
         "//eden/mononoke/repo_attributes/git_source_of_truth:git_source_of_truth",
+        "//eden/mononoke/repo_attributes/git_symbolic_refs:git_symbolic_refs",
         "//thrift/lib/rust:fbthrift",
     ],
 )
