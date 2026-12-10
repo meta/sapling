@@ -99,7 +99,7 @@ pub fn check_certs(path: impl AsRef<Path>) -> Result<(), X509Error> {
 /// valid at a given time.
 fn certs_valid_at_time(pem_bytes: &[u8], time: DateTime<Utc>) -> Result<(), X509ErrorKind> {
     let certs = pem::parse_many(pem_bytes)
-        .unwrap()
+        .map_err(|e| X509ErrorKind::Malformed(e.into()))?
         .into_iter()
         .filter(|pem| pem.tag() == "CERTIFICATE")
         .collect::<Vec<_>>();
@@ -256,5 +256,15 @@ mod tests {
         assert!(res.unwrap_err().is_malformed());
 
         Ok(())
+    }
+
+    #[test]
+    fn test_unparsable_pem() {
+        let pem = b"-----BEGIN CERTIFICATE-----\n!!! not base64 !!!\n-----END CERTIFICATE-----\n";
+        let res = certs_valid_at_time(pem, *CERT_1_VALID_DATE);
+        assert!(
+            res.unwrap_err().is_malformed(),
+            "a PEM file the parser rejects is malformed"
+        );
     }
 }
