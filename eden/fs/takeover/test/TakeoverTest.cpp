@@ -260,6 +260,72 @@ TEST(Takeover, rejectsLegacyFuseConnectionInfoSize) {
       "invalid FUSE connection info size");
 }
 
+// The FSKit fields are set only for FSKit mounts, so FUSE and NFS mounts
+// serialize as they do for a daemon that does not know them.
+TEST(Takeover, fuseAndNfsMountsCarryNoFsKitFields) {
+  TemporaryDirectory tmpDir("eden_takeover_test");
+  AbsolutePath tmpDirPath = canonicalPath(tmpDir.path().string());
+  TakeoverData data;
+  data.lockFile =
+      folly::File{(tmpDirPath + "lock"_pc).view(), O_RDWR | O_CREAT};
+  data.thriftSocket =
+      folly::File{(tmpDirPath + "thrift"_pc).view(), O_RDWR | O_CREAT};
+  fuse_init_out connInfo{};
+  connInfo.major = 7;
+  connInfo.minor = 31;
+  connInfo.max_write = 128 << 10;
+  const auto fusePath = tmpDirPath + "fuse"_pc;
+  const auto fuseState = tmpDirPath + "fuse-state"_pc;
+  data.mountPoints.emplace_back(
+      fusePath,
+      fuseState,
+      FuseChannelData{
+          folly::File{(tmpDirPath + "fuse-device"_pc).view(), O_RDWR | O_CREAT},
+          connInfo},
+      SerializedInodeMap{});
+  const auto nfsPath = tmpDirPath + "nfs"_pc;
+  const auto nfsState = tmpDirPath + "nfs-state"_pc;
+  data.mountPoints.emplace_back(
+      nfsPath,
+      nfsState,
+      NfsChannelData{
+          folly::File{(tmpDirPath + "nfs-socket"_pc).view(), O_RDWR | O_CREAT}},
+      SerializedInodeMap{});
+  const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
+  UnixSocket::Message message;
+  data.serialize(withFsKit, message);
+
+  SerializedMountInfo fuse;
+  fuse.mountPath() = fusePath.asString();
+  fuse.stateDirectory() = fuseState.asString();
+  fuse.connInfo() =
+      std::string{reinterpret_cast<const char*>(&connInfo), sizeof(connInfo)};
+  fuse.inodeMap() = SerializedInodeMap{};
+  fuse.mountProtocol() = TakeoverMountProtocol::FUSE;
+  SerializedMountInfo nfs;
+  nfs.mountPath() = nfsPath.asString();
+  nfs.stateDirectory() = nfsState.asString();
+  nfs.inodeMap() = SerializedInodeMap{};
+  nfs.mountProtocol() = TakeoverMountProtocol::NFS;
+  SerializedTakeoverInfo info;
+  info.mounts() = {std::move(fuse), std::move(nfs)};
+  info.fileDescriptors() = {
+      FileDescriptorType::LOCK_FILE, FileDescriptorType::THRIFT_SOCKET};
+  SerializedTakeoverResult result;
+  result.takeoverData() = std::move(info);
+  folly::IOBufQueue expected;
+  folly::io::QueueAppender appender(&expected, 0);
+  appender.writeBE<uint32_t>(TakeoverData::kTakeoverProtocolVersionSeven);
+  appender.writeBE<uint32_t>(sizeof(uint64_t));
+  appender.writeBE<uint64_t>(withFsKit);
+  apache::thrift::CompactSerializer::serialize(result, &expected);
+
+  auto expectedBytes = expected.move();
+  EXPECT_EQ(
+      folly::StringPiece{expectedBytes->coalesce()},
+      folly::StringPiece{message.data.coalesce()});
+}
+
 TEST(Takeover, rejectsInvalidFSKitRpcState) {
   const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
   auto makeMessage = [&](SerializedMountInfo serializedMount) {
@@ -308,6 +374,16 @@ TEST(Takeover, rejectsInvalidFSKitRpcState) {
     zeroVersion.fskitRpcVersion() = 0;
     zeroVersion.fskitRpcFeatures() = 0;
     auto message = makeMessage(std::move(zeroVersion));
+    EXPECT_THROW_RE(
+        TakeoverData::deserialize(message),
+        std::runtime_error,
+        "invalid FSKit RPC takeover state");
+  }
+  {
+    SerializedMountInfo missingSession;
+    missingSession.fskitRpcVersion() = 1;
+    missingSession.fskitRpcFeatures() = 0;
+    auto message = makeMessage(std::move(missingSession));
     EXPECT_THROW_RE(
         TakeoverData::deserialize(message),
         std::runtime_error,
@@ -983,6 +1059,66 @@ TEST(Takeover, mixedMountTypes) {
   checkExpectedFile(fskitChannelData.fd.fd(), mount3SocketPath);
   EXPECT_EQ(1, fskitChannelData.protocolVersion);
   EXPECT_EQ(0x5, fskitChannelData.features);
+}
+
+TEST(Takeover, fskitSessionTravelsWithTheMount) {
+  TemporaryDirectory tmpDir("eden_takeover_test");
+  AbsolutePath tmpDirPath = canonicalPath(tmpDir.path().string());
+  TakeoverData serverData;
+  auto lockFilePath = tmpDirPath + "lock"_pc;
+  serverData.lockFile = folly::File{lockFilePath.view(), O_RDWR | O_CREAT};
+  auto thriftSocketPath = tmpDirPath + "thrift"_pc;
+  serverData.thriftSocket =
+      folly::File{thriftSocketPath.view(), O_RDWR | O_CREAT};
+
+  // A full reader buffer of every byte value.
+  std::vector<uint8_t> unread(16 << 10);
+  for (size_t i = 0; i < unread.size(); ++i) {
+    unread[i] = static_cast<uint8_t>(i);
+  }
+  auto mountPath = tmpDirPath + "mount"_pc;
+  auto clientPath = tmpDirPath + "client"_pc;
+  auto socketPath = tmpDirPath + "fskit"_pc;
+  serverData.mountPoints.emplace_back(
+      mountPath,
+      clientPath,
+      FSKitChannelData{
+          .fd = folly::File{socketPath.view(), O_RDWR | O_CREAT},
+          .protocolVersion = 1,
+          .features = 0x7,
+          .unreadBytes = unread,
+          .invalidationSequences =
+              FSKitInvalidationSequences{
+                  .next = 43, .lastSent = 42, .acknowledged = 38},
+          .limits =
+              FSKitRpcLimits{
+                  .frameBytes = 64 << 10,
+                  .readBytes = 32 << 10,
+                  .writeBytes = 16 << 10},
+      },
+      SerializedInodeMap{});
+
+  const auto withFsKit = kSupportedCapabilities | TakeoverCapabilities::FSKIT;
+  TestHandler handler{std::move(serverData)};
+  auto result = runTakeover(
+      tmpDir,
+      &handler,
+      kSupportedTakeoverVersions,
+      kSupportedTakeoverVersions,
+      withFsKit,
+      withFsKit);
+  ASSERT_TRUE(result.hasValue());
+  ASSERT_EQ(1, result.value().mountPoints.size());
+  const auto& fskit =
+      std::get<FSKitChannelData>(result.value().mountPoints[0].channelInfo);
+  checkExpectedFile(fskit.fd.fd(), socketPath);
+  EXPECT_EQ(unread, fskit.unreadBytes);
+  EXPECT_EQ(43, fskit.invalidationSequences.next);
+  EXPECT_EQ(42, fskit.invalidationSequences.lastSent);
+  EXPECT_EQ(38, fskit.invalidationSequences.acknowledged);
+  EXPECT_EQ(64 << 10, fskit.limits.frameBytes);
+  EXPECT_EQ(32 << 10, fskit.limits.readBytes);
+  EXPECT_EQ(16 << 10, fskit.limits.writeBytes);
 }
 
 TEST(Takeover, fskitWithoutClientSupport) {

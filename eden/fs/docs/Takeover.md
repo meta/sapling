@@ -80,6 +80,9 @@ The thrift file defines the message types exchanged over the takeover socket:
     (unset otherwise)
   - `fskitRpcFeatures` - For FSKit mounts, the negotiated RPC feature set
     (unset otherwise)
+  - `fskitSession` - For FSKit mounts, where the RPC session stands: the bytes
+    the old daemon's reader received and did not read, three invalidation
+    sequence numbers and the size limits agreed at Hello (unset otherwise)
 
 - `struct SerializedInodeMap` - Contains:
   - `unloadedInodes` - A list of `SerializedInodeMapEntry`

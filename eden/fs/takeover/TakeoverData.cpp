@@ -438,6 +438,18 @@ IOBuf TakeoverData::serializeThrift(uint64_t protocolCapabilities) {
       }
       serializedMount.fskitRpcVersion() = fskitChannelInfo->protocolVersion;
       serializedMount.fskitRpcFeatures() = fskitChannelInfo->features;
+      const auto& unread = fskitChannelInfo->unreadBytes;
+      const auto& sequences = fskitChannelInfo->invalidationSequences;
+      const auto& limits = fskitChannelInfo->limits;
+      SerializedFSKitSession session;
+      session.unreadBytes() = std::string{unread.begin(), unread.end()};
+      session.nextInvalidationSequence() = sequences.next;
+      session.lastSentInvalidationSequence() = sequences.lastSent;
+      session.acknowledgedInvalidationSequence() = sequences.acknowledged;
+      session.maximumFrameBytes() = limits.frameBytes;
+      session.maximumReadBytes() = limits.readBytes;
+      session.maximumWriteBytes() = limits.writeBytes;
+      serializedMount.fskitSession() = std::move(session);
     }
 
     serializedMount.inodeMap() = mount.inodeMap;
@@ -558,18 +570,37 @@ TakeoverData TakeoverData::deserializeThriftMounts(
       case TakeoverMountProtocol::FSKIT: {
         if (!serializedMount.fskitRpcVersion().has_value() ||
             !serializedMount.fskitRpcFeatures().has_value() ||
+            !serializedMount.fskitSession().has_value() ||
             *serializedMount.fskitRpcVersion() == 0) {
           throwf<std::runtime_error>(
               "invalid FSKit RPC takeover state for mount {}",
               *serializedMount.mountPath());
         }
+        const auto& session = *serializedMount.fskitSession();
+        const auto& unread = *session.unreadBytes();
         data.mountPoints.emplace_back(
             canonicalPath(*serializedMount.mountPath()),
             canonicalPath(*serializedMount.stateDirectory()),
             FSKitChannelData{
-                folly::File{},
-                *serializedMount.fskitRpcVersion(),
-                *serializedMount.fskitRpcFeatures()},
+                .fd = folly::File{},
+                .protocolVersion = *serializedMount.fskitRpcVersion(),
+                .features = *serializedMount.fskitRpcFeatures(),
+                .unreadBytes =
+                    std::vector<uint8_t>{unread.begin(), unread.end()},
+                .invalidationSequences =
+                    FSKitInvalidationSequences{
+                        .next = *session.nextInvalidationSequence(),
+                        .lastSent = *session.lastSentInvalidationSequence(),
+                        .acknowledged =
+                            *session.acknowledgedInvalidationSequence(),
+                    },
+                .limits =
+                    FSKitRpcLimits{
+                        .frameBytes = *session.maximumFrameBytes(),
+                        .readBytes = *session.maximumReadBytes(),
+                        .writeBytes = *session.maximumWriteBytes(),
+                    },
+            },
             std::move(*serializedMount.inodeMap()));
         break;
       }
