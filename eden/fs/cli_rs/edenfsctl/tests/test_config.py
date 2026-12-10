@@ -4,6 +4,7 @@
 # GNU General Public License version 2.
 
 import os
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,18 @@ class ConfigTest(unittest.TestCase):
         self.etc.mkdir()
         self.home.mkdir()
         (self.root / "scm_use_cases").write_text('{"use_cases": {}}')
+        (self.etc / "edenfs_dynamic.rc").write_text(
+            "[config]\nedenconfig-read-state-dir = true\nenable-config-manager = true\n"
+            'config-manager-dry-run = false\n[test]\nsource = "etc"\n'
+        )
+
+    def write_state(self, state: Path, source: str) -> None:
+        config = state / "config"
+        config.mkdir(parents=True)
+        (config / "edenfs_dynamic.rc").write_text(
+            toml.dumps({"test": {"source": source}})
+        )
+        (state / "scm_use_cases").write_text('{"use_cases": {}}')
 
     def config_source(self, cwd: Path, *options: str | Path) -> str:
         binary = Path(os.environ["EDENFSCTL"]).resolve()
@@ -51,3 +64,36 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(
             self.config_source(outside, *options, "--home-dir", override), "explicit"
         )
+
+    def test_finds_serving_daemon_from_checkout_metadata(self) -> None:
+        local = self.root
+        if os.name != "nt":
+            # This directory must be outside any checkout even when TMPDIR is mounted.
+            local = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
+            self.home = local / "home"
+            self.write_state(self.home / "local" / ".eden", "default")
+        state = local / ".eden"
+        self.write_state(state, "mount")
+        checkout = local / "checkout"
+        dot_eden = checkout / ".eden"
+        dot_eden.mkdir(parents=True)
+        if os.name == "nt":
+            (dot_eden / "config").write_text(
+                toml.dumps(
+                    {
+                        "Config": {
+                            "root": str(checkout),
+                            "client": str(state / "clients" / "checkout"),
+                            "socket": str(state / "socket"),
+                        }
+                    }
+                )
+            )
+        else:
+            daemon = self.enterContext(socket.socket(socket.AF_UNIX))
+            daemon.bind(str(state / "socket"))
+            (dot_eden / "socket").symlink_to(state / "socket")
+            self.assertEqual(self.config_source(local), "default")
+        subdir = checkout / "src"
+        subdir.mkdir()
+        self.assertEqual(self.config_source(subdir), "mount")

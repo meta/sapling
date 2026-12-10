@@ -965,9 +965,10 @@ pub async fn get_mounts(instance: &EdenFsInstance) -> Result<BTreeMap<PathBuf, E
 
 #[cfg(windows)]
 #[derive(Deserialize)]
-struct WindowsEdenConfigInner {
+pub(crate) struct WindowsEdenConfigInner {
     root: PathBuf,
     client: PathBuf,
+    pub(crate) socket: Option<PathBuf>,
 }
 
 #[cfg(windows)]
@@ -977,19 +978,21 @@ struct WindowsEdenConfig {
     config: WindowsEdenConfigInner,
 }
 
+#[cfg(windows)]
+pub(crate) fn read_dot_eden_config(root: &Path) -> Result<WindowsEdenConfigInner> {
+    let config = std::fs::read_to_string(root.join(".eden").join("config")).from_err()?;
+    Ok(toml::from_str::<WindowsEdenConfig>(&config)
+        .from_err()?
+        .config)
+}
+
 /// The client directory a mount's `.eden` metadata names: the `.eden/client` link on
 /// Unix, the `client` key of `.eden/config` on Windows. `None` when the metadata is
 /// absent or unreadable.
 pub fn dot_eden_client_dir(path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let config = std::fs::read_to_string(path.join(".eden").join("config")).ok()?;
-        Some(
-            toml::from_str::<WindowsEdenConfig>(&config)
-                .ok()?
-                .config
-                .client,
-        )
+        Some(read_dot_eden_config(path).ok()?.client)
     }
     #[cfg(not(windows))]
     {
@@ -1006,11 +1009,9 @@ fn get_checkout_root_state(path: &Path) -> Result<(Option<PathBuf>, Option<PathB
     let mut curr_dir = Some(path);
     while let Some(candidate_dir) = curr_dir {
         if candidate_dir.join(".eden").exists() {
-            let config_file = candidate_dir.join(".eden").join("config");
-            let config = std::fs::read_to_string(config_file).from_err()?;
-            let config = toml::from_str::<WindowsEdenConfig>(&config).from_err()?;
-            checkout_root = Some(config.config.root);
-            checkout_state_dir = Some(config.config.client);
+            let config = read_dot_eden_config(candidate_dir)?;
+            checkout_root = Some(config.root);
+            checkout_state_dir = Some(config.client);
             break;
         } else {
             curr_dir = candidate_dir.parent();

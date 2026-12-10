@@ -62,22 +62,19 @@ pub fn remove_trailing_slash(path: &Path) -> PathBuf {
 }
 
 pub fn locate_eden_config_dir(path: &Path) -> Option<PathBuf> {
-    // Check whether we're in an Eden mount. If we are, some parent directory will contain
-    // a .eden dir that contains a socket file. This socket file is symlinked to the
-    // socket file contained in the config dir we should use for this mount.
-    if let Ok(expanded_path) = path.canonicalize() {
-        for ancestor in expanded_path.ancestors() {
-            let socket = ancestor.join(".eden").join("socket");
-            if socket.exists() {
-                if let Ok(resolved_socket) = socket.canonicalize() {
-                    if let Some(parent) = resolved_socket.parent() {
-                        return Some(parent.to_path_buf());
-                    }
-                }
-            }
-        }
-    }
-    None
+    path.canonicalize().ok()?.ancestors().find_map(|ancestor| {
+        #[cfg(windows)]
+        let socket = crate::checkout::read_dot_eden_config(ancestor)
+            .ok()?
+            .socket?;
+        #[cfg(not(windows))]
+        let socket = {
+            let dot_eden = ancestor.join(".eden");
+            let target = dot_eden.join("socket").read_link().ok()?;
+            dot_eden.join(target).canonicalize().ok()?
+        };
+        Some(socket.parent()?.to_owned())
+    })
 }
 
 pub fn get_config_dir(
