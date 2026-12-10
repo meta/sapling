@@ -74,7 +74,7 @@ struct FileAccessMonitorProcess {
  */
 void detachFromParentProcessGroup();
 
-/** Select the served owner, retaining CLI selection during hardening rollback.
+/** Select the real caller's owner IDs unless the real caller is root.
  */
 struct PrivHelperOwner {
   uid_t uid;

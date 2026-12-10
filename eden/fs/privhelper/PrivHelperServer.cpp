@@ -393,16 +393,6 @@ PrivHelperOwner resolvePrivHelperOwner(
   if (realUid == 0) {
     return {cliUid, cliGid};
   }
-  if (disablePrivHelperHardening()) {
-    XLOGF(
-        WARN,
-        "Privhelper hardening disabled; using CLI owner {}/{} for caller {}/{}",
-        cliUid,
-        cliGid,
-        realUid,
-        realGid);
-    return {cliUid, cliGid};
-  }
   if (cliUid != realUid || cliGid != realGid) {
     XLOGF(
         WARN,

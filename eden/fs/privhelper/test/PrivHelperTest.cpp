@@ -142,9 +142,6 @@ void installPrivHelperRollbackMarker() {
 #endif
 
 TEST(PrivHelperOwnerTest, onlyRealRootCanChooseAnOwner) {
-  if (disablePrivHelperHardening()) {
-    GTEST_SKIP() << "requires hardening to be enabled";
-  }
   const auto user = resolvePrivHelperOwner(123, 456, 0, 0);
   EXPECT_EQ(123, user.uid);
   EXPECT_EQ(456, user.gid);
@@ -154,7 +151,7 @@ TEST(PrivHelperOwnerTest, onlyRealRootCanChooseAnOwner) {
 }
 
 #ifdef __linux__
-TEST(PrivHelperOwnerTest, rollbackRestoresTheCliOwner) {
+TEST(PrivHelperOwnerTest, rollbackPreservesTheRealOwner) {
   runInMountNamespace([] {
     installPrivHelperRollbackMarker();
     for (const auto& claimed :
@@ -165,9 +162,8 @@ TEST(PrivHelperOwnerTest, rollbackRestoresTheCliOwner) {
       SCOPED_TRACE(fmt::format("{}/{}", claimed.uid, claimed.gid));
       const auto owner =
           resolvePrivHelperOwner(123, 456, claimed.uid, claimed.gid);
-      // FIXME: Rollback must not let a non-root caller choose its owner IDs.
-      EXPECT_EQ(claimed.uid, owner.uid);
-      EXPECT_EQ(claimed.gid, owner.gid);
+      EXPECT_EQ(123, owner.uid);
+      EXPECT_EQ(456, owner.gid);
 
       const auto root = resolvePrivHelperOwner(0, 0, claimed.uid, claimed.gid);
       EXPECT_EQ(claimed.uid, root.uid);
