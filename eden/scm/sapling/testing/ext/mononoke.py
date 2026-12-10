@@ -123,6 +123,10 @@ def setup_monolode(t: TestTmp):
         git_env[f"GIT_CONFIG_VALUE_{i}"] = value
     for name, value in git_env.items():
         t.setenv(name, value)
+    # Local repos serve filtered fetches, the reference for partial clones
+    # from the git server. In the global config file, as git does not pass
+    # the GIT_CONFIG_* variables to the upload-pack of a local clone.
+    (t.path / ".gitconfig").write_text("[uploadpack]\n\tallowFilter = true\n")
 
     def run(
         subcommand: List[str],
