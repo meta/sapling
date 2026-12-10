@@ -57,7 +57,7 @@ blob = { version = "0.1.0", path = "../blob" }
 quickcheck = "1.1"
 sapling-manifest-tree = { version = "0.1.0", path = "../manifest-tree", features = ["for-tests"] }
 tempfile = "3.27.0"
-walkdir = "2.3"
+walkdir = "3.1.0"
 
 [features]
 eden = ["sapling-edenfs-client", "sapling-hg-metrics", "sapling-workingcopy/eden", "toml"]

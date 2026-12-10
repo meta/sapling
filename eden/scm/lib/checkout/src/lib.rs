@@ -1891,7 +1891,7 @@ mod test {
 
     #[cfg(unix)] // This is where PermissionsExt is defined
     fn assert_regular(actual: &DirEntry) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use walkdir::os::unix::PermissionsExt;
         let meta = actual.metadata()?;
         ensure!(
             meta.permissions().mode() & 0o111 == 0,
@@ -1904,7 +1904,7 @@ mod test {
 
     #[cfg(unix)]
     fn assert_exec(actual: &DirEntry) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use walkdir::os::unix::PermissionsExt;
         let meta = actual.metadata()?;
         ensure!(
             meta.permissions().mode() & 0o111 != 0,
