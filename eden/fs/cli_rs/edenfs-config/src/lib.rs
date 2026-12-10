@@ -11,6 +11,7 @@ use anyhow::Context;
 use anyhow::Result;
 use edenfs_error::EdenFsError;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use stack_config::StackConfig;
 use tracing::Level;
@@ -59,10 +60,34 @@ impl Default for Redirections {
     }
 }
 
+/// The `[config]` section. A key without a field goes to `other`.
+#[derive(Serialize, Deserialize, StackConfig, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub struct Config {
+    #[stack(default, merge = "merge_option")]
+    #[serde(default, deserialize_with = "deserialize_config_bool")]
+    pub edenconfig_read_state_dir: Option<bool>,
+
+    #[stack(default, merge = "merge_option")]
+    #[serde(default, deserialize_with = "deserialize_config_bool")]
+    pub enable_config_manager: Option<bool>,
+
+    #[stack(default, merge = "merge_option")]
+    #[serde(default, deserialize_with = "deserialize_config_bool")]
+    pub config_manager_dry_run: Option<bool>,
+
+    #[stack(merge = "merge_table", default)]
+    #[serde(flatten)]
+    pub other: toml::value::Table,
+}
+
 #[derive(Serialize, Deserialize, StackConfig, Debug)]
 pub struct EdenFsConfig {
     #[stack(nested)]
     pub core: Core,
+
+    #[stack(nested)]
+    pub config: Config,
 
     #[stack(nested)]
     #[serde(rename = "prefetch-profiles")]
@@ -77,6 +102,28 @@ pub struct EdenFsConfig {
     /// to use any configurations, define them above instead of reading from
     /// this field.
     pub other: toml::value::Table,
+}
+
+/// Deserializes a TOML bool, or the string `"true"` or `"false"`, to
+/// `Some(bool)`. For any other value, writes a `WARN` log line and returns
+/// `T::from(None)`. `T` is `Option<bool>`, or the type of the same field in a
+/// config layer.
+fn deserialize_config_bool<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<Option<bool>>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let parsed = match &value {
+        toml::Value::Boolean(value) => Some(*value),
+        toml::Value::String(value) if value == "true" => Some(true),
+        toml::Value::String(value) if value == "false" => Some(false),
+        _ => {
+            event!(Level::WARN, ?value, "Config value is not a bool, ignored");
+            None
+        }
+    };
+    Ok(T::from(parsed))
 }
 
 fn merge_option<T>(lhs: &mut Option<T>, rhs: Option<T>) {
@@ -292,6 +339,122 @@ mod tests {
             .get("test")
             .and_then(|table| table.get("source"))
             .and_then(|value| value.as_str())
+    }
+
+    /// Loads each TOML text in `layers`, in order.
+    fn load_layers(layers: &[&str]) -> EdenFsConfig {
+        let mut loader = EdenFsConfig::loader();
+        for layer in layers {
+            loader.load(toml::from_str(layer).expect("should parse the config layer"));
+        }
+        loader.build().expect("should build the config")
+    }
+
+    #[test]
+    fn test_config_reads_bool_values() {
+        let config = load_layers(&[
+            "[config]\nedenconfig-read-state-dir = true\nenable-config-manager = false\n",
+        ])
+        .config;
+        assert_eq!(config.edenconfig_read_state_dir, Some(true));
+        assert_eq!(config.enable_config_manager, Some(false));
+        assert_eq!(
+            config.config_manager_dry_run, None,
+            "a key that is not set should be None"
+        );
+    }
+
+    #[test]
+    fn test_config_reads_string_values() {
+        let config = load_layers(&[
+            "[config]\nedenconfig-read-state-dir = 'true'\nenable-config-manager = 'true'\nconfig-manager-dry-run = 'false'\n",
+        ])
+        .config;
+        assert_eq!(config.edenconfig_read_state_dir, Some(true));
+        assert_eq!(config.enable_config_manager, Some(true));
+        assert_eq!(config.config_manager_dry_run, Some(false));
+    }
+
+    #[test]
+    fn test_config_ignores_a_value_that_is_not_a_bool() {
+        let config = load_layers(&[
+            "[config]\nenable-config-manager = true\nconfig-manager-dry-run = false\n",
+            "[config]\nenable-config-manager = 'maybe'\nconfig-manager-dry-run = 1\n",
+        ])
+        .config;
+        assert_eq!(
+            config.enable_config_manager,
+            Some(true),
+            "'maybe' should not replace the value of the lower layer"
+        );
+        assert_eq!(
+            config.config_manager_dry_run,
+            Some(false),
+            "1 should not replace the value of the lower layer"
+        );
+    }
+
+    #[test]
+    fn test_config_value_that_is_not_a_bool_is_not_set() {
+        let config = load_layers(&["[config]\nedenconfig-read-state-dir = 'maybe'\n"]).config;
+        assert_eq!(config.edenconfig_read_state_dir, None);
+    }
+
+    #[test]
+    fn test_config_merges_layers() {
+        let config = load_layers(&[
+            "[config]\nedenconfig-read-state-dir = true\nenable-config-manager = true\nconfig-manager-dry-run = true\na = '1'\n[config.sub]\nx = 1\n",
+            "[config]\nedenconfig-read-state-dir = false\nconfig-manager-dry-run = 'false'\nb = '2'\n[config.sub]\ny = 2\n",
+            "[test]\nsource = 'a layer without a config section'\n",
+        ])
+        .config;
+        assert_eq!(config.edenconfig_read_state_dir, Some(false));
+        assert_eq!(
+            config.enable_config_manager,
+            Some(true),
+            "a layer that does not set the key should keep the value of the lower layer"
+        );
+        assert_eq!(config.config_manager_dry_run, Some(false));
+        assert_eq!(config.other["a"].as_str(), Some("1"));
+        assert_eq!(config.other["b"].as_str(), Some("2"));
+        assert_eq!(config.other["sub"]["x"].as_integer(), Some(1));
+        assert_eq!(config.other["sub"]["y"].as_integer(), Some(2));
+    }
+
+    #[test]
+    fn test_config_keeps_other_keys_in_its_own_table() {
+        let config =
+            load_layers(&["[config]\nenable-config-manager = true\nother-key = 'value'\n"]);
+        assert_eq!(
+            config
+                .config
+                .other
+                .get("other-key")
+                .and_then(|value| value.as_str()),
+            Some("value")
+        );
+        assert!(
+            config.other.get("config").is_none(),
+            "the catch-all table should not have the config section"
+        );
+    }
+
+    #[test]
+    fn test_config_prints_string_values_as_bools() {
+        let config = load_layers(&[
+            "[config]\nenable-config-manager = 'true'\nconfig-manager-dry-run = 'maybe'\n",
+        ]);
+        let printed: toml::Table =
+            toml::from_str(&toml::to_string(&config).expect("should print the config"))
+                .expect("should parse the printed config");
+        assert_eq!(
+            printed["config"]["enable-config-manager"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            printed["config"].get("config-manager-dry-run").is_none(),
+            "a value that is not a bool should not be printed"
+        );
     }
 
     #[test]
