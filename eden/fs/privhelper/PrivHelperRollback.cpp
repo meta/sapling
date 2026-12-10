@@ -13,7 +13,11 @@
 #include <sys/stat.h>
 #include <cerrno>
 
-#include "eden/fs/utils/LinuxKernelVersion.h"
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #endif
 
 namespace facebook::eden {
@@ -30,7 +34,15 @@ namespace {
 
 constexpr const char* kEdenSystemConfigDir{"/etc/eden"};
 #ifdef __linux__
-constexpr LinuxKernelVersion kMinPrivHelperHardeningKernelVersion{5, 8};
+#ifndef SYS_faccessat2
+#ifdef __NR_faccessat2
+#define SYS_faccessat2 __NR_faccessat2
+#elif defined(__x86_64__) || defined(__aarch64__)
+#define SYS_faccessat2 439
+#else
+#error "faccessat2 syscall number is required"
+#endif
+#endif
 #endif
 
 bool isRootControlledPath(const char* path, mode_t fileType) {
@@ -60,31 +72,30 @@ bool isRootControlledPath(const char* path, mode_t fileType) {
 }
 
 #ifdef __linux__
-bool isLinuxKernelTooOldForPrivHelperHardening() {
-  LinuxKernelVersion version;
-  try {
-    version = getRunningLinuxKernelVersion();
-  } catch (const std::exception& ex) {
-    XLOGF(
+bool lacksRequiredLinuxSyscalls() {
+  // An invalid mode is rejected before pathname lookup on supporting kernels.
+  const auto rc = syscall(SYS_faccessat2, -1, "", -1, 0);
+  if (rc != -1 || errno != ENOSYS) {
+    if (rc == -1 && errno != EINVAL) {
+      XLOGF(
+          WARNING,
+          "faccessat2 availability probe failed: {}; keeping hardened mount checks",
+          folly::errnoStr(errno));
+    }
+    return false;
+  }
+  // Seccomp can report ENOSYS for an implemented syscall.
+  if (prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 0 ||
+      prctl(PR_GET_SECCOMP, 0, 0, 0, 0) != 0) {
+    XLOG(
         WARNING,
-        "Cannot inspect Linux kernel version for privhelper hardening: {}",
-        ex.what());
+        "faccessat2 returned ENOSYS but process-state checks did not permit "
+        "automatic fallback; keeping hardened mount checks");
     return false;
   }
-
-  if (version.major > kMinPrivHelperHardeningKernelVersion.major ||
-      (version.major == kMinPrivHelperHardeningKernelVersion.major &&
-       version.minor >= kMinPrivHelperHardeningKernelVersion.minor)) {
-    return false;
-  }
-
-  XLOGF(
+  XLOG(
       WARNING,
-      "Disabling privhelper hardening because Linux kernel {}.{} is older than {}.{}",
-      version.major,
-      version.minor,
-      kMinPrivHelperHardeningKernelVersion.major,
-      kMinPrivHelperHardeningKernelVersion.minor);
+      "Disabling privhelper hardening because faccessat2 is unavailable");
   return true;
 }
 #endif
@@ -93,9 +104,11 @@ bool isLinuxKernelTooOldForPrivHelperHardening() {
 
 bool disablePrivHelperHardening() {
 #ifdef __linux__
-  // The hardened mount flow uses Linux syscalls through faccessat2, which was
-  // added in 5.8. Older kernels must use the legacy path-based flow.
-  if (isLinuxKernelTooOldForPrivHelperHardening()) {
+  // faccessat2 (Linux 5.8) is the newest syscall required by the hardened
+  // paths; openat2 (5.6) and the fd-based mount APIs (5.2) predate it.
+  // This is a proxy for the upstream-kernel baseline, not proof that every
+  // required syscall is available or permitted.
+  if (lacksRequiredLinuxSyscalls()) {
     return true;
   }
 #endif

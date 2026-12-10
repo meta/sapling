@@ -33,7 +33,6 @@ eden_add_library(eden_fs_privhelper_rollback
   DEPS
     Folly::folly_logging_logging
     Folly::folly_string
-    eden_fs_utils_linux_kernel_version
 )
 
 eden_add_library(eden_fs_privhelper_conn

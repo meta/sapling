@@ -51,7 +51,17 @@
 #include <sys/personality.h>
 #include <sys/prctl.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
+#ifndef SYS_faccessat2
+#ifdef __NR_faccessat2
+#define SYS_faccessat2 __NR_faccessat2
+#elif defined(__x86_64__) || defined(__aarch64__)
+#define SYS_faccessat2 439
+#else
+#error "faccessat2 syscall number is required"
+#endif
+#endif
 #include "eden/fs/privhelper/priority/LinuxMemoryPriority.h"
 #include "eden/fs/utils/MountInfoTable.h"
 #include "eden/fs/utils/Statmount.h"
@@ -198,7 +208,7 @@ TEST(PrivHelperOwnerTest, rollbackPreservesTheRealOwner) {
     }
   });
 }
-TEST(PrivHelperRollbackTest, uname26SelectsLegacyBehavior) {
+TEST(PrivHelperRollbackTest, uname26DoesNotDisableHardening) {
   runInRollbackTestChild([] {
     const auto original = personality(0xffffffffUL);
     if (original == -1 &&
@@ -230,14 +240,71 @@ TEST(PrivHelperRollbackTest, uname26SelectsLegacyBehavior) {
     struct utsname info{};
     ASSERT_EQ(0, uname(&info));
     ASSERT_TRUE(StringPiece{info.release}.startsWith("2.6."));
-    // FIXME: An unprivileged personality flag must not disable helper
-    // hardening.
-    EXPECT_TRUE(disablePrivHelperHardening());
+    EXPECT_FALSE(disablePrivHelperHardening());
 
     ASSERT_NE(-1, personality(baseline));
     EXPECT_FALSE(disablePrivHelperHardening());
   });
 }
+class PrivHelperFilteredProbeTest : public ::testing::TestWithParam<int> {};
+
+TEST_P(PrivHelperFilteredProbeTest, syscallErrorDoesNotSelectLegacyMode) {
+  const auto error = GetParam();
+  runInRollbackTestChild([error] {
+    if (disablePrivHelperHardening()) {
+      GTEST_SKIP() << "requires an enabled hardening baseline";
+    }
+    if (error == ENOSYS) {
+      const auto original = personality(0xffffffffUL);
+      if (original == -1 &&
+          (errno == EPERM || errno == EACCES || errno == EINVAL ||
+           errno == ENOSYS)) {
+        GTEST_SKIP() << "personality query is unavailable";
+      }
+      ASSERT_NE(-1, original) << folly::errnoStr(errno);
+      const auto changed =
+          personality(static_cast<unsigned long>(original) | UNAME26);
+      if (changed == -1 &&
+          (errno == EPERM || errno == EACCES || errno == EINVAL ||
+           errno == ENOSYS)) {
+        GTEST_SKIP() << "UNAME26 is unavailable";
+      }
+      ASSERT_NE(-1, changed) << folly::errnoStr(errno);
+    }
+
+    sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_faccessat2, 0, 1),
+        BPF_STMT(
+            BPF_RET | BPF_K, SECCOMP_RET_ERRNO | static_cast<uint32_t>(error)),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
+    const auto nnp = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    if (nnp == -1 && (errno == EPERM || errno == EACCES || errno == EINVAL)) {
+      GTEST_SKIP() << "no_new_privs is unavailable";
+    }
+    ASSERT_EQ(0, nnp) << folly::errnoStr(errno);
+    const auto installed = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program);
+    if (installed == -1 &&
+        (errno == EPERM || errno == EACCES || errno == EINVAL ||
+         errno == ENOSYS)) {
+      GTEST_SKIP() << "seccomp filters are unavailable";
+    }
+    ASSERT_EQ(0, installed) << folly::errnoStr(errno);
+
+    const auto rc = syscall(SYS_faccessat2, -1, "", -1, 0);
+    const auto actualError = errno;
+    ASSERT_EQ(-1, rc);
+    ASSERT_EQ(error, actualError);
+    EXPECT_FALSE(disablePrivHelperHardening());
+  });
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ProbeErrors,
+    PrivHelperFilteredProbeTest,
+    ::testing::Values(ENOSYS, EPERM, EACCES, EINVAL));
 #endif
 
 TEST(TccDisclaimKillswitch, presentWhenFileExists) {

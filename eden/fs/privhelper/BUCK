@@ -36,7 +36,6 @@ cpp_library(
     deps = [
         "fbsource//xplat/folly:string",
         "fbsource//xplat/folly/logging:logging",
-        "//eden/fs/utils:linux_kernel_version",
     ],
 )
 
