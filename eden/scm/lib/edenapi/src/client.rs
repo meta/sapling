@@ -1558,6 +1558,18 @@ impl SaplingRemoteApi for Client {
         Some(self.config().server_url.to_string())
     }
 
+    fn diagnostic_repo_url(&self) -> Option<String> {
+        if self.config().server_url.as_str().len() > 512 || self.repo_name().len() > 512 {
+            return None;
+        }
+        let mut url = self.build_url("").ok()?;
+        url.set_password(None).ok()?;
+        url.set_username("").ok()?;
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url.into())
+    }
+
     async fn health(&self) -> Result<ResponseMeta, SaplingRemoteApiError> {
         self.with_retry(|client| {
             async {
@@ -2678,6 +2690,7 @@ mod tests {
 
     use anyhow::Result;
 
+    use crate::api::SaplingRemoteApi;
     use crate::builder::HttpClientBuilder;
     use crate::client::json_error_message;
     use crate::client::split_into_batches;
@@ -2727,6 +2740,50 @@ mod tests {
             "https://example.com/repo_-.%20%21%40%23%24%25%20foo%20%F0%9F%92%A9%20bar/path";
         assert_eq!(&url, &expected);
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_diagnostic_repo_url_redacts_secrets_and_identifies_repo() -> Result<()> {
+        let client = HttpClientBuilder::new()
+            .repo_name("actual/repo +branch")
+            .server_url(
+                "https://user:password@example.com:8443/slapi/?token=secret#private".parse()?,
+            )
+            .build()?;
+        assert_eq!(
+            client.diagnostic_repo_url().as_deref(),
+            Some("https://example.com:8443/slapi/actual%2Frepo%20%2Bbranch/")
+        );
+        assert!(client.url().is_some_and(|url| url.contains("token=secret")));
+        Ok(())
+    }
+
+    #[test]
+    fn test_diagnostic_repo_url_caps_server_url_and_repo_name_independently() -> Result<()> {
+        let base = "https://example.com/";
+        for (server_bytes, repo_bytes, available) in [
+            (512, 1, true),
+            (513, 1, false),
+            (base.len(), 512, true),
+            (base.len(), 513, false),
+        ] {
+            let server = if server_bytes == base.len() {
+                base.to_owned()
+            } else {
+                format!("{base}{}/", "a".repeat(server_bytes - base.len() - 1))
+            };
+            let repo = "r".repeat(repo_bytes);
+            let client = HttpClientBuilder::new()
+                .repo_name(&repo)
+                .server_url(server.parse()?)
+                .build()?;
+            assert_eq!(
+                client.diagnostic_repo_url().is_some(),
+                available,
+                "server bytes: {server_bytes}, repo bytes: {repo_bytes}"
+            );
+        }
         Ok(())
     }
 

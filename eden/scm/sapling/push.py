@@ -4,11 +4,15 @@
 # GNU General Public License version 2.
 
 from collections import defaultdict
+from contextvars import ContextVar
 from enum import Enum
 from typing import Dict, List, Optional
 
+import bindings
+
 from . import edenapi_upload, error, hg, merge as mergemod, mutation, scmutil
 from .bookmarks import readremotenames, saveremotenames
+from .ext.extlib.phabricator import diffprops
 from .i18n import _, _n, _x, limititems
 from .node import bin, hex, nullhex, short
 
@@ -53,6 +57,93 @@ def get_edenapi_for_dest(repo, _dest):
         return None
 
 
+_slapi_push_in_progress = ContextVar("slapi_push_in_progress", default=False)
+_MAX_TRACE_UPLOAD_COMMITS = 16
+_MAX_TRACE_COMMIT_MESSAGE_BYTES = 64 * 1024
+_MAX_TRACE_UPLOAD_DIFF_BYTES = 256
+_MAX_TRACE_TARGET_BYTES = 512
+
+
+class _PushTrace:
+    def __init__(self, ui):
+        self.ui = ui
+        self.upload_count = 0
+        self.diff_numbers = ""
+        self.truncated = False
+
+    def capture_upload(self, changesets):
+        try:
+            self.upload_count = len(changesets)
+            self.truncated = self.upload_count > _MAX_TRACE_UPLOAD_COMMITS
+            budget = _MAX_TRACE_UPLOAD_DIFF_BYTES
+            diff_numbers = []
+            for _node, changeset in reversed(changesets[-_MAX_TRACE_UPLOAD_COMMITS:]):
+                try:
+                    message = changeset["message"]
+                    if len(message) > _MAX_TRACE_COMMIT_MESSAGE_BYTES:
+                        self.truncated = True
+                        continue
+                    diff = diffprops.parserevfromcommitmsg(message.decode())
+                except Exception:
+                    self.truncated = True
+                    continue
+                if not diff:
+                    continue
+                size = len(diff.encode()) + bool(diff_numbers)
+                if size > budget:
+                    self.truncated = True
+                    continue
+                budget -= size
+                diff_numbers.append(diff)
+            self.diff_numbers = ",".join(reversed(diff_numbers))
+        except Exception:
+            self.truncated = True
+            self.ui.debug("could not prepare SLAPI upload trace metadata\n")
+
+    def emit(self, edenapi, bookmark, head):
+        destination = "unavailable"
+        try:
+            url = edenapi.diagnostic_repo_url()
+            if url and _fits_trace_field(url):
+                destination = url
+        except Exception:
+            self.ui.debug("could not resolve the SLAPI push trace destination\n")
+
+        try:
+            annotate = bindings.clientinfo.annotate_trace
+            annotate("sl.push.slapi.requested_head", hex(head))
+            annotate(
+                "sl.push.slapi.requested_bookmark",
+                bookmark if bookmark and _fits_trace_field(bookmark) else "unavailable",
+            )
+            annotate("sl.push.slapi.requested_destination", destination)
+            annotate("sl.push.slapi.upload_commit_count", str(self.upload_count))
+            annotate("sl.push.slapi.upload_diff_numbers", self.diff_numbers or "none")
+            annotate(
+                "sl.push.slapi.upload_diff_numbers_truncated",
+                "true" if self.truncated else "false",
+            )
+        except Exception:
+            self.ui.debug("could not annotate the SLAPI push trace\n")
+
+
+def _fits_trace_field(value):
+    return (
+        len(value) <= _MAX_TRACE_TARGET_BYTES
+        and len(value.encode()) <= _MAX_TRACE_TARGET_BYTES
+    )
+
+
+def _push_trace_enabled(ui):
+    try:
+        return ui.configbool("push", "trace-edenapi-metadata") and ui.configbool(
+            "experimental", "enable-distributed-tracing"
+        )
+    except error.ConfigError:
+        ui.debug("invalid SLAPI push tracing configuration; skipping metadata\n")
+        return False
+
+
 def push(
     repo,
     dest,
@@ -63,9 +154,36 @@ def push(
     edenapi=None,
     force_plain=False,
 ):
-    """Push via EdenApi (HTTP)"""
-    ui = repo.ui
+    """Push via EdenApi (HTTP)."""
     edenapi = edenapi or get_edenapi_for_dest(repo, dest)
+    args = (repo, dest, head_node, remote_bookmark, force, opargs, edenapi, force_plain)
+    if not _push_trace_enabled(repo.ui) or _slapi_push_in_progress.get():
+        return _push(*args)
+
+    trace = _PushTrace(repo.ui)
+    token = _slapi_push_in_progress.set(True)
+    try:
+        result = _push(*args, trace=trace)
+        if not result:
+            trace.emit(edenapi, remote_bookmark, head_node)
+        return result
+    finally:
+        _slapi_push_in_progress.reset(token)
+
+
+def _push(
+    repo,
+    dest,
+    head_node,
+    remote_bookmark,
+    force,
+    opargs,
+    edenapi,
+    force_plain,
+    *,
+    trace=None,
+):
+    ui = repo.ui
     opargs = opargs or {}
 
     curr_bookmark_val = get_remote_bookmark_value(repo, edenapi, remote_bookmark, force)
@@ -80,7 +198,7 @@ def push(
         _("pushing rev %s to destination %s bookmark %s\n")
         % (short(head_node), edenapi.url(), remote_bookmark)
     )
-    upload_draft_nodes(repo, draft_nodes)
+    upload_draft_nodes(repo, draft_nodes, trace=trace)
 
     # create remote bookmark
     if curr_bookmark_val.node is None:
@@ -192,8 +310,13 @@ def check_no_noconflict_merges(repo, nodes):
         )
 
 
-def upload_draft_nodes(repo, draft_nodes):
-    uploaded, failed = edenapi_upload.uploadhgchangesets(repo, draft_nodes)
+def upload_draft_nodes(repo, draft_nodes, *, trace=None):
+    if trace is None:
+        uploaded, failed = edenapi_upload.uploadhgchangesets(repo, draft_nodes)
+    else:
+        uploaded, failed = edenapi_upload.uploadhgchangesets(
+            repo, draft_nodes, on_uploaded=trace.capture_upload
+        )
     if failed:
         raise error.Abort(
             _("failed to upload commits to server: {}").format(

@@ -205,7 +205,9 @@ def parentsfromctx(ctx):
         return None
 
 
-def uploadhgchangesets(repo, nodes, force=False, skipknowncheck=False):
+def uploadhgchangesets(
+    repo, nodes, force=False, skipknowncheck=False, *, on_uploaded=None
+):
     """Upload list of nodes via EdenApi Uploads protocol
 
     EdenApi Uploads API consists of the following:
@@ -234,7 +236,8 @@ def uploadhgchangesets(repo, nodes, force=False, skipknowncheck=False):
     If ``skipknowncheck`` is True (the default is False) the lookup check isn't performed to filter out already uploaded commits.
     Assumed it is known already that they are missing on the server.
 
-    Returns newly uploaded nodes and failed nodes.
+    Returns newly uploaded nodes and failed nodes. On complete success, the
+    optional observer receives the ordered, acknowledged changeset batch.
     """
 
     # Build a queue of commits to upload
@@ -339,4 +342,10 @@ def uploadhgchangesets(repo, nodes, force=False, skipknowncheck=False):
         for mut in mutations
     ]
 
-    return _uploadchangesets(repo, changesets, mutations)
+    if on_uploaded is None:
+        return _uploadchangesets(repo, changesets, mutations)
+
+    uploaded, failed = _uploadchangesets(repo, changesets, mutations)
+    if not failed:
+        on_uploaded(changesets)
+    return uploaded, failed

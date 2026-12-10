@@ -155,6 +155,10 @@ py_class!(pub class client |py| {
         Ok(self.inner(py).url())
     }
 
+    def diagnostic_repo_url(&self) -> PyResult<Option<String>> {
+        Ok(self.inner(py).diagnostic_repo_url())
+    }
+
     def health(&self) -> PyResult<PyDict> {
         self.inner(py).as_ref().health_py(py)
     }

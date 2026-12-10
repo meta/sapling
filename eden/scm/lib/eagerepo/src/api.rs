@@ -145,6 +145,12 @@ impl SaplingRemoteApi for EagerRepo {
         Some(format!("eager:{}", self.dir.display()))
     }
 
+    fn diagnostic_repo_url(&self) -> Option<String> {
+        // Use the repository identity, not its absolute local store path.
+        let name = self.dir.file_name()?.to_str()?;
+        Some(format!("eager:{}", repourl::encode_repo_name(name)))
+    }
+
     async fn health(&self) -> edenapi::Result<ResponseMeta> {
         Ok(default_response_meta())
     }

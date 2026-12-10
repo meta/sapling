@@ -105,6 +105,11 @@ pub trait SaplingRemoteApi: Send + Sync + 'static {
         None
     }
 
+    /// Repository URL for diagnostics, without credentials, query parameters or a fragment.
+    fn diagnostic_repo_url(&self) -> Option<String> {
+        None
+    }
+
     async fn health(&self) -> Result<ResponseMeta, SaplingRemoteApiError> {
         Err(SaplingRemoteApiError::NotSupported)
     }
