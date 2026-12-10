@@ -703,6 +703,7 @@ impl HgIdMutableDeltaStore for FileStore {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::collections::HashMap;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
@@ -775,6 +776,33 @@ mod tests {
                 results,
             };
             stream::once(async move { Ok(batch) }).boxed()
+        }
+    }
+
+    /// Answers each digest in a batch of its own, all ready at once, and fails
+    /// the request of the second.
+    struct OneBatchPerDigestCasClient(HashMap<CasDigest, Bytes>);
+
+    impl CasClient for OneBatchPerDigestCasClient {
+        fn fetch<'a>(
+            &'a self,
+            digests: &'a [CasDigest],
+            _digest_type: CasDigestType,
+        ) -> BoxStream<'a, Result<CasBatch>> {
+            // `unfold` panics if polled after its end, as a stream may.
+            stream::unfold(digests.iter().enumerate(), move |mut digests| async move {
+                let (index, digest) = digests.next()?;
+                let batch = if index == 1 {
+                    Err(anyhow!("injected CAS request failure"))
+                } else {
+                    Ok(CasBatch {
+                        backend_stats: Default::default(),
+                        results: vec![(*digest, Ok(Some(Blob::Bytes(self.0[digest].clone()))))],
+                    })
+                };
+                Some((batch, digests))
+            })
+            .boxed()
         }
     }
 
@@ -1152,6 +1180,66 @@ mod tests {
         assert_eq!(fetched.file_content()?.into_bytes(), content_bytes);
         assert!(!context.fetch_from_cas_attempted());
         assert_eq!(cas_client.fetch_count.load(Ordering::Relaxed), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_cas_batches_ready_together_are_all_processed() -> Result<()> {
+        let aux_dir = TempDir::new()?;
+        let aux_cache = Arc::new(AuxStore::new(
+            aux_dir.path(),
+            &BTreeMap::<&str, &str>::new(),
+            StoreType::Rotated,
+        )?);
+        let mut contents = HashMap::new();
+        let mut expected = HashMap::new();
+        let mut keys = Vec::new();
+        for i in 0..5 {
+            let content = Bytes::from(format!("content {i}\n"));
+            let mut aux_data = FileAuxData::from_content(&Blob::Bytes(content.clone()));
+            aux_data.file_header_metadata = Some(Bytes::new());
+            let key = Key::new(
+                RepoPathBuf::from_string(format!("file{i}.txt"))?,
+                HgId::from_hex(i.to_string().repeat(HgId::hex_len()).as_bytes())?,
+            );
+            aux_cache.put(key.hgid, &aux_data)?;
+            let digest = CasDigest {
+                hash: aux_data.blake3,
+                size: aux_data.total_size,
+            };
+            contents.insert(digest, content.clone());
+            expected.insert(key.clone(), content);
+            keys.push(key);
+        }
+        let mut store = FileStore::empty();
+        store.aux_cache = Some(aux_cache);
+        store.cas_manager = Some(Arc::new(
+            CasFetchManager::builder(Arc::new(OneBatchPerDigestCasClient(contents.clone())))
+                .build(),
+        ));
+
+        let found = store
+            .fetch(
+                FetchContext::new(FetchMode::AllowRemote),
+                keys,
+                FileAttributes::CONTENT,
+            )
+            .into_iter()
+            .filter_map(|result| result.ok())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found.len(),
+            4,
+            "every batch but the failed one is processed, though all five were ready at once"
+        );
+        for (key, file) in found {
+            assert_eq!(
+                file.file_content()?.into_bytes(),
+                expected[&key],
+                "{key} has its own content"
+            );
+        }
 
         Ok(())
     }

@@ -16,6 +16,7 @@ use async_runtime::block_on;
 use async_runtime::spawn_blocking;
 use async_runtime::stream_to_iter;
 use blob::Blob;
+use cas_client::CasBatch;
 use cas_client::CasDigest;
 use cas_client::CasDigestType;
 use cas_client::CasFetchManager;
@@ -23,9 +24,12 @@ use cas_client::CasFetchOutcome;
 use edenapi::SaplingRemoteApiError;
 use edenapi_types::FileResponse;
 use edenapi_types::FileSpec;
+use futures::FutureExt;
 use futures::StreamExt;
 use futures::TryFutureExt;
 use futures::stream;
+use futures::stream::BoxStream;
+use futures::stream::Fuse;
 use minibytes::Bytes;
 use progress_model::ProgressBar;
 use smallvec::SmallVec;
@@ -70,6 +74,10 @@ use crate::util;
 const FILE_CACHE_THRESHOLD: usize = 100;
 const REMOTE_PROCESS_BATCH_SIZE: usize = 32;
 const REMOTE_PROCESS_CONCURRENCY: usize = 4;
+/// Bytes of CAS results, by their digests' declared sizes, after which
+/// `fetch_cas` takes no more of the batches already waiting before it processes
+/// them: a request's worth at the default `cas.max-batch-bytes`.
+const REMOTE_PROCESS_READY_BYTES: u64 = 8 << 20;
 
 pub struct FetchState<'a> {
     common: CommonFetchState<'a, StoreFile>,
@@ -787,7 +795,7 @@ impl<'a> FetchState<'a> {
         }
 
         let digests: Vec<_> = digest_to_keys.keys().copied().collect();
-        let Some((guard, mut batches)) = cas_manager.fetch(&digests, CasDigestType::File) else {
+        let Some((guard, batches)) = cas_manager.fetch(&digests, CasDigestType::File) else {
             tracing::debug!(
                 target: "cas_client",
                 keys = keys_fetch_count,
@@ -805,27 +813,27 @@ impl<'a> FetchState<'a> {
         let start = Instant::now();
         let bar = ProgressBar::new_adhoc("CAS", digests.len() as u64, "files");
 
-        while let Some(batch) = block_on(batches.next()) {
-            requests += 1;
-            let batch = match batch {
-                Ok(batch) => batch,
-                Err(error) => {
-                    healthy = false;
-                    errors += 1;
-                    tracing::warn!(
-                        target: "cas_client",
-                        ?error,
-                        "CAS batch fetch failed; falling back to EdenAPI"
-                    );
-                    continue;
-                }
-            };
-            self.metrics.cas_backend.update(&batch.backend_stats);
+        let mut batches = batches.fuse();
+        while let Some(ready) = block_on(Self::next_ready_batches(&mut batches)) {
+            let mut files_to_process = Vec::new();
+            for batch in ready {
+                requests += 1;
+                let batch = match batch {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        healthy = false;
+                        errors += 1;
+                        tracing::warn!(
+                            target: "cas_client",
+                            ?error,
+                            "CAS batch fetch failed; falling back to EdenAPI"
+                        );
+                        continue;
+                    }
+                };
+                self.metrics.cas_backend.update(&batch.backend_stats);
 
-            let files_to_process = batch
-                .results
-                .into_iter()
-                .filter_map(|(digest, result)| {
+                let files = batch.results.into_iter().filter_map(|(digest, result)| {
                     bar.increase_position(1);
                     let Some(keys) = pending.remove(&digest) else {
                         healthy = false;
@@ -860,8 +868,9 @@ impl<'a> FetchState<'a> {
                             None
                         }
                     }
-                })
-                .collect::<Vec<_>>();
+                });
+                files_to_process.extend(files);
+            }
 
             let file_cache = self.file_cache.clone();
             let ignore_result = self.fctx.mode().ignore_result();
@@ -957,6 +966,34 @@ impl<'a> FetchState<'a> {
             duration = ?elapsed,
             "CAS file fetch completed"
         );
+    }
+
+    /// The next batch of CAS results and the batches already waiting behind it,
+    /// until they hold enough results to fill every processing slot, or
+    /// `REMOTE_PROCESS_READY_BYTES`. Never waits for more. A call that takes the
+    /// last batches sees the stream end, and the next call polls it again, so it
+    /// must be fused.
+    async fn next_ready_batches(
+        batches: &mut Fuse<BoxStream<'_, Result<CasBatch>>>,
+    ) -> Option<Vec<Result<CasBatch>>> {
+        let size = |batch: &Result<CasBatch>| {
+            batch.as_ref().map_or((0, 0), |batch| {
+                let bytes = batch.results.iter().map(|(digest, _)| digest.size).sum();
+                (batch.results.len(), bytes)
+            })
+        };
+        let mut ready = vec![batches.next().await?];
+        let (mut count, mut bytes) = size(&ready[0]);
+        while count < REMOTE_PROCESS_BATCH_SIZE * REMOTE_PROCESS_CONCURRENCY
+            && bytes < REMOTE_PROCESS_READY_BYTES
+            && let Some(Some(batch)) = batches.next().now_or_never()
+        {
+            let (more, more_bytes) = size(&batch);
+            count += more;
+            bytes += more_bytes;
+            ready.push(batch);
+        }
+        Some(ready)
     }
 
     fn process_cas_file(
@@ -1260,5 +1297,45 @@ impl Drop for FetchState<'_> {
         self.flush_to_indexedlog();
 
         self.common.results(std::mem::take(&mut self.errors), false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A batch of `count` results of `size` bytes each.
+    fn batch(count: usize, size: u64) -> Result<CasBatch> {
+        let results = (0..count)
+            .map(|_| {
+                let digest = CasDigest {
+                    hash: [0; 32].into(),
+                    size,
+                };
+                (digest, Ok(None))
+            })
+            .collect();
+        Ok(CasBatch {
+            backend_stats: Default::default(),
+            results,
+        })
+    }
+
+    #[test]
+    fn takes_ready_batches_until_every_processing_slot_or_a_requests_worth_of_bytes() {
+        let taken = |batches: Vec<Result<CasBatch>>| {
+            let mut batches = stream::iter(batches).boxed().fuse();
+            block_on(FetchState::next_ready_batches(&mut batches)).map_or(0, |ready| ready.len())
+        };
+        assert_eq!(
+            taken((0..20).map(|_| batch(13, 1_000)).collect()),
+            10,
+            "small results: batches until they hold 128 results, one for every processing slot"
+        );
+        assert_eq!(
+            taken((0..20).map(|_| batch(2, 1 << 20)).collect()),
+            4,
+            "large results: batches until they hold 8 MiB, about what one request holds"
+        );
     }
 }
