@@ -7,12 +7,7 @@ oncall("sapling")
 buck_genrule(
     name = "gen_offsets.rs",
     out = "offsets.rs",
-    cmd = select({
-        "DEFAULT": "$(exe_target //eden/scm/lib/backtrace-python/offset-probe:offset-codegen) > $OUT",
-        # HACK: pythonXY.DLL not in PATH could fail remote execution.
-        # Reported at https://fburl.com/workplace/3ep6oilj
-        "ovr_config//os:windows": "set PATH=C:\\tools\\fb-python\\fb-python312;%PATH% && $(exe_target //eden/scm/lib/backtrace-python/offset-probe:offset-codegen) > $OUT",
-    }),
+    cmd = "$(exe_target //eden/scm/lib/backtrace-python/offset-probe:offset-codegen) > $OUT",
     # Force execution platform to match target platform so the probed offsets
     # are correct for the target OS and architecture.
     exec_compatible_with = exec_compatible_with_target(),
