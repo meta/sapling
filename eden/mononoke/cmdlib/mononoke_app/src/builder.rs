@@ -7,6 +7,7 @@
 
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::exit;
 use std::sync::Arc;
@@ -47,6 +48,7 @@ use environment::MononokeEnvironment;
 use fbinit::FacebookInit;
 use megarepo_config::MegarepoConfigsArgs;
 use megarepo_config::MononokeMegarepoConfigsOptions;
+use permission_checker::AclFileReloader;
 use permission_checker::AclProvider;
 #[cfg(not(fbcode_build))]
 use permission_checker::DefaultAclProvider;
@@ -334,7 +336,7 @@ impl MononokeAppBuilder {
 
         let env_args = EnvironmentArgs::from_arg_matches(&args)?;
         let config_mode = env_args.config_args.mode();
-        let mut env = self.build_environment(&runtime, env_args)?;
+        let (mut env, reloaders) = self.build_environment(&runtime, env_args)?;
 
         for (_type_id, ext) in extension_args.iter() {
             ext.environment_hook(&mut env)?;
@@ -355,6 +357,9 @@ impl MononokeAppBuilder {
             extension_args.into_iter().collect(),
         )?;
         if let Some(path) = &debug_socket_args.debug_socket {
+            if let Some(acl_file) = reloaders.acl_file {
+                app.serve_acl_reload(acl_file)?;
+            }
             app.serve_debug_commands(path)?;
         }
         Ok(app)
@@ -364,7 +369,7 @@ impl MononokeAppBuilder {
         &self,
         runtime: &Runtime,
         env_args: EnvironmentArgs,
-    ) -> Result<MononokeEnvironment> {
+    ) -> Result<(MononokeEnvironment, Reloaders)> {
         let EnvironmentArgs {
             blobstore_args,
             config_args,
@@ -443,8 +448,9 @@ impl MononokeAppBuilder {
 
         let remote_diff_options = remote_diff_args.into();
 
-        let acl_provider = create_acl_provider(self.fb, &acl_args, runtime, self.lazy_acl_provider)
-            .context("Failed to create ACL provider")?;
+        let (acl_provider, acl_file) =
+            create_acl_provider(self.fb, &acl_args, runtime, self.lazy_acl_provider)
+                .context("Failed to create ACL provider")?;
 
         let commit_graph_options = commit_graph_args.into();
 
@@ -455,7 +461,7 @@ impl MononokeAppBuilder {
             runtime.handle().clone(),
         )?;
 
-        Ok(MononokeEnvironment {
+        let env = MononokeEnvironment {
             fb: self.fb,
             scuba_sample_builder,
             warm_bookmarks_cache_scuba_sample_builder,
@@ -479,8 +485,15 @@ impl MononokeAppBuilder {
             derivation_queue_namespace: derivation_queue_args.derivation_queue_namespace,
             use_pipeline_zelos_config: derivation_queue_args.use_pipeline_zelos_config,
             redaction_disabled: disable_redaction,
-        })
+        };
+        Ok((env, Reloaders { acl_file }))
     }
+}
+
+/// What can re-read the sources of the environment on request, for reloads.
+struct Reloaders {
+    /// The ACL file, when ACLs come from one.
+    acl_file: Option<AclFileReloader>,
 }
 
 /// Whether ShardManager or a local shard file assigns the job's repos: the flags
@@ -649,26 +662,36 @@ fn init_just_knobs_worker(
     }
 }
 
+/// The ACL provider, and a reloader for the ACL file when ACLs come from one.
 #[cfg(fbcode_build)]
 fn create_acl_provider(
     fb: FacebookInit,
     acl_args: &AclArgs,
     runtime: &Runtime,
     lazy_acl_provider: bool,
-) -> Result<Arc<dyn AclProvider>> {
+) -> Result<(Arc<dyn AclProvider>, Option<AclFileReloader>)> {
     if let Some(acl_file) = &acl_args.acl_file {
-        return InternalAclProvider::from_file(acl_file)
-            .with_context(|| format!("Failed to load ACLs from '{}'", acl_file.to_string_lossy()));
+        return acl_file_provider(acl_file);
     }
     let verifier = parse_access_checker_verifier(acl_args)?;
     if lazy_acl_provider {
-        return Ok(Arc::new(
-            permission_checker::AccessCheckerProvider::new_lazy(fb, verifier),
+        return Ok((
+            Arc::new(permission_checker::AccessCheckerProvider::new_lazy(
+                fb, verifier,
+            )),
+            None,
         ));
     }
-    runtime
+    let provider = runtime
         .block_on(permission_checker::AccessCheckerProvider::new(fb, verifier))
-        .context("Failed to create AccessCheckerProvider")
+        .context("Failed to create AccessCheckerProvider")?;
+    Ok((provider, None))
+}
+
+fn acl_file_provider(acl_file: &Path) -> Result<(Arc<dyn AclProvider>, Option<AclFileReloader>)> {
+    let (provider, reloader) = InternalAclProvider::from_file_with_reloader(acl_file)
+        .with_context(|| format!("Failed to load ACLs from '{}'", acl_file.to_string_lossy()))?;
+    Ok((provider, Some(reloader)))
 }
 
 #[cfg(fbcode_build)]
@@ -684,16 +707,17 @@ fn parse_access_checker_verifier(acl_args: &AclArgs) -> Result<infrasec_authoriz
     })
 }
 
+/// The ACL provider, and a reloader for the ACL file when ACLs come from one.
 #[cfg(not(fbcode_build))]
 fn create_acl_provider(
     fb: FacebookInit,
     acl_args: &AclArgs,
     _runtime: &Runtime,
     _lazy_acl_provider: bool,
-) -> Result<Arc<dyn AclProvider>> {
+) -> Result<(Arc<dyn AclProvider>, Option<AclFileReloader>)> {
     if let Some(acl_file) = &acl_args.acl_file {
-        return InternalAclProvider::from_file(acl_file)
-            .with_context(|| format!("Failed to load ACLs from '{}'", acl_file.to_string_lossy()));
+        return acl_file_provider(acl_file);
     }
-    DefaultAclProvider::new(fb).context("Failed to create DefaultAclProvider")
+    let provider = DefaultAclProvider::new(fb).context("Failed to create DefaultAclProvider")?;
+    Ok((provider, None))
 }

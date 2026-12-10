@@ -56,6 +56,7 @@ use mononoke_configs::MononokeConfigs;
 #[allow(unused)]
 use mononoke_macros::mononoke;
 use mononoke_types::RepositoryId;
+use permission_checker::AclFileReloader;
 use redactedblobstore::RedactedBlobstoreConfig;
 use redactedblobstore::RedactionConfigBlobstore;
 use repo_blobstore::RepoBlobstore;
@@ -65,6 +66,7 @@ use repos::MononokeService;
 use running::ShutdownGracePeriod;
 use running::run_until_terminated;
 use scuba_ext::MononokeScubaSampleBuilder;
+use serde_json::json;
 use services::Fb303Service;
 use sql_ext::facebook::MysqlOptions;
 use stats::prelude::*;
@@ -86,6 +88,8 @@ use crate::args::RepoBlobstoreArgs;
 use crate::args::SourceAndTargetRepoArgs;
 use crate::debug_socket;
 use crate::debug_socket::DebugCommands;
+use crate::debug_socket::DebugRegistration;
+use crate::debug_socket::ReloadError;
 use crate::extension::AppExtension;
 use crate::extension::AppExtensionArgsBox;
 use crate::extension::BoxedAppExtensionArgs;
@@ -113,6 +117,8 @@ pub struct MononokeApp {
     debug_commands: DebugCommands,
     /// Whether `--debug-socket` serves `debug_commands`.
     serves_debug_commands: bool,
+    /// Keeps the reloads the app serves itself registered.
+    reloads: Vec<DebugRegistration>,
 }
 
 impl BaseApp for MononokeApp {
@@ -153,6 +159,7 @@ impl MononokeApp {
             quiescing: Arc::new(AtomicBool::new(false)),
             debug_commands: DebugCommands::default(),
             serves_debug_commands: false,
+            reloads: Vec::new(),
         })
     }
 
@@ -181,6 +188,27 @@ impl MononokeApp {
     pub(crate) fn serve_debug_commands(&mut self, path: &Path) -> Result<()> {
         debug_socket::serve(path, self.debug_commands.clone(), &self.env.runtime)?;
         self.serves_debug_commands = true;
+        Ok(())
+    }
+
+    /// Serves the `acls` reload, which re-reads the ACL file and reports the
+    /// hash of the content in use, for the life of the app.
+    pub(crate) fn serve_acl_reload(&mut self, reloader: AclFileReloader) -> Result<()> {
+        let reloader = Arc::new(reloader);
+        let reload = self.debug_commands.register_reload("acls", move || {
+            let reloader = reloader.clone();
+            async move {
+                let state = mononoke::spawn_blocking(move || reloader.reload())
+                    .await
+                    .context("The ACL file reload stopped")?;
+                let hash = json!({ "hash": state.hash });
+                match state.rejected {
+                    None => Ok(hash),
+                    Some(error) => Err(ReloadError::with_state(error, hash)),
+                }
+            }
+        })?;
+        self.reloads.push(reload);
         Ok(())
     }
 
