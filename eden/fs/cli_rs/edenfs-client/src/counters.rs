@@ -748,7 +748,7 @@ impl EdenFsClient {
     pub async fn get_regex_counters(&self, arg_regex: &str) -> Result<BTreeMap<String, i64>> {
         self.with_thrift(|thrift| {
             (
-                thrift.getRegexCounters(arg_regex),
+                thrift.monitor.getRegexCounters(arg_regex),
                 EdenThriftMethod::GetRegexCounters,
             )
         })
@@ -760,7 +760,7 @@ impl EdenFsClient {
     pub async fn get_selected_counters(&self, keys: &[String]) -> Result<BTreeMap<String, i64>> {
         self.with_thrift(|thrift| {
             (
-                thrift.getSelectedCounters(keys),
+                thrift.monitor.getSelectedCounters(keys),
                 EdenThriftMethod::GetSelectedCounters,
             )
         })
@@ -770,14 +770,14 @@ impl EdenFsClient {
     }
 
     pub async fn get_counters(&self) -> Result<BTreeMap<String, i64>> {
-        self.with_thrift(|thrift| (thrift.getCounters(), EdenThriftMethod::GetCounters))
+        self.with_thrift(|thrift| (thrift.monitor.getCounters(), EdenThriftMethod::GetCounters))
             .await
             .with_context(|| "failed to get counters")
             .map_err(EdenFsError::from)
     }
 
     pub async fn get_counter(&self, key: &str) -> Result<i64> {
-        self.with_thrift(|thrift| (thrift.getCounter(key), EdenThriftMethod::GetCounter))
+        self.with_thrift(|thrift| (thrift.monitor.getCounter(key), EdenThriftMethod::GetCounter))
             .await
             .with_context(|| format!("failed to get counter for key {key}"))
             .map_err(EdenFsError::from)

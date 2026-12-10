@@ -5,6 +5,7 @@
  * GNU General Public License version 2.
  */
 
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,34 @@ use futures::future::BoxFuture;
 use futures::future::Shared;
 use thrift_streaming_clients::StreamingEdenService;
 
-pub type StreamingEdenFsThriftClient = Arc<dyn StreamingEdenService + Send + Sync + 'static>;
+#[cfg(fbcode_build)]
+pub(crate) type EdenFsMonitorClient = monitor_thriftclients::MonitorClient;
+#[cfg(not(fbcode_build))]
+pub(crate) type EdenFsMonitorClient = fb303_core_clients::BaseServiceClient;
+
+/// The Eden and Monitor clients returned by one connection.
+#[derive(Clone)]
+pub struct StreamingEdenFsThriftClient {
+    streaming: Arc<dyn StreamingEdenService + Send + Sync>,
+    pub(crate) monitor: EdenFsMonitorClient,
+}
+
+impl StreamingEdenFsThriftClient {
+    pub(crate) fn new(
+        streaming: Arc<dyn StreamingEdenService + Send + Sync>,
+        monitor: EdenFsMonitorClient,
+    ) -> Self {
+        Self { streaming, monitor }
+    }
+}
+
+impl Deref for StreamingEdenFsThriftClient {
+    type Target = dyn StreamingEdenService + Send + Sync;
+
+    fn deref(&self) -> &Self::Target {
+        self.streaming.as_ref()
+    }
+}
 pub type StreamingEdenFsThriftClientFuture =
     Shared<BoxFuture<'static, std::result::Result<StreamingEdenFsThriftClient, ConnectError>>>;
 

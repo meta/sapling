@@ -14,6 +14,7 @@ use std::time::Duration;
 use anyhow::Context;
 use edenfs_error::ConnectError;
 use futures::future::FutureExt;
+use monitor_thriftclients::make_Monitor_thriftclient;
 use thrift_streaming_thriftclients::make_StreamingEdenServiceExt_thriftclient;
 
 use crate::client::connector::StreamingEdenFsThriftClient;
@@ -33,7 +34,7 @@ pub fn connect(
         );
 
         // get future for the connection
-        let client: StreamingEdenFsThriftClient = make_StreamingEdenServiceExt_thriftclient!(
+        let client = make_StreamingEdenServiceExt_thriftclient!(
             fb,
             protocol = CompactProtocol,
             from_path = &socket_file,
@@ -44,7 +45,17 @@ pub fn connect(
         .with_context(|| "Unable to create an EdenFS streaming thrift client")
         .map_err(|e| ConnectError::ConnectionError(e.to_string()))?;
 
-        Ok(client)
+        let monitor = make_Monitor_thriftclient!(
+            fb,
+            from_path = &socket_file,
+            with_conn_timeout = conn_timeout.as_millis() as u32,
+            with_recv_timeout = recv_timeout.as_millis() as u32,
+            with_secure = false,
+        )
+        .with_context(|| "Unable to create an EdenFS Monitor thrift client")
+        .map_err(|e| ConnectError::ConnectionError(e.to_string()))?;
+
+        Ok(StreamingEdenFsThriftClient::new(client, monitor))
     })
     .map(|r| match r {
         Ok(r) => r,

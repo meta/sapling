@@ -548,3 +548,123 @@ mock! {
         ) -> BoxFuture<'static, Result<(DaemonInfo, BoxStream<'static, Result<EdenStartStatusUpdate, StreamStartStatusStreamError>>), StreamStartStatusError>>;
     }
 }
+
+#[cfg(fbcode_build)]
+impl monitor_thriftclients::Monitor for MockEdenFsService {
+    fn getCounters(
+        &self,
+    ) -> BoxFuture<
+        'static,
+        Result<BTreeMap<String, i64>, monitor_thriftclients::thrift::errors::GetCountersError>,
+    > {
+        <Self as BaseService>::getCounters(self)
+    }
+
+    fn getRegexCounters(
+        &self,
+        regex: &str,
+    ) -> BoxFuture<
+        'static,
+        Result<BTreeMap<String, i64>, monitor_thriftclients::thrift::errors::GetRegexCountersError>,
+    > {
+        <Self as BaseService>::getRegexCounters(self, regex)
+    }
+
+    fn getSelectedCounters(
+        &self,
+        keys: &[String],
+    ) -> BoxFuture<
+        'static,
+        Result<
+            BTreeMap<String, i64>,
+            monitor_thriftclients::thrift::errors::GetSelectedCountersError,
+        >,
+    > {
+        <Self as BaseService>::getSelectedCounters(self, keys)
+    }
+
+    fn getCounter(
+        &self,
+        key: &str,
+    ) -> BoxFuture<'static, Result<i64, monitor_thriftclients::thrift::errors::GetCounterError>>
+    {
+        <Self as BaseService>::getCounter(self, key)
+    }
+
+    fn getExportedValues(
+        &self,
+    ) -> BoxFuture<
+        'static,
+        Result<
+            BTreeMap<String, String>,
+            monitor_thriftclients::thrift::errors::GetExportedValuesError,
+        >,
+    > {
+        <Self as BaseService>::getExportedValues(self)
+    }
+
+    fn getSelectedExportedValues(
+        &self,
+        keys: &[String],
+    ) -> BoxFuture<
+        'static,
+        Result<
+            BTreeMap<String, String>,
+            monitor_thriftclients::thrift::errors::GetSelectedExportedValuesError,
+        >,
+    > {
+        <Self as BaseService>::getSelectedExportedValues(self, keys)
+    }
+
+    fn getRegexExportedValues(
+        &self,
+        regex: &str,
+    ) -> BoxFuture<
+        'static,
+        Result<
+            BTreeMap<String, String>,
+            monitor_thriftclients::thrift::errors::GetRegexExportedValuesError,
+        >,
+    > {
+        <Self as BaseService>::getRegexExportedValues(self, regex)
+    }
+
+    fn getExportedValue(
+        &self,
+        key: &str,
+    ) -> BoxFuture<
+        'static,
+        Result<String, monitor_thriftclients::thrift::errors::GetExportedValueError>,
+    > {
+        <Self as BaseService>::getExportedValue(self, key)
+    }
+
+    fn aliveSince(
+        &self,
+    ) -> BoxFuture<'static, Result<i64, monitor_thriftclients::thrift::errors::AliveSinceError>>
+    {
+        <Self as BaseService>::aliveSince(self)
+    }
+
+    fn getMemoryUsage(
+        &self,
+    ) -> BoxFuture<'static, Result<i64, monitor_thriftclients::thrift::errors::GetMemoryUsageError>>
+    {
+        unimplemented!("getMemoryUsage is not mocked on MockEdenFsService")
+    }
+
+    fn getPid(
+        &self,
+    ) -> BoxFuture<'static, Result<i64, monitor_thriftclients::thrift::errors::GetPidError>> {
+        unimplemented!("getPid is not mocked on MockEdenFsService")
+    }
+
+    fn getCommandLine(
+        &self,
+    ) -> BoxFuture<
+        'static,
+        Result<String, monitor_thriftclients::thrift::errors::GetCommandLineError>,
+    > {
+        unimplemented!("getCommandLine is not mocked on MockEdenFsService")
+    }
+}

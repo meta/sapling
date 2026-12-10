@@ -18,11 +18,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use edenfs_error::ConnectAndRequestError;
 use edenfs_error::HasErrorHandlingStrategy;
+#[cfg(not(fbcode_build))]
+use fb303_core_clients::BaseService as MonitorService;
 use futures::future::BoxFuture;
 use futures::future::FutureExt;
 use futures::stream;
 use futures::stream::BoxStream;
 use futures::stream::StreamExt;
+#[cfg(fbcode_build)]
+use monitor_thriftclients::Monitor as MonitorService;
+use thrift_streaming_clients::StreamingEdenService;
 pub use thrift_thriftclients::EdenService;
 
 use crate::client::Client;
@@ -41,8 +46,11 @@ pub struct MockThriftClient {
 }
 
 impl MockThriftClient {
-    pub fn set_thrift_service(&mut self, client: StreamingEdenFsThriftClient) {
-        self.thrift_service = Some(client);
+    pub fn set_thrift_service<C>(&mut self, client: Arc<C>)
+    where
+        C: StreamingEdenService + MonitorService + Send + Sync + 'static,
+    {
+        self.thrift_service = Some(StreamingEdenFsThriftClient::new(client.clone(), client));
     }
 }
 

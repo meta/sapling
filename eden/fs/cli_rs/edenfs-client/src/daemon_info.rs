@@ -58,7 +58,7 @@ impl EdenFsClient {
         let timeout = timeout.unwrap_or(Duration::from_secs(3));
         let build_info = self.with_thrift_with_timeouts(Some(timeout), None, |thrift| {
             (
-                thrift.getRegexExportedValues("^build_.*"),
+                thrift.monitor.getRegexExportedValues("^build_.*"),
                 EdenThriftMethod::GetRegexExportedValues,
             )
         });

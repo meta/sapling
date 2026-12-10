@@ -14,6 +14,7 @@ rust_library(
                     "fbsource//third-party/rust:tokio-io-timeout",
                     "//common/rust/shed/fbthrift_ext:socket",
                     "//common/rust/shed/tokio-uds-compat:tokio-uds-compat",
+                    "//fb303/thrift:fb303_core-rust-clients",
                 ],
             },
             "oss_dependencies_override": {
@@ -54,6 +55,7 @@ rust_library(
         "//common/rust/cpe:cpe",
         "//common/rust/shed/fbinit:fbinit",
         "//common/rust/shed/futures_stats:futures_stats",
+        "//common/thrift/thrift:monitor-rust-thriftclients",
         "//eden/fs/cli_rs/edenfs-core:edenfs-core",
         "//eden/fs/cli_rs/edenfs-error:edenfs-error",
         "//eden/fs/cli_rs/edenfs-utils:edenfs-utils",
