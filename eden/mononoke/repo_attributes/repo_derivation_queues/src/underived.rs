@@ -177,13 +177,6 @@ fn blocked_changesets(
     ddm: &DerivedDataManager,
     derived_data_type: DerivableType,
 ) -> Vec<ChangesetId> {
-    if !justknobs::eval(
-        "scm/mononoke:build_underived_batched_graph_reject_blocked_ancestors",
-        None,
-        Some(ddm.repo_name()),
-    ) {
-        return Vec::new();
-    }
     let derived_data_config = &ddm.repo_config().derived_data_config;
     derived_data_config
         .blocked_derivation

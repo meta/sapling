@@ -34,7 +34,6 @@
     "scm/mononoke:enable_sqlblob_generation_rows_on_every_shard": true,
     "scm/mononoke:derived_data_tailer_skip_pipeline_types": true,
     "scm/mononoke:derivation_queue_evict_sync_after_dep_delete": false,
-    "scm/mononoke:build_underived_batched_graph_reject_blocked_ancestors": false,
     "scm/mononoke:derivation_queue_read_priority_queue": false,
     "scm/mononoke:derivation_queue_write_priority_queue": false,
     "scm/mononoke:disable_hooks_on_plain_push": false,
