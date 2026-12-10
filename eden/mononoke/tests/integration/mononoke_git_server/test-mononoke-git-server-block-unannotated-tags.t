@@ -4,60 +4,24 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
+#require git
 
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
-  $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ GIT_REPO_SUBMODULE="${TESTTMP}/origin/repo-submodule-git"
-  $ GIT_REPO="${TESTTMP}/repo-git"
+#include "lib-git-tagged-repo-setup.t"
 
-  $ cat >> repos/repo/server.toml <<EOF
-  > [[bookmarks]]
-  > regex=".*"
-  > [[bookmarks.hooks]]
-  > hook_name="block_unannotated_tags"
-  > [[hooks]]
-  > name="block_unannotated_tags"
-  > config_json='{}'
-  > EOF
-
-# Setup git repository
-  $ mkdir -p "$GIT_REPO_ORIGIN"
-  $ cd "$GIT_REPO_ORIGIN"
-  $ git init -q
-  $ echo "this is file1" > file1
-  $ git add file1
-  $ git commit -qam "Add file1"
-  $ old_head=$(git rev-parse HEAD)
-  $ git tag -a -m"new tag" first_tag
-  $ echo "this is file2" > file2
-  $ git add file2
-  $ git commit -qam "Add file2"
-  $ git tag -a empty_tag -m ""
-  $ cd "$TESTTMP"
-  $ git clone "$GIT_REPO_ORIGIN"
-  Cloning into 'repo-git'...
-  done.
-
-# Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
-
-# Start up the Mononoke Git Service
-  $ mononoke_git_service
-# Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
-
-# Add some new commits to the cloned repo and push it to remote
+  $ monolode config set -R repo \
+  >   'repo_config.hook_definitions={"block_unannotated_tags": {"options_json": "{}"}}' \
+  >   'repo_config.bookmark_rules={"all": {"includes": [{"regex": ".*"}], "hooks": {"block_unannotated_tags": true}}}'
+  set repo_config.hook_definitions in the RepoSpec for repo
+  set repo_config.bookmark_rules in the RepoSpec for repo
+  $ monolode start git
+  git server is up at * (pid *) (glob)
+  $ monolode clone repo repo 2>/dev/null
   $ cd repo
-  $ git tag completely_new_tag
 
 # Push unannotated tag - should fail
-  $ git_client push origin completely_new_tag
+  $ git tag completely_new_tag
+  $ git push origin completely_new_tag
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
    ! [remote rejected] completely_new_tag -> completely_new_tag (hooks failed:
     block_unannotated_tags for e8615d6f149b876be0a2f30a1c5bf0c42bf8e136: The un-annotated tag "tags/completely_new_tag" is not allowed in this repository.
@@ -69,6 +33,6 @@
 
 # Push annotated tag - should succeed
   $ git tag -a -m "note" completely_new_annotated_tag
-  $ git_client push origin completely_new_annotated_tag
+  $ git push origin completely_new_annotated_tag
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
    * [new tag]         completely_new_annotated_tag -> completely_new_annotated_tag

@@ -4,61 +4,26 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
+#debugruntest-compatible
+#require git
 
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
-  $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ GIT_REPO_SUBMODULE="${TESTTMP}/origin/repo-submodule-git"
-  $ GIT_REPO="${TESTTMP}/repo-git"
+#include "lib-git-tagged-repo-setup.t"
 
-  $ cat >> repos/repo/server.toml <<EOF
-  > [[bookmarks]]
-  > regex=".*"
-  > [[bookmarks.hooks]]
-  > hook_name="limit_tag_updates"
-  > [[hooks]]
-  > name="limit_tag_updates"
-  > config_json='{}'
-  > EOF
-
-# Setup git repository
-  $ mkdir -p "$GIT_REPO_ORIGIN"
-  $ cd "$GIT_REPO_ORIGIN"
-  $ git init -q
-  $ echo "this is file1" > file1
-  $ git add file1
-  $ git commit -qam "Add file1"
-  $ old_head=$(git rev-parse HEAD)
-  $ git tag -a -m"new tag" first_tag
-  $ echo "this is file2" > file2
-  $ git add file2
-  $ git commit -qam "Add file2"
-  $ git tag -a empty_tag -m ""
-  $ cd "$TESTTMP"
-  $ git clone "$GIT_REPO_ORIGIN"
-  Cloning into 'repo-git'...
-  done.
-
-# Import it into Mononoke
-  $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO" --derive-hg --generate-bookmarks full-repo
-
-# Set Mononoke as the Source of Truth
-  $ set_mononoke_as_source_of_truth_for_git
-
-# Start up the Mononoke Git Service
-  $ mononoke_git_service
-# Clone the Git repo from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git
-
-# Add some new commits to the cloned repo and push it to remote
+  $ monolode config set -R repo \
+  >   'repo_config.hook_definitions={"limit_tag_updates": {"options_json": "{}"}}' \
+  >   'repo_config.bookmark_rules={"all": {"includes": [{"regex": ".*"}], "hooks": {"limit_tag_updates": true}}}'
+  set repo_config.hook_definitions in the RepoSpec for repo
+  set repo_config.bookmark_rules in the RepoSpec for repo
+  $ monolode start git
+  git server is up at * (pid *) (glob)
+  $ monolode clone repo repo 2>/dev/null
   $ cd repo
+
+# Recreate first_tag on the latest commit: the hook rejects the moved tag, but
+# the forced update of empty_tag (the same tag object) goes through
   $ git tag -a -f -m "recreated tag still called first_tag" first_tag
   Updated tag 'first_tag' (was 8963e1f)
-
-# Push the tag on a new commit
-  $ git_client push --tags --force
+  $ git push --tags --force
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
    + e8615d6...fb02ed0 empty_tag -> empty_tag (forced update)
    ! [remote rejected] first_tag -> first_tag (hooks failed:

@@ -4,19 +4,21 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
-  $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
-  $ GIT_REPO="${TESTTMP}/repo-git"
+#debugruntest-compatible
+#require git
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
 
 # Setup git repository
-  $ mkdir -p "$GIT_REPO_ORIGIN"
+  $ GIT_REPO_ORIGIN="$TESTTMP/origin/repo-git"
+  $ git init -q "$GIT_REPO_ORIGIN"
   $ cd "$GIT_REPO_ORIGIN"
-  $ git init -q
   $ echo "this is root level README file. this is root level README file. this is root level README file" > README.md
   $ echo "assume that this is root level bootstrap script. assume that this is root level bootstrap script. assume that this is root level bootstrap script" > bootstrap.sh
-  $ echo "this is the license file, everyone can use this code. this is the license file, everyone can use this code. this is the license file, everyone can use this code" > LICENSE.md  
+  $ echo "this is the license file, everyone can use this code. this is the license file, everyone can use this code. this is the license file, everyone can use this code" > LICENSE.md
   $ git add .
   $ git commit -qam "Added root level information"
   $ git tag -a -m "new tag" first_tag
@@ -51,39 +53,75 @@
 
 # Import it into Mononoke
   $ cd "$TESTTMP"
-  $ quiet gitimport "$GIT_REPO_ORIGIN" --derive-hg --generate-bookmarks full-repo
+  $ gitimport -R repo --log-level WARN "$GIT_REPO_ORIGIN" --generate-bookmarks full-repo
+  $ monolode start git
+  git server is up at * (pid *) (glob)
 
-# Start up the Mononoke Git Service
-  $ mononoke_git_service
-
-# Perform a sparse checkout of the repo with blobless clone
-  $ cd "$TESTTMP"
-  $ git clone --filter=blob:none --no-checkout file://"$GIT_REPO_ORIGIN"
-  Cloning into 'repo-git'...
-  $ cd $GIT_REPO
-# Inform git that we are interested only in the top level directory and files. This will download objects ondemand from server
+# As a reference, a sparse checkout of a blobless clone of the original repo.
+# Git fetches the blobs it checks out on demand. `git ls-files -t` marks
+# materialized files H and skipped ones S.
+  $ git clone -q --filter=blob:none --no-checkout file://"$GIT_REPO_ORIGIN" local
+  $ cd local
   $ git sparse-checkout init --cone
-  $ git checkout -q master_bookmark
-# Get the count of files which are materialized on disk as part of this checkout
-  $ find . -path "./.git" -prune -o -type f | wc -l
-  4
-# Expand the scope of the sparse checkout to include the client/android directory as well. This will download objects ondemand from server
+  $ git checkout -q main
+  $ git ls-files -t
+  H LICENSE.md
+  H README.md
+  H bootstrap.sh
+  S client/README.md
+  S client/android/main.java
+  S client/ios/main.swift
+  S service/common/lib.rs
+  S service/handlers/main.rs
+  S service/routing/route.rs
+  S web/README.md
+  S web/browser/script.js
+  S web/stylesheets/design.css
   $ git sparse-checkout set client/android
-# Get the count of files with this expanded sparse checkout
-  $ find . -path "./.git" -prune -o -type f | wc -l
-  6
+  $ git ls-files -t
+  H LICENSE.md
+  H README.md
+  H bootstrap.sh
+  H client/README.md
+  H client/android/main.java
+  S client/ios/main.swift
+  S service/common/lib.rs
+  S service/handlers/main.rs
+  S service/routing/route.rs
+  S web/README.md
+  S web/browser/script.js
+  S web/stylesheets/design.css
 
-# Perform a sparse checkout of the repo with blobless clone from Mononoke
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git --filter=blob:none --no-checkout
-  $ cd $REPONAME
-# Inform git that we are interested only in the top level directory and files. This will download objects ondemand from server
+# The same from Mononoke
+  $ cd "$TESTTMP"
+  $ monolode clone repo repo -- --filter=blob:none --no-checkout 2>/dev/null
+  $ cd repo
   $ git sparse-checkout init --cone
-  $ git_client checkout -q master_bookmark 2>/dev/null
-# Get the count of files which are materialized on disk as part of this checkout
-  $ find . -path "./.git" -prune -o -type f | wc -l
-  4
-# Expand the scope of the sparse checkout to include the client/android directory as well. This will download objects ondemand from server
-  $ git_client sparse-checkout set client/android 2>/dev/null
-# Get the count of files with this expanded sparse checkout
-  $ find . -path "./.git" -prune -o -type f | wc -l
-  6
+  $ git checkout -q main 2>/dev/null
+  $ git ls-files -t
+  H LICENSE.md
+  H README.md
+  H bootstrap.sh
+  S client/README.md
+  S client/android/main.java
+  S client/ios/main.swift
+  S service/common/lib.rs
+  S service/handlers/main.rs
+  S service/routing/route.rs
+  S web/README.md
+  S web/browser/script.js
+  S web/stylesheets/design.css
+  $ git sparse-checkout set client/android 2>/dev/null
+  $ git ls-files -t
+  H LICENSE.md
+  H README.md
+  H bootstrap.sh
+  H client/README.md
+  H client/android/main.java
+  S client/ios/main.swift
+  S service/common/lib.rs
+  S service/handlers/main.rs
+  S service/routing/route.rs
+  S web/README.md
+  S web/browser/script.js
+  S web/stylesheets/design.css
