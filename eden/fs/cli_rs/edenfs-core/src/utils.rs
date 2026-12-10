@@ -123,8 +123,11 @@ pub fn get_etc_eden_dir(etc_eden_dir_override: &Option<PathBuf>) -> PathBuf {
 
 pub fn get_home_dir(home_dir_override: &Option<PathBuf>) -> Option<PathBuf> {
     if let Some(home_dir) = home_dir_override {
-        Some(home_dir.clone())
-    } else {
-        dirs::home_dir()
+        return Some(home_dir.clone());
     }
+    #[cfg(windows)]
+    if let Some(profile) = env::var_os("USERPROFILE").filter(|path| !path.is_empty()) {
+        return Some(PathBuf::from(profile));
+    }
+    dirs::home_dir()
 }

@@ -45,6 +45,19 @@ rust_binary(
 )
 
 python_unittest(
+    name = "test_config",
+    srcs = ["tests/test_config.py"],
+    env = {"EDENFSCTL": "$(location :edenfsctl)"},
+    labels = ci.labels(
+        ci.linux(),
+        ci.mac(ci.aarch64()),
+        ci.windows(),
+    ),
+    network_access = network_access_utils.none(),
+    deps = ["fbsource//third-party/pypi/toml:toml"],
+)
+
+python_unittest(
     name = "test_exit",
     srcs = ["tests/test_exit.py"],
     env = {"EDENFSCTL": "$(location :edenfsctl)"},
