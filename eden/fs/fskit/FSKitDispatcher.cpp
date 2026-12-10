@@ -16,4 +16,14 @@ FSKitDispatcher::FSKitDispatcher(EdenStatsPtr stats)
 
 FSKitDispatcher::~FSKitDispatcher() = default;
 
+ImmediateFuture<std::optional<FSKitDispatcher::LookupRes>>
+FSKitDispatcher::lookupIfExists(
+    InodeNumber dir,
+    PathComponent name,
+    const ObjectFetchContextPtr& context) {
+  return lookup(dir, std::move(name), context).thenValue([](LookupRes&& found) {
+    return std::optional<LookupRes>{std::move(found)};
+  });
+}
+
 } // namespace facebook::eden

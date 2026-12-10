@@ -332,6 +332,30 @@ ImmediateFuture<FSKitDispatcher::LookupRes> FSKitDispatcherImpl::lookup(
       });
 }
 
+ImmediateFuture<std::optional<FSKitDispatcher::LookupRes>>
+FSKitDispatcherImpl::lookupIfExists(
+    InodeNumber dir,
+    PathComponent name,
+    const ObjectFetchContextPtr& context) {
+  return inodeMap_->lookupTreeInode(dir, context)
+      .thenValue([name = std::move(name),
+                  context = context.copy()](const TreeInodePtr& inode) mutable {
+        auto childFut = inode->getOrLoadNamedChildIfExists(name, context);
+        return std::move(childFut).thenValue(
+            [context = std::move(context)](
+                std::optional<TreeInode::NamedChild>&& child)
+                -> ImmediateFuture<std::optional<LookupRes>> {
+              if (!child) {
+                return std::optional<LookupRes>{};
+              }
+              return statFoundChild(std::move(*child), context)
+                  .thenValue([](LookupRes&& found) {
+                    return std::optional<LookupRes>{std::move(found)};
+                  });
+            });
+      });
+}
+
 ImmediateFuture<std::string> FSKitDispatcherImpl::readlink(
     InodeNumber ino,
     const ObjectFetchContextPtr& context) {

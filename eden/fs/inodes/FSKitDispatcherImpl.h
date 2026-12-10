@@ -36,6 +36,11 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       PathComponent name,
       const ObjectFetchContextPtr& context) override;
 
+  ImmediateFuture<std::optional<LookupRes>> lookupIfExists(
+      InodeNumber dir,
+      PathComponent name,
+      const ObjectFetchContextPtr& context) override;
+
   ImmediateFuture<std::string> readlink(
       InodeNumber ino,
       const ObjectFetchContextPtr& context) override;

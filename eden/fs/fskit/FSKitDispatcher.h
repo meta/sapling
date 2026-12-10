@@ -76,6 +76,16 @@ class FSKitDispatcher {
       PathComponent name,
       const ObjectFetchContextPtr& context) = 0;
 
+  /**
+   * lookup(), except that an implementation may report a missing name as
+   * std::nullopt instead of an ENOENT error. Other errors are still errors.
+   * The default forwards to lookup().
+   */
+  virtual ImmediateFuture<std::optional<LookupRes>> lookupIfExists(
+      InodeNumber dir,
+      PathComponent name,
+      const ObjectFetchContextPtr& context);
+
   virtual ImmediateFuture<std::string> readlink(
       InodeNumber ino,
       const ObjectFetchContextPtr& context) = 0;

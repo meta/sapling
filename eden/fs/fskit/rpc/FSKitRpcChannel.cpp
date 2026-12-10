@@ -1585,14 +1585,17 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleLookup(
   const auto message =
       parseMessage<fskit::rpc::v1::LookupRequest>(request.payload);
   return dispatcher_
-      ->lookup(
+      ->lookupIfExists(
           requireInode(message.parent_inode()),
           PathComponent{message.name()},
           ObjectFetchContext::getNullContext())
       .thenValue(
           [this, requested = message.name()](
-              FSKitDispatcher::LookupRes&& child) -> Reply {
-            const auto& [inode, attributes, storedName] = child;
+              std::optional<FSKitDispatcher::LookupRes>&& child) -> Reply {
+            if (!child) {
+              return Reply{.error = ENOENT};
+            }
+            const auto& [inode, attributes, storedName] = *child;
             try {
               fskit::rpc::v1::LookupResponse response;
               *response.mutable_attributes() = makeAttributes(attributes);

@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <fb303/ServiceData.h>
@@ -854,6 +855,9 @@ struct FSKitDispatcherImplTest : ::testing::Test {
     mount.setMountProtocol(MountProtocol::FSKIT);
     FakeTreeBuilder builder;
     builder.setFile("file.txt", kContents);
+    builder.setFile("dir/file.txt", kContents);
+    builder.setFile("restricted/file.txt", kContents);
+    builder.setDirIsRestricted("restricted");
     mount.initialize(builder);
     dispatcher =
         std::make_unique<FSKitDispatcherImpl>(mount.getEdenMount().get());
@@ -867,6 +871,15 @@ struct FSKitDispatcherImplTest : ::testing::Test {
             ObjectFetchContext::getNullContext())
         .get(0ms)
         .ino;
+  }
+
+  std::optional<FSKitDispatcher::LookupRes> lookupIfExists(
+      InodeNumber dir,
+      std::string_view name) {
+    return dispatcher
+        ->lookupIfExists(
+            dir, PathComponent{name}, ObjectFetchContext::getNullContext())
+        .get(0ms);
   }
 
   // The extension's reference lifecycle that produces this call order: FSKit
@@ -1041,6 +1054,32 @@ TEST_F(FSKitDispatcherAppleDoubleTest, renameRejectsNamesTheOverlayDiscards) {
   EXPECT_TRUE(mount.hasFileAt("report"));
   EXPECT_FALSE(mount.hasFileAt("._report"));
   dispatcher->reclaim(ino, 1);
+}
+
+TEST_F(FSKitDispatcherImplTest, lookupIfExistsReportsMissingNameAsEmpty) {
+  EXPECT_FALSE(lookupIfExists(kRootNodeId, "missing").has_value());
+
+  auto found = lookupIfExists(kRootNodeId, "file.txt");
+  ASSERT_TRUE(found.has_value());
+  auto file = mount.getFileInode("file.txt"_relpath);
+  EXPECT_EQ(file->getNodeId(), found->ino);
+  EXPECT_EQ(1u, file->debugGetFsRefcount());
+}
+
+TEST_F(FSKitDispatcherImplTest, lookupIfExistsResolvesDotEdenOutsideRoot) {
+  auto dir = mount.getTreeInode("dir"_relpath)->getNodeId();
+  auto found = lookupIfExists(dir, ".eden");
+  ASSERT_TRUE(found.has_value());
+  auto thisDir = mount.getInode(".eden/this-dir"_relpath);
+  EXPECT_EQ(thisDir->getNodeId(), found->ino);
+  EXPECT_EQ(".eden"_pc, found->name);
+}
+
+TEST_F(FSKitDispatcherImplTest, lookupIfExistsLeavesRestrictedDirToLookup) {
+  // A restricted directory rechecks permission before its entries are
+  // consulted, so a miss comes back as getOrLoadChild's error.
+  auto restricted = mount.getTreeInode("restricted"_relpath)->getNodeId();
+  EXPECT_THROW_ERRNO(lookupIfExists(restricted, "missing"), ENOENT);
 }
 
 } // namespace facebook::eden

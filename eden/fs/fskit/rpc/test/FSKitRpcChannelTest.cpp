@@ -133,18 +133,29 @@ class MetadataDispatcher final : public FSKitDispatcher {
       InodeNumber dir,
       PathComponent name,
       const ObjectFetchContextPtr& /*context*/) override {
-    if (dir == InodeNumber{1} && name == PathComponent{"pending"}) {
-      std::unique_lock lock{mutex_};
-      LookupRes found{InodeNumber{42}, child_, PathComponent{"pending"}};
-      lock.unlock();
-      return pending(std::move(found));
-    }
     if (dir != InodeNumber{1} ||
         (name != PathComponent{"child"} && name != PathComponent{"CHILD"})) {
       throw std::system_error(ENOENT, std::generic_category());
     }
     std::lock_guard guard{mutex_};
     return LookupRes{InodeNumber{42}, child_, PathComponent{"child"}};
+  }
+
+  ImmediateFuture<std::optional<LookupRes>> lookupIfExists(
+      InodeNumber dir,
+      PathComponent name,
+      const ObjectFetchContextPtr& context) override {
+    if (dir == InodeNumber{1} && name == PathComponent{"absent"}) {
+      return std::optional<LookupRes>{};
+    }
+    if (dir == InodeNumber{1} && name == PathComponent{"pending"}) {
+      std::unique_lock lock{mutex_};
+      std::optional found{
+          LookupRes{InodeNumber{42}, child_, PathComponent{"pending"}}};
+      lock.unlock();
+      return pending(std::move(found));
+    }
+    return FSKitDispatcher::lookupIfExists(dir, std::move(name), context);
   }
 
   ImmediateFuture<std::string> readlink(
@@ -498,7 +509,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
   }
 
   // getattr(), readlink(), read() and write() of kPendingInode, and a
-  // lookup() of "pending" in the root, are pending calls. A call's
+  // lookupIfExists() of "pending" in the root, are pending calls. A call's
   // index is its position in the order the calls were made, from 0. It keeps
   // that index after it is completed.
   //
@@ -1310,6 +1321,22 @@ TEST_F(FSKitRpcChannelTest, metadataOperationsAndBatchedReclaim) {
       makeFrame(
           fskit::rpc::Opcode::Reclaim, 0, reclaimRequest.SerializeAsString()));
   EXPECT_TRUE(dispatcher_->waitForReclaim(42, 1));
+}
+
+TEST_F(FSKitRpcChannelTest, lookupOfMissingNameRepliesEnoent) {
+  completeHello();
+
+  fskit::rpc::v1::LookupRequest lookupRequest;
+  lookupRequest.set_parent_inode(1);
+  lookupRequest.set_name("absent");
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Lookup, 11, lookupRequest.SerializeAsString()));
+  auto lookupFrame = readResponse(clientSocket_.fd());
+  EXPECT_EQ(11, lookupFrame.header.requestId);
+  EXPECT_EQ(ENOENT, lookupFrame.header.error);
+  EXPECT_TRUE(lookupFrame.payload.empty());
 }
 
 TEST_F(FSKitRpcChannelTest, reclaimWhileDispatchThreadsAreBusy) {
