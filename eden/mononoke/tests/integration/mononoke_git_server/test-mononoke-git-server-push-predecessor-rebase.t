@@ -4,58 +4,42 @@
 # GNU General Public License found in the LICENSE file in the root
 # directory of this source tree.
 
+#debugruntest-compatible
+#require git jq
+
 # Test: git rebase predecessor headers survive the full pipeline:
 # Meta git client -> git push -> Mononoke git server -> SCS API (commit_git_mutation_history)
 
-  $ . "${TEST_FIXTURES}/library.sh"
-  $ . "${TEST_FIXTURES}/library-meta-git-predecessor.sh"
-  $ REPOTYPE="blob_files"
-  $ setup_common_config $REPOTYPE
-
-Start services, clone, and seed with a base commit
-  $ mononoke_git_service
-  $ set_mononoke_as_source_of_truth_for_git
-  $ start_and_wait_for_scs_server
-  $ GIT_REPO="${TESTTMP}/repo-git"
-  $ quiet git_client clone $MONONOKE_GIT_SERVICE_BASE_URL/$REPONAME.git "$GIT_REPO"
-  $ cd "$GIT_REPO"
-  $ mgit config commit.recordPredecessor true
-  $ echo "base" > file.txt
-  $ mgit add file.txt
-  $ mgit commit -qam "base commit"
-  $ git_client push origin master_bookmark
-  To https://*/repos/git/ro/repo.git (glob)
-   * [new branch]      master_bookmark -> master_bookmark
-  $ wait_for_git_bookmark_create refs/heads/master_bookmark
+#include "lib-git-predecessor-setup.t"
 
 Create a branch with a feature commit
-  $ mgit checkout -qb feature_branch
+  $ git checkout -qb feature_branch
   $ echo "feature work" > feature.txt
-  $ mgit add feature.txt
-  $ mgit commit -qam "feature commit"
-  $ FEATURE_ORIG=$(mgit rev-parse HEAD)
+  $ git add feature.txt
+  $ git commit -qam "feature commit"
+  $ FEATURE_ORIG=$(git rev-parse HEAD)
 
-Add a commit on master to create divergence
-  $ mgit checkout -q master_bookmark
-  $ echo "master update" > master.txt
-  $ mgit add master.txt
-  $ mgit commit -qam "master update"
+Add a commit on main to create divergence
+  $ git checkout -q main
+  $ echo "main update" > main.txt
+  $ git add main.txt
+  $ git commit -qam "main update"
 
-Rebase feature onto master
-  $ mgit checkout -q feature_branch
-  $ mgit rebase master_bookmark
+Rebase feature onto main
+  $ git checkout -q feature_branch
+  $ git rebase main
   Rebasing (1/1)* (glob)
   Successfully rebased and updated refs/heads/feature_branch.
-  $ FEATURE_REBASED=$(mgit rev-parse HEAD)
+  $ FEATURE_REBASED=$(git rev-parse HEAD)
 
 Verify predecessor headers locally
-  $ mgit cat-file -p HEAD | grep "^predecessor " | grep -q "$FEATURE_ORIG" && echo "local predecessor matches original"
+  $ git cat-file -p HEAD | grep "^predecessor " | grep -q "$FEATURE_ORIG" && echo "local predecessor matches original"
   local predecessor matches original
-  $ mgit cat-file -p HEAD | grep "^predecessor-op"
+  $ git cat-file -p HEAD | grep "^predecessor-op"
   predecessor-op rebase
 
 Push and verify via commit_git_mutation_history SCS endpoint
-  $ quiet git_client push origin master_bookmark feature_branch --force
+  $ git push -q origin main feature_branch --force
   $ scs_mutation "$FEATURE_REBASED" | grep "predecessors:" | grep -q "$FEATURE_ORIG" && echo "predecessor matches original feature commit"
   predecessor matches original feature commit
   $ scs_mutation "$FEATURE_REBASED" | grep "op:"
@@ -63,40 +47,40 @@ Push and verify via commit_git_mutation_history SCS endpoint
 
 -- Multi-commit stack rebase: each commit tracks its own predecessor --
 
-  $ mgit checkout -q master_bookmark
-  $ mgit checkout -qb stack_branch
+  $ git checkout -q main
+  $ git checkout -qb stack_branch
   $ echo "stack1" > stack1.txt
-  $ mgit add stack1.txt
-  $ mgit commit -qam "stack commit 1"
-  $ STACK1_ORIG=$(mgit rev-parse HEAD)
+  $ git add stack1.txt
+  $ git commit -qam "stack commit 1"
+  $ STACK1_ORIG=$(git rev-parse HEAD)
   $ echo "stack2" > stack2.txt
-  $ mgit add stack2.txt
-  $ mgit commit -qam "stack commit 2"
-  $ STACK2_ORIG=$(mgit rev-parse HEAD)
+  $ git add stack2.txt
+  $ git commit -qam "stack commit 2"
+  $ STACK2_ORIG=$(git rev-parse HEAD)
 
-Create divergence on master
-  $ mgit checkout -q master_bookmark
-  $ echo "more master" > master2.txt
-  $ mgit add master2.txt
-  $ mgit commit -qam "master divergence"
+Create divergence on main
+  $ git checkout -q main
+  $ echo "more main" > main2.txt
+  $ git add main2.txt
+  $ git commit -qam "main divergence"
 
 Rebase the 2-commit stack
-  $ mgit checkout -q stack_branch
-  $ mgit rebase master_bookmark
+  $ git checkout -q stack_branch
+  $ git rebase main
   Rebasing (1/2)* (glob)
   Rebasing (2/2)* (glob)
   Successfully rebased and updated refs/heads/stack_branch.
-  $ STACK2_REBASED=$(mgit rev-parse HEAD)
-  $ STACK1_REBASED=$(mgit rev-parse HEAD^)
+  $ STACK2_REBASED=$(git rev-parse HEAD)
+  $ STACK1_REBASED=$(git rev-parse HEAD^)
 
 Verify each commit in the stack has its own predecessor
-  $ mgit cat-file -p HEAD | grep "^predecessor " | grep -q "$STACK2_ORIG" && echo "top commit predecessor matches"
+  $ git cat-file -p HEAD | grep "^predecessor " | grep -q "$STACK2_ORIG" && echo "top commit predecessor matches"
   top commit predecessor matches
-  $ mgit cat-file -p HEAD^ | grep "^predecessor " | grep -q "$STACK1_ORIG" && echo "bottom commit predecessor matches"
+  $ git cat-file -p HEAD^ | grep "^predecessor " | grep -q "$STACK1_ORIG" && echo "bottom commit predecessor matches"
   bottom commit predecessor matches
 
 Push and verify both via SCS
-  $ quiet git_client push origin master_bookmark stack_branch --force
+  $ git push -q origin main stack_branch --force
   $ scs_mutation "$STACK2_REBASED" | grep "predecessors:" | grep -q "$STACK2_ORIG" && echo "SCS: top commit predecessor matches"
   SCS: top commit predecessor matches
   $ scs_mutation "$STACK2_REBASED" | grep "op:"
