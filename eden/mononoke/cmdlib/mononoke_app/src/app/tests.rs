@@ -50,6 +50,35 @@ fn blocking_failures_serves_all_includes_deep() {
     );
 }
 
+#[mononoke::test]
+fn reload_bookmarks_without_a_cache_is_ok() {
+    assert_eq!(
+        reload_bookmarks(&BookmarkCacheKind::Disabled, true).expect("nothing to wait for"),
+        serde_json::json!({"cache": "disabled"})
+    );
+}
+
+#[mononoke::test]
+fn reload_bookmarks_with_a_cache_fails() {
+    let Err(ReloadError { error, state }) = reload_bookmarks(&BookmarkCacheKind::Local, true)
+    else {
+        panic!("waiting for a warm bookmarks cache is not supported");
+    };
+    assert!(
+        format!("{error:#}").contains("--disable-bookmark-cache-warming"),
+        "the error says how to reload: {error:#}"
+    );
+    assert_eq!(state, Some(serde_json::json!({"cache": "local"})));
+
+    let Err(ReloadError { error, .. }) = reload_bookmarks(&BookmarkCacheKind::Local, false) else {
+        panic!("waiting for a warm bookmarks cache is not supported");
+    };
+    assert!(
+        !format!("{error:#}").contains("--disable-bookmark-cache-warming"),
+        "a binary without the flag is not told to pass it: {error:#}"
+    );
+}
+
 // No blocking failures -> Ok (nothing this task serves failed to parse).
 #[mononoke::test]
 fn decision_empty_is_ok() {

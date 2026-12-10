@@ -36,6 +36,7 @@ use clap::ArgMatches;
 use clap::Error as ClapError;
 use clap::FromArgMatches;
 use context::CoreContext;
+use environment::BookmarkCacheKind;
 use environment::MononokeEnvironment;
 use facet::AsyncBuildable;
 use fbinit::FacebookInit;
@@ -86,6 +87,7 @@ use crate::args::MultiRepoArgs;
 use crate::args::RepoArg;
 use crate::args::RepoBlobstoreArgs;
 use crate::args::SourceAndTargetRepoArgs;
+use crate::args::WarmBookmarksCacheExtension;
 use crate::debug_socket;
 use crate::debug_socket::DebugCommands;
 use crate::debug_socket::DebugRegistration;
@@ -207,6 +209,17 @@ impl MononokeApp {
                     Some(error) => Err(ReloadError::with_state(error, hash)),
                 }
             }
+        })?;
+        self.reloads.push(reload);
+        Ok(())
+    }
+
+    /// Serves the `bookmarks` reload for the life of the app.
+    pub(crate) fn serve_bookmarks_reload(&mut self) -> Result<()> {
+        let cache_kind = self.env.bookmark_cache_options.cache_kind.clone();
+        let can_disable = self.extension_args::<WarmBookmarksCacheExtension>().is_ok();
+        let reload = self.debug_commands.register_reload("bookmarks", move || {
+            std::future::ready(reload_bookmarks(&cache_kind, can_disable))
         })?;
         self.reloads.push(reload);
         Ok(())
@@ -1203,6 +1216,28 @@ impl MononokeApp {
         }
         Ok(())
     }
+}
+
+/// Reloads bookmarks, which repos read straight from the bookmarks store unless
+/// a warm bookmarks cache is enabled. Waiting for one to catch up is not
+/// supported, so the reload fails when one is.
+/// `can_disable`: the binary takes `--disable-bookmark-cache-warming`.
+fn reload_bookmarks(
+    cache_kind: &BookmarkCacheKind,
+    can_disable: bool,
+) -> Result<serde_json::Value, ReloadError> {
+    let cache = match cache_kind {
+        BookmarkCacheKind::Disabled => return Ok(json!({ "cache": "disabled" })),
+        BookmarkCacheKind::Local => "local",
+        BookmarkCacheKind::Remote(_) => "remote",
+    };
+    let error = anyhow!("Waiting for a {cache} warm bookmarks cache to catch up is not supported");
+    let error = if can_disable {
+        error.context("Disable the cache with --disable-bookmark-cache-warming")
+    } else {
+        error
+    };
+    Err(ReloadError::with_state(error, json!({ "cache": cache })))
 }
 
 /// Parse failures that must block startup: repos this task serves at boot

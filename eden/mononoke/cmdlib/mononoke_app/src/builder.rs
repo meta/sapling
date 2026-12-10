@@ -360,6 +360,7 @@ impl MononokeAppBuilder {
             if let Some(acl_file) = reloaders.acl_file {
                 app.serve_acl_reload(acl_file)?;
             }
+            app.serve_bookmarks_reload()?;
             app.serve_debug_commands(path)?;
         }
         Ok(app)
