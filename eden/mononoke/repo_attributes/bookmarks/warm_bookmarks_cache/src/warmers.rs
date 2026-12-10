@@ -75,14 +75,14 @@ pub fn create_public_phase_warmer(_ctx: &CoreContext, phases: ArcPhases) -> Warm
             async move {
                 let client_correlator =
                     ctx.client_request_info().map(|cri| cri.correlator.as_str());
-                tracing::info!(
+                tracing::debug!(
                     changeset = %cs_id,
                     client_correlator = ?client_correlator,
                     "phases warmer: calling add_reachable_as_public"
                 );
                 let start = std::time::Instant::now();
                 phases.add_reachable_as_public(ctx, vec![cs_id]).await?;
-                tracing::info!(
+                tracing::debug!(
                     changeset = %cs_id,
                     elapsed_ms = start.elapsed().as_millis() as u64,
                     client_correlator = ?client_correlator,
@@ -98,7 +98,7 @@ pub fn create_public_phase_warmer(_ctx: &CoreContext, phases: ArcPhases) -> Warm
         cloned!(phases);
         async move {
             let client_correlator = ctx.client_request_info().map(|cri| cri.correlator.as_str());
-            tracing::info!(
+            tracing::debug!(
                 changeset = %cs_id,
                 client_correlator = ?client_correlator,
                 "phases is_warm: calling get_cached_public"
@@ -106,7 +106,7 @@ pub fn create_public_phase_warmer(_ctx: &CoreContext, phases: ArcPhases) -> Warm
             let start = std::time::Instant::now();
             let maybe_public = phases.get_cached_public(ctx, vec![cs_id]).await?;
             let elapsed_ms = start.elapsed().as_millis();
-            tracing::info!(
+            tracing::debug!(
                 changeset = %cs_id,
                 elapsed_ms = elapsed_ms as u64,
                 is_public = maybe_public.contains(&cs_id),
