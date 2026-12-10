@@ -16,6 +16,7 @@ rust_library(
     },
     test_deps = [
         "fbsource//third-party/rust:maplit",
+        "fbsource//third-party/rust:tokio",
         "//common/rust/shed/fbinit:fbinit-tokio",
         "//common/rust/shed/sorted_vector_map:sorted_vector_map",
         "//eden/mononoke/common/metadata:metadata",

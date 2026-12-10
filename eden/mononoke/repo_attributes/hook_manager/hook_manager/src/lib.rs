@@ -470,32 +470,27 @@ pub trait ChangesetHook: Send + Sync {
         log_only: bool,
         bypass_by_cs: Arc<HashMap<ChangesetId, BypassDecision>>,
     ) -> HooksOutcome<'cs> {
-        HooksOutcome::Individual(
-            changesets
-                .into_iter()
-                .map(|cs| {
-                    let bypass = bypass_by_cs
-                        .get(&cs.get_changeset_id())
-                        .cloned()
-                        .unwrap_or_default();
-                    self.run_hook(
-                        ctx,
-                        repo,
-                        bookmark,
-                        cs,
-                        cross_repo_push_source,
-                        push_authored_by,
-                        purpose,
-                        maybe_pushvars,
-                        hook_name,
-                        scuba.clone(),
-                        log_only,
-                        bypass,
-                    )
-                    .boxed()
-                })
-                .collect(),
-        )
+        HooksOutcome::Individual(Box::new(changesets.into_iter().map(move |cs| {
+            let bypass = bypass_by_cs
+                .get(&cs.get_changeset_id())
+                .cloned()
+                .unwrap_or_default();
+            self.run_hook(
+                ctx,
+                repo,
+                bookmark,
+                cs,
+                cross_repo_push_source,
+                push_authored_by,
+                purpose,
+                maybe_pushvars,
+                hook_name,
+                scuba.clone(),
+                log_only,
+                bypass,
+            )
+            .boxed()
+        })))
     }
 }
 

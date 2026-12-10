@@ -584,9 +584,14 @@ impl HookManager {
     }
 }
 
+/// Runs of one hook, each created only when the runner pulls it, so the
+/// runner holds no more runs than it polls at once.
+pub type HookRuns<'a> =
+    Box<dyn Iterator<Item = BoxFuture<'a, Result<HookOutcome, Error>>> + Send + 'a>;
+
 pub enum HooksOutcome<'a> {
-    Individual(Vec<BoxFuture<'a, Result<HookOutcome, Error>>>),
-    Batched(Vec<BoxFuture<'a, Result<HookOutcome, Error>>>),
+    Individual(HookRuns<'a>),
+    Batched(HookRuns<'a>),
 }
 
 impl<'a> HooksOutcome<'a> {
@@ -596,7 +601,7 @@ impl<'a> HooksOutcome<'a> {
             Self::Batched(_) => true,
         }
     }
-    fn into_inner(self) -> Vec<BoxFuture<'a, Result<HookOutcome, Error>>> {
+    fn into_inner(self) -> HookRuns<'a> {
         match self {
             Self::Individual(x) => x,
             Self::Batched(x) => x,
@@ -645,7 +650,7 @@ impl<'a> HookInstance<'a> {
                 // For files, the instance is specific to a changeset, so batching on changesets
                 // doesn't make much sense
                 // This should never be called
-                HooksOutcome::Individual(Vec::new())
+                HooksOutcome::Individual(Box::new(std::iter::empty()))
             }
             Self::Changeset(hook) => hook.run_hook_on_many_changesets(
                 ctx,
@@ -849,45 +854,41 @@ impl Hook {
                     log_only,
                     bypass_by_cs,
                 ),
-            Self::File(hook, _, _) => HooksOutcome::Individual(
-                changesets
-                    .iter()
-                    .flat_map(|cs| {
-                        cloned!(mut scuba);
-                        // One changeset's decision is reused across all of its
-                        // per-path file-hook rows.
-                        let bypass = bypass_by_cs
-                            .get(&cs.get_changeset_id())
-                            .cloned()
-                            .unwrap_or_default();
-                        cs.simplified_file_changes()
-                            .map(move |(path, change)| {
-                                HookInstance::File(&**hook, path, change)
-                                    .run_hook(
-                                        ctx,
-                                        repo,
-                                        bookmark,
-                                        hook_name,
-                                        scuba.clone(),
-                                        cs,
-                                        cross_repo_push_source,
-                                        push_authored_by,
-                                        purpose,
-                                        None,
-                                        maybe_pushvars,
-                                        log_only,
-                                        bypass.clone(),
-                                    )
-                                    .boxed()
-                            })
-                            .collect::<Vec<_>>()
+            Self::File(hook, _, _) => {
+                HooksOutcome::Individual(Box::new(changesets.into_iter().flat_map(move |cs| {
+                    // One changeset's decision is reused across all of its
+                    // per-path file-hook rows.
+                    let bypass = bypass_by_cs
+                        .get(&cs.get_changeset_id())
+                        .cloned()
+                        .unwrap_or_default();
+                    let scuba = scuba.clone();
+                    cs.simplified_file_changes().map(move |(path, change)| {
+                        let run = HookInstance::File(&**hook, path, change).run_hook(
+                            ctx,
+                            repo,
+                            bookmark,
+                            hook_name,
+                            scuba.clone(),
+                            cs,
+                            cross_repo_push_source,
+                            push_authored_by,
+                            purpose,
+                            None,
+                            maybe_pushvars,
+                            log_only,
+                            bypass.clone(),
+                        );
+                        #[cfg(test)]
+                        let run = crate::tests::track_live_run(run);
+                        run.boxed()
                     })
-                    .collect(),
-            ),
+                })))
+            }
             Self::Bookmark(..) =>
             /* Not a changeset or file hook */
             {
-                HooksOutcome::Individual(Vec::new())
+                HooksOutcome::Individual(Box::new(std::iter::empty()))
             }
         }
     }

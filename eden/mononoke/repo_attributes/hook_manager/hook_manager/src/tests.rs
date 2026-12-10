@@ -10,6 +10,7 @@ mod bypass;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -310,6 +311,41 @@ impl FileHook for IsSymLinkMatchingFileHook {
 
 fn is_symlink_matching_file_hook(is_symlink: bool) -> Box<dyn FileHook> {
     Box::new(IsSymLinkMatchingFileHook { is_symlink })
+}
+
+tokio::task_local! {
+    /// The file-hook runs that exist at once in the task it is set for.
+    static LIVE_RUNS: Arc<LiveRuns>;
+}
+
+#[derive(Default)]
+struct LiveRuns {
+    live: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+struct LiveRun(Arc<LiveRuns>);
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Counts `run` in the current task's `LIVE_RUNS` from its creation until it
+/// is dropped.
+pub(crate) fn track_live_run<F: Future>(run: F) -> impl Future<Output = F::Output> {
+    let guard = LIVE_RUNS
+        .try_with(|runs| {
+            let live = runs.live.fetch_add(1, Ordering::SeqCst) + 1;
+            runs.peak.fetch_max(live, Ordering::SeqCst);
+            LiveRun(runs.clone())
+        })
+        .ok();
+    async move {
+        let _guard = guard;
+        run.await
+    }
 }
 
 async fn setup_hook_manager(
@@ -852,4 +888,71 @@ async fn test_file_hook_is_symlink(fb: FacebookInit) {
         },
     };
     run_file_hooks(ctx, "bm1", hooks, bookmarks, regexes, expected).await;
+}
+
+fn changeset_with_files(count: usize) -> BonsaiChangeset {
+    BonsaiChangesetMut {
+        author: "Jeremy Fitzhardinge <jsgf@fb.com>".to_string(),
+        author_date: DateTime::from_timestamp(1584887580, 0).expect("Getting timestamp"),
+        message: "This is a commit message".to_string(),
+        file_changes: (0..count)
+            .map(|i| {
+                (
+                    to_mpath(&format!("dir{}/file_{}", i % 100, i)),
+                    FileChange::tracked(ONES_CTID, FileType::Regular, 1, None, GitLfs::FullContent),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    }
+    .freeze()
+    .expect("Created changeset")
+}
+
+#[mononoke::fbinit_test]
+async fn test_file_hook_runs_created_as_needed(fb: FacebookInit) {
+    let ctx = CoreContext::test_mock(fb);
+    let hook_names = ["hook1", "hook2", "hook3"];
+    let bookmarks = hashmap! {
+        "bm1".to_string() => hook_names.iter().map(|name| name.to_string()).collect(),
+    };
+    let mut hook_manager = setup_hook_manager(ctx.fb, bookmarks, hashmap! {}).await;
+    for name in hook_names {
+        hook_manager.register_file_hook(
+            name,
+            always_accepting_file_hook(),
+            Default::default(),
+            BypassCheckers::new(),
+        );
+    }
+    let concurrency = justknobs::get_as::<usize>(
+        "scm/mononoke:bookmark_movement_changeset_hooks_individual_concurency",
+        Some("zoo"),
+    );
+
+    let runs = Arc::new(LiveRuns::default());
+    let outcomes = LIVE_RUNS
+        .scope(
+            runs.clone(),
+            hook_manager.run_changesets_hooks_for_bookmark(
+                &ctx,
+                &[changeset_with_files(20_000)],
+                &BookmarkKey::new("bm1").unwrap(),
+                None,
+                CrossRepoPushSource::NativeToThisRepo,
+                PushAuthoredBy::User,
+                HookExecutionPurpose::LandAttempt,
+                None,
+                LogOnlyRejections::Suppress,
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcomes.len(), 60_000);
+    let peak = runs.peak.load(Ordering::SeqCst);
+    assert!(
+        peak <= concurrency,
+        "{peak} file-hook runs existed at once; the runner polls {concurrency}"
+    );
 }
