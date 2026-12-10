@@ -27,6 +27,7 @@ pub(crate) mod knobs;
 pub(crate) mod logs;
 pub(crate) mod passthrough;
 pub(crate) mod port;
+pub(crate) mod source_of_truth;
 pub(crate) mod start;
 pub(crate) mod status;
 

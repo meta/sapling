@@ -13,9 +13,10 @@
   created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
   $ monolode create-repo repo --git
   created repo repo (id 1)
-  >>> import sqlite3
-  >>> db = sqlite3.connect(getenv("MONOLODE_DIR") + "/data/sqlite/sqlite_dbs")
-  >>> with db: db.execute("DELETE FROM git_repositories_source_of_truth") and None
+  $ monolode source-of-truth repo
+  mononoke
+  $ monolode source-of-truth repo --clear
+  cleared the source of truth for repo
   $ GIT_REPO_ORIGIN="${TESTTMP}/origin/repo-git"
   $ GIT_REPO="${TESTTMP}/repo-git"
 
@@ -71,7 +72,8 @@
   [1]
 
 # Set Mononoke to be the Source of Truth for this repo
-  >>> with db: db.execute("INSERT INTO git_repositories_source_of_truth (repo_id, repo_name, source_of_truth) VALUES (1, CAST('repo' AS BLOB), 'mononoke')") and None
+  $ monolode source-of-truth repo mononoke
+  set the source of truth for repo to mononoke
 
 # Retry the push now, it should succeed
   $ git push origin --all --follow-tags

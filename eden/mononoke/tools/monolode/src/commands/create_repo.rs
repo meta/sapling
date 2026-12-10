@@ -13,13 +13,13 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
-use git_source_of_truth::SqlGitSourceOfTruthConfigBuilder;
 use git_symbolic_refs::SqlGitSymbolicRefsBuilder;
 use sql_construct::SqlConstruct;
 
 use crate::config;
 use crate::deployment::DeploymentLock;
 use crate::deployment::LocalDeployment;
+use crate::git_db;
 use crate::services;
 use crate::services::Service;
 
@@ -79,31 +79,12 @@ fn create(deployment: &LocalDeployment, name: &str, git: bool, id: Option<i32>) 
     // by a failure are replaced when the repo is created again.
     if git {
         let db = config::sqlite_db_path(&deployment.dir);
-        record_mononoke_as_source_of_truth(&db, repo_id, name)?;
+        git_db::record_source_of_truth(&db, repo_id, name, Some(git_db::SourceOfTruth::Mononoke))?;
         create_head_symref(&db, repo_id)?;
     }
     config::write_json_atomic(&spec_path, &spec)?;
     config::write_json_atomic(&deployment.deployment_path(), &manifest)?;
     Ok(repo_id)
-}
-
-/// Record Mononoke as the source of truth for a git repo: the git server
-/// refuses pushes to a repo without that row. The name is stored as bytes,
-/// as the server looks it up.
-fn record_mononoke_as_source_of_truth(db: &Path, repo_id: i32, name: &str) -> Result<()> {
-    let conn =
-        rusqlite::Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
-    // A running server may hold the database.
-    conn.busy_timeout(Duration::from_secs(30))?;
-    conn.execute_batch(SqlGitSourceOfTruthConfigBuilder::CREATION_QUERY)
-        .context("creating the git source-of-truth table")?;
-    conn.execute(
-        "REPLACE INTO git_repositories_source_of_truth (repo_id, repo_name, source_of_truth) \
-         VALUES (?1, ?2, 'mononoke')",
-        rusqlite::params![repo_id, name.as_bytes()],
-    )
-    .with_context(|| format!("recording Mononoke as the source of truth for {name}"))?;
-    Ok(())
 }
 
 /// Point the repo's `HEAD` at the `main` branch, so a plain git clone
@@ -171,30 +152,6 @@ mod tests {
     use crate::deployment::Binary;
     use crate::deployment::DeploymentState;
     use crate::deployment::find_deployment;
-
-    #[test]
-    fn git_repos_get_mononoke_as_their_source_of_truth() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("sqlite_dbs");
-        record_mononoke_as_source_of_truth(&db, 7, "gitrepo").expect("record");
-        // Recording again (a recreated repo) replaces the row.
-        record_mononoke_as_source_of_truth(&db, 7, "gitrepo").expect("record again");
-        let conn = rusqlite::Connection::open(&db).expect("open");
-        let rows: Vec<(i32, Vec<u8>, String)> = conn
-            .prepare(
-                "SELECT repo_id, repo_name, source_of_truth FROM git_repositories_source_of_truth",
-            )
-            .expect("prepare")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .expect("query")
-            .collect::<rusqlite::Result<_>>()
-            .expect("rows");
-        assert_eq!(
-            rows,
-            vec![(7, b"gitrepo".to_vec(), "mononoke".to_owned())],
-            "one row, with the name stored as bytes"
-        );
-    }
 
     /// Initialise a local deployment under `root` from placeholder binaries
     /// in `root/bins`, with `admin` a shell script running `admin_script`.

@@ -24,6 +24,7 @@ mod commands;
 mod config;
 mod deployment;
 mod facebook;
+mod git_db;
 mod reload;
 mod services;
 #[cfg(test)]
@@ -102,6 +103,8 @@ enum Commands {
     Gitexport(commands::passthrough::Args),
     /// Print the port a service is bound to
     Port(commands::port::Args),
+    /// Show or set which system takes pushes for a git repo
+    SourceOfTruth(commands::source_of_truth::Args),
     /// Observe server state (waits, debug interfaces)
     Debug {
         #[command(subcommand)]
@@ -170,6 +173,9 @@ fn main() -> Result<ExitCode> {
             return commands::passthrough::gitexport(&find_deployment(cli.deployment_dir)?, args);
         }
         Commands::Port(args) => commands::port::run(&find_deployment(cli.deployment_dir)?, args),
+        Commands::SourceOfTruth(args) => {
+            commands::source_of_truth::run(&find_deployment(cli.deployment_dir)?, args)
+        }
         Commands::Debug { command } => match command {
             DebugCommand::Scs(args) => {
                 commands::debug::scs(&find_deployment(cli.deployment_dir)?, args)

@@ -154,6 +154,11 @@ it instead of sleeping or restarting. Services started from binaries
 that predate `--debug-socket`, such as older production packages, have
 no socket, so `--wait` and `debug reload` fail while one runs.
 
+`create-repo --git` records Mononoke as the repo's git source of truth,
+which the git server needs to take pushes. `monolode source-of-truth
+REPO` prints it; `monolode source-of-truth REPO metagit` (or `mononoke`,
+`locked`, `reserved`) records another, and `--clear` removes the record.
+
 ## Clients and one-shot tools
 
 ```sh
