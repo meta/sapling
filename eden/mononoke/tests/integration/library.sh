@@ -1120,7 +1120,8 @@ function enable_scmquery_scs_direct {
     "scm/scmquery:client_library_get_metadata_diff_direct": true
   },
   "ints": {
-    "scm/scmquery:changed_file_groups_limit": 1000
+    "scm/scmquery:changed_file_groups_limit": 1000,
+    "scm/scmquery:scs_request_max_concurrency_path_history": 6
   }
 }
 EOF
