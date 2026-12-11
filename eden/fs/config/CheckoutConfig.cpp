@@ -469,6 +469,12 @@ std::unique_ptr<CheckoutConfig> CheckoutConfig::loadFromClientDirectory(
 
   auto useWriteBackCache = repository->get_as<bool>(kUseWriteBackCache.str());
   config->useWriteBackCache_ = useWriteBackCache.value_or(false);
+  if (auto cas = configRoot->get_table("cas")) {
+    config->casConfig_.useCase =
+        cas->get_as<std::string>("use-case").value_or("");
+    config->casConfig_.manifestType =
+        cas->get_as<std::string>("manifest-type").value_or("");
+  }
 
 #ifdef _WIN32
   auto guid = repository->get_as<std::string>(kRepoGuid.str());

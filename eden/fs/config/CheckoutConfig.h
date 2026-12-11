@@ -35,6 +35,11 @@ constexpr BackingStoreType kUnsupportedRepositoryTypes[] = {
     BackingStoreType::FILTEREDHG,
 };
 
+struct CasConfig {
+  std::string useCase;
+  std::string manifestType;
+};
+
 /**
  * CheckoutConfig contains the configuration state for a single Eden checkout.
  *
@@ -214,11 +219,16 @@ class CheckoutConfig {
   }
 #endif
 
+  const CasConfig& getCasConfig() const {
+    return casConfig_;
+  }
+
  private:
   const AbsolutePath clientDirectory_;
   const AbsolutePath mountPath_;
   std::string repoType_;
   std::string repoSource_;
+  CasConfig casConfig_;
   MountProtocol mountProtocol_{kMountProtocolDefault};
   std::optional<InodeCatalogType> inodeCatalogType_;
   CaseSensitivity caseSensitive_{kPathMapDefaultCaseSensitive};

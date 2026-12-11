@@ -510,3 +510,10 @@ TEST_F(CheckoutConfigTest, testNonStringRedirectionTargetsAreSkipped) {
       {"good-a", "/tmp/a"}, {"good-b", "/tmp/b"}, {"good-c", "/tmp/c"}};
   EXPECT_EQ(expected, *config->getLatestRedirectionTargets());
 }
+
+TEST_F(CheckoutConfigTest, CasDefaults) {
+  auto config =
+      CheckoutConfig::loadFromClientDirectory(mountPoint_, clientDir_);
+  EXPECT_EQ(config->getCasConfig().useCase, "");
+  EXPECT_EQ(config->getCasConfig().manifestType, "");
+}
