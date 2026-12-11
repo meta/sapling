@@ -111,11 +111,7 @@ impl ChangesetHook for LimitCommitMessageLengthHook {
 }
 
 fn extract_title<'a>(message: &'a str, max_length: usize) -> &'a str {
-    let message = if message.len() > max_length {
-        &message[0..max_length]
-    } else {
-        message
-    };
+    let message = &message[..message.floor_char_boundary(max_length)];
 
     message.split('\n').next().unwrap_or("")
 }
@@ -146,5 +142,12 @@ mod test {
     #[mononoke::test]
     fn test_extract_title_empty() {
         assert_eq!(extract_title("", 3), "");
+    }
+
+    #[mononoke::test]
+    fn test_extract_title_multibyte() {
+        // "é" is bytes 1..3, so a cut at byte 2 falls inside it.
+        assert_eq!(extract_title("aé\nbar", 2), "a");
+        assert_eq!(extract_title("aé\nbar", 3), "aé");
     }
 }
