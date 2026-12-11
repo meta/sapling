@@ -40,7 +40,6 @@ pub enum EdenThriftMethod {
     StreamStartStatus,
     GetDaemonInfo,
     GetRegexExportedValues,
-    SynchronizeWorkingCopy,
     Unknown,
 }
 
