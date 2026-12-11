@@ -782,9 +782,11 @@ async fn process_bookmark_deletion<R>(
 where
     R: Repo,
 {
-    if common_pushrebase_bookmarks.contains(source_bookmark) {
+    // `common_pushrebase_bookmarks` holds target repo names, which can differ
+    // from the source name when the bookmark is renamed.
+    if common_pushrebase_bookmarks.contains(target_bookmark) {
         Err(format_err!(
-            "unexpected deletion of a shared bookmark {source_bookmark}"
+            "unexpected deletion of a shared bookmark {target_bookmark} (source bookmark {source_bookmark})"
         ))
     } else {
         log_info(ctx, format!("deleting bookmark {target_bookmark}"));
@@ -1086,6 +1088,7 @@ async fn derive_initial_import_batch<R: Repo>(
 
 #[cfg(test)]
 mod test {
+    use bookmarks::BookmarkUpdateLogId;
     use bookmarks::BookmarkUpdateLogRef;
     use bookmarks::BookmarksMaybeStaleExt;
     use bookmarks::Freshness;
@@ -1095,7 +1098,10 @@ mod test {
     use cross_repo_sync::verify_working_copy;
     use fbinit::FacebookInit;
     use futures::TryStreamExt;
+    use maplit::hashmap;
     use maplit::hashset;
+    use metaconfig_types::CommonCommitSyncConfig;
+    use metaconfig_types::SmallRepoPermanentConfig;
     use mononoke_macros::mononoke;
     use mutable_counters::MutableCountersRef;
     use tests_utils::CreateCommitContext;
@@ -1181,6 +1187,85 @@ mod test {
             .await?;
 
         sync_and_validate(&ctx, &commit_sync_data).await?;
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_renamed_shared_bookmark_deletion(fb: FacebookInit) -> Result<(), Error> {
+        let ctx = CoreContext::test_mock(fb);
+        let (syncers, _, _, config_source) = init_small_large_repo(&ctx).await?;
+        let commit_sync_data: CommitSyncData<TestRepo> = syncers.small_to_large;
+        let smallrepo = commit_sync_data.get_source_repo();
+        let megarepo = commit_sync_data.get_target_repo();
+
+        let master = BookmarkKey::new("master")?;
+        let heads_master = BookmarkKey::new("heads/master")?;
+        config_source.replace_common_configs(vec![CommonCommitSyncConfig {
+            common_pushrebase_bookmarks: vec![master.clone()],
+            small_repos: hashmap! {
+                commit_sync_data.get_source_repo_id() => SmallRepoPermanentConfig {
+                    bookmark_prefix: Default::default(),
+                    common_pushrebase_bookmarks_map: hashmap! {
+                        master.clone() => heads_master.clone(),
+                    },
+                },
+            },
+            large_repo_id: commit_sync_data.get_target_repo_id(),
+        }]);
+        assert_eq!(
+            commit_sync_data.rename_bookmark(&heads_master).await?,
+            Some(master.clone()),
+            "small repo heads/master should map to large repo master",
+        );
+
+        bookmark(&ctx, &smallrepo, heads_master.as_str())
+            .set_to("master")
+            .await?;
+        bookmark(&ctx, &smallrepo, heads_master.as_str())
+            .delete()
+            .await?;
+        let deletion = smallrepo
+            .bookmark_update_log()
+            .read_next_bookmark_log_entries_by_bookmark(
+                ctx.clone(),
+                heads_master.clone(),
+                BookmarkUpdateLogId(0),
+                u64::MAX,
+                Freshness::MostRecent,
+            )
+            .try_collect::<Vec<_>>()
+            .await?
+            .pop()
+            .expect("deleted bookmark has an update-log entry");
+        assert_eq!(deletion.to_changeset_id, None);
+
+        let large_master_before = megarepo
+            .bookmarks()
+            .get(ctx.clone(), &master, Freshness::MostRecent)
+            .await?;
+        assert!(large_master_before.is_some());
+
+        let result = sync_single_bookmark_update_log(
+            &ctx,
+            &commit_sync_data,
+            deletion,
+            &hashset! {master.clone()},
+            MononokeScubaSampleBuilder::with_discard(),
+            PushrebaseRewriteDates::No,
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "deleting a bookmark that maps to a shared bookmark should be refused",
+        );
+        assert_eq!(
+            megarepo
+                .bookmarks()
+                .get(ctx.clone(), &master, Freshness::MostRecent)
+                .await?,
+            large_master_before,
+            "large repo master should be unchanged",
+        );
         Ok(())
     }
 
