@@ -45,7 +45,7 @@ impl<V> PrefixTree<V> {
 
             let (next_byte, rest) = match key.split_first() {
                 Some((next_byte, rest)) => (next_byte, rest),
-                None => return node.value.as_ref().map(|value| value.as_ref()),
+                None => return node.value.as_deref(),
             };
 
             node = node.edges.get(next_byte)?;
