@@ -16,6 +16,7 @@ rust_library(
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
     ],
     deps = [
+        "fbsource//third-party/rust:itertools",
         "fbsource//third-party/rust:tracing",
         "fbsource//third-party/rust:tracing-subscriber",
         "//common/rust/shed/fbinit:fbinit",
