@@ -31,10 +31,7 @@ use json5_test::Example;
 use json5_test::consts::testCases;
 
 /// Cases of `testCases` that Rust does not pass yet.
-const KNOWN_FAILURES: &[&str] = &[
-    // Reads `NaN` in `NaNé` and `1e` in `é1e‿` as numbers.
-    "UnquotedUnicodeKeys",
-];
+const KNOWN_FAILURES: &[&str] = &[];
 
 /// Negative cases that Rust does not reject yet.
 const KNOWN_ACCEPTED: &[&str] = &[

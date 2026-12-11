@@ -40,6 +40,7 @@ use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
+use json5::char::is_json5_identifier;
 use serde::de;
 use serde::de::MapAccess;
 use serde::de::SeqAccess;
@@ -1497,7 +1498,7 @@ fn is_number_part(byte: u8) -> bool {
 }
 
 fn is_identifier_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '$')
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$') || (!c.is_ascii() && is_json5_identifier(c))
 }
 
 fn is_hex_token(token: &str) -> bool {
