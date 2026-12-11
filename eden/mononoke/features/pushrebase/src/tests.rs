@@ -5378,6 +5378,68 @@ async fn pushrebase_of_branch_merge(fb: FacebookInit) -> Result<(), Error> {
 }
 
 #[mononoke::fbinit_test]
+async fn pushrebase_of_three_parent_merge_fails(fb: FacebookInit) -> Result<(), Error> {
+    let ctx = CoreContext::test_mock(fb);
+    let repo: PushrebaseTestRepo = test_repo_factory::build_empty(ctx.fb).await?;
+
+    let base = CreateCommitContext::new_root(&ctx, &repo)
+        .add_file("base", "base")
+        .commit()
+        .await?;
+    let p1 = CreateCommitContext::new(&ctx, &repo, vec![base])
+        .add_file("p1", "p1")
+        .commit()
+        .await?;
+    let p2 = CreateCommitContext::new(&ctx, &repo, vec![base])
+        .add_file("p2", "p2")
+        .commit()
+        .await?;
+    let p3 = CreateCommitContext::new(&ctx, &repo, vec![base])
+        .add_file("p3", "p3")
+        .commit()
+        .await?;
+    let merge = CreateCommitContext::new(&ctx, &repo, vec![p1, p2, p3])
+        .add_file("merge", "merge")
+        .commit()
+        .await?;
+    let master = CreateCommitContext::new(&ctx, &repo, vec![p1])
+        .add_file("base", "base2")
+        .commit()
+        .await?;
+    bookmark(&ctx, &repo, "master").set_to(master).await?;
+
+    let merge_bcs = merge.load(&ctx, repo.repo_blobstore()).await?;
+    let result = do_pushrebase_bonsai(
+        &ctx,
+        &repo,
+        &PushrebaseFlags::default(),
+        &master_bookmark(),
+        &hashset![merge_bcs],
+        &[],
+        None,
+    )
+    .await;
+
+    match result {
+        Err(PushrebaseError::TooManyParents {
+            changeset_id,
+            parents,
+        }) => {
+            assert_eq!(changeset_id, merge, "the error should name the merge");
+            assert_eq!(parents, 3);
+        }
+        other => panic!("expected TooManyParents, got {other:?}"),
+    }
+    assert_eq!(
+        resolve_cs_id(&ctx, &repo, "master").await?,
+        master,
+        "master should not move"
+    );
+
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
 async fn pushrebase_of_branch_merge_with_removal(fb: FacebookInit) -> Result<(), Error> {
     let ctx = CoreContext::test_mock(fb);
     let repo: PushrebaseTestRepo = test_repo_factory::build_empty(ctx.fb).await?;
