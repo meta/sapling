@@ -1,0 +1,30 @@
+load("@fbsource//third-party/lean-toolchain/build_defs:lean.bzl", "lean_library")
+load("@fbsource//third-party/lean-toolchain/translators/aeneas:aeneas.bzl", "aeneas")
+
+oncall("scm_server_infra")
+
+lean_library(
+    name = "prefix_tree_iteration_proof",
+    srcs = [
+        "PrefixTreeIteration/EntriesCorrect.lean",
+        "PrefixTreeIteration/FunsExternal.lean",
+        "PrefixTreeIteration/IteratorCorrect.lean",
+        "PrefixTreeIteration/Prelude.lean",
+        "PrefixTreeIteration/TypesExternal.lean",
+    ],
+    translate = aeneas(
+        crate = "fbcode//eden/mononoke/mononoke_types:mononoke_types",
+        exclude = [
+            "smallvec",
+        ],
+        start_from = [
+            "crate::prefix_tree::PrefixTree::into_iter",
+            "crate::prefix_tree::PrefixTreeIntoIter::next",
+        ],
+    ),
+    deps = [
+        "fbsource//third-party/aeneas/models/alloc:alloc",
+        "fbsource//third-party/aeneas/models/core:core",
+        "fbsource//third-party/aeneas/models/third-party/smallvec:smallvec",
+    ],
+)

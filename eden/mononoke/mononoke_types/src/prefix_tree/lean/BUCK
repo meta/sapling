@@ -1,0 +1,53 @@
+load("@fbsource//third-party/lean-toolchain/build_defs:lean.bzl", "lean_library")
+load("@fbsource//third-party/lean-toolchain/translators/aeneas:aeneas.bzl", "aeneas")
+
+oncall("scm_server_infra")
+
+lean_library(
+    name = "prefix_tree_proof",
+    srcs = [
+        "PrefixTree/ChildMap.lean",
+        "PrefixTree/CommonPrefixCorrect.lean",
+        "PrefixTree/ExpandCorrect.lean",
+        "PrefixTree/ExpandSpec.lean",
+        "PrefixTree/FunsExternal.lean",
+        "PrefixTree/InsertCorrect.lean",
+        "PrefixTree/LookupCorrect.lean",
+        "PrefixTree/LookupPath.lean",
+        "PrefixTree/LookupSpec.lean",
+        "PrefixTree/MapCorrect.lean",
+        "PrefixTree/MutationSpec.lean",
+        "PrefixTree/NodeView.lean",
+        "PrefixTree/PrefixCount.lean",
+        "PrefixTree/Prelude.lean",
+        "PrefixTree/Represents.lean",
+        "PrefixTree/TypesExternal.lean",
+    ],
+    translate = aeneas(
+        crate = "fbcode//eden/mononoke/mononoke_types:mononoke_types",
+        exclude = [
+            "alloc::collections::btree::map::entry::Entry",
+            "smallvec::SmallVec",
+            "smallvec::_::as_ref",
+            "smallvec::_::clear",
+            "smallvec::_::default",
+            "smallvec::_::deref",
+            "smallvec::_::from",
+            "smallvec::_::index",
+            "smallvec::_::len",
+            "smallvec::_::to_smallvec",
+        ],
+        start_from = [
+            "crate::prefix_tree::PrefixTree::clear",
+            "crate::prefix_tree::PrefixTree::expand",
+            "crate::prefix_tree::PrefixTree::get",
+            "crate::prefix_tree::PrefixTree::insert",
+            "crate::prefix_tree::PrefixTree::is_empty",
+        ],
+    ),
+    deps = [
+        "fbsource//third-party/aeneas/models/alloc:alloc",
+        "fbsource//third-party/aeneas/models/core:core",
+        "fbsource//third-party/aeneas/models/third-party/smallvec:smallvec",
+    ],
+)

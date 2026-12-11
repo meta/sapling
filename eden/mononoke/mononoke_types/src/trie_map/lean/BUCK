@@ -1,0 +1,27 @@
+load("@fbsource//third-party/lean-toolchain/build_defs:lean.bzl", "lean_library")
+load("@fbsource//third-party/lean-toolchain/translators/aeneas:aeneas.bzl", "aeneas")
+
+oncall("scm_server_infra")
+
+lean_library(
+    name = "trie_map_proof",
+    srcs = [
+        "TrieMap/ExpandCorrect.lean",
+        "TrieMap/ExtractPrefixCorrect.lean",
+        "TrieMap/FunsExternal.lean",
+        "TrieMap/Prelude.lean",
+        "TrieMap/Spec.lean",
+        "TrieMap/TypesExternal.lean",
+    ],
+    translate = aeneas(
+        crate = "fbcode//eden/mononoke/mononoke_types:mononoke_types",
+        start_from = [
+            "crate::trie_map::TrieMap::expand",
+            "crate::trie_map::TrieMap::extract_prefix",
+        ],
+    ),
+    deps = [
+        "fbsource//third-party/aeneas/models/alloc:alloc",
+        "fbsource//third-party/aeneas/models/core:core",
+    ],
+)

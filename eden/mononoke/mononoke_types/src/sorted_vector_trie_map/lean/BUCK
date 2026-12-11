@@ -1,0 +1,39 @@
+load("@fbsource//third-party/lean-toolchain/build_defs:lean.bzl", "lean_library")
+load("@fbsource//third-party/lean-toolchain/translators/aeneas:aeneas.bzl", "aeneas")
+
+oncall("scm_server_infra")
+
+lean_library(
+    name = "sorted_vector_trie_proof",
+    srcs = [
+        "SortedVectorTrieMap/ExpandCorrect.lean",
+        "SortedVectorTrieMap/ExpandLoop.lean",
+        "SortedVectorTrieMap/ExpandPrepare.lean",
+        "SortedVectorTrieMap/FunsExternal.lean",
+        "SortedVectorTrieMap/LoopShape.lean",
+        "SortedVectorTrieMap/Prelude.lean",
+        "SortedVectorTrieMap/Primitives.lean",
+        "SortedVectorTrieMap/Range.lean",
+        "SortedVectorTrieMap/Scan.lean",
+        "SortedVectorTrieMap/Spec.lean",
+        "SortedVectorTrieMap/TypesExternal.lean",
+    ],
+    translate = aeneas(
+        crate = "fbcode//eden/mononoke/mononoke_types:mononoke_types",
+        exclude = [
+            "anyhow::Error",
+            "smallvec::SmallVec",
+            "smallvec::_::index",
+            "smallvec::_::len",
+        ],
+        start_from = [
+            "crate::sorted_vector_trie_map::SortedVectorTrieMap::expand",
+        ],
+    ),
+    deps = [
+        "fbsource//third-party/aeneas/models/alloc:alloc",
+        "fbsource//third-party/aeneas/models/core:core",
+        "fbsource//third-party/aeneas/models/third-party/anyhow:anyhow",
+        "fbsource//third-party/aeneas/models/third-party/smallvec:smallvec",
+    ],
+)
