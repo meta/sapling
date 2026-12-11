@@ -2286,6 +2286,18 @@ class EdenConfig : private ConfigSettingManager {
       false,
       this};
 
+  // [cas]
+
+  /**
+   * Thread count for Eden's remote CAS fetch pool and each embedded CAS
+   * download, large-download and upload pool. Cache lookups stay on the
+   * calling thread.
+   */
+  ConfigSetting<uint32_t> casFetchExecutorThreads{
+      "cas:fetch-executor-threads",
+      4,
+      this};
+
   // [blobcache]
 
   /**
