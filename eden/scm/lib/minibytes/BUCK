@@ -34,11 +34,11 @@ fb_xplat_rust_library(
         "fbsource//third-party/rust:quickcheck",
         "fbsource//third-party/rust:serde_cbor",
     ],
+    test_labels = ["tpx-rust-no-backtrace-workaround"],
     # A test inside this target is using #[should_panic], setting the backtrace
     # to false here, otherwise the test binary will try to extract the backtrace
     # and the test will fail with leak sanitizer.
-    test_env = {"RUST_BACKTRACE": "0"},
-    test_labels = ["tpx-rust-no-backtrace-workaround"],
+    test_run_env = {"RUST_BACKTRACE": "0"},
     visibility = ["PUBLIC"],
     deps = [
         "fbsource//third-party/rust:bytes",
