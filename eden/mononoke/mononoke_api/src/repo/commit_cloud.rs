@@ -401,17 +401,24 @@ impl<R: MononokeRepo> RepoContext<R> {
         new_workspace: &str,
     ) -> Result<String, MononokeError> {
         let mut ctx = CommitCloudContext::new(workspace, reponame)?;
+        // Renaming creates the destination workspace, so it needs the same
+        // checks as creating it directly.
+        let mut new_ctx = CommitCloudContext::new(new_workspace, reponame)?;
+        new_ctx.check_workspace_name()?;
 
         let authz = self.authorization_context();
         authz
             .require_commitcloud_operation(self.ctx(), self.repo(), &mut ctx, "write")
+            .await?;
+        authz
+            .require_commitcloud_operation(self.ctx(), self.repo(), &mut new_ctx, "write")
             .await?;
         self.ensure_commit_cloud_writable()?;
 
         Ok(self
             .repo()
             .commit_cloud()
-            .rename_workspace(&ctx, new_workspace)
+            .rename_workspace(&ctx, &new_ctx.workspace)
             .await?)
     }
 
