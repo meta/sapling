@@ -98,6 +98,14 @@ python_library(
     resources = glob(["fb/staticfiles/opt/facebook/bin/**"]),
 )
 
+[
+    export_file(
+        name = "clone-helper-" + script,
+        src = "fb/staticfiles/opt/facebook/bin/" + script,
+    )
+    for script in ["clone.subr", "rust-clone.subr", "hg-clone", "hg-clone-www"]
+]
+
 python_library(
     name = "redact",
     srcs = [
