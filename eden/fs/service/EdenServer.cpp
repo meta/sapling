@@ -3654,7 +3654,13 @@ shared_ptr<BackingStore> EdenServer::getBackingStore(
     BackingStoreType type,
     StringPiece name,
     const CheckoutConfig& config) {
-  BackingStoreKey key{type, name.str()};
+  auto storeName = name.str();
+  if (type == BackingStoreType::CAS) {
+    const auto& casConfig = config.getCasConfig();
+    storeName = fmt::format(
+        "{}:{}:{}", name, casConfig.useCase, casConfig.manifestType);
+  }
+  const auto key = std::make_pair(type, std::move(storeName));
   auto lockedStores = backingStores_.wlock();
   const auto it = lockedStores->find(key);
   if (it != lockedStores->end()) {
