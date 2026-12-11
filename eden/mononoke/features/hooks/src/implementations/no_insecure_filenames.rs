@@ -58,8 +58,11 @@ impl NoInsecureFilenames {
             // 2. files like .GIT~1/config (on Windows)
             // 3. files containing one out of 16 UTF-8 encoded Unicode characters that are ignorable (on OS X)
             //
-            // Also block the .hg and .svn equivalents.
-            insecure_lower_regex: Regex::new(r"(^|/)\.(git|hg|svn)((8b6c)?\~[0-9]+)?(/|$)")?,
+            // Also block the .hg, .svn and .sl equivalents, and .eden, which
+            // EdenFS reserves in every checkout.
+            insecure_lower_regex: Regex::new(
+                r"(^|/)\.(git|hg|svn|sl|eden)((8b6c)?\~[0-9]+)?(/|$)",
+            )?,
             insecure_regex: vec![
                 Regex::new(
                     r"\x{200b}|\x{200c}|\x{200d}|\x{200e}|\x{200f}|\x{202a}|\x{202b}|\x{202c}0",

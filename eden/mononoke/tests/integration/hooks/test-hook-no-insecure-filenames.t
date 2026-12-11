@@ -155,6 +155,48 @@ Add a dir with a naughty .git directory inside that includes 2 ~1
     no_insecure_filenames for aadcae0d663efb8d1929791f284b509fd7c354e06038c5e832ba803bbae1fa04: ABORT: Illegal insecure name: "test~1/.Git~1/test/test.py"
   [255]
 
+Add a dir with a naughty .Sl directory inside
+  $ hg up -q "min(all())"
+  $ mkdir -p test/.Sl/
+  $ echo "bad" > test/.Sl/config
+  $ hg ci -Aqm failure
+  $ hg push -r . --to master_bookmark
+  pushing rev 70ef96447fec to destination mono:repo bookmark master_bookmark
+  searching for changes
+  remote: Command failed
+  remote:   Error:
+  remote:     hooks failed:
+  remote:     no_insecure_filenames for 70ef96447fec2c12b72aeb869409c849608a4c75: ABORT: Illegal insecure name: "test/.Sl/config"
+  abort: unexpected EOL, expected netstring digit
+  [255]
+
+Add a dir with a .eden directory inside
+  $ hg up -q "min(all())"
+  $ mkdir -p test/.eden/
+  $ echo "bad" > test/.eden/socket
+  $ hg ci -Aqm failure
+  $ hg push -r . --to master_bookmark
+  pushing rev 9d7069918cd7 to destination mono:repo bookmark master_bookmark
+  searching for changes
+  remote: Command failed
+  remote:   Error:
+  remote:     hooks failed:
+  remote:     no_insecure_filenames for 9d7069918cd78e9df42aadf0d01b72054743fa4f: ABORT: Illegal insecure name: "test/.eden/socket"
+  abort: unexpected EOL, expected netstring digit
+  [255]
+
+Add a legitimate file with eden in its name
+  $ hg up -q "min(all())"
+  $ echo "good" > .eden-redirections
+  $ hg ci -Aqm good
+  $ hg push -r . --to master_bookmark
+  pushing rev 8bec6cd96539 to destination mono:repo bookmark master_bookmark
+  searching for changes
+  adding changesets
+  adding manifests
+  adding file changes
+  updating bookmark master_bookmark
+
 Add a legitimate dir with git in its name
   $ sl up -q "min(all())"
   $ mkdir -p test/git/
