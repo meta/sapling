@@ -1118,9 +1118,11 @@ folly::coro::now_task<struct stat> VirtualInode::co_stat(
     co_yield folly::coro::co_error(
         std::runtime_error("VirtualInode: unexpected variant type"));
   }
+  const auto size =
+      co_await objectStore->co_getBlobSize(info->id, fetchContext);
   co_return makeStatFromModeAndSize(
       info->mode,
-      co_await objectStore->co_getBlobSize(info->id, fetchContext),
+      size,
       mtimeWithoutInode(*objectStore, info->id, lastCheckoutTime));
 }
 
