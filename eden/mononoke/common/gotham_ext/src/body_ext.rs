@@ -20,6 +20,10 @@ use futures::stream::TryStreamExt;
 use http::header::CONTENT_LENGTH;
 use http::header::HeaderMap;
 
+/// Most memory reserved up front for a body from its declared Content-Length.
+/// Larger bodies grow the buffer as their bytes arrive.
+const MAX_INITIAL_BODY_CAPACITY: usize = 1024 * 1024;
+
 type BodyFuture<S, E> = MapOk<
     TryFold<
         S,
@@ -51,8 +55,8 @@ pub trait BodyExt<E>: Stream<Item = Result<Bytes, E>> + Sized {
 
     fn try_concat_body(self, headers: &HeaderMap) -> Result<BodyFuture<Self, E>, Error> {
         let buff = if let Some(val) = headers.get(CONTENT_LENGTH) {
-            let size = str::from_utf8(val.as_bytes())?.parse()?;
-            BytesMut::with_capacity(size)
+            let size: usize = str::from_utf8(val.as_bytes())?.parse()?;
+            BytesMut::with_capacity(size.min(MAX_INITIAL_BODY_CAPACITY))
         } else {
             BytesMut::new()
         };
@@ -107,6 +111,24 @@ mod test {
 
         let v = make_stream().try_concat_body(&h)?.await?;
         assert_eq!(v, Bytes::from("12"));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_huge_content_length() -> Result<(), Error> {
+        // Reserving either size up front would panic or abort the process.
+        for size in [usize::MAX, usize::MAX / 2] {
+            let mut h = HeaderMap::new();
+            h.insert(CONTENT_LENGTH, size.to_string().parse()?);
+
+            let v = make_stream().try_concat_body(&h)?.await?;
+            assert_eq!(
+                v,
+                Bytes::from("12"),
+                "Content-Length {size} should not be reserved up front"
+            );
+        }
 
         Ok(())
     }
