@@ -310,9 +310,9 @@ where
                     } else {
                         1
                     }),
-                &cluster_bounds.remove.len(),
+                cluster_bounds.remove.len(),
                 cluster_bounds.add.start + (if cluster_bounds.add.is_empty() { 0 } else { 1 }),
-                &cluster_bounds.add.len(),
+                cluster_bounds.add.len(),
             )
             .as_bytes(),
         );
@@ -485,7 +485,7 @@ where
     // Helpers for adding and removing context to the line numbers while keeping them
     // within array bounds.
     let sub_context = |n: usize| n.saturating_sub(opts.context);
-    let add_context = |n: usize, max_l: usize| min(n + opts.context, max_l);
+    let add_context = |n: usize, max_l: usize| min(n.saturating_add(opts.context), max_l);
 
     // Helper for emitting a single hunk cluster.
     // (a group of chunks with overlapping contexts and shared header)
@@ -500,7 +500,7 @@ where
         // Check for overlap with the previous hunk:
         cluster = match cluster {
             Some((ref cluster_bounds, ref included_hunks_range))
-                if hunks[hunk_no - 1].remove.end + opts.context
+                if hunks[hunk_no - 1].remove.end.saturating_add(opts.context)
                     >= hunk.remove.start.saturating_sub(opts.context) =>
             {
                 // Overlap with previous hunk, merging the bounds and extending the range.
@@ -1124,6 +1124,38 @@ z"#;
 "
             .as_bytes()
         );
+    }
+
+    #[test]
+    fn test_diff_unified_headerless_with_huge_context() {
+        let a = "a\nb\nc\nd\ne\nf\ng\n";
+        let b = "a\nB\nc\nd\ne\nF\ng\n";
+        let diff = |context| {
+            String::from_utf8(diff_unified_headerless(
+                &a,
+                &b,
+                HeaderlessDiffOpts {
+                    context,
+                    ignore_whitespace: false,
+                },
+            ))
+            .unwrap()
+        };
+        // Context larger than the file covers the whole file in one hunk.
+        let expected = concat!(
+            "@@ -1,7 +1,7 @@\n",
+            " a\n",
+            "-b\n",
+            "+B\n",
+            " c\n",
+            " d\n",
+            " e\n",
+            "-f\n",
+            "+F\n",
+            " g\n",
+        );
+        assert_eq!(diff(10), expected);
+        assert_eq!(diff(usize::MAX), expected);
     }
 
     #[test]

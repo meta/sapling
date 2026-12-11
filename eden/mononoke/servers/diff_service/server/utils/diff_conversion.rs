@@ -31,6 +31,15 @@ pub(crate) fn diff_error(reason: impl Into<String>) -> ServerError {
     }))
 }
 
+/// Convert the requested number of context lines, rejecting negative values.
+pub(crate) fn convert_context_lines(context_lines: i32) -> Result<usize, ServerError> {
+    usize::try_from(context_lines).map_err(|_| {
+        diff_error(format!(
+            "context_lines ({context_lines}) must not be negative"
+        ))
+    })
+}
+
 /// Convert thrift CommitId to ChangesetSpecifier for resolution.
 pub fn commit_id_to_specifier(
     commit_id: &thrift::CommitId,
@@ -331,5 +340,35 @@ pub fn try_extract_changeset_id_sync(input: &thrift::DiffSingleInput) -> Option<
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    #[mononoke::test]
+    fn test_convert_context_lines() {
+        assert_eq!(convert_context_lines(0).ok(), Some(0));
+        assert_eq!(convert_context_lines(3).ok(), Some(3));
+        assert_eq!(
+            convert_context_lines(i32::MAX).ok(),
+            Some(i32::MAX as usize),
+            "large context is passed through for the diff to clamp"
+        );
+
+        for context_lines in [-1, i32::MIN] {
+            match convert_context_lines(context_lines) {
+                Err(ServerError::ThriftError(thrift::RequestErrorReason::diff_error(e))) => {
+                    assert_eq!(
+                        e.reason,
+                        format!("context_lines ({context_lines}) must not be negative")
+                    );
+                }
+                other => panic!("expected diff_error for {context_lines}, got {other:?}"),
+            }
+        }
     }
 }

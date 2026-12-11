@@ -20,6 +20,7 @@ use crate::service::DiffServiceImpl;
 use crate::utils::admission::InflightBytesGuard;
 use crate::utils::admission::estimate_diff_size;
 use crate::utils::admission::try_reserve_memory;
+use crate::utils::diff_conversion::convert_context_lines;
 use crate::utils::scuba::log_estimated_input_size;
 use crate::utils::scuba::log_input_ids;
 use crate::utils::scuba::log_single_input_scuba;
@@ -67,6 +68,13 @@ impl DiffServiceImpl {
             )));
         }
 
+        let context_lines = convert_context_lines(
+            request
+                .options
+                .as_ref()
+                .map_or(defaults::CONTEXT_LINES, |o| o.context_lines),
+        )?;
+
         let mut scuba = ctx.scuba().clone();
         log_input_ids(&mut scuba, &request.input);
 
@@ -93,12 +101,6 @@ impl DiffServiceImpl {
         let estimated_input_size = estimate_diff_size(&resolved, ctx).await?;
         let inflight_guard =
             try_reserve_memory(ctx, "initial", estimated_input_size, &self.inflight_bytes)?;
-
-        let context_lines = request
-            .options
-            .as_ref()
-            .map_or(defaults::CONTEXT_LINES, |o| o.context_lines)
-            as usize;
 
         let ignore_whitespace = request
             .options

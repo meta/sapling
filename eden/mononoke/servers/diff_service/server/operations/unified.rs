@@ -20,6 +20,7 @@ use crate::service::DiffServiceImpl;
 use crate::utils::admission::InflightBytesGuard;
 use crate::utils::admission::estimate_diff_size;
 use crate::utils::admission::try_reserve_memory;
+use crate::utils::diff_conversion::convert_context_lines;
 use crate::utils::diff_conversion::convert_copy_info;
 use crate::utils::diff_conversion::convert_file_type;
 use crate::utils::scuba::log_estimated_input_size;
@@ -68,7 +69,7 @@ impl DiffServiceImpl {
         let mut scuba = ctx.scuba().clone();
         log_input_ids(&mut scuba, &request.input);
 
-        let context_lines = request.options.context_lines;
+        let context_lines = convert_context_lines(request.options.context_lines)?;
 
         // Build the policy once: it selects the omission path in
         // `resolve_diff_inputs` and the stamped verdict, so the two cannot
@@ -95,7 +96,7 @@ impl DiffServiceImpl {
             try_reserve_memory(ctx, "initial", estimated_input_size, &self.inflight_bytes)?;
 
         let options = diff_feature::types::UnifiedDiffOpts {
-            context: context_lines as usize,
+            context: context_lines,
             copy_info: convert_copy_info(request.options.copy_info),
             file_type: convert_file_type(request.options.file_type),
             inspect_lfs_pointers: request.options.inspect_lfs_pointers,
