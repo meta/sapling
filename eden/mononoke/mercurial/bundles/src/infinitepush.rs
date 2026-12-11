@@ -88,18 +88,17 @@ impl Decoder for InfinitepushMutationUnpacker {
     }
 
     fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>> {
-        let mut entries = Vec::new();
         let mut cursor = Cursor::new(buf);
         let version = cursor.read_u8()?;
         if version != MUTATION_PART_VERSION {
             bail!("Unsupported infinitepush mutation part format: {version}");
         }
-        let count = cursor.read_vlq()?;
-        entries.reserve_exact(count);
-        for _ in 0..count {
-            let entry = HgMutationEntry::deserialize(&mut cursor)?;
-            entries.push(entry);
-        }
+        let count: usize = cursor.read_vlq()?;
+        // The count comes from the client, so the vector grows as entries are
+        // decoded rather than being sized from it.
+        let entries = (0..count)
+            .map(|_| HgMutationEntry::deserialize(&mut cursor))
+            .collect::<Result<Vec<_>>>()?;
         let size = cursor.position();
         cursor.into_inner().advance(size as usize);
         Ok(Some(entries))
@@ -115,4 +114,58 @@ pub fn infinitepush_mutation_packer(entries: Vec<HgMutationEntry>) -> Result<Byt
         entry.serialize(&mut buf)?;
     }
     Ok(buf.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use mercurial_types_mocks::nodehash::ONES_CSID;
+    use mercurial_types_mocks::nodehash::THREES_CSID;
+    use mercurial_types_mocks::nodehash::TWOS_CSID;
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    fn make_entry() -> HgMutationEntry {
+        HgMutationEntry::new(
+            TWOS_CSID,
+            vec![ONES_CSID],
+            vec![THREES_CSID],
+            "amend".to_string(),
+            "test".to_string(),
+            1_700_000_000,
+            0,
+            vec![("key".to_string(), "value".to_string())],
+        )
+    }
+
+    #[mononoke::test]
+    fn test_mutation_part_roundtrip() -> Result<()> {
+        let entries = vec![make_entry(), make_entry()];
+        let packed = infinitepush_mutation_packer(entries.clone())?;
+        let mut buf = BytesMut::from(packed.as_ref());
+
+        let decoded = InfinitepushMutationUnpacker::new().decode_eof(&mut buf)?;
+        assert_eq!(decoded, Some(entries));
+        assert!(buf.is_empty(), "the whole part should be consumed");
+
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_mutation_part_huge_count() -> Result<()> {
+        // Reserving space for this many entries up front would panic.
+        let mut payload = vec![MUTATION_PART_VERSION];
+        payload.write_vlq(usize::MAX)?;
+        let entry: MutationEntry = make_entry().into();
+        entry.serialize(&mut payload)?;
+        let mut buf = BytesMut::from(payload.as_slice());
+
+        let res = InfinitepushMutationUnpacker::new().decode_eof(&mut buf);
+        assert!(
+            res.is_err(),
+            "a count larger than the entries present should fail to decode"
+        );
+
+        Ok(())
+    }
 }
