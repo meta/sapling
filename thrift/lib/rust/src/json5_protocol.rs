@@ -1403,7 +1403,7 @@ fn normalize_json5_numbers(
                 index += 1;
             }
             ScanState::Normal => {
-                let Some(end) = number_token_end(bytes, index) else {
+                let Some(end) = number_token_end(input, index) else {
                     index += 1;
                     continue;
                 };
@@ -1458,8 +1458,14 @@ fn normalize_json5_numbers(
     Ok((normalized, tokens))
 }
 
-fn number_token_end(bytes: &[u8], start: usize) -> Option<usize> {
-    if start != 0 && is_identifier_continue(bytes[start - 1]) {
+fn number_token_end(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    // A number starts with one of these bytes, and not within an identifier.
+    // They are all ASCII, so `start` is a character boundary and slicing the
+    // input there cannot panic.
+    if !matches!(bytes[start], b'+' | b'-' | b'.' | b'0'..=b'9' | b'I' | b'N')
+        || input[..start].ends_with(is_identifier_continue)
+    {
         return None;
     }
 
@@ -1472,9 +1478,7 @@ fn number_token_end(bytes: &[u8], start: usize) -> Option<usize> {
         let suffix: &[u8] = if first == b'I' { b"Infinity" } else { b"NaN" };
         let end = index.checked_add(suffix.len())?;
         return (bytes.get(index..end) == Some(suffix)
-            && bytes
-                .get(end)
-                .is_none_or(|byte| !is_identifier_continue(*byte)))
+            && !input[end..].starts_with(is_identifier_continue))
         .then_some(end);
     }
     if !first.is_ascii_digit() && first != b'.' {
@@ -1492,8 +1496,8 @@ fn is_number_part(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
 }
 
-fn is_identifier_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
+fn is_identifier_continue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$')
 }
 
 fn is_hex_token(token: &str) -> bool {
