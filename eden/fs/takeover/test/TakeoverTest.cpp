@@ -5,6 +5,8 @@
  * GNU General Public License version 2.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <folly/Exception.h>
 #include <folly/Portability.h>
 #include <folly/ScopeGuard.h>
@@ -17,6 +19,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <thrift/lib/cpp2/protocol/Serializer.h>
 
 #include <eden/fs/takeover/gen-cpp2/takeover_types.h>
@@ -1402,6 +1406,39 @@ TEST(Takeover, nfsNotEnabled) {
   checkExpectedFile(fuseChannelData0.fd.fd(), mount1FusePath);
 }
 
+namespace {
+/**
+ * On macOS, waits until unp_gc has run on the FDs that are in flight. On other
+ * platforms, returns immediately.
+ */
+void waitForInFlightGc(EventBase& evb) {
+  if (!folly::kIsApple) {
+    return;
+  }
+  // An unreachable socket queued on itself only closes after unp_gc has
+  // flushed every socket in that GC pass. Its peer's EOF signals completion.
+  SocketPair gc;
+  auto gcFd = gc.write.fd();
+  FutureUnixSocket gcSender{&evb, folly::File{gc.write.release(), true}};
+  std::vector<folly::File> files;
+  files.emplace_back(gc.read.release(), true);
+  gcSender
+      .send(
+          UnixSocket::Message{
+              folly::IOBuf{folly::IOBuf::COPY_BUFFER, "x", 1},
+              std::move(files)})
+      .getVia(&evb);
+  // Schedule GC after the cycle is queued, even if the sender's GC ran early.
+  {
+    SocketPair trigger;
+  }
+  struct pollfd event{gcFd, POLLIN, 0};
+  ASSERT_EQ(1, poll(&event, 1, 5000));
+  char byte;
+  ASSERT_EQ(0, read(gcFd, &byte, sizeof(byte)));
+}
+} // namespace
+
 TEST(Takeover, passedSocketsRemainReadable) {
   // Like a graceful restart, the sender closes every copy of the socket it
   // passed, and its end of the channel, before the receiver reads the message.
@@ -1426,34 +1463,73 @@ TEST(Takeover, passedSocketsRemainReadable) {
                 std::move(files)})
         .getVia(&evb);
   }
-  if (folly::kIsApple) {
-    // An unreachable socket queued on itself only closes after unp_gc has
-    // flushed every socket in that GC pass. Its peer's EOF signals completion.
-    SocketPair gc;
-    auto gcFd = gc.write.fd();
-    FutureUnixSocket gcSender{&evb, folly::File{gc.write.release(), true}};
-    std::vector<folly::File> files;
-    files.emplace_back(gc.read.release(), true);
-    gcSender
-        .send(
-            UnixSocket::Message{
-                folly::IOBuf{folly::IOBuf::COPY_BUFFER, "x", 1},
-                std::move(files)})
-        .getVia(&evb);
-    // Schedule GC after the cycle is queued, even if the sender's GC ran early.
-    {
-      SocketPair trigger;
-    }
-    struct pollfd event{gcFd, POLLIN, 0};
-    ASSERT_EQ(1, poll(&event, 1, 5000));
-    char byte;
-    ASSERT_EQ(0, read(gcFd, &byte, sizeof(byte)));
-  }
+  waitForInFlightGc(evb);
 
   auto msg = receiver.receive(5s).getVia(&evb);
   ASSERT_EQ(1, msg.files.size());
   ASSERT_EQ(5, write(conn.write.fd(), "hello", 5));
   char buf[5];
   ASSERT_EQ(5, read(msg.files[0].fd(), buf, sizeof(buf)));
+  EXPECT_EQ("hello", std::string_view(buf, sizeof(buf)));
+}
+
+TEST(Takeover, passedListeningSocketAcceptsReadableConnections) {
+  // The Thrift server socket is in the same message as the NFS sockets. After
+  // unp_gc flushes a listening socket, each socket that it accepts reads EOF
+  // when no data is queued. Thrift clients then get "Channel got EOF".
+  auto previousHandler = signal(SIGPIPE, SIG_IGN);
+  SCOPE_EXIT {
+    signal(SIGPIPE, previousHandler);
+  };
+  TemporaryDirectory tmpDir("eden_takeover_test");
+  auto socketPath = (tmpDir.path() / "s").string();
+  struct sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  ASSERT_LT(socketPath.size(), sizeof(addr.sun_path));
+  std::memcpy(addr.sun_path, socketPath.c_str(), socketPath.size() + 1);
+  folly::File listener{socket(AF_UNIX, SOCK_STREAM, 0), true};
+  ASSERT_NE(-1, listener.fd());
+  ASSERT_EQ(
+      0,
+      bind(
+          listener.fd(),
+          reinterpret_cast<struct sockaddr*>(&addr),
+          sizeof(addr)));
+  ASSERT_EQ(0, listen(listener.fd(), 16));
+
+  SocketPair channel;
+  EventBase evb;
+  FutureUnixSocket receiver{&evb, folly::File{channel.read.release(), true}};
+  InFlightSocketPin pin{receiver.getRawFd()};
+  {
+    FutureUnixSocket sender{&evb, folly::File{channel.write.release(), true}};
+    std::vector<folly::File> files;
+    files.push_back(std::move(listener));
+    sender
+        .send(
+            UnixSocket::Message{
+                folly::IOBuf{folly::IOBuf::COPY_BUFFER, "x", 1},
+                std::move(files)})
+        .getVia(&evb);
+  }
+  waitForInFlightGc(evb);
+
+  auto msg = receiver.receive(5s).getVia(&evb);
+  ASSERT_EQ(1, msg.files.size());
+  folly::File client{socket(AF_UNIX, SOCK_STREAM, 0), true};
+  ASSERT_EQ(
+      0,
+      connect(
+          client.fd(),
+          reinterpret_cast<struct sockaddr*>(&addr),
+          sizeof(addr)));
+  folly::File accepted{accept(msg.files[0].fd(), nullptr, nullptr), true};
+  ASSERT_NE(-1, accepted.fd());
+  ASSERT_EQ(0, fcntl(accepted.fd(), F_SETFL, O_NONBLOCK));
+  char buf[5];
+  EXPECT_EQ(-1, read(accepted.fd(), buf, sizeof(buf)));
+  EXPECT_EQ(EAGAIN, errno);
+  ASSERT_EQ(5, write(client.fd(), "hello", 5));
+  ASSERT_EQ(5, read(accepted.fd(), buf, sizeof(buf)));
   EXPECT_EQ("hello", std::string_view(buf, sizeof(buf)));
 }
