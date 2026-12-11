@@ -177,7 +177,7 @@ rust_library(
         "fbsource//third-party/rust:percent-encoding",
         "fbsource//third-party/rust:tempfile",
         "fbsource//third-party/rust:tokio",
-        "fbsource//third-party/rust:walkdir-2",
+        "fbsource//third-party/rust:walkdir",
         ":blobstore",
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
         "//eden/mononoke/mononoke_types:mononoke_types",
