@@ -989,7 +989,7 @@ mod tests {
 
         // Create a partially generated file with manual sections
         let partially_generated_content = concat!(
-            "// @partially-generated\n",
+            "// \x40partially-generated\n",
             "Generated section 1\n",
             "// BEGIN MANUAL SECTION\n",
             "Manual code here\n",
