@@ -142,14 +142,13 @@ fn boolean(input: &[u8]) -> IResult<&[u8], bool, Error> {
     .parse(input)
 }
 
-// A "*" parameter is a meta-parameter - its argument is a count of
-// a number of other parameters. (We accept nested/recursive star parameters,
-// but I don't know if that ever happens in practice.)
+// A "*" parameter is a meta-parameter - its argument is a count of a number of
+// named parameters that follow. Mercurial never nests them.
 fn param_star(input: &[u8]) -> IResult<&[u8], HashMap<&[u8], &[u8]>, Error> {
     let (input, _) = tag("* ").parse(input)?;
     let (input, count) = integer(input)?;
     let (input, _) = tag("\n").parse(input)?;
-    params_ref(input, count)
+    collect_params(input, count, param_kv)
 }
 
 // A named parameter is a name followed by a decimal integer of the number of
@@ -170,11 +169,24 @@ fn param_kv(input: &[u8]) -> IResult<&[u8], HashMap<&[u8], &[u8]>, Error> {
 /// or a named parameter whose value bytes follow.
 /// "count" is the number of required parameters, including the "*" parameter - but *not*
 /// the parameters that the "*" parameter expands to.
-fn params_ref(mut input: &[u8], count: usize) -> IResult<&[u8], HashMap<&[u8], &[u8]>, Error> {
-    let mut ret = HashMap::with_capacity(count);
+fn params_ref(input: &[u8], count: usize) -> IResult<&[u8], HashMap<&[u8], &[u8]>, Error> {
+    collect_params(input, count, alt((param_star, param_kv)))
+}
+
+/// Parse `count` parameters with `param`. The count can come from the client,
+/// so the map grows as parameters are parsed rather than being sized from it.
+fn collect_params<'a, P>(
+    mut input: &'a [u8],
+    count: usize,
+    mut param: P,
+) -> IResult<&'a [u8], HashMap<&'a [u8], &'a [u8]>, Error>
+where
+    P: Parser<&'a [u8], Output = HashMap<&'a [u8], &'a [u8]>, Error = Error>,
+{
+    let mut ret = HashMap::new();
 
     for _ in 0..count {
-        let (rest, val) = alt((param_star, param_kv)).parse(input)?;
+        let (rest, val) = param.parse(input)?;
         ret.extend(val);
         input = rest;
     }
@@ -576,6 +588,45 @@ mod test {
                     b"foo".as_ref() => b"hello world!".as_ref(),
                 }
             )),
+        );
+    }
+
+    #[mononoke::test]
+    fn test_param_star_huge_count() {
+        // A map sized from this count up front would panic or abort the process.
+        let p = format!("* {}\n", usize::MAX);
+        assert_eq!(
+            param_star(p.as_bytes()),
+            Err(Err::Incomplete(Needed::Unknown))
+        );
+
+        let p = format!("* {}\nfoo 1\nx bad", usize::MAX);
+        assert_eq!(
+            param_star(p.as_bytes()),
+            Err(Err::Error(Error::Nom(ErrorKind::AlphaNumeric)))
+        );
+
+        let mut buf = BytesMut::from(format!("known\n* {}\n", usize::MAX).as_bytes());
+        let req = parse_request(&mut buf).expect("should wait for more input");
+        assert!(req.is_none(), "request should be incomplete");
+    }
+
+    #[mononoke::test]
+    fn test_param_star_nested() {
+        // Deeply nested star parameters would overflow the stack.
+        let p = b"* 1\n\
+                  * 1\n\
+                  foo 1\n\
+                  x";
+        assert_eq!(
+            param_star(p),
+            Err(Err::Error(Error::Nom(ErrorKind::AlphaNumeric)))
+        );
+
+        let p = "* 1\n".repeat(100_000);
+        assert_eq!(
+            param_star(p.as_bytes()),
+            Err(Err::Error(Error::Nom(ErrorKind::AlphaNumeric)))
         );
     }
 
