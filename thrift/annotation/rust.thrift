@@ -44,8 +44,12 @@ struct Copy {}
  * Opt-in to request contexts for your service (which can be used to ensure that
  * only authorized clients can access your service by identity checks against
  * Hipster ACLs).
+ *
+ * On an interaction, each of its methods gets the request context of its own
+ * call. Every service that creates the interaction needs the annotation too.
  */
 @scope.Service
+@scope.Interaction
 struct RequestContext {}
 
 /**
