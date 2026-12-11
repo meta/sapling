@@ -56,17 +56,6 @@ pub trait Repo = RepoBlobstoreRef
     + Clone
     + 'static;
 
-mod errors {
-    use bookmarks::BookmarkKey;
-    use thiserror::Error;
-
-    #[derive(Debug, Error)]
-    pub enum CacheWarmupError {
-        #[error("Bookmark {0} does not exist")]
-        BookmarkNotFound(BookmarkKey),
-    }
-}
-
 #[derive(Debug)]
 pub enum CacheWarmupTarget {
     Bookmark(BookmarkKey),
@@ -222,11 +211,27 @@ async fn do_cache_warmup(
     };
 
     let bcs_id = match target {
-        CacheWarmupTarget::Bookmark(bookmark) => repo
-            .bookmarks()
-            .get(ctx.clone(), &bookmark, freshness)
-            .await?
-            .ok_or(errors::CacheWarmupError::BookmarkNotFound(bookmark))?,
+        CacheWarmupTarget::Bookmark(bookmark) => {
+            let Some(bcs_id) = repo
+                .bookmarks()
+                .get(ctx.clone(), &bookmark, freshness)
+                .await?
+            else {
+                // A repo without the bookmark yet, such as a new repo before its
+                // first commit, has nothing to warm up.
+                warn!(
+                    "Skipping cache warmup of repo {}: bookmark {bookmark} does not exist",
+                    repo.repo_identity().name()
+                );
+                let mut scuba = ctx.scuba().clone();
+                scuba
+                    .add("reponame", repo.repo_identity().name())
+                    .add("bookmark", bookmark.to_string());
+                scuba.log_with_msg("Cache warmup skipped: bookmark does not exist", None);
+                return Ok(());
+            };
+            bcs_id
+        }
         CacheWarmupTarget::Changeset(bcs_id) => bcs_id,
     };
 
@@ -271,7 +276,8 @@ async fn do_cache_warmup(
 }
 
 /// Fetch all manifest entries for a bookmark, and fetches up to `commit_warmup_limit`
-/// ancestors of the bookmark.
+/// ancestors of the bookmark. A bookmark that does not exist leaves nothing to warm
+/// up: the warmup is skipped, with a warning and a Scuba sample.
 pub async fn cache_warmup<T: Into<CacheWarmupRequest>>(
     ctx: &CoreContext,
     repo: &impl Repo,
@@ -440,6 +446,26 @@ mod tests {
             0,
             "there is no fallback to the Hg manifest"
         );
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn test_warmup_skips_missing_bookmark(fb: FacebookInit) -> Result<(), Error> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: TestRepo = TestRepoFactory::new(fb)?.build().await?;
+        let request = CacheWarmupRequest {
+            target: CacheWarmupTarget::Bookmark(BookmarkKey::new("master")?),
+            commit_limit: 100,
+        };
+
+        with_just_knobs_async(
+            JustKnobsInMemory::new(hashmap! {
+                "scm/mononoke:use_maybe_stale_freshness_for_bookmarks".to_string() => KnobVal::Bool(false),
+            }),
+            cache_warmup(&ctx, &repo, Some(request), CacheWarmupKind::MononokeServer).boxed(),
+        )
+        .await
+        .context("an empty repo has nothing to warm up, so its warmup succeeds")?;
         Ok(())
     }
 }
