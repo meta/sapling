@@ -7,6 +7,7 @@
 
 //! Tracking of commit mutations (amends, rebases, etc.)
 
+use std::io;
 use std::io::Read;
 use std::io::Write;
 
@@ -49,6 +50,13 @@ pub struct MutationEntry {
 pub const DEFAULT_ENTRY_SIZE: usize = 100;
 
 const DEFAULT_VERSION: u8 = 1;
+
+/// Most list items and bytes pre-allocated from a count or length in an entry,
+/// which comes from the input and can be anything. Real entries are far below
+/// these, so they are allocated exactly as declared; a larger field grows its
+/// buffer as its data is read.
+const MAX_PREALLOC_ITEMS: usize = 1024;
+const MAX_PREALLOC_BYTES: usize = 64 * 1024;
 
 impl MutationEntry {
     pub fn serialize(&self, w: &mut dyn Write) -> Result<()> {
@@ -93,24 +101,20 @@ impl MutationEntry {
             v => return Err(anyhow!("unsupported mutation entry version: {v}")),
         };
         let succ = r.read_node()?;
-        let pred_count = r.read_vlq()?;
-        let mut preds = Vec::with_capacity(pred_count);
+        let pred_count: usize = r.read_vlq()?;
+        let mut preds = Vec::with_capacity(pred_count.min(MAX_PREALLOC_ITEMS));
         for _ in 0..pred_count {
             preds.push(r.read_node()?);
         }
-        let split_count = r.read_vlq()?;
-        let mut split = Vec::with_capacity(split_count);
+        let split_count: usize = r.read_vlq()?;
+        let mut split = Vec::with_capacity(split_count.min(MAX_PREALLOC_ITEMS));
         for _ in 0..split_count {
             split.push(r.read_node()?);
         }
         let op_len = r.read_vlq()?;
-        let mut op = vec![0; op_len];
-        r.read_exact(&mut op)?;
-        let op = String::from_utf8(op)?;
+        let op = String::from_utf8(read_bytes(r, op_len)?)?;
         let user_len = r.read_vlq()?;
-        let mut user = vec![0; user_len];
-        r.read_exact(&mut user)?;
-        let user = String::from_utf8(user)?;
+        let user = String::from_utf8(read_bytes(r, user_len)?)?;
         let time = match format {
             EntryFormat::FloatDate => {
                 // The date was stored as a floating point number.  We
@@ -120,15 +124,13 @@ impl MutationEntry {
             _ => r.read_vlq()?,
         };
         let tz = r.read_vlq()?;
-        let extra_count = r.read_vlq()?;
-        let mut extra = Vec::with_capacity(extra_count);
+        let extra_count: usize = r.read_vlq()?;
+        let mut extra = Vec::with_capacity(extra_count.min(MAX_PREALLOC_ITEMS));
         for _ in 0..extra_count {
             let key_len = r.read_vlq()?;
-            let mut key = vec![0; key_len];
-            r.read_exact(&mut key)?;
+            let key = read_bytes(r, key_len)?;
             let value_len = r.read_vlq()?;
-            let mut value = vec![0; value_len];
-            r.read_exact(&mut value)?;
+            let value = read_bytes(r, value_len)?;
             extra.push((key.into_boxed_slice(), value.into_boxed_slice()));
         }
         Ok(MutationEntry {
@@ -153,5 +155,123 @@ impl MutationEntry {
     /// have one item.
     pub fn is_one_to_one(&self) -> bool {
         self.split.is_empty() && self.preds.len() == 1
+    }
+}
+
+/// Read exactly `len` bytes, allocating them up front unless `len` is over
+/// `MAX_PREALLOC_BYTES`.
+fn read_bytes(r: &mut dyn Read, len: usize) -> io::Result<Vec<u8>> {
+    if len <= MAX_PREALLOC_BYTES {
+        let mut buf = vec![0; len];
+        r.read_exact(&mut buf)?;
+        return Ok(buf);
+    }
+    let mut buf = Vec::with_capacity(MAX_PREALLOC_BYTES);
+    r.take(len as u64).read_to_end(&mut buf)?;
+    if buf.len() != len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("expected {len} bytes, found {}", buf.len()),
+        ));
+    }
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hgid::HgId;
+
+    /// A latest-format entry with a fixed successor, followed by `values` as
+    /// VLQs. In this format every field after the successor is a VLQ.
+    fn entry_bytes(values: &[usize]) -> Result<Vec<u8>> {
+        let mut buf: Vec<u8> = vec![5];
+        buf.write_node(&HgId::from_byte_array([1; 20]))?;
+        for value in values {
+            buf.write_vlq(*value)?;
+        }
+        Ok(buf)
+    }
+
+    #[test]
+    fn test_roundtrip() -> Result<()> {
+        let entry = MutationEntry {
+            succ: HgId::from_byte_array([1; 20]),
+            preds: vec![HgId::from_byte_array([2; 20])],
+            split: vec![HgId::from_byte_array([3; 20])],
+            op: "amend".to_string(),
+            user: "test".to_string(),
+            time: 1_700_000_000,
+            tz: -3600,
+            extra: vec![(Box::from(&b"key"[..]), Box::from(&b"value"[..]))],
+        };
+        let mut buf = Vec::new();
+        entry.serialize(&mut buf)?;
+
+        let decoded = MutationEntry::deserialize(&mut buf.as_slice())?;
+        assert!(decoded == entry, "entry should survive a round trip");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_deserialize_fields_over_prealloc_caps() -> Result<()> {
+        let entry = MutationEntry {
+            succ: HgId::from_byte_array([1; 20]),
+            preds: vec![HgId::from_byte_array([2; 20]); MAX_PREALLOC_ITEMS + 1],
+            split: vec![],
+            op: "a".repeat(MAX_PREALLOC_BYTES + 1),
+            user: "test".to_string(),
+            time: 1_700_000_000,
+            tz: 0,
+            extra: vec![(
+                Box::from(&b"key"[..]),
+                vec![7; MAX_PREALLOC_BYTES + 1].into_boxed_slice(),
+            )],
+        };
+        let mut buf = Vec::new();
+        entry.serialize(&mut buf)?;
+
+        let decoded = MutationEntry::deserialize(&mut buf.as_slice())?;
+        assert!(
+            decoded == entry,
+            "fields over the pre-allocation caps should still decode"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_deserialize_huge_lengths() -> Result<()> {
+        let empty = [0, 0, 0, 0, 0, 0, 0];
+        let one_empty_extra = [0, 0, 0, 0, 0, 0, 1, 0, 0];
+        for values in [&empty[..], &one_empty_extra[..]] {
+            let bytes = entry_bytes(values)?;
+            assert!(
+                MutationEntry::deserialize(&mut bytes.as_slice()).is_ok(),
+                "fields {values:?} should decode"
+            );
+        }
+
+        // Sizing any of these fields from the declared length would panic or
+        // abort the process.
+        let max = usize::MAX;
+        for values in [
+            &[max][..],
+            &[0, max],
+            &[0, 0, max],
+            &[0, 0, 0, max],
+            &[0, 0, 0, 0, 0, 0, max],
+            &[0, 0, 0, 0, 0, 0, 1, max],
+            &[0, 0, 0, 0, 0, 0, 1, 0, max],
+        ] {
+            let bytes = entry_bytes(values)?;
+            assert!(
+                MutationEntry::deserialize(&mut bytes.as_slice()).is_err(),
+                "fields {values:?} should fail to decode"
+            );
+        }
+
+        Ok(())
     }
 }
