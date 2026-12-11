@@ -1252,6 +1252,10 @@ fn stat_ino_to_u64(ino: libc::ino_t) -> u64 {
 }
 
 fn stat_nlink_to_u64(nlink: libc::nlink_t) -> u64 {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "`nlink_t` is `u64` on some targets only"
+    )]
     u64::from(nlink)
 }
 
