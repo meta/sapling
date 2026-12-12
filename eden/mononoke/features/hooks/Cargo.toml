@@ -18,6 +18,7 @@ async-trait = "0.1.92"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }
 bytes = { version = "1.12.2", features = ["serde"] }
+caseless = "0.2"
 commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph" }
 commit_rate_limit = { version = "0.1.0", path = "../commit_rate_limit" }
 commit_rate_limit_config = { version = "0.1.0", path = "../../repo_attributes/commit_rate_limit" }

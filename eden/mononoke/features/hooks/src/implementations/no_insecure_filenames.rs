@@ -7,6 +7,7 @@
 
 use anyhow::Error;
 use async_trait::async_trait;
+use caseless::default_case_fold_str;
 use context::CoreContext;
 use mononoke_types::BasicFileChange;
 use mononoke_types::NonRootMPath;
@@ -47,6 +48,7 @@ pub struct NoInsecureFilenames {
 
 impl NoInsecureFilenames {
     pub fn new(config: &HookConfig) -> Result<Self, Error> {
+        const NAMES: &str = "git|hg|svn|sl|eden";
         Ok(Self {
             messages: NoInsecureFilenamesMessages::new(config),
             // .hgtags files break remotefilelog and .hgsub/.hgsubstate break hg-git,
@@ -55,14 +57,15 @@ impl NoInsecureFilenames {
             // http://git-blame.blogspot.com.es/2014/12/git-1856-195-205-214-and-221-and.html.
             // There are three vulnerabilities here:
             // 1. files like .Git/config (on all case-insensitive file systems)
-            // 2. files like .GIT~1/config (on Windows)
+            // 2. files like GIT~1/config (on Windows, where the short name of
+            //    .git has no leading dot)
             // 3. files containing one out of 16 UTF-8 encoded Unicode characters that are ignorable (on OS X)
             //
             // Also block the .hg, .svn and .sl equivalents, and .eden, which
             // EdenFS reserves in every checkout.
-            insecure_lower_regex: Regex::new(
-                r"(^|/)\.(git|hg|svn|sl|eden)((8b6c)?\~[0-9]+)?(/|$)",
-            )?,
+            insecure_lower_regex: Regex::new(&format!(
+                r"(^|/)(\.({NAMES})|\.?({NAMES})(8b6c)?~[0-9]+)(/|$)"
+            ))?,
             insecure_regex: vec![
                 Regex::new(
                     r"\x{200b}|\x{200c}|\x{200d}|\x{200e}|\x{200f}|\x{202a}|\x{202b}|\x{202c}0",
@@ -94,7 +97,9 @@ impl FileHook for NoInsecureFilenames {
         }
 
         let path = path.to_string();
-        let lower_path = path.to_lowercase();
+        // Case-insensitive macOS file systems compare names with Unicode
+        // case folding, which lowercasing misses: `.ſl` is `.sl` there.
+        let lower_path = default_case_fold_str(&path);
         if self.illegal_regex.is_match(&lower_path) {
             return Ok(HookExecution::rejected(
                 self.messages

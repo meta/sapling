@@ -34,6 +34,7 @@ rust_library(
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:async-trait",
         "fbsource//third-party/rust:bytes",
+        "fbsource//third-party/rust:caseless",
         "fbsource//third-party/rust:fancy-regex",
         "fbsource//third-party/rust:futures",
         "fbsource//third-party/rust:gix-config",

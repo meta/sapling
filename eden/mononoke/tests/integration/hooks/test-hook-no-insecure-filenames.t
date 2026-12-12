@@ -185,6 +185,50 @@ Add a dir with a .eden directory inside
   abort: unexpected EOL, expected netstring digit
   [255]
 
+Add a dir named like the Windows short name of .sl
+  $ hg up -q "min(all())"
+  $ mkdir -p test/SL~1/
+  $ echo "bad" > test/SL~1/config
+  $ hg ci -Aqm failure
+  $ hg push -r . --to master_bookmark
+  pushing rev 67f8e2d1e6d5 to destination mono:repo bookmark master_bookmark
+  searching for changes
+  remote: Command failed
+  remote:   Error:
+  remote:     hooks failed:
+  remote:     no_insecure_filenames for 67f8e2d1e6d5ed23841236f5aac889b54b768517: ABORT: Illegal insecure name: "test/SL~1/config"
+  abort: unexpected EOL, expected netstring digit
+  [255]
+
+Add a dir whose name case-folds to .sl
+  $ hg up -q "min(all())"
+  $ long_s=$(printf "\xc5\xbf")
+  $ mkdir -p "test/.${long_s}l/"
+  $ echo "bad" > "test/.${long_s}l/config"
+  $ hg ci -Aqm failure
+  $ hg push -r . --to master_bookmark
+  pushing rev 76f26d54ce2a to destination mono:repo bookmark master_bookmark
+  searching for changes
+  remote: Command failed
+  remote:   Error:
+  remote:     hooks failed:
+  remote:     no_insecure_filenames for 76f26d54ce2ad30fc2e8708bee9becc1933572cb: ABORT: Illegal insecure name: "test/.ſl/config"
+  abort: unexpected EOL, expected netstring digit
+  [255]
+
+Add a legitimate dir that ends with sl~1
+  $ hg up -q "min(all())"
+  $ mkdir -p test/xsl~1/
+  $ echo "good" > test/xsl~1/test.py
+  $ hg ci -Aqm good
+  $ hg push -r . --to master_bookmark
+  pushing rev 7d09e0f4c30d to destination mono:repo bookmark master_bookmark
+  searching for changes
+  adding changesets
+  adding manifests
+  adding file changes
+  updating bookmark master_bookmark
+
 Add a legitimate file with eden in its name
   $ hg up -q "min(all())"
   $ echo "good" > .eden-redirections
