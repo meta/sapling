@@ -27,6 +27,10 @@ pub(super) struct CommandArgs {
     /// HEAD symref points at; unset means clones have no default branch
     #[clap(long)]
     default_branch: Option<String>,
+    /// Create the repos as CPEntity entities instead of a Configerator change
+    /// (prototype; the server must have it switched on)
+    #[clap(long)]
+    create_as_entity: bool,
     /// Names of the repos to create
     repo_names: Vec<String>,
 }
@@ -73,6 +77,7 @@ fn build_requests(args: &CommandArgs) -> Vec<thrift::RepoCreationRequest> {
                 }),
             size_bucket: args.size_bucket.into(),
             default_branch: args.default_branch.clone(),
+            create_as_entity: args.create_as_entity.then_some(true),
             ..Default::default()
         })
         .collect()
@@ -86,6 +91,10 @@ pub(super) async fn run(app: ScscApp, args: CommandArgs) -> Result<()> {
         ..Default::default()
     };
     let token = conn.create_repos(&params).await?;
+    if token.mutation_id.is_none() {
+        eprintln!("Repo creation succeeded.");
+        return Ok(());
+    }
 
     // Repo creation is potentially asynchronous request. Let's poll it until it's done.
     loop {
@@ -137,6 +146,7 @@ mod tests {
             oncall_name: "my_oncall".to_string(),
             size_bucket,
             default_branch: None,
+            create_as_entity: false,
             repo_names: repo_names.iter().map(|name| name.to_string()).collect(),
         }
     }

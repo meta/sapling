@@ -2460,6 +2460,12 @@ struct RepoCreationRequest {
   /// (`STORAGE_CONFIG_REFUSED:org`). Every repo in a batch must land on the
   /// same engine (`STORAGE_CONFIG_REFUSED:batch`).
   10: optional string storage_config;
+  /// Prototype: create the repo as its entity in the repos CPEntity tenant
+  /// instead of a Configerator change. It exists when the call returns, so the
+  /// token has no mutation to poll. Only tasks that find repos missing from
+  /// their manifest by name serve it. Every repo in a batch must set the same
+  /// value. Refused unless the server has it switched on for the repo's org.
+  11: optional bool create_as_entity;
 }
 
 struct CreateReposParams {
@@ -2468,7 +2474,9 @@ struct CreateReposParams {
 }
 
 struct CreateReposToken {
-  // Mutation id of the config landing config change
+  // Mutation id of the config landing config change. Unset when the repos were
+  // created as entities (`RepoCreationRequest.create_as_entity`): they exist
+  // already, and there is nothing to poll.
   1: optional i64 mutation_id;
 }
 

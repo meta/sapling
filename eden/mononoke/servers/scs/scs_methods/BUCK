@@ -108,6 +108,7 @@ rust_library(
         []
         if rust_oss.is_oss_build()
         else [
+            "//eden/mononoke/metaconfig/facebook/repo_entity_writer:metaconfig_repo_entity_writer",
             "//eden/mononoke/tools/repo_spec_writer:repo_spec_writer",
             "fbsource//third-party/rust:regex",
             "fbsource//third-party/rust:serde",
