@@ -8,7 +8,7 @@ rust_library(
     srcs = glob(["revlog/**/*.rs"]),
     autocargo = {"cargo_toml_dir": "revlog"},
     named_deps = {
-        "futures-old": "fbsource//third-party/rust:futures-old",
+        "futures-old": "fbsource//third-party/rust:futures-0-1",
         "futures_ext": "//common/rust/shed/futures_01_ext:futures_01_ext",
     },
     test_deps = [
