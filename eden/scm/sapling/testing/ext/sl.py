@@ -421,9 +421,18 @@ def _get_runtestdir(t: TestTmp) -> str:
 
 
 def _rawsystem(
-    shenv, stdin, stdout, stderr, orig, cmd: str, environ=None, cwd=None, out=None
+    shenv,
+    stdin,
+    stdout,
+    stderr,
+    orig,
+    cmd: str | list[str],
+    environ=None,
+    cwd=None,
+    out=None,
+    shell: bool = True,
 ):
-    # use testing.sh.interpcode to run the command
+    # use testing.sh to run the command
     env = shenv.nested(Scope.SHELL)
     out = _wrap_system_output(out)
     env.stdin = stdin
@@ -434,7 +443,11 @@ def _rawsystem(
         for k, v in environ.items():
             env.setenv(k, str(v), Scope.SHELL)
             env.exportenv(k)
-    res = interpcode(cmd, env)
+    if shell:
+        res = interpcode(cmd, env)
+    else:
+        env.args = list(cmd)
+        res = env.getcmd(env.args[0])(env)
     if res.out:
         env.stdout.write(res.out.encode())
     return res.exitcode

@@ -1206,13 +1206,15 @@ def shellenviron(environ=None):
     return env
 
 
-def rawsystem(cmd, environ=None, cwd=None, out=None):
+def rawsystem(cmd, environ=None, cwd=None, out=None, *, shell: bool = True):
     """low-level shell command execution that lacks of bookkeepings.
 
     Use 'ui.system' instead to get proper progress suspension
     and ctty handling in common cases.
 
     run with environment maybe modified, maybe in different dir.
+
+    If shell is False, cmd is an argument list run without a shell.
 
     if out is specified, it is assumed to be a file-like object that has a
     write() method. stdout and stderr will be redirected to out."""
@@ -1225,7 +1227,7 @@ def rawsystem(cmd, environ=None, cwd=None, out=None):
     # work on Windows. We are looking relative path like "foo/bar" which work on
     # unix but not Windows.
     if istest():
-        parent, _basename = os.path.split(cmd.split()[0])
+        parent, _basename = os.path.split(cmd.split()[0] if shell else cmd[0])
         if parent and not os.path.isabs(parent.strip('"')):
             get_main_io().write_err(
                 f"command '{cmd}' should use absolute path\n".encode()
@@ -1236,7 +1238,7 @@ def rawsystem(cmd, environ=None, cwd=None, out=None):
         # If out is a tty (most likely stdout), then do not use subprocess.PIPE.
         rc = subprocess.call(
             cmd,
-            shell=True,
+            shell=shell,
             close_fds=closefds,
             env=env,
             cwd=cwd,
@@ -1252,7 +1254,7 @@ def rawsystem(cmd, environ=None, cwd=None, out=None):
     else:
         proc = subprocess.Popen(
             cmd,
-            shell=True,
+            shell=shell,
             close_fds=closefds,
             env=env,
             cwd=cwd,

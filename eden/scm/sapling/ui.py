@@ -1334,9 +1334,13 @@ class ui:
         errprefix=None,
         blockedtag=None,
         suspendprogress=True,
+        *,
+        shell: bool = True,
     ):
         """execute shell command with appropriate output stream. command
         output will be redirected if fout is not stdout.
+
+        If shell is False, cmd is an argument list run without a shell.
 
         if command fails and onerr is None, return status, else raise onerr
         object as exception.
@@ -1355,21 +1359,19 @@ class ui:
             suspend(),
             util.traced(blockedtag, cat="blocked"),
         ):
-            rc = self._runsystem(cmd, environ=environ, cwd=cwd, out=out)
+            rc = self._runsystem(cmd, environ=environ, cwd=cwd, out=out, shell=shell)
         if rc and onerr:
-            errmsg = "%s %s" % (
-                os.path.basename(cmd.split(None, 1)[0]),
-                util.explainexit(rc)[0],
-            )
+            program = cmd.split(None, 1)[0] if shell else cmd[0]
+            errmsg = "%s %s" % (os.path.basename(program), util.explainexit(rc)[0])
             if errprefix:
                 errmsg = "%s: %s" % (errprefix, errmsg)
             raise onerr(errmsg)
         return rc
 
-    def _runsystem(self, cmd, environ, cwd, out):
+    def _runsystem(self, cmd, environ, cwd, out, shell: bool = True):
         """actually execute the given shell command (can be overridden by
         extensions)"""
-        if out is self.fout and not self._buffers:
+        if shell and out is self.fout and not self._buffers:
             system = getattr(bindings.commands, "system", None)
             if system is not None:
                 try:
@@ -1382,7 +1384,7 @@ class ui:
                     # IPC was closed.
                     pass
 
-        return util.rawsystem(cmd, environ=environ, cwd=cwd, out=out)
+        return util.rawsystem(cmd, environ=environ, cwd=cwd, out=out, shell=shell)
 
     def traceback(self, exc=None, force=False):
         """print exception traceback if traceback printing enabled or forced.

@@ -8,7 +8,8 @@ Test Git subprocess execution during `sl clone --git`:
 4. Remote default branch (`HEAD` symref) with Windows shell expansion syntax
 (`%FOO%`), reaching `rungitnorepo` even with `git.submodules=False` and `-U`.
 5. `.gitmodules` URL starting with `-` (option injection).
-6. Windows batch-file `ui.git` wrapper.
+6. Windows batch-file `ui.git` wrapper, and `git.exe` in the current directory.
+7. Missing `ui.git` executable.
 
 Keep the test name and clone destinations short: the Windows test runner uses
 the test name twice in the temporary path, before the nested Git store is added.
@@ -58,14 +59,7 @@ Create a valid Git repository (`git fsck --strict --full --no-dangling`) whose
   [255]
   $ grep 'pulling submodule sub' out1 | head -n 1
   pulling submodule sub
-#if windows
-Bug: `rungitnorepo` invokes Git through `cmd.exe` with MSVCRT quoting, so the
-embedded command in the quoted `.gitmodules` URL executes during `sl clone`.
-  $ cat pwn1
-  exploited
-#else
   $ test ! -e pwn1
-#endif
 
 3. `.gitmodules` escaped-quote URL with shell metacharacters.
 Even with Git-config unquoting (`git config --get`), `\"` unescapes to a
@@ -90,14 +84,7 @@ through a shell.
   [255]
   $ grep 'pulling submodule sub' out2 | head -n 1
   pulling submodule sub
-#if windows
-Bug: `rungitnorepo` invokes Git through `cmd.exe`, so the embedded command in
-the escaped-quote `.gitmodules` URL also executes during `sl clone`.
-  $ cat pwn2
-  exploited
-#else
   $ test ! -e pwn2
-#endif
 
 4. Remote default branch (`HEAD` symref) with Windows shell expansion syntax
 (`%FOO%`). Reaches `rungitnorepo` even with `git.submodules=False` and `-U`.
@@ -109,16 +96,8 @@ the escaped-quote `.gitmodules` URL also executes during `sl clone`.
   $ git -C p3 fsck --strict --full --no-dangling
 
   $ FOO=shell_expanded sl clone --git -q -U --config git.submodules=False "$TESTTMP/p3" c3
-#if windows
-Bug: `cmd.exe` expands `%FOO%` in the remote branch refspec even inside double
-quotes, so Git fetches `refs/remotes/remote/topic/shell_expanded` instead of
-the literal branch name.
-  $ git --git-dir=c3/.sl/store/git for-each-ref --format='%(refname)'
-  refs/remotes/remote/topic/shell_expanded
-#else
   $ git --git-dir=c3/.sl/store/git for-each-ref --format='%(refname)'
   refs/remotes/remote/topic/%FOO%
-#endif
 
 5. `.gitmodules` URL starting with `-` (option injection).
 
@@ -138,23 +117,30 @@ the literal branch name.
   [255]
   $ grep 'pulling submodule sub' out4 | head -n 1
   pulling submodule sub
-Bug: without `--` before the URL in `pullrefspecs`, Git parses the URL from
-`.gitmodules` as a `git fetch` option.
-  $ grep 'unknown option' out4 | head -n 1
-  error: unknown option `no-such-git-fetch-option'
+  $ grep 'no-such-git-fetch-option' out4 | head -n 1
+  fatal: *--no-such-git-fetch-option* (glob)
 
 #if windows
-6. Windows batch-file `ui.git` wrapper.
-Even without `shell=True`, `CreateProcess` invokes `cmd.exe` for `.cmd`/`.bat`.
+6. Windows batch-file `ui.git` wrapper, and `git.exe` in the current directory.
+`CreateProcess` runs `.cmd`/`.bat` files through `cmd.exe`, and searches the
+current directory before PATH.
 
-  $ rm -f pwn1
   $ cat > git.cmd <<'EOF'
   > @echo off
   > git.exe %*
   > EOF
-  $ sl --config "ui.git=$TESTTMP/git.cmd" clone --git "$TESTTMP/p1" cb > outb 2>&1
+  $ sl --config "ui.git=$TESTTMP/git.cmd" clone --git "$TESTTMP/p1" cb
+  abort: ui.git must be an .exe file on Windows
+  (set ui.git to the path of git.exe)
   [255]
-Bug: `ui.git` accepts a `.cmd` wrapper, and the embedded command executes.
-  $ cat pwn1
-  exploited
+  $ test ! -e pwn1
+
+  $ touch c/git.exe
+  $ (cd c && sl pull -q)
 #endif
+
+7. Missing `ui.git` executable aborts without a traceback.
+
+  $ sl --config "ui.git=$TESTTMP/missing-git" clone --git -q "$TESTTMP/parent" cm
+  abort: * (glob)
+  [255]
