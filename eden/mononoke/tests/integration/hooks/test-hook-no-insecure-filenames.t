@@ -156,90 +156,104 @@ Add a dir with a naughty .git directory inside that includes 2 ~1
   [255]
 
 Add a dir with a naughty .Sl directory inside
-  $ hg up -q "min(all())"
+  $ sl up -q "min(all())"
   $ mkdir -p test/.Sl/
   $ echo "bad" > test/.Sl/config
-  $ hg ci -Aqm failure
-  $ hg push -r . --to master_bookmark
-  pushing rev 70ef96447fec to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     no_insecure_filenames for 70ef96447fec2c12b72aeb869409c849608a4c75: ABORT: Illegal insecure name: "test/.Sl/config"
-  abort: unexpected EOL, expected netstring digit
+  $ sl ci -Aqm failure
+  $ sl push -r . --to main
+  pushing rev 70ef96447fec to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 3 trees for upload
+  edenapi: uploaded 3 trees
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 70ef96447fec] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    no_insecure_filenames for 49c19bcc390a10fec1879fc6d9e79e7aaaafc9c86da793a20d65f383eb704bc7: ABORT: Illegal insecure name: "test/.Sl/config"
   [255]
 
 Add a dir with a .eden directory inside
-  $ hg up -q "min(all())"
+  $ sl up -q "min(all())"
   $ mkdir -p test/.eden/
   $ echo "bad" > test/.eden/socket
-  $ hg ci -Aqm failure
-  $ hg push -r . --to master_bookmark
-  pushing rev 9d7069918cd7 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     no_insecure_filenames for 9d7069918cd78e9df42aadf0d01b72054743fa4f: ABORT: Illegal insecure name: "test/.eden/socket"
-  abort: unexpected EOL, expected netstring digit
+  $ sl ci -Aqm failure
+  $ sl push -r . --to main
+  pushing rev 9d7069918cd7 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 3 trees for upload
+  edenapi: uploaded 3 trees
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 9d7069918cd7] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    no_insecure_filenames for 6760223acc62fbe7cad568e769d3e04166e94aebbc4dba6a207406ec5bc8149e: ABORT: Illegal insecure name: "test/.eden/socket"
   [255]
 
 Add a dir named like the Windows short name of .sl
-  $ hg up -q "min(all())"
+  $ sl up -q "min(all())"
   $ mkdir -p test/SL~1/
   $ echo "bad" > test/SL~1/config
-  $ hg ci -Aqm failure
-  $ hg push -r . --to master_bookmark
-  pushing rev 67f8e2d1e6d5 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     no_insecure_filenames for 67f8e2d1e6d5ed23841236f5aac889b54b768517: ABORT: Illegal insecure name: "test/SL~1/config"
-  abort: unexpected EOL, expected netstring digit
+  $ sl ci -Aqm failure
+  $ sl push -r . --to main
+  pushing rev 67f8e2d1e6d5 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 2 trees for upload
+  edenapi: uploaded 2 trees
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 67f8e2d1e6d5] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    no_insecure_filenames for c54ef3bfa78e1011fdb13de3abeb42bd0f8d6160080dfc6f9965c066870540a2: ABORT: Illegal insecure name: "test/SL~1/config"
   [255]
 
 Add a dir whose name case-folds to .sl
-  $ hg up -q "min(all())"
-  $ long_s=$(printf "\xc5\xbf")
-  $ mkdir -p "test/.${long_s}l/"
-  $ echo "bad" > "test/.${long_s}l/config"
-  $ hg ci -Aqm failure
-  $ hg push -r . --to master_bookmark
-  pushing rev 76f26d54ce2a to destination mono:repo bookmark master_bookmark
-  searching for changes
-  remote: Command failed
-  remote:   Error:
-  remote:     hooks failed:
-  remote:     no_insecure_filenames for 76f26d54ce2ad30fc2e8708bee9becc1933572cb: ABORT: Illegal insecure name: "test/.ſl/config"
-  abort: unexpected EOL, expected netstring digit
+  $ sl up -q "min(all())"
+  >>> import os
+  >>> os.makedirs("test/.\u017fl")
+  >>> open("test/.\u017fl/config", "w").write("bad\n") and None
+  $ sl ci -Aqm failure
+  $ sl push -r . --to main
+  pushing rev 76f26d54ce2a to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 2 trees for upload
+  edenapi: uploaded 2 trees
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 76f26d54ce2a] (1 commit) to remote bookmark main
+  abort: Server error: hooks failed:
+    no_insecure_filenames for 9e251f05a3f723d2e39daf7e861bf6ec07407a0c45a7e78c0d1d4edcf0797738: ABORT: Illegal insecure name: "test/.ſl/config"
   [255]
 
 Add a legitimate dir that ends with sl~1
-  $ hg up -q "min(all())"
+  $ sl up -q "min(all())"
   $ mkdir -p test/xsl~1/
   $ echo "good" > test/xsl~1/test.py
-  $ hg ci -Aqm good
-  $ hg push -r . --to master_bookmark
-  pushing rev 7d09e0f4c30d to destination mono:repo bookmark master_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  updating bookmark master_bookmark
+  $ sl ci -Aqm good
+  $ sl push -r . --to main
+  pushing rev 7d09e0f4c30d to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 3 trees for upload
+  edenapi: uploaded 3 trees
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 7d09e0f4c30d] (1 commit) to remote bookmark main
+  3 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 89ce658df47b
 
 Add a legitimate file with eden in its name
-  $ hg up -q "min(all())"
+  $ sl up -q "min(all())"
   $ echo "good" > .eden-redirections
-  $ hg ci -Aqm good
-  $ hg push -r . --to master_bookmark
-  pushing rev 8bec6cd96539 to destination mono:repo bookmark master_bookmark
-  searching for changes
-  adding changesets
-  adding manifests
-  adding file changes
-  updating bookmark master_bookmark
+  $ sl ci -Aqm good
+  $ sl push -r . --to main
+  pushing rev 8bec6cd96539 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
+  edenapi: queue 1 commit for upload
+  edenapi: queue 0 files for upload
+  edenapi: queue 1 tree for upload
+  edenapi: uploaded 1 tree
+  edenapi: uploaded 1 changeset
+  pushrebasing stack (623cdcdd7586, 8bec6cd96539] (1 commit) to remote bookmark main
+  4 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 78bb185d44cc
 
 Add a legitimate dir with git in its name
   $ sl up -q "min(all())"
@@ -250,12 +264,12 @@ Add a legitimate dir with git in its name
   pushing rev 9c9e2f225bd8 to destination https://localhost:$LOCAL_PORT/edenapi/ bookmark main
   edenapi: queue 1 commit for upload
   edenapi: queue 0 files for upload
-  edenapi: queue 3 trees for upload
-  edenapi: uploaded 3 trees
+  edenapi: queue 2 trees for upload
+  edenapi: uploaded 2 trees
   edenapi: uploaded 1 changeset
   pushrebasing stack (623cdcdd7586, 9c9e2f225bd8] (1 commit) to remote bookmark main
-  3 files updated, 0 files merged, 0 files removed, 0 files unresolved
-  updated remote bookmark main to 8b5191254033
+  5 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 4ac1350ed7aa
 
 Add a legitimate dir with jgit in its name
   $ sl up -q "min(all())"
@@ -269,8 +283,8 @@ Add a legitimate dir with jgit in its name
   edenapi: uploaded 1 tree
   edenapi: uploaded 1 changeset
   pushrebasing stack (623cdcdd7586, 6aa1c965bdf6] (1 commit) to remote bookmark main
-  4 files updated, 0 files merged, 0 files removed, 0 files unresolved
-  updated remote bookmark main to 1793d09e26d5
+  6 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to 78f2bda104de
 
 Add a legitimate dir with xGit in its name
   $ sl up -q "min(all())"
@@ -285,8 +299,8 @@ Add a legitimate dir with xGit in its name
   edenapi: uploaded 2 trees
   edenapi: uploaded 1 changeset
   pushrebasing stack (623cdcdd7586, 6fcb3bd41475] (1 commit) to remote bookmark main
-  5 files updated, 0 files merged, 0 files removed, 0 files unresolved
-  updated remote bookmark main to 9ec8762ce3b9
+  7 files updated, 0 files merged, 0 files removed, 0 files unresolved
+  updated remote bookmark main to b46b344c9c46
 
 Add a file with an ignorable unicode char in it
   $ sl up -q "min(all())"
