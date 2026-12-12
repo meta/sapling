@@ -1204,12 +1204,6 @@ EdenServer::EdenServer(
       // the main thread.  The runServer() code will end up driving this
       // EventBase.
       mainEventBase_{folly::EventBaseManager::get()->getEventBase()},
-      structuredLogger_{
-          makeDefaultStructuredLogger<EdenStructuredLogger, EdenStatsPtr>(
-              edenConfig->scribeLogger.getValue(),
-              edenConfig->scribeCategory.getValue(),
-              sessionInfo,
-              edenStats.copy())},
       notificationsStructuredLogger_{
           makeDefaultStructuredLogger<EdenStructuredLogger, EdenStatsPtr>(
               edenConfig->scribeLogger.getValue(),
@@ -1250,7 +1244,6 @@ EdenServer::EdenServer(
           std::make_shared<UnixClock>(),
           std::make_shared<ProcessInfoCache>(
               makeProcessInfoReadConfig(*edenConfig)),
-          structuredLogger_,
           notificationsStructuredLogger_,
           errorLogger_,
           config_,

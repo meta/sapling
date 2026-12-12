@@ -1068,11 +1068,6 @@ class EdenServer : private TakeoverHandler {
   folly::EventBase* mainEventBase_;
 
   /**
-   * Main telemetry logger.
-   */
-  std::shared_ptr<StructuredLogger> structuredLogger_;
-
-  /**
    * Notifications telemetry logger.
    */
   std::shared_ptr<StructuredLogger> notificationsStructuredLogger_;

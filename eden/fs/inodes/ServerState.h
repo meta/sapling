@@ -75,7 +75,6 @@ class ServerState {
       std::shared_ptr<UnboundedQueueExecutor> fsChannelThreadPool,
       std::shared_ptr<Clock> clock,
       std::shared_ptr<ProcessInfoCache> processInfoCache,
-      std::shared_ptr<StructuredLogger> structuredLogger,
       std::shared_ptr<StructuredLogger> notificationsStructuredLogger,
       std::shared_ptr<ErrorLogger> errorLogger,
       std::shared_ptr<ReloadableConfig> reloadableConfig,
@@ -206,10 +205,6 @@ class ServerState {
     return processInfoCache_;
   }
 
-  const std::shared_ptr<StructuredLogger>& getStructuredLogger() const {
-    return structuredLogger_;
-  }
-
   const std::shared_ptr<EdenFsEventsLogger>& getEdenFsEventsLogger() const {
     return edenFsEventsLogger_;
   }
@@ -300,7 +295,6 @@ class ServerState {
   std::shared_ptr<UnboundedQueueExecutor> fsChannelThreadPool_;
   std::shared_ptr<Clock> clock_;
   std::shared_ptr<ProcessInfoCache> processInfoCache_;
-  std::shared_ptr<StructuredLogger> structuredLogger_;
   std::shared_ptr<EdenFsEventsLogger> edenFsEventsLogger_;
   std::shared_ptr<StructuredLogger> notificationsStructuredLogger_;
   std::shared_ptr<ErrorLogger> errorLogger_;

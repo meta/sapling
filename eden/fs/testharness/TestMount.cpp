@@ -131,7 +131,6 @@ TestMount::TestMount(
       clock_,
       make_shared<ProcessInfoCache>(),
       make_shared<NullStructuredLogger>(),
-      make_shared<NullStructuredLogger>(),
       errorLogger_ ? errorLogger_ : make_shared<ErrorLogger>(),
       reloadableConfig,
       *edenConfig_,
