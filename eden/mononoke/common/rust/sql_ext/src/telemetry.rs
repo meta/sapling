@@ -7,6 +7,8 @@
 
 use std::collections::HashSet;
 use std::num::NonZeroU64;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use anyhow::Error;
 use anyhow::Result;
@@ -61,6 +63,21 @@ pub struct TransactionTelemetry {
     pub repo_ids: HashSet<RepositoryId>,
     /// All queries that ran as part of this transaction
     pub query_names: HashSet<String>,
+}
+
+static SQL_TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Stop logging SQL telemetry rows and sampled Scuba telemetry for the rest of
+/// the process, whichever SQL implementation is configured, for processes with
+/// nowhere to send them. No row is built, and Scuba samples go to a discarding
+/// builder. The SQL telemetry counters keep updating. Calling it again has no
+/// further effect.
+pub fn disable_sql_telemetry() {
+    SQL_TELEMETRY_ENABLED.store(false, Ordering::Relaxed);
+}
+
+fn sql_telemetry_enabled() -> bool {
+    SQL_TELEMETRY_ENABLED.load(Ordering::Relaxed)
 }
 
 // TODO(T223577767): make these args required and remove the need for
@@ -312,6 +329,10 @@ fn setup_scuba_sample(
     shard_name: &str,
     sample_rate: u64,
 ) -> Result<MononokeScubaSampleBuilder> {
+    if !sql_telemetry_enabled() {
+        return Ok(MononokeScubaSampleBuilder::with_discard());
+    }
+
     let fb = sql_query_tel.fb().clone();
 
     // Log to file if SQL_TELEMETRY_SCUBA_FILE_PATH is set (for testing)
@@ -394,6 +415,7 @@ mod facebook {
     use super::TelemetryGranularity;
     use super::TransactionTelemetry;
     use super::setup_scuba_sample;
+    use super::sql_telemetry_enabled;
 
     pub(super) fn log_mysql_query_telemetry(
         fb: FacebookInit,
@@ -639,6 +661,9 @@ mod facebook {
         fut_stats: FutureStats,
         attempt: Option<usize>,
     ) -> Result<()> {
+        if !sql_telemetry_enabled() {
+            return Ok(());
+        }
         let mut log_entry = setup_logger_entry(
             fb,
             granularity,
@@ -761,6 +786,9 @@ mod facebook {
         attempt: usize,
         will_retry: bool,
     ) -> Result<()> {
+        if !sql_telemetry_enabled() {
+            return Ok(());
+        }
         let mut log_entry = setup_logger_entry(
             fb,
             granularity,
@@ -792,6 +820,9 @@ mod facebook {
         sql_query_tel: &SqlQueryTelemetry,
         shard_name: &str,
     ) -> Result<()> {
+        if !sql_telemetry_enabled() {
+            return Ok(());
+        }
         // Convert repo_ids from HashSet to Vec for setup_logger_entry
         let repo_ids: Vec<RepositoryId> = txn_tel.repo_ids.iter().cloned().collect();
 

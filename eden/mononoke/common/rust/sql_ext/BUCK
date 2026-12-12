@@ -24,6 +24,7 @@ rust_library(
             "fbsource//third-party/rust:tempfile",
             "//common/rust/shed/fbinit:fbinit-tokio",
             "//common/rust/shed/sql:sql_tests_lib",
+            "//common/rust/shed/stats/facebook:stats_facebook",
             "//dsi/logger/configs/MononokeXdbTelemetryLoggerConfig:log_entry-rust",
             "//dsi/logger/rust/mock_transport:mock_transport",
             "//eden/mononoke/common/metadata:metadata",

@@ -433,6 +433,9 @@ impl MononokeAppBuilder {
 
         let mysql_options =
             create_mysql_options(&mysql_args, create_mysql_pool_config(&mysql_args));
+        if mysql_args.disable_sql_telemetry {
+            sql_ext::disable_sql_telemetry();
+        }
 
         let blobstore_options = create_blobstore_options(
             &blobstore_args,

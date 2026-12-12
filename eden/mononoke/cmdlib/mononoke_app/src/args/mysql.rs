@@ -16,6 +16,11 @@ pub struct MysqlArgs {
     #[clap(long)]
     pub mysql_master_only: bool,
 
+    /// Disable SQL telemetry rows and sampled Scuba telemetry for every
+    /// configured SQL implementation. SQL telemetry counters keep updating.
+    #[clap(long)]
+    pub disable_sql_telemetry: bool,
+
     /// Size of the MySql connection pool
     #[clap(long, default_value = "10000")]
     pub mysql_pool_limit: usize,
@@ -64,4 +69,51 @@ pub struct MysqlArgs {
     /// Mysql query time limit in millisecs
     #[clap(long, default_value = "10000", alias = "mysql-max-query-time")]
     pub mysql_query_time_limit: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct TestArgs {
+        #[clap(flatten)]
+        mysql: MysqlArgs,
+    }
+
+    fn disable_sql_telemetry(args: &[&str]) -> bool {
+        TestArgs::try_parse_from(std::iter::once("test").chain(args.iter().copied()))
+            .expect("the arguments parse")
+            .mysql
+            .disable_sql_telemetry
+    }
+
+    #[mononoke::test]
+    fn test_sql_telemetry_stays_enabled_without_the_flag() {
+        assert!(
+            !disable_sql_telemetry(&[]),
+            "SQL telemetry stays on unless a process passes --disable-sql-telemetry"
+        );
+    }
+
+    #[mononoke::test]
+    fn test_disable_sql_telemetry_flag() {
+        assert!(disable_sql_telemetry(&["--disable-sql-telemetry"]));
+    }
+
+    #[mononoke::test]
+    fn test_disable_sql_telemetry_takes_no_value() {
+        for arg in [
+            "--disable-sql-telemetry=true",
+            "--disable-sql-telemetry=false",
+        ] {
+            assert!(
+                TestArgs::try_parse_from(["test", arg]).is_err(),
+                "{arg} is rejected: the switch takes no value"
+            );
+        }
+    }
 }
