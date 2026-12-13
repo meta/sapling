@@ -10,18 +10,19 @@ import PrefixTree.Represents
 namespace Mononoke.PrefixTree
 
 open Aeneas Aeneas.Std Result
+open CoreModels
 open Mononoke.PrefixTreeProof
 open mononoke_types
 open Mononoke.PrefixTreeMutation (Lookup absent)
 open Mononoke.PrefixTreeMutation.Pinned (WellFormed)
 
-private def execute (d : core.default.Default V) (tree : Tree V) : List (Edit V) → Result (Tree V)
+private def execute (d : Default V) (tree : Tree V) : List (Edit V) → Result (Tree V)
   | [] => ok tree
   | edit :: rest => do
     let after ← edit.run d tree
     execute d after rest
 
-private theorem execute_represents (d : core.default.Default V) (default : V) (hd : d.default = ok default)
+private theorem execute_represents (d : Default V) (default : V) (hd : d.default = ok default)
     (edits : List (Edit V)) {tree : Tree V} {S : Lookup U8 V} (h : Represents tree S) (wf : WellFormed tree) :
     ∃ after, execute d tree edits = ok after ∧ Represents after (edits.foldl (Edit.onMap default) S) ∧
       WellFormed after := by
@@ -33,7 +34,7 @@ private theorem execute_represents (d : core.default.Default V) (default : V) (h
     exact ⟨after, by simp only [execute, hNext, bind_ok, hAfter], hFinal, hAfterWf⟩
 
 /-- The map observation holds after every history prefix, not just immediately after a write. -/
-theorem prefix_tree_refines_map (d : core.default.Default V) (default : V)
+theorem prefix_tree_refines_map (d : Default V) (default : V)
     (hd : d.default = ok default) (edits : List (Edit V)) (query : Slice U8) :
     (do
       let empty ← (treeDefault V).default
@@ -47,7 +48,7 @@ theorem prefix_tree_refines_map (d : core.default.Default V) (default : V)
 
 /-- Only states reached from `Default` through the map operations are covered:
     callers can also construct `PrefixTree` values by assigning its public fields. -/
-theorem is_empty_after_edits (d : core.default.Default V) (default : V)
+theorem is_empty_after_edits (d : Default V) (default : V)
     (hd : d.default = ok default) (edits : List (Edit V)) :
     ∃ b, (do
       let empty ← (treeDefault V).default

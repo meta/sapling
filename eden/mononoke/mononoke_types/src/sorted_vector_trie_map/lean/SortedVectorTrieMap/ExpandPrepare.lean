@@ -12,8 +12,7 @@ namespace SortedVectorProof.Rust
 
 open Aeneas Aeneas.Std Result
 open Aeneas.Std.alloc.vec
-open Aeneas.Std.core.clone
-open CoreModels SmallvecModels
+open AllocModels CoreModels SmallvecModels
 open mononoke_types.sorted_vector_trie_map.SortedVectorTrieMap (expand expand_loop)
 
 set_option maxHeartbeats 3000000

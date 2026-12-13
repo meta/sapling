@@ -54,20 +54,20 @@ theorem WellFormed.parts {stem : Slice U8} {value : Option V} {m : ChildMap V}
 /-- A terminating, successful default is required even when overwriting an existing
     key: Rust evaluates the `Default::default()` argument to `get_or_insert` eagerly.
     The caller's `AsRef` must return the byte slice being inserted. -/
-def GetOrInsertContract (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+def GetOrInsertContract (d : Default V) (a : AsRef K (Slice U8))
     (tree : Tree V) (key : K) (bytes : Slice U8) (default : V) : Prop :=
   ∃ current back, tree.get_or_insert_default d a key = ok (current, back) ∧
     BorrowSpec (lookup tree) bytes.val default current (fun value => lookup (back value)) ∧
     (WellFormed tree → ∀ value, WellFormed (back value))
 
-def InsertContract (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+def InsertContract (d : Default V) (a : AsRef K (Slice U8))
     (tree : Tree V) (key : K) (bytes : Slice U8) (value : V) : Prop :=
   ∃ after, tree.insert d a key value = ok after ∧
     (∀ q, lookup after q = setValue (lookup tree) bytes.val value q) ∧
     (WellFormed tree → WellFormed after)
 
 /-- Composition against the generated `insert`, not an independent insertion routine. -/
-theorem insert_of_borrow (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+theorem insert_of_borrow (d : Default V) (a : AsRef K (Slice U8))
     (tree : Tree V) (key : K) (bytes : Slice U8) (default value : V)
     (h : GetOrInsertContract d a tree key bytes default) : InsertContract d a tree key bytes value := by
   obtain ⟨current, back, forward, spec, wellFormed⟩ := h
@@ -144,7 +144,7 @@ private theorem empty_children (V : Type) :
   simp [OrderedEntries.Sorted]
 
 /-- Actual generated empty path: no LCP or edge mutation is involved. -/
-private theorem borrow_empty_generated (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+private theorem borrow_empty_generated (d : Default V) (a : AsRef K (Slice U8))
     (oldStem bytes : Slice U8) (key : K) (default : V)
     (ha : a.as_ref key = ok bytes) (hd : d.default = ok default) :
     GetOrInsertContract d a (Tree.mk oldStem none ⟨[]⟩) key bytes default := by
@@ -166,36 +166,36 @@ private theorem index_head (s : Slice U8) (i : Usize) (p tail : List U8) (b : U8
 
 private theorem index_end (s : Slice U8) (i : Usize) (p tail : List U8)
     (hs : s.val = p ++ tail) (hi : i.val = p.length) :
-    core.slice.index.SliceIndexRangeToUsizeSlice.index ⟨i⟩ s =
+    SliceIndexRangeToUsizeSlice.index ⟨i⟩ s =
       ok (Slice.from p (by have h := s.property; rw [hs] at h; simp at h; omega)) := by
   have hle : i.val ≤ s.val.length := by simp [hi, hs]
-  simp [core.slice.index.SliceIndexRangeToUsizeSlice.index, Slice.length, hle]
+  simp [SliceIndexRangeToUsizeSlice.index, Slice.length, hle]
   apply Slice.ext
   simp [hs, hi]
 
 private theorem index_start (s : Slice U8) (i : Usize) (p suffix : List U8)
     (hs : s.val = p ++ suffix) (hi : i.val = p.length) :
-    core.slice.index.SliceIndexRangeFromUsizeSlice.index ⟨i⟩ s =
+    SliceIndexRangeFromUsizeSlice.index ⟨i⟩ s =
       ok (Slice.from suffix (by have h := s.property; rw [hs] at h; simp at h; omega)) := by
   have hle : i.val ≤ s.val.length := by simp [hi, hs]
-  simp [core.slice.index.SliceIndexRangeFromUsizeSlice.index, Slice.length, hle]
+  simp [SliceIndexRangeFromUsizeSlice.index, Slice.length, hle]
   apply Slice.ext
   simp [Slice.drop, hs, hi]
 
-private theorem clone_u8_copy (xs : List U8) : xs.mapM (liftFun1 core.clone.impls.CloneU8.clone) = ok xs := by
+private theorem clone_u8_copy (xs : List U8) : xs.mapM (liftFun1 CloneU8.clone) = ok xs := by
   induction xs with
   | nil => rfl
   | cons b xs ih =>
-    simp [List.mapM_cons, core.clone.impls.CloneU8.clone, ih, liftFun1, Bind.bind, Pure.pure]
+    simp [List.mapM_cons, CloneU8.clone, ih, liftFun1, Bind.bind, Pure.pure]
 
 private theorem from_u8_copy {A : Type} (inst : smallvec.Array A U8) (s : Slice U8) :
-    SmallVec.from inst core.clone.CloneU8 s = ok s := by
+    SmallVec.from inst CloneU8 s = ok s := by
   simp [SmallVec.from, clone_u8_copy]
 
 private theorem is_empty_cases (s : Slice U8) (v : Option V) (m : ChildMap V) :
     (Tree.mk s v m).is_empty = ok (v.isNone && m.entries.isEmpty) := by
   cases v <;> simp [TreeOps.is_empty, BTreeMap.is_empty,
-    core.option.Option.is_none]
+    RustOption.is_none]
 
 private def emptyTree (V : Type) : Tree V := Tree.mk (Slice.from [] (by simp)) none ⟨[]⟩
 
@@ -286,11 +286,11 @@ private theorem model_diverge (stem common oldTail newTail : Slice U8) (oldByte 
   simp only [view_with_edges, edge_writeback, edges_empty, hs]
   exact borrow_divergence common.val oldByte newByte oldTail.val newTail.val different v _ d
 
-private theorem default_borrow (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+private theorem default_borrow (d : Default V) (a : AsRef K (Slice U8))
     (stem bytes : Slice U8) (value : Option V) (m : ChildMap V) (key : K) (default : V)
     (ha : a.as_ref key = ok bytes) (hd : d.default = ok default)
     (hNotEmpty : (Tree.mk stem value m).is_empty = ok false)
-    (common : Slice U8) (hc : prefix_tree.common_prefix stem bytes = ok common)
+    (common : Slice U8) (hc : common_prefix stem bytes = ok common)
     (hs : stem.val = common.val) (hk : bytes.val = common.val) :
     GetOrInsertContract d a (.mk stem value m) key bytes default := by
   have hstem : stem = common := Slice.ext _ _ hs
@@ -304,16 +304,16 @@ private theorem default_borrow (d : core.default.Default V) (a : core.convert.As
   refine ⟨value.getD default, fun v => .mk stem (some v) m, ?_, spec, fun wf w => ?_⟩
   · rw [PrefixTree.get_or_insert_default.eq_def]
     simp [hNotEmpty, ha, hc, hd, hn, he, from_u8_copy, SmallVec.len,
-      SmallVec.deref, core.convert.IntoFrom.into,
+      SmallVec.deref, IntoFrom.into,
       Box.Insts.CoreDefaultDefault.default, RustOption.get_or_insert]
   · obtain ⟨sorted, keyed, children, _⟩ := wf.parts
     exact wellFormed_of_hasKey sorted keyed children (hasKey_of_spec spec w)
 
-private theorem borrow_short_generated (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+private theorem borrow_short_generated (d : Default V) (a : AsRef K (Slice U8))
     (stem bytes common : Slice U8) (value : Option V) (m : ChildMap V) (key : K) (default : V)
     (ha : a.as_ref key = ok bytes) (hd : d.default = ok default)
     (hNotEmpty : (Tree.mk stem value m).is_empty = ok false)
-    (hc : prefix_tree.common_prefix stem bytes = ok common)
+    (hc : common_prefix stem bytes = ok common)
     (b : U8) (tail : List U8) (hs : stem.val = common.val ++ b :: tail)
     (hk : bytes.val = common.val) :
     GetOrInsertContract d a (.mk stem value m) key bytes default := by
@@ -330,9 +330,9 @@ private theorem borrow_short_generated (d : core.default.Default V) (a : core.co
   have htail : tail.length ≤ Usize.max := by have hb := stem.property; rw [hs] at hb; simp at hb; omega
   let t := Slice.from tail htail
   have hNext := index_head stem common.len common.val tail b hs hi
-  have hTail : core.slice.index.SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ stem = ok t :=
+  have hTail : SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ stem = ok t :=
     index_start stem _ _ _ hsplit hj
-  have hCommon : core.slice.index.SliceIndexRangeToUsizeSlice.index ⟨common.len⟩ stem = ok common := by
+  have hCommon : SliceIndexRangeToUsizeSlice.index ⟨common.len⟩ stem = ok common := by
     simpa using index_end stem common.len common.val (b :: tail) hs hi
   obtain ⟨old, hm⟩ := PinnedMap.insert_view (⟨[]⟩ : ChildMap V) b (.mk t value m)
   have spec : BorrowSpec (lookup (Tree.mk stem value m)) bytes.val default default
@@ -343,10 +343,10 @@ private theorem borrow_short_generated (d : core.default.Default V) (a : core.co
     fun wf w => ?_⟩
   · rw [PrefixTree.get_or_insert_default.eq_def]
     simp [hNotEmpty, ha, hc, from_u8_copy, SmallVec.len, hh,
-      SmallVec.deref, core.convert.IntoFrom.into,
+      SmallVec.deref, IntoFrom.into,
       SmallVec.index,
       BTreeMapKVGlobal.new, Slice.Insts.SmallvecToSmallVec.to_smallvec,
-      core.option.Option.take, core.mem.take, BTreeMapKVGlobal.Insts.CoreDefaultDefault.default,
+      RustOption.take, mem.take, BTreeMapKVGlobal.Insts.CoreDefaultDefault.default,
       Box.Insts.CoreDefaultDefault.default, hd, RustOption.get_or_insert, lift]
     rw [he]
     have hm' := hm
@@ -359,11 +359,11 @@ private theorem borrow_short_generated (d : core.default.Default V) (a : core.co
 
 set_option linter.unusedTactic false in
 set_option linter.unreachableTactic false in
-private theorem borrow_diverge_generated (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+private theorem borrow_diverge_generated (d : Default V) (a : AsRef K (Slice U8))
     (stem bytes common : Slice U8) (value : Option V) (m : ChildMap V) (key : K) (default : V)
     (ha : a.as_ref key = ok bytes) (hd : d.default = ok default)
     (hNotEmpty : (Tree.mk stem value m).is_empty = ok false)
-    (hc : prefix_tree.common_prefix stem bytes = ok common)
+    (hc : common_prefix stem bytes = ok common)
     (oldByte newByte : U8) (oldRest newRest : List U8) (different : newByte ≠ oldByte)
     (hs : stem.val = common.val ++ oldByte :: oldRest)
     (hk : bytes.val = common.val ++ newByte :: newRest) :
@@ -389,11 +389,11 @@ private theorem borrow_diverge_generated (d : core.default.Default V) (a : core.
   let m₂ := PinnedMap.put m₁ newByte newChild
   have hOldHead := index_head stem common.len common.val oldRest oldByte hs hi
   have hNewHead := index_head bytes common.len common.val newRest newByte hk hi
-  have hOldTail : core.slice.index.SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ stem = ok oldTail :=
+  have hOldTail : SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ stem = ok oldTail :=
     index_start stem _ (common.val ++ [oldByte]) oldRest (by simpa using hs) (by simpa using hj)
-  have hNewTail : core.slice.index.SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ bytes = ok newTail :=
+  have hNewTail : SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ bytes = ok newTail :=
     index_start bytes _ (common.val ++ [newByte]) newRest (by simpa using hk) (by simpa using hj)
-  have hCommon : core.slice.index.SliceIndexRangeToUsizeSlice.index ⟨common.len⟩ stem = ok common := by
+  have hCommon : SliceIndexRangeToUsizeSlice.index ⟨common.len⟩ stem = ok common := by
     simpa using index_end stem common.len common.val (oldByte :: oldRest) hs hi
   obtain ⟨prev₁, hm₁⟩ := PinnedMap.insert_view (⟨[]⟩ : ChildMap V) oldByte oldChild
   obtain ⟨prev₂, hm₂⟩ := PinnedMap.insert_view m₁ newByte newChild
@@ -414,13 +414,13 @@ private theorem borrow_diverge_generated (d : core.default.Default V) (a : core.
     fun wf w => ?_⟩
   · rw [PrefixTree.get_or_insert_default.eq_def]
     simp [hNotEmpty, ha, hc, from_u8_copy, SmallVec.len, hh, he,
-      SmallVec.deref, core.convert.IntoFrom.into,
+      SmallVec.deref, IntoFrom.into,
       SmallVec.index, hOldHead, hNewHead, hOldTail, hNewTail, hCommon,
       BTreeMapKVGlobal.new, Slice.Insts.SmallvecToSmallVec.to_smallvec,
-      core.option.Option.take, core.mem.take, BTreeMapKVGlobal.Insts.CoreDefaultDefault.default,
+      RustOption.take, mem.take, BTreeMapKVGlobal.Insts.CoreDefaultDefault.default,
       hm₁, hm₂, Box.Insts.CoreDefaultDefault.default, hd, RustOption.get_or_insert,
       lift, oldChild, newChild, m₁]
-    simp only [Aeneas.Std.core.option.Option.unwrap.mut]
+    simp only [RustOption.unwrap.mut]
     simp only [PinnedMap.getMut, m₂, m₁, oldChild, newChild] at hGet
     simp [hGet, hWrite, m₁, oldChild]
   · obtain ⟨moved, movedKey⟩ := wellFormed_moved (rest := oldTail) wf hNotEmpty
@@ -430,11 +430,11 @@ private theorem borrow_diverge_generated (d : core.default.Default V) (a : core.
     obtain ⟨sorted, keyed, children⟩ := put_children (m := m₁) (b := newByte) sorted₁ keyed₁ children₁ leafKey leaf
     exact wellFormed_of_hasKey sorted keyed children (hasKey_of_spec spec w)
 
-private theorem borrow_descend_generated (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+private theorem borrow_descend_generated (d : Default V) (a : AsRef K (Slice U8))
     (stem bytes common : Slice U8) (value : Option V) (m : ChildMap V) (key : K) (default : V)
     (ha : a.as_ref key = ok bytes)
     (hNotEmpty : (Tree.mk stem value m).is_empty = ok false)
-    (hc : prefix_tree.common_prefix stem bytes = ok common)
+    (hc : common_prefix stem bytes = ok common)
     (b : U8) (rest : List U8) (hs : stem.val = common.val)
     (hk : bytes.val = common.val ++ b :: rest)
     (ih : ∀ (t : Tree V) (s : Slice U8), s.val.length < bytes.val.length →
@@ -456,7 +456,7 @@ private theorem borrow_descend_generated (d : core.default.Default V) (a : core.
   have hb : rest.length ≤ Usize.max := by have h := bytes.property; rw [hk] at h; simp at h; omega
   let tail := Slice.from rest hb
   let child := (PinnedMap.find m b).getD (emptyTree V)
-  have hTail : core.slice.index.SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ bytes = ok tail :=
+  have hTail : SliceIndexRangeFromUsizeSlice.index ⟨common.len.wrapping_add 1#usize⟩ bytes = ok tail :=
     index_start bytes _ (common.val ++ [b]) rest (by simpa using hk) hj
   have hHead := index_head bytes common.len common.val rest b hk hi
   have hSmall : tail.val.length < bytes.val.length := by simp [tail, hk]; omega
@@ -479,7 +479,7 @@ private theorem borrow_descend_generated (d : core.default.Default V) (a : core.
   refine ⟨c, fun w => .mk stem value (PinnedMap.put m b (write w)), ?_, spec, fun wf w => ?_⟩
   · rw [PrefixTree.get_or_insert_default.eq_def]
     simp [hNotEmpty, ha, hc, from_u8_copy, SmallVec.len, hh, he,
-      SmallVec.deref, core.convert.IntoFrom.into, hHead, hTail, lift]
+      SmallVec.deref, IntoFrom.into, hHead, hTail, lift]
     obtain ⟨entry, eback, heq, hdef, hwrite⟩ :=
       PinnedMap.mapEntry_view m.entries b _ (emptyTree V) (emptyTree_is_default V)
     have hMap : BTreeMap.entry allocatorClone OrdU8 m b =
@@ -495,7 +495,7 @@ private theorem borrow_descend_generated (d : core.default.Default V) (a : core.
       (hasKey_of_spec hSpec w) (hChild childWf w)
     exact wellFormed_of_hasKey sorted' keyed' children' (hasKey_of_spec spec w)
 
-theorem get_or_insert_default_correct (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+theorem get_or_insert_default_correct (d : Default V) (a : AsRef K (Slice U8))
     (tree : Tree V) (key : K) (bytes : Slice U8) (default : V)
     (ha : a.as_ref key = ok bytes) (hd : d.default = ok default) :
     GetOrInsertContract d a tree key bytes default := by
@@ -531,7 +531,7 @@ theorem get_or_insert_default_correct (d : core.default.Default V) (a : core.con
 termination_by bytes.val.length
 decreasing_by exact hSmall
 
-theorem insert_correct (d : core.default.Default V) (a : core.convert.AsRef K (Slice U8))
+theorem insert_correct (d : Default V) (a : AsRef K (Slice U8))
     (tree : Tree V) (key : K) (bytes : Slice U8) (default value : V)
     (ha : a.as_ref key = ok bytes) (hd : d.default = ok default) :
     InsertContract d a tree key bytes value :=

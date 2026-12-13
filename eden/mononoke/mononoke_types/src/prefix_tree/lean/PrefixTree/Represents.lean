@@ -113,19 +113,19 @@ theorem default_represents (V : Type) :
 theorem clear_represents (tree : Tree V) :
     ∃ after, tree.clear = ok after ∧ Represents after absent ∧ WellFormed after :=
   ⟨vacantTree V, by
-    simp [TreeOps.clear, vacantTree, smallvec.SmallVec.clear,
+    simp [TreeOps.clear, vacantTree, SmallVec.clear,
       BTreeMap.clear],
     vacant_represents V, vacant_wellFormed V⟩
 
 /-- `get` answers as `S` does. -/
-theorem get_represents (asRef : core.convert.AsRef K (Slice U8)) {tree : Tree V} {S : Lookup U8 V}
+theorem get_represents (asRef : AsRef K (Slice U8)) {tree : Tree V} {S : Lookup U8 V}
     (h : Represents tree S) (input : K) (key : Slice U8) (hKey : asRef.as_ref input = ok key) :
     tree.get asRef input = ok (S key.val) := by
   rw [rust_get_refines_lookup asRef tree input key hKey, h]
 
 /-- `insert` gives a tree representing `S` with `key` bound to `value`. -/
-theorem insert_represents (d : core.default.Default V) (default : V) (hd : d.default = ok default)
-    (asRef : core.convert.AsRef K (Slice U8)) {tree : Tree V} {S : Lookup U8 V} (h : Represents tree S)
+theorem insert_represents (d : Default V) (default : V) (hd : d.default = ok default)
+    (asRef : AsRef K (Slice U8)) {tree : Tree V} {S : Lookup U8 V} (h : Represents tree S)
     (input : K) (key : Slice U8) (hKey : asRef.as_ref input = ok key) (value : V) :
     ∃ after, tree.insert d asRef input value = ok after ∧ Represents after (setValue S key.val value) ∧
       (WellFormed tree → WellFormed after) := by
@@ -137,8 +137,8 @@ theorem insert_represents (d : core.default.Default V) (default : V) (hd : d.def
 /-- `get_or_insert_default` returns the value of `key` in `S`, or the default if `key` is absent.
     Writing `value` through the returned borrow gives a tree representing `S` with `key` bound to
     `value`; writing back the returned value models leaving the borrow unchanged. -/
-theorem get_or_insert_default_represents (d : core.default.Default V) (default : V)
-    (hd : d.default = ok default) (asRef : core.convert.AsRef K (Slice U8)) {tree : Tree V}
+theorem get_or_insert_default_represents (d : Default V) (default : V)
+    (hd : d.default = ok default) (asRef : AsRef K (Slice U8)) {tree : Tree V}
     {S : Lookup U8 V} (h : Represents tree S) (input : K) (key : Slice U8)
     (hKey : asRef.as_ref input = ok key) :
     ∃ current writeback, tree.get_or_insert_default d asRef input = ok (current, writeback) ∧
@@ -156,7 +156,7 @@ private theorem is_empty_mk (stem : Slice U8) (value : Option V)
     (m : ChildMap V) :
     (Tree.mk stem value m).is_empty = ok (value.isNone && m.entries.isEmpty) := by
   cases value <;> simp [TreeOps.is_empty, BTreeMap.is_empty,
-    core.option.Option.is_none]
+    RustOption.is_none]
 
 /-- A `true` from `is_empty` means that `S` is empty, for any tree. -/
 theorem is_empty_true {tree : Tree V} {S : Lookup U8 V} (h : Represents tree S)
@@ -190,7 +190,7 @@ theorem is_empty_represents {tree : Tree V} {S : Lookup U8 V} (wf : WellFormed t
     cases hq
 
 /-- The `AsRef` of a byte slice. -/
-def sliceAsRef : core.convert.AsRef (Slice U8) (Slice U8) := Slice.Insts.CoreConvertAsRefSlice U8
+def sliceAsRef : AsRef (Slice U8) (Slice U8) := Slice.Insts.CoreConvertAsRefSlice U8
 
 /-- The operations that give a new tree. `getOrInsertDefault` leaves the returned borrow
     unchanged, and `overwriteBorrow` writes `value` through it. -/
@@ -201,7 +201,7 @@ inductive Edit (V : Type) where
   | clear
 
 /-- An operation on a tree. -/
-def Edit.run (d : core.default.Default V) (tree : Tree V) : Edit V → Result (Tree V)
+def Edit.run (d : Default V) (tree : Tree V) : Edit V → Result (Tree V)
   | .insert key value => tree.insert d sliceAsRef key value
   | .getOrInsertDefault key => do
     let (current, writeback) ← tree.get_or_insert_default d sliceAsRef key
@@ -219,7 +219,7 @@ def Edit.onMap (default : V) (S : Lookup U8 V) : Edit V → Lookup U8 V
 
 /-- For any tree representing `S`, every operation succeeds and gives a tree representing the same
     operation applied to `S`. It keeps a well-formed tree well formed. -/
-theorem Edit.run_represents (d : core.default.Default V) (default : V) (hd : d.default = ok default)
+theorem Edit.run_represents (d : Default V) (default : V) (hd : d.default = ok default)
     {tree : Tree V} {S : Lookup U8 V} (h : Represents tree S) (edit : Edit V) :
     ∃ after, edit.run d tree = ok after ∧ Represents after (edit.onMap default S) ∧
       (WellFormed tree → WellFormed after) := by

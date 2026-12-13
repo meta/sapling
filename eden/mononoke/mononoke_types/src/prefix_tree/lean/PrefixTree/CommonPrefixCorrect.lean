@@ -17,8 +17,7 @@ open mononoke_types
 private theorem count_empty_left (a b : Slice U8) (j : Nat) (n : Usize)
     (h : a.val.drop j = []) : count ⟨⟨⟨a, j⟩, ⟨b, j⟩⟩, false, ()⟩ n = ok n := by
   have hb := List.drop_eq_nil_iff.mp h
-  unfold count
-  rw [core.iter.traits.iterator.Iterator.count.default.count.eq_def]
+  unfold count Iterator.count.default.count
   simp [takeIter, pairIter, iter,
     TakeWhileInst.next,
     ZipInst.next,
@@ -27,8 +26,7 @@ private theorem count_empty_left (a b : Slice U8) (j : Nat) (n : Usize)
 private theorem count_empty_right (a b : Slice U8) (j : Nat) (n : Usize)
     (h : b.val.drop j = []) : count ⟨⟨⟨a, j⟩, ⟨b, j⟩⟩, false, ()⟩ n = ok n := by
   have hb := List.drop_eq_nil_iff.mp h
-  unfold count
-  rw [core.iter.traits.iterator.Iterator.count.default.count.eq_def]
+  unfold count Iterator.count.default.count
   by_cases ha : j < a.val.length <;> simp [takeIter, pairIter, iter,
     TakeWhileInst.next,
     ZipInst.next,
@@ -57,13 +55,13 @@ private theorem count_cons (a b : Slice U8) (j : Nat) (n : Usize)
     count ⟨⟨⟨a, j⟩, ⟨b, j⟩⟩, false, ()⟩ n =
       if x = y then count ⟨⟨⟨a, j+1⟩, ⟨b, j+1⟩⟩, false, ()⟩ (n.wrapping_add 1#usize)
       else ok n := by
-  conv_lhs => unfold count; rw [core.iter.traits.iterator.Iterator.count.default.count.eq_def]
+  conv_lhs => unfold count Iterator.count.default.count
   by_cases h : x = y <;> simp [takeIter, pairIter, iter, pred,
     TakeWhileInst.next,
     ZipInst.next,
     step_index a j x xs ha, step_index b j y ys hb,
     Predicate.call_mut,
-    core.cmp.impls.PartialEqU8.eq, lift, h, count]
+    PartialEqU8.eq, lift, h, count]
 
 theorem wrap_succ (i : Usize) (h : i.val < Usize.max) :
     (i.wrapping_add 1#usize).val = i.val + 1 := by
@@ -106,18 +104,18 @@ termination_by (a.val.drop j).length
 decreasing_by exact hsmall
 
 theorem common_prefix_exact (a b : Slice U8) :
-    ∃ common, prefix_tree.common_prefix a b = ok common ∧
+    ∃ common, common_prefix a b = ok common ∧
       common.val = a.val.take (prefixCount a.val b.val) := by
   obtain ⟨i, hi, hival⟩ := count_val a b 0 0#usize (by simp)
   have hval : i.val = prefixCount a.val b.val := by simpa using hival
-  unfold prefix_tree.common_prefix
-  have hcount : core.iter.traits.iterator.Iterator.count.default takeIter
+  unfold common_prefix
+  have hcount : Iterator.count.default takeIter
       (⟨⟨⟨a, 0⟩, ⟨b, 0⟩⟩, false, ()⟩ : TW) = ok i := hi
-  simp [RustSlice.iter, core.iter.traits.iterator.Iterator.zip.trait_default,
-    core.iter.traits.iterator.Iterator.zip.default, core.iter.traits.collect.IntoIterator.Blanket.into_iter,
-    core.iter.traits.iterator.Iterator.take_while.trait_default,
-    core.iter.traits.iterator.Iterator.take_while.default, hcount]
-  simp [core.slice.index.SliceIndexRangeToUsizeSlice.index, Slice.length, List.slice,
+  simp [RustSlice.iter, Iterator.zip.trait_default,
+    Iterator.zip.default, IntoIterator.Blanket.into_iter,
+    Iterator.take_while.trait_default,
+    Iterator.take_while.default, hcount]
+  simp [SliceIndexRangeToUsizeSlice.index, Slice.length, List.slice,
     hval, (prefixCount_bounds a.val b.val).1]
 
 end Mononoke.PrefixTreeMutation.Pinned

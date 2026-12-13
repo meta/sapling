@@ -12,8 +12,7 @@ namespace SortedVectorProof.Rust
 
 open Aeneas Aeneas.Std Result ControlFlow
 open Aeneas.Std.alloc.vec
-open Aeneas.Std.core.clone
-open CoreModels SmallvecModels
+open AllocModels CoreModels SmallvecModels
 open mononoke_types.sorted_vector_trie_map.SortedVectorTrieMap (expand_loop)
 
 set_option maxHeartbeats 2000000
@@ -155,7 +154,7 @@ theorem loop_refines (inst : Clone V) (t : Trie V) (s : Slice (RawEntry V))
       change (do
         let key' ← SmallVec.index
           (keyArray U8 24#usize)
-          (core.slice.index.SliceIndexUsizeSlice U8) k t.prefix
+          (SliceIndexUsizeSlice U8) k t.prefix
         _) = _
       rw [hb]
       cases key with

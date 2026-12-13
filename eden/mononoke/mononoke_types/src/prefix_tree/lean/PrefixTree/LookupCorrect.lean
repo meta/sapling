@@ -11,8 +11,7 @@ import CoreModels.Slice
 import PrefixTree.LookupPath
 open Aeneas Aeneas.Std Result ControlFlow
 open Mononoke.PrefixTreeProof
-open CoreModels
-open SmallvecModels
+open AllocModels CoreModels SmallvecModels
 open _root_.alloc.collections.btree.map
 
 namespace Mononoke.PrefixTree
@@ -36,7 +35,7 @@ private theorem stripPrefixU8 (key stem : Slice U8) :
 
 private theorem mapGetU8 (tree : Tree V) (byte : U8) :
     BTreeMap.get allocatorClone
-      (core.borrow.Borrow.Blanket U8) OrdU8 OrdU8 tree.edges byte =
+      (Borrow.Blanket U8) OrdU8 OrdU8 tree.edges byte =
     ok (childAt tree.edges.entries byte) := by
   simpa only [childAt] using Mononoke.PrefixTreeMutation.PinnedMap.get_lookup tree.edges byte
 
@@ -44,10 +43,10 @@ private theorem get_body_miss (tree : Tree V) (key : Slice U8)
     (h : tree.«prefix».val.isPrefixOf key.val ≠ true) :
     GetLoop.body tree key = ok (done none) := by
   simp only [GetLoop.body, h, stripPrefixU8, Bool.false_eq_true, ite_false,
-    Aeneas.Std.bind_ok, SmallVec.as_ref,
+    bind_ok, SmallVec.as_ref,
     RustOption.branch,
     RustOption.from_residual,
-      core.intrinsics.assume, read_discriminant, decide_true, ite_true]
+      intrinsics.assume, read_discriminant, decide_true, ite_true]
 
 private theorem get_body_root (tree : Tree V) (key : Slice U8)
     (h : tree.«prefix».val.isPrefixOf key.val = true)
@@ -55,12 +54,12 @@ private theorem get_body_root (tree : Tree V) (key : Slice U8)
     GetLoop.body tree key = ok (done tree.value) := by
   unfold GetLoop.body
   simp only [SmallVec.as_ref, stripPrefixU8, h, ite_true,
-    Aeneas.Std.bind_ok, RustOption.branch,
+    bind_ok, RustOption.branch,
     RustSlice.split_first]
   rw [CoreModels.Slice.splitFirst_nil _ (by simpa only [Slice.from_val] using hRest)]
-  simp only [Aeneas.Std.bind_ok]
-  cases tree.value <;> simp only [core.option.Option.as_deref, Aeneas.Std.bind_ok,
-    core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
+  simp only [bind_ok]
+  cases tree.value <;> simp only [RustOption.as_deref, bind_ok,
+    DerefBoxInst, Box.deref]
 
 private theorem get_body_edge (tree : Tree V) (key : Slice U8)
     (h : tree.«prefix».val.isPrefixOf key.val = true) (byte : U8) (rest : Slice U8)
@@ -71,21 +70,21 @@ private theorem get_body_edge (tree : Tree V) (key : Slice U8)
         | some child => cont (child, rest)) := by
   unfold GetLoop.body
   simp only [SmallVec.as_ref, stripPrefixU8, h, ite_true,
-    Aeneas.Std.bind_ok, RustOption.branch,
+    bind_ok, RustOption.branch,
     RustSlice.split_first]
   rw [CoreModels.Slice.splitFirst_cons _ byte rest (by simpa only [Slice.from_val] using hRest)]
-  simp only [Aeneas.Std.bind_ok, mapGetU8]
-  change Aeneas.Std.bind
+  simp only [bind_ok, mapGetU8]
+  change Std.bind
     (RustOption.branch (childAt tree.edges.entries byte))
     (fun cf => match cf with
       | .Continue child => ok (cont (child, rest))
-      | .Break residual => Aeneas.Std.bind
+      | .Break residual => Std.bind
           (RustOption.from_residual V residual)
           (fun value => ok (done value))) = _
   cases childAt tree.edges.entries byte <;>
-    simp only [Aeneas.Std.bind_ok, RustOption.branch,
+    simp only [bind_ok, RustOption.branch,
       RustOption.from_residual,
-      core.intrinsics.assume, read_discriminant, decide_true, ite_true]
+      intrinsics.assume, read_discriminant, decide_true, ite_true]
 
 private theorem get_loop_unfold (tree : Tree V) (key : Slice U8) :
     tree.get_loop key = (do
@@ -106,7 +105,7 @@ private theorem get_loop_correct (tree : Tree V) (key : Slice U8) :
   · cases hs : key.val.drop tree.«prefix».val.length with
     | nil =>
       rw [get_loop_unfold, get_body_root tree key hPrefix hs, lookup.eq_def, ite_eq_left hPrefix, hs]
-      rw [Aeneas.Std.bind_ok]
+      rw [bind_ok]
     | cons byte rest =>
       have small : rest.length < key.val.length := by
         have h := congrArg List.length hs
@@ -115,29 +114,29 @@ private theorem get_loop_correct (tree : Tree V) (key : Slice U8) :
       let suffix := Slice.from rest (small.le.trans key.property)
       have hSuffix : suffix.val = rest := Slice.from_val _ _
       rw [get_loop_unfold, get_body_edge tree key hPrefix byte suffix (by rw [hSuffix, hs]),
-        lookup.eq_def, ite_eq_left hPrefix, hs, Aeneas.Std.bind_ok]
+        lookup.eq_def, ite_eq_left hPrefix, hs, bind_ok]
       dsimp only
       cases childAt tree.edges.entries byte with
       | none => rfl
       | some child =>
         simpa only [hSuffix] using get_loop_correct child suffix
-  · rw [get_loop_unfold, get_body_miss tree key hPrefix, lookup.eq_def, ite_eq_right hPrefix, Aeneas.Std.bind_ok]
+  · rw [get_loop_unfold, get_body_miss tree key hPrefix, lookup.eq_def, ite_eq_right hPrefix, bind_ok]
 termination_by key.val.length
 decreasing_by simpa only [Slice.from_val] using small
 
 /-- The only effect before lookup is the caller's `AsRef` conversion. -/
-theorem rust_get_eq (asRef : core.convert.AsRef K (Slice U8)) (tree : Tree V) (input : K) :
+theorem rust_get_eq (asRef : AsRef K (Slice U8)) (tree : Tree V) (input : K) :
     tree.get asRef input = (do
       let key ← asRef.as_ref input
       ok (lookup tree key.val)) := by
   simp only [TreeOps.get, get_loop_correct]
 
 /-- Total lookup after the caller's `AsRef` returns its byte slice. -/
-theorem rust_get_refines_lookup (asRef : core.convert.AsRef K (Slice U8))
+theorem rust_get_refines_lookup (asRef : AsRef K (Slice U8))
     (tree : Tree V) (input : K) (key : Slice U8)
     (hKey : asRef.as_ref input = ok key) :
     tree.get asRef input = ok (lookup tree key.val) := by
-  rw [rust_get_eq, hKey, Aeneas.Std.bind_ok]
+  rw [rust_get_eq, hKey, bind_ok]
 
 /-- For an actual byte slice, the refinement is unconditional. -/
 theorem rust_get_slice_refines_lookup (tree : Tree V) (key : Slice U8) :
@@ -145,7 +144,7 @@ theorem rust_get_slice_refines_lookup (tree : Tree V) (key : Slice U8) :
   rust_get_refines_lookup _ tree key key rfl
 
 /-- A successful hit returns exactly the value at the end of the compressed path. -/
-theorem rust_get_returns_value_iff (asRef : core.convert.AsRef K (Slice U8))
+theorem rust_get_returns_value_iff (asRef : AsRef K (Slice U8))
     (tree : Tree V) (input : K) (key : Slice U8) (value : V)
     (hKey : asRef.as_ref input = ok key) :
     tree.get asRef input = ok (some value) ↔ Reaches V tree key.val value := by
@@ -154,7 +153,7 @@ theorem rust_get_returns_value_iff (asRef : core.convert.AsRef K (Slice U8))
     fun h => congrArg ok ((lookup_eq_some_iff tree key.val value).mpr h)⟩
 
 /-- A successful miss means no value is reachable by the exact key. -/
-theorem rust_get_returns_none_iff (asRef : core.convert.AsRef K (Slice U8))
+theorem rust_get_returns_none_iff (asRef : AsRef K (Slice U8))
     (tree : Tree V) (input : K) (key : Slice U8)
     (hKey : asRef.as_ref input = ok key) :
     tree.get asRef input = ok none ↔ ¬∃ value, Reaches V tree key.val value := by

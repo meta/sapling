@@ -39,8 +39,8 @@ theorem expand_correct (node : Trie V) (horder : OrderedEdges node.edges.entries
     simp [TrieOps.expand, expandSpec, hvalue, RustOption.map,
       ExpandValue.call_once,
       MapIter.into_iter,
-      core.iter.traits.iterator.Iterator.collect.default, FromIteratorVec.from_iter,
-      core.iter.traits.collect.IntoIterator.Blanket.into_iter, collect_edges, hbound]
+      Iterator.collect.default, FromIteratorVec.from_iter,
+      IntoIterator.Blanket.into_iter, collect_edges, hbound]
 
 open Lean Elab Command in
 run_cmd do

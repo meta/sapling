@@ -19,7 +19,7 @@ abbrev find (m : Map V) (key : U8) := OrderedEntries.search key m.entries
 abbrev put (m : Map V) (key : U8) (value : V) : Map V := ⟨OrderedEntries.put key value m.entries⟩
 abbrev getMut (m : Map V) (key : U8) :=
   BTreeMap.get_mut allocatorClone
-    ({borrow := core.borrow.Borrow.Blanket.borrow} : core.borrow.Borrow U8 U8)
+    (Borrow.Blanket U8)
     OrdU8 OrdU8 m key
 abbrev insert (m : Map V) (key : U8) (v : V) :=
   BTreeMap.insert allocatorClone OrdU8 m key v
@@ -40,12 +40,12 @@ theorem getMut_lookup (m : Map V) (key : U8) :
 
 theorem get_lookup (m : Map V) (key : U8) :
     BTreeMap.get allocatorClone
-      (core.borrow.Borrow.Blanket U8) OrdU8 OrdU8 m key =
+      (Borrow.Blanket U8) OrdU8 OrdU8 m key =
     ok (find m key) :=
   BTreeMap.get_search _ _ OrdU8 OrdU8 (fun _ => rfl) cmp_u8 m key
 
 theorem mapEntry_view (entries : List (U8 × V)) (key : U8)
-    (d : core.default.Default V) (dval : V) (hd : d.default = ok dval) :
+    (d : Default V) (dval : V) (hd : d.default = ok dval) :
     ∃ (e : entry.Entry U8 V Global)
       (back : entry.Entry U8 V Global → List (U8 × V)),
       BTreeMap.mapEntry OrdU8.cmp key entries = ok (e, back) ∧

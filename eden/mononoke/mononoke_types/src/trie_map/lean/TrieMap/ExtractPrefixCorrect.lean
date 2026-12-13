@@ -12,7 +12,6 @@ namespace Mononoke.TrieMapSpec
 
 open Aeneas Aeneas.Std Result ControlFlow AllocModels CoreModels
 open _root_.alloc.collections.btree.map
-open Aeneas.Std.core.slice.iter
 open scoped CoreModels
 
 private theorem next_of_has_byte (bytes : Slice U8) (i : Nat) (hi : i < bytes.val.length) :
@@ -56,12 +55,12 @@ private theorem extract_loop_correct (bytes : Slice U8) (remaining i : Nat)
       unfold ExtractLoop.body
       rw [next_of_has_byte bytes i hi]
       have hremove := BTreeMap.remove_erase
-        allocatorClone (core.borrow.Borrow.Blanket U8)
+        allocatorClone (Borrow.Blanket U8)
         OrdU8 OrdU8 (fun _ => rfl) cmp_u8 node.edges bytes.val[i]
       cases hchild : OrderedEntries.search bytes.val[i] node.edges.entries <;>
         simp [hremove, hchild, RustOption.branch,
           RustOption.from_residual,
-          core.intrinsics.assume, read_discriminant]
+          intrinsics.assume, read_discriminant]
     rw [hdrop, extractPrefixSpec, loop.eq_def, hstep]
     cases OrderedEntries.search bytes.val[i] node.edges.entries with
     | none => simp

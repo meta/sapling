@@ -28,7 +28,7 @@ theorem intoIter_spec (t : Tree V) :
       s.stack.val = [⟨t.edges.entries⟩] := by
   unfold intoIter FromTree.into_iter
   simp [MapIter.into_iter,
-    alloc.slice.Slice.into_vec, lift, Array.to_slice, Vec.val]
+    RustSlice.into_vec, lift, Array.to_slice, Vec.val]
 
 private theorem loop_eq (s : State V) : loopFn s = loop body s := by rfl
 
@@ -39,7 +39,7 @@ private theorem body_exhausted (s : State V) (hv : s.value = none) (hs : s.stack
   simp [hv, hs', Vec.deref_mut,
     RustSlice.last_mut, MutOption.branch,
     RustOption.from_residual,
-    core.intrinsics.assume, read_discriminant, lift]
+    intrinsics.assume, read_discriminant, lift]
 
 /-- Once the traversal has no pending value and no stack, the real `next` returns
     `None` and leaves the state unchanged. -/
@@ -51,9 +51,9 @@ theorem next_exhausted (s : State V) (hv : s.value = none) (hs : s.stack.val = [
   cases s
   simp_all
 
-private theorem fold_visits {T B F : Type} (f : core.ops.function.FnMut F (B × T) B)
-    (it : core.slice.iter.Iter T) (acc : B) (closure : F) :
-    core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.fold f it acc closure =
+private theorem fold_visits {T B F : Type} (f : FnMut F (B × T) B)
+    (it : Iter T) (acc : B) (closure : F) :
+    Iter.fold f it acc closure =
       (do
         let (out, _) ← (it.slice.val.drop it.i).foldlM (fun (state : B × F) e =>
           f.call_mut state.2 (state.1, e)) (acc, closure)

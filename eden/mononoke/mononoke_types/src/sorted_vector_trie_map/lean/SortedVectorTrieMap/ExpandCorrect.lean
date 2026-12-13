@@ -12,8 +12,7 @@ namespace SortedVectorProof.Rust
 
 open Aeneas Aeneas.Std Result
 open Aeneas.Std.alloc.vec
-open Aeneas.Std.core.clone
-open CoreModels SmallvecModels
+open AllocModels CoreModels SmallvecModels
 open mononoke_types.sorted_vector_trie_map.SortedVectorTrieMap (expand expand_loop make_subtrie)
 
 set_option maxHeartbeats 4000000
@@ -48,7 +47,7 @@ private theorem option_eq (a b : U8) :
     RustOption.eq PartialEqU8 (some a) (some b) =
       .ok (decide (a = b)) := by
   simp [RustOption.eq,
-    core.cmp.impls.PartialEqU8.eq, liftFun2]
+    PartialEqU8.eq, liftFun2]
 
 private def expandRemaining (inst : Clone V) (t : Trie V)
     (root : Option V) (r : Slice (RawEntry V)) (base : Usize) : Result (Out V) := do
@@ -75,8 +74,8 @@ private def expandRemaining (inst : Clone V) (t : Trie V)
         ok (.Ok (root, children))
       else
         let iter ← RustSlice.iter r
-        let iter ← core.iter.traits.iterator.Iterator.enumerate.trait_default
-          (core.iter.traits.iterator.IteratorSliceIter (RawEntry V)) iter
+        let iter ← Iterator.enumerate.trait_default
+          (IteratorSliceIter (RawEntry V)) iter
         let (children, key, cursor) ← expand_loop inst iter t.entries t.prefix t.start t.end
           (Vec.new (Edge V)) base none base
         match key with
@@ -87,13 +86,13 @@ private def expandRemaining (inst : Clone V) (t : Trie V)
           ok (.Ok (root, children))
 
 private theorem expand_eq (inst : Clone V) (t : Trie V) (s : Slice (RawEntry V))
-    (hs : t.entries.payload.index (core.slice.index.SliceIndexRangeUsizeSlice (RawEntry V))
+    (hs : t.entries.payload.index (SliceIndexRangeUsizeSlice (RawEntry V))
           { start := t.start, «end» := t.end } = .ok s) :
     expand inst t = (do
       let (root, rest, base) ← prepare inst t s
       expandRemaining inst t root rest base) := by
   unfold expand
-  simp only [alloc.sync.Arc.Insts.CoreOpsDerefDeref.deref, bind_ok, hs]
+  simp only [Arc.deref, bind_ok, hs]
   unfold prepare expandRemaining
   simp only [Std.bind_assoc]
   rfl
@@ -226,8 +225,8 @@ theorem expand_refines_shape (inst : Clone V) (t : Trie V) (obs : V → W)
           (by change ∀ e ∈ ([] : List (Edge V)), _; simp)
         refine ⟨root, cs, ?_, hroot', ?_, fun e he => matches_view obs t e (hmatch e he) hp⟩
         · simp only [hb, decide_false, Bool.false_eq_true, ite_false, RustSlice.iter,
-            core.iter.traits.iterator.Iterator.enumerate.trait_default,
-            core.iter.traits.iterator.Iterator.enumerate.default, bind_ok]
+            Iterator.enumerate.trait_default,
+            Iterator.enumerate.default, bind_ok]
           calc
             _ = (do
               let xs ← (do

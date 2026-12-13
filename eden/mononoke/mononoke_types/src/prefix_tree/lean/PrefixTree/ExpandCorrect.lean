@@ -22,15 +22,15 @@ def view (node : Tree V) : NodeView V (Tree V) :=
   ⟨node.«prefix».val, node.value, node.edges.entries⟩
 
 private theorem collect_edges (entries acc : List (Edge V)) :
-    alloc.vec.FromIteratorVec.iterToList (childMapIter V) { remaining := entries } acc =
+    FromIteratorVec.iterToList (childMapIter V) { remaining := entries } acc =
       .ok (acc.reverse ++ entries) := by
   induction entries generalizing acc with
   | nil =>
-    rw [alloc.vec.FromIteratorVec.iterToList.eq_def, List.append_nil]
+    rw [FromIteratorVec.iterToList.eq_def, List.append_nil]
     simp [childMapIter, ChildMapIter.CoreIterTraitsIteratorIteratorPair,
       MapIter.next]
   | cons edge edges ih =>
-    rw [alloc.vec.FromIteratorVec.iterToList.eq_def]
+    rw [FromIteratorVec.iterToList.eq_def]
     simp [childMapIter, ChildMapIter.CoreIterTraitsIteratorIteratorPair,
       MapIter.next, ih]
 
@@ -53,15 +53,15 @@ theorem baseline_expand_correct (node : Tree V) (hbound : node.edges.entries.len
           TreeOps.prefix, ListN.toList,
           RustOption.map, ExpandValue.call_once,
           MapIter.into_iter,
-          core.iter.traits.iterator.Iterator.collect.default, alloc.vec.FromIteratorVec.from_iter,
-          core.iter.traits.collect.IntoIterator.Blanket.into_iter, collect_edges, hbound]
+          Iterator.collect.default, FromIteratorVec.from_iter,
+          IntoIterator.Blanket.into_iter, collect_edges, hbound]
     | cons byte tail =>
       simp [view, expandSpec, TreeOps.expand,
         SmallVec.deref,
         RustSlice.split_first, CoreModels.Slice.splitFirst,
         Slice.Insts.SmallvecToSmallVec.to_smallvec,
         TreeOps.prefix, Slice.val, ListN.toList,
-        lift, alloc.slice.Slice.into_vec, Vec.val, Array.to_slice, Array.make,
+        lift, RustSlice.into_vec, Vec.val, Array.to_slice, Array.make,
         Array.from, Array.val, Slice.from, ListN.fromList,
         TreeOps.value, TreeOps.edges]
       suffices ∀ (xs : List U8),

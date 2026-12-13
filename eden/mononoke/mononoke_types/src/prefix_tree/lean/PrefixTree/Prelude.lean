@@ -21,6 +21,8 @@ abbrev ChildMap (V : Type) := BTreeMap U8 (Tree V) Global
 abbrev allocatorClone := mononoke_types.alloc.alloc.Global.Insts.CoreAllocAllocatorClone
 abbrev treeDefault (V : Type) := prefix_tree.PrefixTree.Insts.CoreDefaultDefault V
 
+export prefix_tree (common_prefix)
+
 namespace Tree
 export prefix_tree.PrefixTree (mk)
 end Tree
