@@ -164,17 +164,22 @@ Test command_duration is logged when ctrl-c'd:
   > @command('sleep', norepo=True)
   > def sleep(ui):
   >     import os, time
-  >     with open("sleep.pid", "w") as f:
+  >     with open("sleep.pid.tmp", "w") as f:
   >         f.write(str(os.getpid()))
-  >     time.sleep(3600)
+  >     os.replace("sleep.pid.tmp", "sleep.pid")
+  >     time.sleep(60)
+  >     raise TimeoutError("sleep command did not receive SIGINT")
   > EOF
   $ sl sleep --config extensions.sigint_self=$TESTTMP/sleep.py &
   $ sl debugpython <<EOF
-  > import os, signal
-  > while True:
-  >     if os.path.exists("sleep.pid"):
-  >         os.kill(int(open("sleep.pid").read()), signal.SIGINT)
-  >         break
+  > import os, signal, time
+  > deadline = time.monotonic() + 30
+  > while not os.path.exists("sleep.pid"):
+  >     if time.monotonic() >= deadline:
+  >         raise TimeoutError("sleep command did not publish its PID")
+  >     time.sleep(0.01)
+  > with open("sleep.pid") as f:
+  >     os.kill(int(f.read()), signal.SIGINT)
   > EOF
   $ wait
   >>> import json
