@@ -521,6 +521,20 @@ impl ConfigSetHgExt for ConfigSet {
                             command.current_dir(&info.dot_hg_path);
                         }
 
+                        #[cfg(unix)]
+                        if let Ok(mut child) = command.spawn_detached() {
+                            // Without a wait, the exited child stays a zombie
+                            // for as long as this process lives.
+                            let waiter = std::thread::Builder::new()
+                                .name("config-refresh".into())
+                                .spawn(move || {
+                                    let _ = child.wait();
+                                });
+                            if let Err(err) = waiter {
+                                tracing::debug!("cannot wait for debugrefreshconfig: {}", err);
+                            }
+                        }
+                        #[cfg(not(unix))]
                         let _ = command.spawn_detached();
                     }
                 } else {
@@ -1392,5 +1406,61 @@ mod tests {
         assert_eq!(cfg.get("s", "a"), Some("other".into()));
         assert_eq!(cfg.get("s", "b"), Some("flag".into()));
         assert_eq!(cfg.get("s", "c"), Some("orig".into()));
+    }
+
+    #[cfg(all(feature = "fb", target_os = "linux"))]
+    #[test]
+    fn test_refresh_dynamic_waits_for_child() {
+        use std::thread::sleep;
+        use std::time::Duration;
+        use std::time::Instant;
+        use std::time::SystemTime;
+
+        let mut env = lock_env();
+
+        let dir = TempDir::with_prefix("test_refresh_dynamic.").unwrap();
+        let pid_path = dir.path().join("pid");
+        fs::File::create(dir.path().join("hgrc.dynamic"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+
+        env.set(*CONFIG_ENV_VAR, Some("fb=offline"));
+        env.set("HG_INTERNALCONFIG_IS_REFRESHING", None);
+        env.set("HG_CONFIG_CACHE_DIR", Some(dir.path().to_str().unwrap()));
+
+        let mut cfg = ConfigSet::new();
+        cfg.set("configs", "generationtime", Some("900"), &"test".into());
+        cfg.set(
+            "configs",
+            "regen-command",
+            Some(format!("/bin/sh -c \"echo $$ > {}\"", pid_path.display())),
+            &"test".into(),
+        );
+
+        cfg.maybe_refresh_dynamic(None, &identity::default())
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|pid| pid.strip_suffix('\n')?.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "regen command did not run");
+            sleep(Duration::from_millis(10));
+        };
+
+        // An exited child keeps its /proc entry until its parent waits for it.
+        let proc_path = PathBuf::from(format!("/proc/{pid}"));
+        while proc_path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "regen command (pid {pid}) exited but was not waited for"
+            );
+            sleep(Duration::from_millis(10));
+        }
     }
 }
