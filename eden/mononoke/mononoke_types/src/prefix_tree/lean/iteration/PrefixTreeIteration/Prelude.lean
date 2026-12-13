@@ -14,7 +14,7 @@ namespace Mononoke.PrefixTreeIteration
 
 open Aeneas Aeneas.Std
 open AllocModels SmallvecModels
-open _root_.alloc.collections.btree.map (IntoIter)
+open Aeneas.Std.alloc.collections.btree.map (IntoIter)
 
 abbrev Tree := mononoke_types.prefix_tree.PrefixTree
 abbrev State := mononoke_types.prefix_tree.PrefixTreeIntoIter

@@ -11,7 +11,7 @@ import TrieMap.ExpandCorrect
 namespace Mononoke.TrieMapSpec
 
 open Aeneas Aeneas.Std Result ControlFlow AllocModels CoreModels
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 open scoped CoreModels
 
 private theorem next_of_has_byte (bytes : Slice U8) (i : Nat) (hi : i < bytes.val.length) :

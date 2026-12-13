@@ -12,7 +12,7 @@ import PrefixTree.LookupPath
 open Aeneas Aeneas.Std Result ControlFlow
 open Mononoke.PrefixTreeProof
 open AllocModels CoreModels SmallvecModels
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 
 namespace Mononoke.PrefixTree
 

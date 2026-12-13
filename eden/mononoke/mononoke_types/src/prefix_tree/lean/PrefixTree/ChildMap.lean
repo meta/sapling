@@ -11,7 +11,7 @@ import PrefixTree.Prelude
 namespace Mononoke.PrefixTreeMutation.PinnedMap
 open Aeneas Aeneas.Std Result AllocModels CoreModels
 open Mononoke.PrefixTreeProof
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 open scoped CoreModels
 
 abbrev Map (V : Type) := BTreeMap U8 V Global

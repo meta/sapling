@@ -16,7 +16,7 @@ open Mononoke.PrefixTreeProof
 open AllocModels
 open CoreModels
 open SmallvecModels
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 open mononoke_types mononoke_types.prefix_tree
 open scoped CoreModels
 

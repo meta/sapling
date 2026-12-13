@@ -11,7 +11,7 @@ namespace Mononoke.PrefixTreeIteration
 open Aeneas Aeneas.Std Result ControlFlow mononoke_types
 open AllocModels CoreModels SmallvecModels
 open Aeneas.Std.alloc.vec
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 
 set_option maxHeartbeats 1000000
 

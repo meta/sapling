@@ -13,7 +13,7 @@ import PrefixTree.Funs
 namespace Mononoke.PrefixTreeProof
 
 open Aeneas Aeneas.Std AllocModels mononoke_types
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 
 abbrev Tree := prefix_tree.PrefixTree
 abbrev Edge (V : Type) := U8 × Tree V

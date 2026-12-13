@@ -23,7 +23,7 @@ open Mononoke.PrefixTreeProof
 open AllocModels
 open CoreModels
 open SmallvecModels
-open _root_.alloc.collections.btree.map
+open Aeneas.Std.alloc.collections.btree.map
 open mononoke_types
 open scoped CoreModels
 open Mononoke.PrefixTreeMutation (Lookup absent setValue)
