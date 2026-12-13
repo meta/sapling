@@ -25,6 +25,7 @@ import toml
 import toml.decoder
 from eden.fs.cli import configinterpolator
 from eden.fs.cli.config import EdenInstance
+from eden.fs.service.eden.thrift_types import MountInfo, MountState
 from eden.test_support.testcase import EdenTestCaseBase
 
 from .. import config as config_mod, configutil, util
@@ -134,6 +135,73 @@ def get_toml_test_file_reader_switch(
             "test": {"source": source},
         }
     )
+
+
+class CheckoutRepositoryPathTest(EdenTestCaseBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.client_dir = self.tmp_dir / "client"
+        self.client_dir.mkdir()
+        self.instance = EdenInstance(
+            self.tmp_dir / "state", self.tmp_dir / "etc", self.tmp_dir / "home"
+        )
+
+    def test_cas_path_is_absent_and_stays_absent(self) -> None:
+        for path in (None, ""):
+            with self.subTest(path=path):
+                repository = {"type": "cas"}
+                if path is not None:
+                    repository["path"] = path
+                (self.client_dir / "config.toml").write_text(
+                    toml.dumps({"repository": repository})
+                )
+                checkout = config_mod.EdenCheckout(
+                    self.instance, self.tmp_dir / "mount", self.client_dir
+                )
+                config = checkout.get_config()
+                self.assertIsNone(config.backing_repo)
+                checkout.save_config(config)
+                saved = toml.loads((self.client_dir / "config.toml").read_text())
+                self.assertNotIn("path", saved["repository"])
+                info = self.instance._combine_mount_info([], [checkout])
+                self.assertIsNone(info[checkout.path].backing_repo)
+                with self.assertRaisesRegex(RuntimeError, "no backing repository"):
+                    checkout.get_backing_repo_path()
+
+    def test_other_repositories_require_path(self) -> None:
+        (self.client_dir / "config.toml").write_text('[repository]\ntype = "hg"\n')
+        checkout = config_mod.EdenCheckout(
+            self.instance, self.tmp_dir / "mount", self.client_dir
+        )
+        with self.assertRaisesRegex(config_mod.CheckoutConfigCorruptedError, "path"):
+            checkout.get_config()
+
+    def test_cas_mount_is_not_treated_as_a_local_repository(self) -> None:
+        (self.client_dir / "config.toml").write_text('[repository]\ntype = "cas"\n')
+        checkout = config_mod.EdenCheckout(
+            self.instance, self.tmp_dir / "mount", self.client_dir
+        )
+        with (
+            patch.object(
+                self.instance,
+                "get_checkout_config_for_path",
+                return_value=checkout.get_config(),
+            ),
+            self.assertRaisesRegex(util.RepoError, "no backing repository"),
+        ):
+            config_mod.get_repo_info(
+                self.instance, str(checkout.path), None, False, True, "legacy"
+            )
+
+    def test_empty_daemon_backing_path_is_absent(self) -> None:
+        mount = MountInfo(
+            mountPoint=b"/mount",
+            edenClientPath=b"/client",
+            state=MountState.RUNNING,
+            backingRepoPath=b"",
+        )
+        info = self.instance._combine_mount_info([mount], [])
+        self.assertIsNone(info[Path("/mount")].backing_repo)
 
 
 class TomlConfigTest(EdenTestCaseBase):

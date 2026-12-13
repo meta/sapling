@@ -1076,20 +1076,14 @@ def check_mount(
         raise RuntimeError("Failed to detect nested checkout") from ex
 
     # Network issues could prevent a mount from starting
+    backing_repo = checkout.backing_repo
     if not fast and not is_asic():
-        try:
-            backing_repo = checkout.get_backing_repo()
-            run_repo_check = True
-        except AssertionError:
-            # This can happen if the backing repo is not yet configured
-            backing_repo = Path(os.getcwd())
-            run_repo_check = False
         try:
             network_checker.check_network(
                 tracker,
-                backing_repo,
+                backing_repo if backing_repo is not None else Path(os.getcwd()),
                 checked_network_backing_repos,
-                run_repo_check,
+                backing_repo is not None,
             )
         except Exception as ex:
             raise RuntimeError("Failed to check network for mount") from ex
@@ -1423,7 +1417,7 @@ class CheckoutNotMounted(FixableProblem):
     _out: ui.Output
     _instance: EdenInstance
     _mount_path: Path
-    _backing_repo: Path
+    _backing_repo: Path | None
     _all_checkouts: List[CheckoutInfo]
     _checked_backing_repos: Set[str]
 
@@ -1437,7 +1431,7 @@ class CheckoutNotMounted(FixableProblem):
         self._out = out
         self._instance = checkout_info.instance
         self._mount_path = checkout_info.path
-        self._backing_repo = checkout_info.get_backing_repo()
+        self._backing_repo = checkout_info.backing_repo
         self._all_checkouts = all_checkouts
         self._checked_backing_repos = checked_backing_repos
 
@@ -1479,6 +1473,7 @@ class CheckoutNotMounted(FixableProblem):
         return False
 
     def perform_fix(self) -> None:
+        backing_repo = self._backing_repo
         try:
             self._instance.mount(str(self._mount_path), False)
             return
@@ -1496,6 +1491,8 @@ This can happen if your machine was hard-rebooted.
 
             if is_transient_mount_error(ex) and self._retry_mount():
                 return
+            if backing_repo is None:
+                raise
 
             # if it is not this ^ eden corruption then it could be hg
             # corruption that hg doctor could fix. Let's try hg doctor and then
@@ -1507,8 +1504,8 @@ This can happen if your machine was hard-rebooted.
             flush=True,
         )
         result = hg_doctor_in_backing_repo(
-            self._backing_repo,
-            get_dependent_repos(self._backing_repo, self._all_checkouts),
+            backing_repo,
+            get_dependent_repos(backing_repo, self._all_checkouts),
             self._checked_backing_repos,
         )
 

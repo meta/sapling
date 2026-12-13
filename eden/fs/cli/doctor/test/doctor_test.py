@@ -17,10 +17,10 @@ import typing
 import unittest
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from unittest.mock import call, MagicMock, patch
+from unittest.mock import ANY, call, MagicMock, patch
 
 import eden.fs.cli.doctor as doctor
-from eden.fs.cli.config import EdenCheckout, EdenInstance, SnapshotState
+from eden.fs.cli.config import CAS_REPO_TYPE, EdenCheckout, EdenInstance, SnapshotState
 from eden.fs.cli.doctor import (
     check_hg,
     check_mount,
@@ -192,9 +192,11 @@ class DoctorTest(DoctorTestBase):
     def setUpEdenMountTest(
         self,
         state: Optional[MountState] = None,
+        scm_type: str = "hg",
+        fast: bool = True,
     ) -> Tuple[doctor.ProblemFixer, TestOutput, EdenCheckout]:
         instance = FakeEdenInstance(self.make_temporary_directory())
-        checkout = instance.create_test_mount("path1")
+        checkout = instance.create_test_mount("path1", scm_type=scm_type)
 
         path = checkout.path
         checkout_info = CheckoutInfo(
@@ -203,7 +205,7 @@ class DoctorTest(DoctorTestBase):
             instance,
             path,
             state=state,
-            backing_repo=checkout.get_backing_repo_path(),
+            backing_repo=checkout.get_config().backing_repo,
         )
 
         fixer, out = self.create_fixer(dry_run=False)
@@ -227,7 +229,7 @@ class DoctorTest(DoctorTestBase):
             set(),
             FakeNetworkChecker(),
             True,
-            True,
+            fast,
         )
         return fixer, out, checkout
 
@@ -3188,6 +3190,39 @@ Remounting {checkout.path}...<green>fixed<reset>
 """,
             out.getvalue(),
         )
+
+    @patch(
+        "eden.fs.cli.doctor.test.lib.fake_network_checker.FakeNetworkChecker.check_network"
+    )
+    @patch("eden.fs.cli.doctor.test.lib.fake_eden_instance.FakeEdenInstance.mount")
+    def test_missing_cas_mount_keeps_generic_network_checks(
+        self, mock_mount: MagicMock, mock_network: MagicMock
+    ) -> None:
+        mock_mount.side_effect = [0, 1]
+
+        with patch("eden.fs.cli.doctor.is_asic", return_value=False):
+            fixer, out, checkout = self.setUpEdenMountTest(
+                scm_type=CAS_REPO_TYPE, fast=False
+            )
+
+        self.assertIsNone(checkout.get_config().backing_repo)
+        self.assertEqual(mock_mount.mock_calls, [call(str(checkout.path), False)] * 2)
+        self.assertEqual(fixer.num_fixed_problems, 1)
+        mock_network.assert_called_once_with(ANY, Path(os.getcwd()), set(), False)
+
+    @patch("eden.fs.cli.doctor.hg_doctor_in_backing_repo")
+    @patch("eden.fs.cli.doctor.test.lib.fake_eden_instance.FakeEdenInstance.mount")
+    def test_missing_cas_mount_failure_keeps_original_error(
+        self, mock_mount: MagicMock, mock_hg_doctor: MagicMock
+    ) -> None:
+        mock_mount.side_effect = RuntimeError("CAS manifest unavailable")
+
+        fixer, out, checkout = self.setUpEdenMountTest(scm_type=CAS_REPO_TYPE)
+
+        self.assertEqual(fixer.num_failed_fixes, 1)
+        self.assertIn("CAS manifest unavailable", out.getvalue())
+        mock_mount.assert_called_once_with(str(checkout.path), False)
+        mock_hg_doctor.assert_not_called()
 
     @patch("eden.fs.cli.doctor.test.lib.fake_eden_instance.FakeEdenInstance.mount")
     def test_missing_mount_hg_fixed(

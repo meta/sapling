@@ -1091,7 +1091,10 @@ void EdenServiceHandler::listMounts(std::vector<MountInfo>& results) {
     info.edenClientPath() = absolutePathToThrift(
         edenMount->getCheckoutConfig()->getClientDirectory());
     info.state() = edenMount->getState();
-    info.backingRepoPath() = edenMount->getCheckoutConfig()->getRepoSource();
+    const auto& repoSource = edenMount->getCheckoutConfig()->getRepoSource();
+    if (!repoSource.empty()) {
+      info.backingRepoPath() = repoSource;
+    }
     if (auto* fsChannel = edenMount->getFsChannel()) {
       info.fsChannelType() = fsChannel->getName();
 #ifdef __linux__

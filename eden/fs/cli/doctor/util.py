@@ -58,13 +58,6 @@ class CheckoutInfo:
         assert state_dir is not None
         return EdenCheckout(self.instance, self.path, state_dir)
 
-    def get_backing_repo(self) -> Path:
-        # Though the backing repo is optional, this is really just so that
-        # we can create the CheckoutInfo without one and assign it later
-        # so the backing repo should have been set to a non None value.
-        assert self.backing_repo is not None
-        return self.backing_repo
-
 
 def get_dependent_repos(
     backing_repo: Path, all_repos: List[CheckoutInfo]
@@ -253,7 +246,7 @@ def get_checkouts_info(instance: EdenInstance) -> Dict[Path, CheckoutInfo]:
                     path,
                     backing_repo=(
                         Path(os.fsdecode(mount.backingRepoPath))
-                        if mount.backingRepoPath is not None
+                        if mount.backingRepoPath
                         else None
                     ),
                     running_state_dir=Path(os.fsdecode(mount.edenClientPath)),

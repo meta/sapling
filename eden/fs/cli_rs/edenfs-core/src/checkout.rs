@@ -87,6 +87,8 @@ enum RepositoryType {
     Recas,
     #[strum(serialize = "hg")]
     Hg,
+    #[strum(serialize = "cas")]
+    Cas,
     #[strum(serialize = "filteredhg")]
     FilteredHg,
 }
@@ -139,7 +141,8 @@ pub enum PrefetchProfilesResult {
 
 #[derive(Deserialize, Serialize, Debug)]
 struct Repository {
-    path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<PathBuf>,
 
     #[serde(rename = "type", deserialize_with = "deserialize_repo_type")]
     repo_type: RepositoryType,
@@ -171,6 +174,19 @@ struct Repository {
 
     #[serde(rename = "off-mount-repo-dir", default)]
     off_mount_repo_dir: bool,
+}
+
+fn deserialize_repository<'de, D>(deserializer: D) -> Result<Repository, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut repository = Repository::deserialize(deserializer)?;
+    if repository.repo_type == RepositoryType::Cas {
+        repository.path = None;
+    } else if repository.path.is_none() {
+        return Err(serde::de::Error::missing_field("path"));
+    }
+    Ok(repository)
 }
 
 fn deserialize_repo_type<'de, D>(deserializer: D) -> Result<RepositoryType, D::Error>
@@ -284,6 +300,7 @@ where
 
 #[derive(Deserialize, Serialize, Debug)]
 pub struct CheckoutConfig {
+    #[serde(deserialize_with = "deserialize_repository")]
     repository: Repository,
 
     #[serde(
@@ -411,8 +428,8 @@ impl CheckoutConfig {
             Ok(&profiles.active)
         } else {
             Err(EdenFsError::Other(anyhow!(
-                "Cannot get active prefetch profiles for {}",
-                self.repository.path.display()
+                "Cannot get active prefetch profiles for repository {:?}",
+                self.repository.path
             )))
         }
     }
@@ -477,8 +494,8 @@ impl CheckoutConfig {
     pub fn save_config(&mut self, state_dir: PathBuf) -> Result<()> {
         let toml_out = &toml::to_string(&self).with_context(|| {
             anyhow!(
-                "could not toml-ize checkout config for repo '{}'",
-                self.repository.path.display()
+                "could not toml-ize checkout config in '{}'",
+                state_dir.display()
             )
         })?;
         let config_path = state_dir.join(MOUNT_CONFIG);
@@ -788,8 +805,10 @@ impl EdenFsCheckout {
             state: Some(thrift_mount.state),
             configured: false,
             backing_repo: match thrift_mount.backingRepoPath {
-                Some(path_string) => Some(path_from_bytes(&path_string)?),
-                None => None,
+                Some(path_string) if !path_string.is_empty() => {
+                    Some(path_from_bytes(&path_string)?)
+                }
+                _ => None,
             },
             fs_channel_type: thrift_mount.fsChannelType,
             fuse_transport: thrift_mount.fuseTransport,
@@ -807,7 +826,7 @@ impl EdenFsCheckout {
             data_dir,
             state: None,
             configured: true,
-            backing_repo: Some(config.repository.path.clone()),
+            backing_repo: config.repository.path.clone(),
             fs_channel_type: None,
             fuse_transport: None,
             nfs_transport: None,
@@ -819,7 +838,7 @@ impl EdenFsCheckout {
 
     fn update_with_config(&mut self, config: CheckoutConfig) {
         if self.backing_repo.is_none() {
-            self.backing_repo = Some(config.repository.path.clone());
+            self.backing_repo = config.repository.path.clone();
         }
         self.configured = true;
     }
@@ -1187,6 +1206,40 @@ mod tests {
                 Err(_) => Ok(()),
             }
         }
+    }
+
+    #[test]
+    fn cas_repository_path_is_absent_and_stays_absent() {
+        for path in ["", "path = \"\"\n"] {
+            let text = format!("[repository]\ntype = \"cas\"\n{path}[redirections]\n");
+            let config: CheckoutConfig = toml::from_str(&text).unwrap();
+            assert!(config.repository.path.is_none());
+            let saved = toml::to_string(&config).unwrap();
+            let saved: toml::Value = toml::from_str(&saved).unwrap();
+            assert!(saved["repository"].get("path").is_none());
+            let checkout = EdenFsCheckout::from_config(
+                PathBuf::from("mount"),
+                PathBuf::from("client"),
+                config,
+            );
+            assert!(checkout.backing_repo().is_none());
+        }
+    }
+
+    #[test]
+    fn other_repositories_still_require_path() {
+        let text = "[repository]\ntype = \"hg\"\n[redirections]\n";
+        assert!(toml::from_str::<CheckoutConfig>(text).is_err());
+    }
+
+    #[test]
+    fn empty_daemon_backing_path_is_absent() {
+        let info = MountInfo {
+            backingRepoPath: Some(Vec::new()),
+            ..Default::default()
+        };
+        let checkout = EdenFsCheckout::from_mount_info(PathBuf::from("mount"), info).unwrap();
+        assert!(checkout.backing_repo().is_none());
     }
 
     #[test]

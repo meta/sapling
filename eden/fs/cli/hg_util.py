@@ -234,7 +234,7 @@ def get_backing_hg_dir(checkout: EdenCheckout) -> Path:
 
     This is the path that .hg/sharedpath should point to.
     """
-    backing_repo = checkout.get_config().backing_repo
+    backing_repo = checkout.get_backing_repo_path()
     return backing_repo / sniff_dot_dir(backing_repo)
 
 

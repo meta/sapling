@@ -82,6 +82,23 @@ TEST_F(CheckoutConfigTest, testLoadFromClientDirectory) {
   }
 }
 
+TEST_F(CheckoutConfigTest, CasDoesNotRequireRepositoryPath) {
+  writeFile(
+      configDotToml_, folly::StringPiece{"[repository]\ntype = \"cas\"\n"})
+      .value();
+  auto config =
+      CheckoutConfig::loadFromClientDirectory(mountPoint_, clientDir_);
+  EXPECT_TRUE(config->getRepoSource().empty());
+}
+
+TEST_F(CheckoutConfigTest, OtherRepositoriesRequirePath) {
+  writeFile(configDotToml_, folly::StringPiece{"[repository]\ntype = \"hg\"\n"})
+      .value();
+  EXPECT_THROW(
+      CheckoutConfig::loadFromClientDirectory(mountPoint_, clientDir_),
+      std::runtime_error);
+}
+
 TEST_F(CheckoutConfigTest, testLoadWithIgnoredSettings) {
   // Overwrite config.toml with extra ignored data in the config file
   auto data =

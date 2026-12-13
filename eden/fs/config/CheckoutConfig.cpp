@@ -423,8 +423,10 @@ std::unique_ptr<CheckoutConfig> CheckoutConfig::loadFromClientDirectory(
   }
   config->repoType_ =
       getRequiredRepositoryString(*repository, kRepoTypeKey, configPath);
-  config->repoSource_ =
-      getRequiredRepositoryString(*repository, kRepoSourceKey, configPath);
+  if (config->repoType_ != toBackingStoreString(BackingStoreType::CAS)) {
+    config->repoSource_ =
+        getRequiredRepositoryString(*repository, kRepoSourceKey, configPath);
+  }
 
   FieldConverter<MountProtocol> mountProtocolConverter;
   MountProtocol mountProtocol = kMountProtocolDefault;
