@@ -23,6 +23,7 @@ from eden.fs.cli import mtab, telemetry, version as version_mod
 from eden.fs.cli.config import (
     AbstractEdenInstance,
     CAS_REPO_TYPE,
+    CasConfig,
     CheckoutConfig,
     configutil,
     EdenCheckout,
@@ -171,6 +172,13 @@ class FakeEdenInstance(AbstractEdenInstance):
             use_write_back_cache=False,
             inode_catalog_type=None,
             off_mount_repo_dir=False,
+            cas=CasConfig(
+                manifest_digest="a" * 64 + ":20427",
+                use_case="caf-testing",
+                manifest_type="caf",
+            )
+            if scm_type == CAS_REPO_TYPE
+            else None,
         )
         checkout = FakeCheckout(state_dir=state_dir, config=config, snapshot=snapshot)
         self._checkouts_by_path[full_path] = checkout
