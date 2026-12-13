@@ -7,7 +7,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-byteorder = "1.5"
+byteorder = "1.5.1"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 pydag = { version = "0.1.0", path = "../pydag" }
 sapling-async-runtime = { version = "0.1.0", path = "../../../../lib/async-runtime" }

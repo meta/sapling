@@ -15,7 +15,7 @@ name = "repostate"
 
 [dependencies]
 anyhow = "1.0.105"
-byteorder = "1.5"
+byteorder = "1.5.1"
 fs-err = "3.3.2"
 sapling-identity = { version = "0.1.0", path = "../../identity" }
 sapling-types = { version = "0.1.0", path = "../../types" }

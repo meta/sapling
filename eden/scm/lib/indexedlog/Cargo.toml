@@ -24,7 +24,7 @@ name = "sigbus_truncate_rlock_noop_sync_test"
 path = "tests/sigbus_truncate_rlock_noop_sync.rs"
 
 [dependencies]
-byteorder = "1.5"
+byteorder = "1.5.1"
 memmap2 = "0.9.12"
 rand = "0.10.3"
 sapling-atomicfile = { version = "0.2.0", path = "../atomicfile" }

@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-byteorder = "1.5"
+byteorder = "1.5.1"
 edenfs-error = { version = "0.1.0", path = "../edenfs-error" }
 regex = "1.13.2"
 sysinfo = "0.40.1"

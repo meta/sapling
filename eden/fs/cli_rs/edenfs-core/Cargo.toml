@@ -11,7 +11,7 @@ license = "GPLv2+"
 anyhow = "1.0.105"
 async-recursion = "1.2.0"
 async-trait = "0.1.92"
-byteorder = "1.5"
+byteorder = "1.5.1"
 dirs = "7.0"
 dunce = "1.0.5"
 edenfs-config = { version = "0.1.0", path = "../edenfs-config" }

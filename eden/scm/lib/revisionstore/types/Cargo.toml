@@ -16,7 +16,7 @@ path = "lib.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-byteorder = "1.5"
+byteorder = "1.5.1"
 quickcheck = "1.1"
 quickcheck_arbitrary_derive = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 sapling-vlqencoding = { version = "0.2.0", path = "../../vlqencoding" }

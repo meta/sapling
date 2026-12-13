@@ -11,7 +11,7 @@ license = "GPLv2+"
 anyhow = "1.0.105"
 async-compression = { version = "0.4.52", features = ["brotli", "bzip2", "deflate", "futures-io", "gzip", "tokio", "zlib", "zstd", "zstdmt"] }
 async-stream = "0.3"
-byteorder = "1.5"
+byteorder = "1.5.1"
 bytes = { version = "1.12.2", features = ["serde"] }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }

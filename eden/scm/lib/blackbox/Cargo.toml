@@ -19,7 +19,7 @@ harness = false
 
 [dependencies]
 anyhow = "1.0.105"
-byteorder = "1.5"
+byteorder = "1.5.1"
 libc = "0.2.191"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 sapling-clientinfo = { version = "0.1.0", path = "../clientinfo" }
