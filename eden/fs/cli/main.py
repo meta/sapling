@@ -138,7 +138,7 @@ except ImportError:
 
 
 from eden.fs.cli.buck import get_buck_command, run_buck_command
-from eden.fs.cli.config import HG_REPO_TYPES
+from eden.fs.cli.config import CAS_REPO_TYPE, HG_REPO_TYPES
 
 try:
     from eden.fs.cli.doctor.facebook.check_x509 import find_x509_path, validate_x509
@@ -587,10 +587,21 @@ class CloneCmd(Subcmd):
             "--backing-store",
             help=(
                 "Clone the path with a specified Backing Store implementation. "
-                "Currently only supports 'filteredhg' (all) and 'http' (Linux). "
-                "Takes precedent over the inferred backing store type from the "
-                "existing repository we're cloning from."
+                "Currently only supports 'filteredhg' (all), 'cas' (Linux), "
+                "and 'http' (Linux). For 'cas', repo is a manifest digest "
+                "(hash:size). Takes precedent over the inferred "
+                "backing store type from the existing repository we're cloning from."
             ),
+        )
+
+        parser.add_argument(
+            "--cas-use-case",
+            help="CAS use case for --backing-store=cas",
+        )
+        parser.add_argument(
+            "--cas-manifest-type",
+            choices=["caf"],
+            help="CAS manifest type for --backing-store=cas (currently CAF only)",
         )
 
         parser.add_argument(
@@ -637,7 +648,25 @@ class CloneCmd(Subcmd):
             help=argparse.SUPPRESS,
         )
 
-    def run(self, args: argparse.Namespace) -> int:
+    def run(self, args: argparse.Namespace) -> int:  # noqa: C901
+        if args.backing_store == CAS_REPO_TYPE:
+            if sys.platform != "linux":
+                print_stderr("error: CAS backing store is only available on Linux")
+                return 1
+            if args.rev is not None:
+                print_stderr(
+                    "error: --rev is not supported for CAS; pass the manifest digest as repo"
+                )
+                return 1
+        else:
+            for flag, value in (
+                ("--cas-use-case", args.cas_use_case),
+                ("--cas-manifest-type", args.cas_manifest_type),
+            ):
+                if value is not None:
+                    print_stderr(f"error: {flag} requires --backing-store=cas")
+                    return 1
+
         instance = get_eden_instance(args)
 
         # Make sure the destination directory does not exist or is an empty
@@ -776,11 +805,13 @@ is case-sensitive. This is not recommended and is intended only for testing."""
                 ),
             )
         except util.RepoError as ex:
-            print_stderr("error: {}", ex)
+            print_stderr(f"error: {ex}")
             return 1
 
         # If it's source control repository
-        if not args.backing_store or args.backing_store in HG_REPO_TYPES:
+        if repo_config.scm_type != CAS_REPO_TYPE and (
+            not args.backing_store or args.backing_store in HG_REPO_TYPES
+        ):
             # Find the commit to check out
             if args.rev is not None:
                 if args.skip_commit_resolve:
@@ -824,6 +855,26 @@ is case-sensitive. This is not recommended and is intended only for testing."""
                     )
                     return 1
 
+        elif repo_config.scm_type == CAS_REPO_TYPE:
+            repo_config = repo_config._replace(
+                cas=config_mod.CasConfig(
+                    manifest_digest=repo.source,
+                    use_case=args.cas_use_case or "",
+                    manifest_type=args.cas_manifest_type or "",
+                )
+            )
+            if repo_config.cas is None or not repo_config.cas.use_case:
+                print_stderr("error: --cas-use-case is required for CAS")
+                return 1
+            if not repo_config.cas.manifest_type:
+                print_stderr("error: --cas-manifest-type is required for CAS")
+                return 1
+            commit = repo_config.cas.manifest_digest
+            try:
+                util.create_caf_rootid(commit)
+            except ValueError as ex:
+                print_stderr(f"error: {ex}")
+                return 1
         elif args.backing_store == "http":
             if sys.platform != "linux":
                 print_stderr(
@@ -866,11 +917,17 @@ is case-sensitive. This is not recommended and is intended only for testing."""
             if exit_code != 0:
                 return exit_code
 
-        print(f"Cloning new repository at {args.path}...")
+        if repo_config.scm_type == CAS_REPO_TYPE:
+            print(f"Mounting CAS manifest at {args.path}...")
+        else:
+            print(f"Cloning new repository at {args.path}...")
 
         try:
             instance.clone(repo_config, args.path, commit, filter_paths)
-            print(f"Success.  Checked out commit {commit:.8}")
+            if repo_config.scm_type == CAS_REPO_TYPE:
+                print(f"Success. Mounted CAS manifest {commit}")
+            else:
+                print(f"Success.  Checked out commit {commit:.8}")
             # In the future it would probably be nice to fork a background
             # process here to prefetch files that we think the user is likely
             # to want to access soon.

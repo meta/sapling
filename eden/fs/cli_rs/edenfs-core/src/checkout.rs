@@ -318,6 +318,19 @@ pub struct CheckoutConfig {
     redirection_targets: BTreeMap<PathBuf, PathBuf>,
 
     profiles: Option<PrefetchProfiles>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cas: Option<CasConfig>,
+}
+
+#[derive(Deserialize, Serialize, Debug)]
+struct CasConfig {
+    #[serde(rename = "manifest-digest", default)]
+    manifest_digest: String,
+    #[serde(rename = "use-case", default)]
+    use_case: String,
+    #[serde(rename = "manifest-type", default)]
+    manifest_type: String,
 }
 
 // Initialize it to empty map to ensure backward compatibility
@@ -704,6 +717,8 @@ impl EdenFsCheckout {
                 decoded_hash,
                 Some(Vec::from(&component_buf[filter_offset..])),
             ))
+        } else if checkout_config.repository.repo_type == RepositoryType::Cas {
+            Ok((format!("cas:{}", Self::encode_hex(component_buf)), None))
         } else {
             // The entire buffer corresponds to the hash. There is no filter id present.
             let decoded_hash = std::str::from_utf8(component_buf).from_err()?.to_string();
@@ -1118,6 +1133,7 @@ mod tests {
     use crate::checkout::MOUNT_CONFIG;
     use crate::checkout::REPO_SOURCE;
     use crate::checkout::RedirectionType;
+    use crate::checkout::RepositoryType;
     use crate::checkout::load_configured_checkout_configs;
     use crate::redirect::Redirection;
     use crate::redirect::RedirectionState;
@@ -1493,5 +1509,54 @@ mod tests {
             matches!(error, EdenFsError::Other(_)),
             "invalid config should be surfaced to the caller"
         );
+    }
+
+    #[test]
+    fn test_cas_snapshot_renders_binary_root_metadata() {
+        let dir = create_test_checkout_config().unwrap();
+        let text = DEFAULT_CHECKOUT_CONFIG.replace("type = \"hg\"", "type = \"cas\"");
+        std::fs::write(dir.path().join(MOUNT_CONFIG), text).unwrap();
+        let config = CheckoutConfig::parse_config(dir.path()).unwrap();
+        let checkout =
+            EdenFsCheckout::from_config(dir.path().join("mount"), dir.path().to_path_buf(), config);
+        let bytes = b"\x60\x09\x08\xff\x00\x00\x00\x00\x00\x00\x00d:digest:/dir".to_vec();
+        let (root, filter) = checkout.parse_snapshot_component(&bytes).unwrap();
+        assert_eq!(root, "cas:600908ff00000000000000643a6469676573743a2f646972");
+        assert!(filter.is_none());
+    }
+
+    #[test]
+    fn test_cas_configuration_round_trip() {
+        let text = r#"
+[repository]
+type = "cas"
+[redirections]
+[cas]
+manifest-digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:20427"
+use-case = "caf-testing"
+manifest-type = "caf"
+"#;
+        let config: CheckoutConfig = toml::from_str(text).unwrap();
+        assert_eq!(config.repository.repo_type, RepositoryType::Cas);
+        let saved = toml::to_string(&config).unwrap();
+        let reread: CheckoutConfig = toml::from_str(&saved).unwrap();
+        assert!(reread.repository.path.is_none());
+        let cas = reread.cas.as_ref().unwrap();
+        assert_eq!(
+            cas.manifest_digest,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:20427"
+        );
+        assert_eq!(cas.use_case, "caf-testing");
+        assert_eq!(cas.manifest_type, "caf");
+        let checkout =
+            EdenFsCheckout::from_config(PathBuf::from("mount"), PathBuf::from("client"), reread);
+        assert!(checkout.backing_repo.is_none());
+    }
+
+    #[test]
+    fn test_cas_configuration_does_not_infer_manifest_type() {
+        let text = format!("{DEFAULT_CHECKOUT_CONFIG}\n[cas]\nuse-case = \"caf-testing\"\n");
+        let config: CheckoutConfig = toml::from_str(&text).unwrap();
+        assert!(config.cas.unwrap().manifest_type.is_empty());
     }
 }

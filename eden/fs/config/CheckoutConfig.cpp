@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 
 #include "eden/common/utils/FileUtils.h"
 #include "eden/common/utils/PathMap.h"
@@ -471,11 +472,28 @@ std::unique_ptr<CheckoutConfig> CheckoutConfig::loadFromClientDirectory(
 
   auto useWriteBackCache = repository->get_as<bool>(kUseWriteBackCache.str());
   config->useWriteBackCache_ = useWriteBackCache.value_or(false);
-  if (auto cas = configRoot->get_table("cas")) {
-    config->casConfig_.useCase =
-        cas->get_as<std::string>("use-case").value_or("");
-    config->casConfig_.manifestType =
-        cas->get_as<std::string>("manifest-type").value_or("");
+  const auto casSection = toBackingStoreString(BackingStoreType::CAS);
+  const bool isCasCheckout = config->repoType_ == casSection;
+  const auto cas = configRoot->get_table(std::string{casSection});
+  if (isCasCheckout && !cas) {
+    throwf<std::runtime_error>(
+        "{}: missing [{}] table", configPath, casSection);
+  }
+  if (cas) {
+    const auto readCasField = [&](const char* key) {
+      auto value = cas->get_as<std::string>(key);
+      if (isCasCheckout && (!value || value->empty())) {
+        throwf<std::runtime_error>(
+            "{}: [{}] requires a non-empty string for {}",
+            configPath,
+            casSection,
+            key);
+      }
+      return value.value_or("");
+    };
+    config->casConfig_.manifestDigest = readCasField("manifest-digest");
+    config->casConfig_.useCase = readCasField("use-case");
+    config->casConfig_.manifestType = readCasField("manifest-type");
   }
 
 #ifdef _WIN32

@@ -199,6 +199,12 @@ class CheckoutConfigCorruptedError(Exception):
     pass
 
 
+class CasConfig(typing.NamedTuple):
+    manifest_digest: str = ""
+    use_case: str = ""
+    manifest_type: str = ""
+
+
 class CheckoutConfig(typing.NamedTuple):
     """Configuration for an EdenFS checkout. A checkout stores its config in config.toml
     it its state directory (.eden/clients/<checkout_name>/config.toml)
@@ -232,6 +238,7 @@ class CheckoutConfig(typing.NamedTuple):
     use_write_back_cache: bool
     inode_catalog_type: Optional[str]
     off_mount_repo_dir: bool
+    cas: CasConfig | None = None
 
 
 class ListMountInfo(typing.NamedTuple):
@@ -823,6 +830,8 @@ Do you want to run `eden mount %s` instead?"""
                 )
                 filtered_root_id = util.create_filtered_rootid(snapshot_id, filter_id)
                 checkout.save_snapshot(filtered_root_id)
+            elif checkout_config.scm_type == CAS_REPO_TYPE:
+                checkout.save_snapshot(util.create_caf_rootid(snapshot_id))
             else:
                 checkout.save_snapshot(snapshot_id.encode())
         else:
@@ -1686,6 +1695,16 @@ class EdenCheckout:
                 checkout_config.backing_repo
             ).replace("\\", "/")
 
+        if (
+            checkout_config.scm_type == CAS_REPO_TYPE
+            and checkout_config.cas is not None
+        ):
+            config_data[CAS_REPO_TYPE] = {
+                "manifest-digest": checkout_config.cas.manifest_digest,
+                "use-case": checkout_config.cas.use_case,
+                "manifest-type": checkout_config.cas.manifest_type,
+            }
+
         util.write_file_atomically(
             self._config_path(), toml.dumps(config_data).encode()
         )
@@ -1837,6 +1856,28 @@ class EdenCheckout:
                     "Use Legacy on Linux and MacOS."
                 )
 
+        cas = None
+        if scm_type == CAS_REPO_TYPE:
+            cas_section = config.get(CAS_REPO_TYPE, {})
+            if not isinstance(cas_section, dict):
+                raise CheckoutConfigCorruptedError(
+                    f"{config_path} has an invalid [{CAS_REPO_TYPE}] section"
+                )
+            cas_fields: dict[str, str] = {}
+            for key in ("manifest-digest", "use-case", "manifest-type"):
+                value = cas_section.get(key)
+                if not isinstance(value, str) or not value:
+                    raise CheckoutConfigCorruptedError(
+                        f"{config_path} has invalid value in "
+                        f"[{CAS_REPO_TYPE}] for {key}: {value} (non-empty string expected)"
+                    )
+                cas_fields[key] = value
+            cas = CasConfig(
+                manifest_digest=cas_fields["manifest-digest"],
+                use_case=cas_fields["use-case"],
+                manifest_type=cas_fields["manifest-type"],
+            )
+
         return CheckoutConfig(
             backing_repo=None if scm_type == CAS_REPO_TYPE else Path(get_field("path")),
             scm_type=scm_type,
@@ -1853,6 +1894,7 @@ class EdenCheckout:
             use_write_back_cache=use_write_back_cache,
             inode_catalog_type=inode_catalog_type,
             off_mount_repo_dir=off_mount_repo_dir,
+            cas=cas,
         )
 
     def parse_snapshot_component(self, buf: bytes) -> Tuple[str, Optional[bytes]]:
@@ -1990,6 +2032,8 @@ def parse_snapshot_component(buf: bytes, scm_type: str) -> Tuple[str, Optional[b
         encoded_hash = buf[varint_len:filter_offset]
         filter_bytes = buf[filter_offset:]
         decoded_hash = encoded_hash.decode()
+    elif scm_type == CAS_REPO_TYPE:
+        decoded_hash = f"{CAS_REPO_TYPE}:{buf.hex()}"
     else:
         decoded_hash = buf.decode()
 
@@ -2495,10 +2539,8 @@ def create_checkout_config(
             "Use Legacy on Linux and MacOS."
         )
 
-    # This is a valid repository path.
-    # Prepare a CheckoutConfig object for it.
     repo_config = CheckoutConfig(
-        backing_repo=Path(repo.source),
+        backing_repo=None if repo.type == CAS_REPO_TYPE else Path(repo.source),
         scm_type=repo.type,
         guid=str(uuid.uuid4()),
         mount_protocol=mount_protocol,
@@ -2511,6 +2553,9 @@ def create_checkout_config(
         use_write_back_cache=False,
         inode_catalog_type=overlay_type,
         off_mount_repo_dir=off_mount_repo_dir,
+        cas=CasConfig(manifest_digest=repo.source)
+        if repo.type == CAS_REPO_TYPE
+        else None,
     )
 
     return repo_config

@@ -562,6 +562,14 @@ class HgRepo(Repo):
         return out.strip().decode("utf-8")
 
 
+class CasRepo(Repo):
+    def __init__(self, manifest_digest: str) -> None:
+        super().__init__(CAS_REPO_TYPE, manifest_digest)
+
+    def get_commit_hash(self, commit: str) -> str:
+        raise NotImplementedError("CAS sources do not support revision lookup")
+
+
 class HttpRepo(Repo):
     HEAD = "HEAD"
 
@@ -626,6 +634,9 @@ def get_repo(path: str, backing_store_type: Optional[str] = None) -> Optional[Re
     """
     Given a path inside a repository, return the repository source and type.
     """
+    if backing_store_type == CAS_REPO_TYPE:
+        return CasRepo(path)
+
     if backing_store_type == "http":
         # The repository for http is the server backend (host:port).
         # Skip checking if the local path exists with the repo source name.
@@ -1036,6 +1047,14 @@ def create_legacy_filter_id(root_id: str, filter_path: Optional[str]) -> bytes:
         if filter_path is not None
         else b"null"
     )
+
+
+def create_caf_rootid(manifest_digest: str) -> bytes:
+    """Encode a CAF manifest's root directory as an internal RootId."""
+    match = re.fullmatch(r"[0-9a-f]+:(0|[1-9][0-9]{0,19})", manifest_digest)
+    if match is None or int(match.group(1)) >= 2**64:
+        raise ValueError("CAS manifest must be a pinned digest: hash:size")
+    return b"\x20d:" + manifest_digest.encode("ascii") + b":/"
 
 
 def create_filtered_rootid(root_id: str, filter_id: bytes) -> bytes:

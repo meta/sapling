@@ -29,6 +29,7 @@ constexpr BackingStoreType kSupportedRepositoryTypes[] = {
     BackingStoreType::HG,
     BackingStoreType::EMPTY,
     BackingStoreType::HTTP,
+    BackingStoreType::CAS,
 };
 
 constexpr BackingStoreType kUnsupportedRepositoryTypes[] = {
@@ -36,6 +37,7 @@ constexpr BackingStoreType kUnsupportedRepositoryTypes[] = {
 };
 
 struct CasConfig {
+  std::string manifestDigest;
   std::string useCase;
   std::string manifestType;
 };

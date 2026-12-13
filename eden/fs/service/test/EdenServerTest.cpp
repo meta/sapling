@@ -50,12 +50,11 @@
 #include "eden/fs/service/EdenServiceHandler.h"
 #include "eden/fs/service/EdenStateDir.h"
 #include "eden/fs/service/gen-cpp2/EdenServiceAsyncClient.h"
-#include "eden/fs/takeover/TakeoverClient.h"
-#ifdef __linux__
-#include "eden/fs/privhelper/PrivHelper.h"
 #include "eden/fs/store/BackingStore.h"
-#include "eden/fs/store/ObjectFetchContext.h"
+#include "eden/fs/takeover/TakeoverClient.h"
 #include "eden/fs/testharness/FakeBackingStore.h"
+#ifdef __linux__
+#include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/testharness/FakeFuse.h"
 #include "eden/fs/testharness/FakePrivHelper.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
@@ -1449,6 +1448,74 @@ TEST_F(CheckoutRecoveryTest, remountAfterTheReportEndsTheOutage) {
   EXPECT_EQ(kNothing, attempt(4, true, Outcome::Remounted));
   // The next outage starts over.
   EXPECT_EQ(kNothing, attempt(1, false, Outcome::RetryableFailure));
+}
+
+TEST(EdenServerBackingStoreTest, CasStoresAreScopedByManifestAndUseCase) {
+  class Factory : public BackingStoreFactory {
+   public:
+    std::shared_ptr<BackingStore> createBackingStore(
+        BackingStoreType,
+        const CreateParams&) override {
+      ++creations;
+      return std::make_shared<FakeBackingStore>();
+    }
+
+    size_t creations{0};
+  } factory;
+
+  TestServer::Options options;
+  options.backingStoreFactory = &factory;
+  TestServer testServer{options};
+  auto& server = testServer.getServer();
+
+  auto clientDir = testServer.getTmpDir();
+  auto configPath = clientDir + RelativePathPiece{"config.toml"};
+
+  auto makeConfig = [&](std::string_view manifest, std::string_view useCase) {
+    auto contents = fmt::format(
+        "[repository]\ntype = \"cas\"\n"
+        "[cas]\nmanifest-digest = \"{}\"\nuse-case = \"{}\"\n"
+        "manifest-type = \"caf\"\n",
+        manifest,
+        useCase);
+    writeFile(configPath, folly::StringPiece{contents}).value();
+    return CheckoutConfig::loadFromClientDirectory(clientDir, clientDir);
+  };
+
+  constexpr std::string_view manifest =
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1";
+  constexpr std::string_view otherManifest =
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:1";
+
+  auto config = makeConfig(manifest, "caf-testing");
+  auto store = server.getBackingStore(
+      BackingStoreType::CAS, "" /* name: unused for CAS */, *config);
+
+  EXPECT_EQ(
+      store,
+      server.getBackingStore(
+          BackingStoreType::CAS, "" /* name: unused for CAS */, *config));
+  EXPECT_EQ(
+      store,
+      server.getBackingStore(BackingStoreType::CAS, "other-name", *config));
+
+  auto differentManifest = makeConfig(otherManifest, "caf-testing");
+  EXPECT_NE(
+      store,
+      server.getBackingStore(
+          BackingStoreType::CAS,
+          "" /* name: unused for CAS */,
+          *differentManifest));
+
+  auto differentUseCase = makeConfig(manifest, "other-use-case");
+  EXPECT_NE(
+      store,
+      server.getBackingStore(
+          BackingStoreType::CAS,
+          "" /* name: unused for CAS */,
+          *differentUseCase));
+
+  EXPECT_EQ(factory.creations, 3);
 }
 
 } // namespace facebook::eden

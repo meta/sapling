@@ -254,6 +254,7 @@ eden_add_test(eden_fs_service_test_eden_server_test
     eden_fs_nfs_mountd_rpc
     eden_fs_nfs_nfs_server
     eden_fs_service_server
+    eden_fs_store_backing_store_interface
     eden_fs_store_context
     eden_fs_takeover
     eden_fs_testharness_fake_backing_store_and_tree_builder

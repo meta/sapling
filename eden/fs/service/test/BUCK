@@ -304,6 +304,7 @@ cpp_unittest(
         "//eden/fs/nfs:nfs_server",
         "//eden/fs/service:server",
         "//eden/fs/service:thrift-cpp2-clients",
+        "//eden/fs/store:backing_store_interface",
         "//eden/fs/store:context",
         "//eden/fs/takeover:takeover",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
