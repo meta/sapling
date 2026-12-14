@@ -207,17 +207,13 @@ uncommitted change, although --parent does not involve the working copy
   [255]
   $ sl revert -q h
 
-FIXME: where merges are disabled, the hint of a merge that would conflict names
-plain merge, which is refused
+Where merges are disabled, the hint of a merge that would conflict does not
+name plain merge
   $ sl goto -q $d
   $ sl merge --noconflict $e
   abort: merge of * stopped at conflicts in: (glob)
    g
-  (run 'sl merge' without --noconflict to resolve them by hand)
-  [255]
-  $ sl merge $e
-  abort: merging is not supported for this repository
-  (use rebase, or 'sl merge --noconflict' for a conflict-free merge)
+  (rebase one of the commits onto the other to resolve them)
   [255]
 
 Adding or removing files with amend -A cannot change a conflict-free merge

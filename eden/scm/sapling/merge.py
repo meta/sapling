@@ -2507,10 +2507,11 @@ def check_noconflict_merge(repo, node, force=False, labels=None, basectx=None):
             )
         else:
             msg = _("merge of %s would have conflicts: %s") % (repo[node], e)
-        raise error.Abort(
-            msg,
-            hint=_("run '@prog@ merge' without --noconflict to resolve them by hand"),
-        )
+        if repo.ui.configbool("ui", "allowmerge", default=True):
+            hint = _("run '@prog@ merge' without --noconflict to resolve them by hand")
+        else:
+            hint = _("rebase one of the commits onto the other to resolve them")
+        raise error.Abort(msg, hint=hint)
 
 
 def is_noconflict_merge(ctx):
