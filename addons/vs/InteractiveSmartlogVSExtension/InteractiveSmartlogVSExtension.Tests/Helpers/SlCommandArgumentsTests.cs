@@ -1,0 +1,33 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+using InteractiveSmartlogVSExtension.Helpers;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace InteractiveSmartlogVSExtension.Tests.Helpers
+{
+    [TestClass]
+    public class SlCommandArgumentsTests
+    {
+        [DataTestMethod]
+        [DataRow("ordinary.txt")]
+        [DataRow("--config=ui.test=value")]
+        [DataRow("--cwd=other")]
+        [DataRow("-Rother")]
+        [DataRow("--")]
+        [DataRow("with spaces.txt")]
+        [DataRow("é雪.txt")]
+        public void CatTreatsFilenameAsOperand(string filename)
+        {
+            foreach (var revision in new[] { ".", ".^", "bottom^" })
+            {
+                // FIXME: Quoting a filename does not end option parsing.
+                Assert.AreEqual($"cat -r {revision} \"{filename}\"", SlCommandArguments.Cat(revision, filename));
+            }
+        }
+    }
+}
