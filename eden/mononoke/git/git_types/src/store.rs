@@ -157,7 +157,7 @@ async fn maybe_fetch_blob_bytes(
     blobstore: Arc<dyn KeyedBlobstore>,
     sha: &GitSha1,
     header_state: HeaderState,
-) -> Result<Option<Bytes>> {
+) -> Result<Option<Bytes>, GitError> {
     let fetch_key = sha.clone().into();
     let output = fetch_with_size(blobstore, ctx, &fetch_key)
         .await
@@ -180,6 +180,7 @@ async fn maybe_fetch_blob_bytes(
         })
         .await
         .map(|bytes| Some(Bytes::from(bytes)))
+        .map_err(|e| GitError::StorageFailure(sha.to_hex().to_string(), e.into()))
 }
 
 /// Fetch the raw bytes of stored git objects. Applies to all git objects.
@@ -190,7 +191,7 @@ pub async fn fetch_git_object_bytes(
     blobstore: Arc<dyn KeyedBlobstore>,
     identifier: &GitIdentifier,
     header_state: HeaderState,
-) -> Result<Bytes> {
+) -> Result<Bytes, GitError> {
     let sha = identifier.basic_sha();
     if identifier.blob_identifier() {
         if let Some(blob_bytes) =
@@ -199,13 +200,17 @@ pub async fn fetch_git_object_bytes(
             return Ok(blob_bytes);
         }
     }
-    let git_objectid = sha.to_object_id()?;
+    let git_objectid = sha
+        .to_object_id()
+        .map_err(|_| GitError::InvalidHash(sha.to_hex().to_string()))?;
     let object = fetch_non_blob_git_object(ctx, &blobstore, git_objectid.as_ref()).await?;
     let mut object_bytes = match header_state {
         HeaderState::Included => object.loose_header().into_vec(),
         HeaderState::Excluded => vec![],
     };
-    object.write_to(object_bytes.by_ref())?;
+    object.write_to(object_bytes.by_ref()).map_err(|e| {
+        GitError::StorageFailure(sha.to_hex().to_string(), anyhow::Error::from(e).into())
+    })?;
     Ok(Bytes::from(object_bytes))
 }
 
@@ -215,7 +220,7 @@ pub async fn fetch_git_object(
     ctx: &CoreContext,
     blobstore: Arc<dyn KeyedBlobstore>,
     identifier: &GitIdentifier,
-) -> Result<ObjectContent> {
+) -> Result<ObjectContent, GitError> {
     let raw_bytes =
         fetch_git_object_bytes(ctx, blobstore, identifier, HeaderState::Included).await?;
     let object_content = ObjectContent::try_from_loose(raw_bytes)?;
