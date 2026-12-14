@@ -76,9 +76,9 @@ quiche = { git = "https://github.com/shayne-fletcher/quiche", rev = "5b2fd7d463c
 quickcheck_async = { git = "https://github.com/markbt/quickcheck_async", rev = "76b13525ca93e0725e757f841fc6ccab8bae1913" }
 re_redap_browser-0-40 = { package = "re_redap_browser", git = "https://github.com/a7or/rerun.git", rev = "84d2dc3c159fb832c48aa90d3305f36da3b58312" }
 re_viewer-0-40 = { package = "re_viewer", git = "https://github.com/a7or/rerun.git", rev = "84d2dc3c159fb832c48aa90d3305f36da3b58312" }
-riscv = { git = "https://github.com/rust-embedded/riscv", rev = "c2c9c7b77091a43b64bf0fd6a876c81a29438cf5" }
-riscv-macros = { git = "https://github.com/rust-embedded/riscv", rev = "c2c9c7b77091a43b64bf0fd6a876c81a29438cf5" }
-riscv-types = { git = "https://github.com/rust-embedded/riscv", rev = "c2c9c7b77091a43b64bf0fd6a876c81a29438cf5" }
+riscv = { git = "https://github.com/rust-embedded/riscv", rev = "de35274d4cd7e7eb01e3c11a3f33e8637f0e444f" }
+riscv-macros = { git = "https://github.com/rust-embedded/riscv", rev = "de35274d4cd7e7eb01e3c11a3f33e8637f0e444f" }
+riscv-types = { git = "https://github.com/rust-embedded/riscv", rev = "de35274d4cd7e7eb01e3c11a3f33e8637f0e444f" }
 rust-stemmers = { git = "https://github.com/fbsource/rust-stemmers", rev = "3b2545218f76e797baecbf91fa1cbd2c0db60726" }
 rustls-native-certs = { git = "https://github.com/rustls/rustls-native-certs", rev = "9734b4cc0bfa88224e0fc49867abafa1c56fa28d" }
 spm_precompiled = { version = "0.1.4", git = "https://github.com/huggingface/spm_precompiled", rev = "6e3ffb3ef2504f38e66273002fca0661da4121cc" }
