@@ -63,3 +63,17 @@ repo to `_default`. Once every repo has moved, --drop-named-configs drops them:
   {"enabled_config_name":"default","named":["default"]}
   $ mononoke_admin_with --deployment test config convert --repo repo --drop-named-configs --json | jq -c '{converted, problems, named: .spec.repo_config.derived_data_config.available_configs}'
   {"converted":["spec hooks","spec derived data"],"problems":[],"named":null}
+
+With --per-service, each service of the deployment is checked instead of each
+tier:
+  $ mononoke_admin_with --deployment test config convert --repo repo --per-service --json | jq -c '{converted, problems}'
+  {"converted":["spec hooks","spec derived data (beside its named configs)"],"problems":[]}
+
+A tier override for a tier that no service of the deployment uses can't be
+folded into per-service settings:
+  $ cat >> "$TESTTMP/mononoke-config/repo_definitions/repo/server.toml" <<CONF
+  > [tier_overrides.elsewhere]
+  > CONF
+  $ mononoke_admin_with --deployment test config convert --repo repo --per-service
+  repo: not converted (tier elsewhere has an override but no service in the deployment that serves the repo)
+  Converted 0 specs; 0 had nothing to convert; 1 not converted

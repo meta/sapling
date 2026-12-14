@@ -25,6 +25,7 @@ use metaconfig_parser::layering::merges_by_field;
 use metaconfig_parser::layering::union_paths;
 use metaconfig_parser::resolve_repo_spec_with_provenance;
 use mononoke_app::MononokeApp;
+use repos::RawPerServiceBool;
 use repos::RawRepoConfig;
 use repos::RawStorageConfig;
 use repos::RepoSpec;
@@ -231,6 +232,33 @@ fn resolved_json(
     Ok(value)
 }
 
+/// `spec` without `infinitepush.allow_writes` where `draft_writes` gives every
+/// service its value, so that nothing reads the old field: a spec that names a
+/// preset may not set it.
+fn without_unread_allow_writes(spec: &RepoSpec) -> RepoSpec {
+    let covers_every_service = |config: &RawRepoConfig| match &config.draft_writes {
+        Some(RawPerServiceBool::all(_)) => true,
+        Some(RawPerServiceBool::per_service(bools)) => bools.others.is_some(),
+        _ => false,
+    };
+    let base_covers = spec.repo_config.as_ref().is_some_and(covers_every_service);
+    let overrides_cover = spec
+        .tier_overrides
+        .iter()
+        .flatten()
+        .all(|(_, config)| config.draft_writes.is_none() || covers_every_service(config));
+    let mut spec = spec.clone();
+    if base_covers && overrides_cover {
+        let overrides = spec.tier_overrides.iter_mut().flat_map(|o| o.values_mut());
+        for config in spec.repo_config.iter_mut().chain(overrides) {
+            if let Some(infinitepush) = config.infinitepush.as_mut() {
+                infinitepush.allow_writes = None;
+            }
+        }
+    }
+    spec
+}
+
 fn minimise(
     spec: &RepoSpec,
     config_path: &str,
@@ -273,6 +301,7 @@ fn minimise(
     if outcome.unserved || !outcome.unserved_tiers.is_empty() {
         return Ok(outcome);
     }
+    let spec = &without_unread_allow_writes(spec);
 
     // What each of the repo's tiers loads today.
     let targets = tiers
@@ -447,6 +476,41 @@ mod tests {
     fn unions_of(config: &Value) -> HashSet<ConfigPath> {
         let config: RawRepoConfig = serde_json::from_value(config.clone()).unwrap();
         union_paths(&config).unwrap()
+    }
+
+    #[mononoke::test]
+    fn test_unread_allow_writes_is_dropped() {
+        let spec = |draft_writes: Value| RepoSpec {
+            repo_name: "repo".to_owned(),
+            repo_config: Some(
+                serde_json::from_value(json!({
+                    "infinitepush": {"allow_writes": true, "namespace_pattern": "scratch/.*"},
+                    "draft_writes": draft_writes,
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let allow_writes = |spec: &RepoSpec| {
+            spec.repo_config
+                .as_ref()
+                .and_then(|config| config.infinitepush.as_ref())
+                .and_then(|infinitepush| infinitepush.allow_writes)
+        };
+        let all = without_unread_allow_writes(&spec(json!({"all": true})));
+        assert_eq!(
+            allow_writes(&all),
+            None,
+            "draft_writes covers every service"
+        );
+        let others = spec(json!({"per_service": {"others": false, "services": {"8": true}}}));
+        assert_eq!(allow_writes(&without_unread_allow_writes(&others)), None);
+        let some = spec(json!({"per_service": {"services": {"8": true}}}));
+        assert_eq!(
+            allow_writes(&without_unread_allow_writes(&some)),
+            Some(true),
+            "services without a value still read allow_writes"
+        );
     }
 
     #[mononoke::test]

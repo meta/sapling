@@ -21,8 +21,10 @@ use anyhow::bail;
 use bookmarks::BookmarkKey;
 use clap::Parser;
 use hooks::typed_options_as_json;
+use metaconfig_parser::ConfigFor;
 use metaconfig_parser::Presets;
 use metaconfig_parser::parse_repo_spec;
+use metaconfig_parser::resolve_repo_config_with_provenance;
 use metaconfig_types::BookmarkOrRegex;
 use metaconfig_types::BookmarkParams;
 use metaconfig_types::BookmarkPattern;
@@ -35,6 +37,7 @@ use metaconfig_types::DerivedDataTypesConfig;
 use metaconfig_types::HookConfig;
 use metaconfig_types::HookParams;
 use metaconfig_types::RepoConfig;
+use metaconfig_types::ShardedService;
 use metaconfig_types::default_inferred_copy_from_config;
 use mononoke_app::MononokeApp;
 use mononoke_types::DerivableType;
@@ -42,6 +45,7 @@ use regex_syntax::hir::Class;
 use regex_syntax::hir::Hir;
 use regex_syntax::hir::HirKind;
 use regex_syntax::hir::Literal;
+use repos::MononokeService;
 use repos::RawBlameRegenerationConfig;
 use repos::RawBookmarkConfig;
 use repos::RawBookmarkMatcher;
@@ -59,7 +63,13 @@ use repos::RawHookBypassCondition;
 use repos::RawHookConfig;
 use repos::RawHookDefinition;
 use repos::RawInferredCopyFromRegenerationConfig;
+use repos::RawLoadingConfig;
+use repos::RawMetadataCacheConfig;
+use repos::RawMetadataCacheUpdateMode;
+use repos::RawPerServiceBool;
 use repos::RawRepoConfig;
+use repos::RawServiceBools;
+use repos::RawShardedService;
 use repos::RawStorageConfig;
 use repos::RepoSpec;
 use serde::Serialize;
@@ -88,6 +98,11 @@ pub struct ConvertArgs {
     /// added beside the named configs.
     #[clap(long)]
     drop_named_configs: bool,
+
+    /// Also fold tier overrides into per-service settings, checking each
+    /// service of the deployment that serves the repo instead of each tier.
+    #[clap(long)]
+    per_service: bool,
 }
 
 /// The outcome for one repo.
@@ -132,17 +147,12 @@ pub async fn run(app: MononokeApp, args: ConvertArgs) -> Result<()> {
     for repo in repos {
         let outcome = (|| -> Result<Outcome> {
             let (config_path, spec) = specs.spec(repo)?;
-            let tiers: Vec<String> = specs
-                .services(repo)?
-                .into_iter()
-                .map(|(_, tier)| tier)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            let services = specs.services(repo)?;
             convert(
                 &spec,
                 &config_path,
-                &tiers,
+                &services,
+                args.per_service,
                 &storage,
                 specs.deployment.presets.as_ref(),
                 args.drop_named_configs,
@@ -188,10 +198,14 @@ pub async fn run(app: MononokeApp, args: ConvertArgs) -> Result<()> {
     Ok(())
 }
 
+/// Converts a spec's hooks and derived data, and with `per_service` also folds
+/// its tier overrides into per-service settings, then checks every service
+/// (with `per_service`) or every tier (without) loads an equivalent config.
 fn convert(
     spec: &RepoSpec,
     config_path: &str,
-    tiers: &[String],
+    services: &[(MononokeService, String)],
+    per_service: bool,
     storage: &HashMap<String, RawStorageConfig>,
     presets: Option<&Presets>,
     drop_named_configs: bool,
@@ -217,42 +231,102 @@ fn convert(
             outcome.problems.push(format!("{layer}: {err:#}"));
         }
     }
+    if per_service {
+        match fold_tier_overrides(&mut candidate, services, presets) {
+            Ok(folded) => outcome.converted.extend(folded),
+            Err(err) => outcome.problems.push(format!("{err:#}")),
+        }
+        if let Some(config) = candidate.repo_config.as_mut() {
+            match convert_loading(config) {
+                Ok(converted) => outcome.converted.extend(converted),
+                Err(err) => outcome.problems.push(format!("{err:#}")),
+            }
+        }
+    }
     if outcome.converted.is_empty() || !outcome.problems.is_empty() {
         return Ok(outcome);
     }
-    if tiers.is_empty() {
+    if services.is_empty() {
         outcome.problems.push(
             "no service of the deployment serves it, so nothing checks the conversion".to_owned(),
         );
         return Ok(outcome);
     }
 
-    for tier in tiers {
-        let before = parse_repo_spec(spec.clone(), tier, storage, presets)
-            .with_context(|| format!("parsing the spec on tier {tier}"))?;
+    // Each service, or each distinct tier, loads the same config as before.
+    let checks: Vec<(String, ConfigFor)> = if per_service {
+        services
+            .iter()
+            .map(|(service, tier)| {
+                (
+                    format!("service {service}"),
+                    ConfigFor {
+                        tier: tier.clone(),
+                        service: Some(*service),
+                    },
+                )
+            })
+            .collect()
+    } else {
+        services
+            .iter()
+            .map(|(_, tier)| tier)
+            .collect::<BTreeSet<&String>>()
+            .into_iter()
+            .map(|tier| (format!("tier {tier}"), tier.into()))
+            .collect()
+    };
+    for (name, config_for) in checks {
+        let mut before = parse_repo_spec(spec.clone(), &config_for.tier, storage, presets)
+            .with_context(|| format!("parsing the spec for {name}"))?;
         // What the repo loads once it uses `_default`.
-        let types_only = parse_repo_spec(without_named_configs(&candidate), tier, storage, presets);
+        let types_only = parse_repo_spec(
+            without_named_configs(&candidate),
+            config_for.clone(),
+            storage,
+            presets,
+        );
         match &types_only {
-            Ok(after) => outcome.problems.extend(
-                differences(&before, after)
-                    .into_iter()
-                    .map(|problem| format!("tier {tier}: {problem}")),
-            ),
-            Err(err) => outcome.problems.push(format!(
-                "tier {tier}: the converted spec fails to load: {err:#}"
-            )),
+            Ok(after) => {
+                // A service that doesn't preload or tail still sees the key and
+                // the update modes its tier override left out, so compare what it
+                // does with them.
+                if per_service {
+                    if preloaded_key(&before) == preloaded_key(after) {
+                        // Only what decides the preloaded graph: the rest of
+                        // the commit graph config is still compared.
+                        let commit_graph = &after.commit_graph_config;
+                        before.commit_graph_config.preload = commit_graph.preload;
+                        before
+                            .commit_graph_config
+                            .preloaded_commit_graph_blobstore_key =
+                            commit_graph.preloaded_commit_graph_blobstore_key.clone();
+                    }
+                    if tailed_categories(&before) == tailed_categories(after) {
+                        before.metadata_cache_config = after.metadata_cache_config.clone();
+                    }
+                }
+                outcome.problems.extend(
+                    differences(&before, after)
+                        .into_iter()
+                        .map(|problem| format!("{name}: {problem}")),
+                )
+            }
+            Err(err) => outcome
+                .problems
+                .push(format!("{name}: the converted spec fails to load: {err:#}")),
         }
         // What it loads until then, if it keeps its named configs.
         if drop_named_configs {
             continue;
         }
-        match parse_repo_spec(candidate.clone(), tier, storage, presets) {
+        match parse_repo_spec(candidate.clone(), config_for, storage, presets) {
             Ok(both)
                 if without_generated_configs(&both.derived_data_config)
                     != without_generated_configs(&before.derived_data_config) =>
             {
                 outcome.problems.push(format!(
-                    "tier {tier}: beside the named configs, the derived data config changes"
+                    "{name}: beside the named configs, the derived data config changes"
                 ))
             }
             Ok(both) => {
@@ -266,14 +340,14 @@ fn convert(
                     )
                 {
                     outcome.problems.push(format!(
-                        "tier {tier}: with the migration knob on, the derived data config \
-                         differs from the spec without its named configs"
+                        "{name}: with the migration knob on, the derived data config differs \
+                         from the spec without its named configs"
                     ))
                 }
             }
-            Err(err) => outcome.problems.push(format!(
-                "tier {tier}: the converted spec fails to load: {err:#}"
-            )),
+            Err(err) => outcome
+                .problems
+                .push(format!("{name}: the converted spec fails to load: {err:#}")),
         }
     }
     if outcome.problems.is_empty() {
@@ -282,6 +356,413 @@ fn convert(
         outcome.spec = Some(value);
     }
     Ok(outcome)
+}
+
+/// Folds `spec`'s tier overrides into its own config, as the per-service
+/// settings each service of `services` needs. Returns what it folded.
+fn fold_tier_overrides(
+    spec: &mut RepoSpec,
+    services: &[(MononokeService, String)],
+    presets: Option<&Presets>,
+) -> Result<Vec<String>> {
+    let mut folded = Vec::new();
+    // What a service without an override sees: the spec layered over its preset.
+    let without_overrides = RepoSpec {
+        tier_overrides: None,
+        ..spec.clone()
+    };
+    let mut shared = serde_json::to_value(
+        resolve_repo_config_with_provenance(&without_overrides, "", presets)?.value,
+    )?;
+    strip_nulls(&mut shared);
+    let overrides = spec.tier_overrides.take().unwrap_or_default();
+    if let Some(tier) = overrides
+        .keys()
+        .find(|tier| !services.iter().any(|(_, served)| served == *tier))
+    {
+        bail!("tier {tier} has an override but no service in the deployment that serves the repo");
+    }
+    let mut base = serde_json::to_value(spec.repo_config.take().unwrap_or_default())?;
+    strip_nulls(&mut base);
+    let overrides: BTreeMap<String, Value> = overrides
+        .into_iter()
+        .map(|(tier, config)| {
+            let mut value = serde_json::to_value(config)?;
+            strip_nulls(&mut value);
+            Ok((tier, value))
+        })
+        .collect::<Result<_>>()?;
+    // What each service sees of `field`: its tier's override, else the shared
+    // value.
+    let effective = |field: &str| -> Vec<(MononokeService, Option<Value>)> {
+        services
+            .iter()
+            .map(|(service, tier)| {
+                let value = overrides
+                    .get(tier)
+                    .and_then(|config| config.get(field))
+                    .or_else(|| shared.get(field))
+                    .cloned();
+                (*service, value)
+            })
+            .collect()
+    };
+    let fields: BTreeSet<String> = overrides
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|config| config.keys().cloned())
+        .collect();
+    let mut updates: Vec<(String, Option<Value>)> = Vec::new();
+
+    // Bookmark rules and hook definitions go together: every service must see
+    // the same ones.
+    if fields.contains("bookmark_rules") || fields.contains("hook_definitions") {
+        let rules = effective("bookmark_rules");
+        let definitions = effective("hook_definitions");
+        let applied: Vec<(MononokeService, (Option<Value>, Option<Value>))> = rules
+            .into_iter()
+            .zip(definitions)
+            .map(|((service, rules), (_, definitions))| (service, (rules, definitions)))
+            .collect();
+        let empty = |rules: &Option<Value>| {
+            rules
+                .as_ref()
+                .and_then(Value::as_object)
+                .is_none_or(|rules| rules.is_empty())
+        };
+        let applying: BTreeSet<String> = applied
+            .iter()
+            .filter(|(_, (rules, _))| !empty(rules))
+            .map(|(_, value)| serde_json::to_string(value).unwrap_or_default())
+            .collect();
+        if applying.len() > 1 {
+            bail!("services apply different bookmark rules");
+        }
+        if !applying.is_empty() && applied.iter().any(|(_, (rules, _))| empty(rules)) {
+            bail!("only some services apply bookmark rules");
+        }
+        if let Some((_, (rules, definitions))) =
+            applied.iter().find(|(_, (rules, _))| !empty(rules))
+        {
+            updates.push(("bookmark_rules".to_owned(), rules.clone()));
+            updates.push(("hook_definitions".to_owned(), definitions.clone()));
+            folded.push("bookmark rules".to_owned());
+        }
+    }
+
+    for field in &fields {
+        if field == "bookmark_rules" || field == "hook_definitions" {
+            continue;
+        }
+        let values = effective(field);
+        let distinct: BTreeSet<String> = values
+            .iter()
+            .map(|(_, value)| serde_json::to_string(value).unwrap_or_default())
+            .collect();
+        if distinct.len() == 1 {
+            updates.push((field.clone(), values[0].1.clone()));
+            continue;
+        }
+        match field.as_str() {
+            "infinitepush" => {
+                let (common, by_service) = split_field(&values, "allow_writes")?;
+                let others = shared
+                    .pointer("/infinitepush/allow_writes")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_default();
+                let services: BTreeMap<MononokeService, bool> = by_service
+                    .into_iter()
+                    .map(|(service, value)| {
+                        (service, value.and_then(|v| v.as_bool()).unwrap_or_default())
+                    })
+                    .filter(|(_, writes)| *writes != others)
+                    .collect();
+                let mut common = common.unwrap_or_else(|| Value::Object(Default::default()));
+                common["allow_writes"] = Value::Bool(others);
+                updates.push((field.clone(), Some(common)));
+                updates.push((
+                    "draft_writes".to_owned(),
+                    Some(serde_json::to_value(RawPerServiceBool::per_service(
+                        RawServiceBools {
+                            others: Some(others),
+                            services: Some(services),
+                            ..Default::default()
+                        },
+                    ))?),
+                ));
+                folded.push("draft writes per service".to_owned());
+            }
+            "commit_graph_config" => {
+                let (common, by_service) =
+                    split_field(&values, "preloaded_commit_graph_blobstore_key")?;
+                let keys: BTreeSet<String> = by_service
+                    .iter()
+                    .filter_map(|(_, key)| key.as_ref()?.as_str().map(str::to_owned))
+                    .collect();
+                let key = match keys.into_iter().collect::<Vec<_>>()[..] {
+                    [ref key] => Value::String(key.clone()),
+                    _ => bail!("services preload different commit graph keys"),
+                };
+                // Unset, `preload` is on for every service.
+                let spec_preloads = shared
+                    .pointer("/commit_graph_config/preloaded_commit_graph_blobstore_key")
+                    .is_some();
+                let services: BTreeMap<MononokeService, bool> = by_service
+                    .iter()
+                    .map(|(service, key)| (*service, key.is_some()))
+                    .filter(|(_, preloads)| *preloads != spec_preloads)
+                    .collect();
+                let mut common = common.unwrap_or_else(|| Value::Object(Default::default()));
+                common["preloaded_commit_graph_blobstore_key"] = key;
+                common["preload"] =
+                    serde_json::to_value(RawPerServiceBool::per_service(RawServiceBools {
+                        others: (!spec_preloads).then_some(false),
+                        services: Some(services),
+                        ..Default::default()
+                    }))?;
+                updates.push((field.clone(), Some(common)));
+                folded.push("commit graph preloading per service".to_owned());
+            }
+            "metadata_cache_config" => {
+                updates.push((
+                    field.clone(),
+                    Some(serde_json::to_value(per_service_metadata_cache(values)?)?),
+                ));
+                folded.push("metadata cache tailing per service".to_owned());
+            }
+            _ => bail!("{field} differs by service"),
+        }
+    }
+
+    let fields_object = base
+        .as_object_mut()
+        .context("a repo config serializes as an object")?;
+    for (field, value) in updates {
+        match value {
+            Some(value) => fields_object.insert(field, value),
+            None => fields_object.remove(&field),
+        };
+    }
+    spec.repo_config = Some(serde_json::from_value(base)?);
+    if !overrides.is_empty() {
+        folded.push("tier overrides".to_owned());
+    }
+    Ok(folded)
+}
+
+/// Replaces `config`'s deep-sharding and lazy-loading maps with
+/// `loading_config`'s `deep_sharded` and `lazy_loading`, which name the
+/// services registered with ShardManager under each sharded service. Returns
+/// what it converted.
+fn convert_loading(config: &mut RawRepoConfig) -> Result<Vec<String>> {
+    let mut converted = Vec::new();
+    let mut loading = RawLoadingConfig::default();
+    if let Some(deep) = config.deep_sharding_config.take() {
+        loading.deep_sharded = services_on(deep.status, "deep sharding", &mut converted)?;
+        converted.push("deep sharding per service".to_owned());
+    }
+    if let Some(lazy) = config.lazy_loading_config.take() {
+        if lazy.unsharded == Some(true) {
+            bail!("lazy loading without ShardManager has no per-service form");
+        }
+        loading.lazy_loading = services_on(
+            lazy.sharded.unwrap_or_default(),
+            "lazy loading",
+            &mut converted,
+        )?;
+        converted.push("lazy loading per service".to_owned());
+    }
+    if loading.deep_sharded.is_some() || loading.lazy_loading.is_some() {
+        config.loading_config = Some(loading);
+    }
+    Ok(converted)
+}
+
+/// The services registered under the sharded services `values` turns on, as a
+/// per-service bool; unset when it turns none on.
+fn services_on(
+    values: BTreeMap<RawShardedService, bool>,
+    what: &str,
+    converted: &mut Vec<String>,
+) -> Result<Option<RawPerServiceBool>> {
+    let mut services = BTreeMap::new();
+    for (sharded, on) in values {
+        if !on {
+            continue;
+        }
+        let registered = services_of_sharded(sharded)?;
+        if registered.is_empty() {
+            converted.push(format!("drops {what} for {sharded}, which no service uses"));
+        }
+        services.extend(registered.into_iter().map(|service| (service, true)));
+    }
+    Ok((!services.is_empty()).then(|| {
+        RawPerServiceBool::per_service(RawServiceBools {
+            services: Some(services),
+            ..Default::default()
+        })
+    }))
+}
+
+/// The services that register with ShardManager as `sharded`.
+fn services_of_sharded(sharded: RawShardedService) -> Result<Vec<MononokeService>> {
+    use MononokeService as S;
+    Ok(match sharded {
+        RawShardedService::EDEN_API => vec![S::SLAPI_SERVER],
+        RawShardedService::SOURCE_CONTROL_SERVICE => vec![S::SCS_SERVER],
+        RawShardedService::DERIVED_DATA_SERVICE => vec![S::DERIVED_DATA_SERVICE],
+        RawShardedService::LAND_SERVICE => vec![S::LAND_SERVICE],
+        RawShardedService::DERIVATION_WORKER => vec![S::DERIVATION_WORKER],
+        RawShardedService::LARGE_FILES_SERVICE => vec![S::LFS_SERVER, S::GIT_LFS_SERVER],
+        RawShardedService::ASYNC_REQUESTS_WORKER => {
+            vec![S::ASYNC_REQUESTS_WORKER, S::BACKFILL_WORKER]
+        }
+        RawShardedService::WALKER_SCRUB_ALL => vec![S::WALKER_SCRUB],
+        RawShardedService::WALKER_VALIDATE_ALL => vec![S::WALKER_VALIDATE],
+        RawShardedService::DERIVED_DATA_TAILER => vec![S::DERIVED_DATA_TAILER],
+        RawShardedService::MONONOKE_GIT_SERVER => vec![S::GIT_SERVER],
+        RawShardedService::REPO_METADATA_LOGGER => vec![S::REPO_METADATA_LOGGER],
+        RawShardedService::BOOKMARK_SERVICE => vec![S::BOOKMARK_SERVICE],
+        RawShardedService::DIFF_SERVICE => vec![S::DIFF_SERVICE],
+        RawShardedService::DERIVATION_PIPELINE_TAILER => vec![S::DERIVATION_PIPELINE_TAILER],
+        RawShardedService::DERIVATION_PIPELINE_WORKER => vec![S::DERIVATION_PIPELINE_WORKER],
+        RawShardedService::P4_SYNC => vec![S::P4_SYNC],
+        RawShardedService::ALIAS_VERIFY
+        | RawShardedService::DRAFT_COMMIT_DELETION
+        | RawShardedService::HG_SYNC
+        | RawShardedService::HG_SYNC_BACKUP => vec![],
+        other => bail!("unknown sharded service {other}"),
+    })
+}
+
+/// The preloaded commit graph a job builds from, if any.
+fn preloaded_key(config: &RepoConfig) -> Option<&str> {
+    let commit_graph = &config.commit_graph_config;
+    commit_graph
+        .preload
+        .then_some(commit_graph.preloaded_commit_graph_blobstore_key.as_deref())
+        .flatten()
+}
+
+/// The tag and content-ref categories a job tails. Nothing reads the warm
+/// bookmark cache's mode any more.
+fn tailed_categories(config: &RepoConfig) -> (Option<String>, Option<String>) {
+    match &config.metadata_cache_config {
+        Some(cache) if cache.tailing => (
+            cache.tags_scribe_category(),
+            cache.content_refs_scribe_category(),
+        ),
+        _ => (None, None),
+    }
+}
+
+/// One metadata cache config for every service in place of each service's
+/// own: every tailing mode any service uses, tailed by the services that tail
+/// the tag or content-ref categories. A service must tail all of those or
+/// none.
+fn per_service_metadata_cache(
+    values: Vec<(MononokeService, Option<Value>)>,
+) -> Result<RawMetadataCacheConfig> {
+    let configs: Vec<(MononokeService, RawMetadataCacheConfig)> = values
+        .into_iter()
+        .filter_map(|(service, value)| Some((service, value?)))
+        .map(|(service, value)| Ok((service, serde_json::from_value(value)?)))
+        .collect::<Result<_>>()?;
+    let merged = merged_tailing_modes(configs.iter().map(|(_, config)| config))?;
+    let tailed = |config: &RawMetadataCacheConfig| {
+        let tailing = |mode: &Option<RawMetadataCacheUpdateMode>| {
+            mode.clone()
+                .filter(|mode| matches!(mode, RawMetadataCacheUpdateMode::tailing(_)))
+        };
+        (
+            tailing(&config.tags_update_mode),
+            tailing(&config.content_refs_update_mode),
+        )
+    };
+    let all = tailed(&merged);
+    let mut services = BTreeMap::new();
+    for (service, config) in &configs {
+        match tailed(config) {
+            (None, None) => {}
+            modes if modes == all => {
+                services.insert(*service, true);
+            }
+            _ => bail!("{service} tails only some of the metadata other services tail"),
+        }
+    }
+    Ok(RawMetadataCacheConfig {
+        tailing: (!services.is_empty()).then(|| {
+            RawPerServiceBool::per_service(RawServiceBools {
+                others: Some(false),
+                services: Some(services),
+                ..Default::default()
+            })
+        }),
+        ..merged
+    })
+}
+
+/// Every tailing mode in `configs`. Polling is the default, so only tailing
+/// modes carry over.
+fn merged_tailing_modes<'a>(
+    configs: impl Iterator<Item = &'a RawMetadataCacheConfig> + Clone,
+) -> Result<RawMetadataCacheConfig> {
+    fn tailing(
+        name: &str,
+        modes: impl Iterator<Item = Option<RawMetadataCacheUpdateMode>>,
+    ) -> Result<Option<RawMetadataCacheUpdateMode>> {
+        let tailed: BTreeSet<String> = modes
+            .flatten()
+            .filter(|mode| matches!(mode, RawMetadataCacheUpdateMode::tailing(_)))
+            .map(|mode| serde_json::to_string(&mode))
+            .collect::<Result<_, _>>()?;
+        match tailed.into_iter().collect::<Vec<_>>()[..] {
+            [] => Ok(None),
+            [ref mode] => Ok(Some(serde_json::from_str(mode)?)),
+            _ => bail!("services tail different categories for {name}"),
+        }
+    }
+    Ok(RawMetadataCacheConfig {
+        wbc_update_mode: tailing(
+            "wbc_update_mode",
+            configs.clone().map(|config| config.wbc_update_mode.clone()),
+        )?,
+        tags_update_mode: tailing(
+            "tags_update_mode",
+            configs
+                .clone()
+                .map(|config| config.tags_update_mode.clone()),
+        )?,
+        content_refs_update_mode: tailing(
+            "content_refs_update_mode",
+            configs.map(|config| config.content_refs_update_mode.clone()),
+        )?,
+        ..Default::default()
+    })
+}
+
+/// Splits each service's value of an object field into what every service
+/// shares, which must agree, and each service's `key`.
+fn split_field(
+    values: &[(MononokeService, Option<Value>)],
+    key: &str,
+) -> Result<(Option<Value>, Vec<(MononokeService, Option<Value>)>)> {
+    let mut shared: Option<Option<Value>> = None;
+    let mut by_service = Vec::new();
+    for (service, value) in values {
+        let mut rest = value.clone();
+        let own = rest
+            .as_mut()
+            .and_then(Value::as_object_mut)
+            .and_then(|fields| fields.remove(key));
+        match &shared {
+            None => shared = Some(rest),
+            Some(seen) if *seen == rest => {}
+            Some(_) => bail!("fields other than {key} differ by service"),
+        }
+        by_service.push((*service, own));
+    }
+    Ok((shared.flatten(), by_service))
 }
 
 fn convert_layer(
@@ -1043,10 +1524,15 @@ fn differences(before: &RepoConfig, after: &RepoConfig) -> Vec<String> {
         bookmarks: Vec::new(),
         hooks: Vec::new(),
         derived_data_config: DerivedDataConfig::default(),
+        deep_sharding_config: None,
+        lazy_loading_config: None,
         ..config.clone()
     };
     if unconverted(before) != unconverted(after) {
-        problems.push("fields other than hooks and derived data changed".to_owned());
+        problems.push("fields other than hooks, derived data and repo loading changed".to_owned());
+    }
+    if loading(before) != loading(after) {
+        problems.push("deep sharding or lazy loading changed".to_owned());
     }
     problems.extend(hook_differences(before, after));
     problems.extend(derived_data_differences(
@@ -1054,6 +1540,23 @@ fn differences(before: &RepoConfig, after: &RepoConfig) -> Vec<String> {
         &after.derived_data_config,
     ));
     problems
+}
+
+/// The sharded services a config deep-shards and loads lazily for, and whether
+/// it loads lazily without ShardManager.
+fn loading(config: &RepoConfig) -> (BTreeSet<String>, BTreeSet<String>, bool) {
+    fn on<'a>(status: impl Iterator<Item = (&'a ShardedService, &'a bool)>) -> BTreeSet<String> {
+        status
+            .filter(|(_, on)| **on)
+            .map(|(sharded, _)| format!("{sharded:?}"))
+            .collect()
+    }
+    let lazy = config.lazy_loading_config.as_ref();
+    (
+        on(config.deep_sharding_config.iter().flat_map(|c| &c.status)),
+        on(lazy.into_iter().flat_map(|c| &c.sharded)),
+        lazy.is_some_and(|c| c.unsharded),
+    )
 }
 
 /// What applies to one bookmark.
@@ -1583,7 +2086,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let outcome = convert(&spec, "repo", &[], &HashMap::new(), None, false)?;
+        let outcome = convert(&spec, "repo", &[], false, &HashMap::new(), None, false)?;
         assert_eq!(
             outcome.converted,
             vec![
@@ -1985,6 +2488,366 @@ mod tests {
             on_request_differences(&with_format(Some(small)), &with_format(None)).len(),
             1
         );
+    }
+
+    #[mononoke::test]
+    fn test_convert_loading() -> Result<()> {
+        let mut config = RawRepoConfig {
+            deep_sharding_config: Some(repos::RawShardingModeConfig {
+                status: [
+                    (RawShardedService::EDEN_API, false),
+                    (RawShardedService::SOURCE_CONTROL_SERVICE, true),
+                    (RawShardedService::ASYNC_REQUESTS_WORKER, true),
+                    (RawShardedService::LARGE_FILES_SERVICE, true),
+                    (RawShardedService::ALIAS_VERIFY, true),
+                ]
+                .into(),
+                ..Default::default()
+            }),
+            lazy_loading_config: Some(repos::RawLazyLoadingConfig {
+                sharded: Some([(RawShardedService::MONONOKE_GIT_SERVER, true)].into()),
+                unsharded: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let converted = convert_loading(&mut config)?;
+        let on = |services: Vec<MononokeService>| {
+            Some(RawPerServiceBool::per_service(RawServiceBools {
+                services: Some(services.into_iter().map(|s| (s, true)).collect()),
+                ..Default::default()
+            }))
+        };
+        let loading = config.loading_config.clone().expect("converted");
+        assert_eq!(
+            loading.deep_sharded,
+            on(vec![
+                MononokeService::SCS_SERVER,
+                MononokeService::ASYNC_REQUESTS_WORKER,
+                MononokeService::BACKFILL_WORKER,
+                MononokeService::LFS_SERVER,
+                MononokeService::GIT_LFS_SERVER,
+            ]),
+            "the async worker's and the LFS server's names cover the backfill worker and the git \
+             LFS server too"
+        );
+        assert_eq!(loading.lazy_loading, on(vec![MononokeService::GIT_SERVER]));
+        assert!(config.deep_sharding_config.is_none() && config.lazy_loading_config.is_none());
+        assert!(
+            converted.contains(
+                &"drops deep sharding for ALIAS_VERIFY, which no service uses".to_owned()
+            ),
+            "{converted:?}"
+        );
+
+        let mut unsharded = RawRepoConfig {
+            lazy_loading_config: Some(repos::RawLazyLoadingConfig {
+                unsharded: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(convert_loading(&mut unsharded).is_err());
+
+        let deep = |status: Vec<ShardedService>| RepoConfig {
+            deep_sharding_config: Some(metaconfig_types::ShardingModeConfig {
+                status: status.into_iter().map(|s| (s, true)).collect(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            differences(
+                &deep(vec![ShardedService::SourceControlService]),
+                &deep(vec![])
+            ),
+            vec!["deep sharding or lazy loading changed".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_fold_tier_overrides() -> Result<()> {
+        let config = |value: Value| -> RawRepoConfig { serde_json::from_value(value).unwrap() };
+        fn json(value: impl Serialize) -> Value {
+            let mut value = serde_json::to_value(value).unwrap();
+            strip_nulls(&mut value);
+            value
+        }
+        let polling = serde_json::json!({"wbc_update_mode": {"polling": {}}});
+        let tailing = serde_json::json!({"tags_update_mode": {"tailing": {"category": "tags"}}});
+        let mut spec = RepoSpec {
+            repo_config: Some(config(serde_json::json!({
+                "infinitepush": {"allow_writes": false, "namespace_pattern": "scratch/.+"},
+                "commit_graph_config": {
+                    "preloaded_commit_graph_blobstore_key": "preloaded",
+                    "disable_commit_graph_v2_with_empty_common": false,
+                },
+                "bookmark_rules": {},
+                "metadata_cache_config": polling,
+            }))),
+            tier_overrides: Some(
+                [
+                    (
+                        "aosp_multi_repo_land".to_owned(),
+                        config(serde_json::json!({
+                            "infinitepush": {"allow_writes": true, "namespace_pattern": "scratch/.+"},
+                            "bookmark_rules": {"all": {"includes": [{"regex": ".*"}]}},
+                        })),
+                    ),
+                    (
+                        "scs".to_owned(),
+                        config(serde_json::json!({
+                            "commit_graph_config": {"disable_commit_graph_v2_with_empty_common": false},
+                            "bookmark_rules": {"all": {"includes": [{"regex": ".*"}]}},
+                            "metadata_cache_config": tailing,
+                        })),
+                    ),
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let services = vec![
+            (MononokeService::SCS_SERVER, "scs".to_owned()),
+            (
+                MononokeService::MULTI_REPO_LAND_SERVICE,
+                "aosp_multi_repo_land".to_owned(),
+            ),
+        ];
+        fold_tier_overrides(&mut spec, &services, None)?;
+        assert!(spec.tier_overrides.is_none());
+        let mut folded = serde_json::to_value(spec.repo_config.unwrap())?;
+        strip_nulls(&mut folded);
+        assert_eq!(
+            folded["draft_writes"],
+            json(RawPerServiceBool::per_service(RawServiceBools {
+                others: Some(false),
+                services: Some([(MononokeService::MULTI_REPO_LAND_SERVICE, true)].into()),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            folded["commit_graph_config"]["preloaded_commit_graph_blobstore_key"],
+            "preloaded"
+        );
+        assert_eq!(
+            folded["commit_graph_config"]["preload"],
+            json(RawPerServiceBool::per_service(RawServiceBools {
+                services: Some([(MononokeService::SCS_SERVER, false)].into()),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            folded["bookmark_rules"]["all"]["includes"][0]["regex"],
+            ".*"
+        );
+        assert_eq!(
+            folded["metadata_cache_config"]["tags_update_mode"], tailing["tags_update_mode"],
+            "every service sees the modes any service used"
+        );
+        assert_eq!(
+            folded["metadata_cache_config"]["tailing"],
+            json(RawPerServiceBool::per_service(RawServiceBools {
+                others: Some(false),
+                services: Some([(MononokeService::SCS_SERVER, true)].into()),
+                ..Default::default()
+            })),
+            "only the service whose tier tailed tails"
+        );
+
+        let mut some_rules = RepoSpec {
+            tier_overrides: Some(
+                [(
+                    "scs".to_owned(),
+                    config(serde_json::json!({
+                        "bookmark_rules": {"all": {"includes": [{"regex": ".*"}]}},
+                    })),
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let error = fold_tier_overrides(&mut some_rules, &services, None)
+            .expect_err("every service applies the same bookmark rules");
+        assert!(
+            format!("{error}").contains("only some services apply bookmark rules"),
+            "{error}"
+        );
+
+        let mut differing = RepoSpec {
+            tier_overrides: Some(
+                [(
+                    "scs".to_owned(),
+                    config(serde_json::json!({"phabricator_callsign": "SCS"})),
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let error = fold_tier_overrides(&mut differing, &services, None)
+            .expect_err("a field with no per-service form can't differ by service");
+        assert!(
+            format!("{error}").contains("phabricator_callsign differs by service"),
+            "{error}"
+        );
+
+        let mut unserved = RepoSpec {
+            tier_overrides: Some([("gitimport".to_owned(), RawRepoConfig::default())].into()),
+            ..Default::default()
+        };
+        let error = fold_tier_overrides(&mut unserved, &services, None)
+            .expect_err("a tier without a service can't be folded");
+        assert!(
+            format!("{error}").contains("tier gitimport has an override"),
+            "{error}"
+        );
+
+        // Services that preload a key the spec doesn't have turn preloading on.
+        let preloading = |tier: &str, key: &str| {
+            (
+                tier.to_owned(),
+                config(serde_json::json!({
+                    "commit_graph_config": {
+                        "preloaded_commit_graph_blobstore_key": key,
+                        "disable_commit_graph_v2_with_empty_common": false,
+                    },
+                })),
+            )
+        };
+        let mut spec = RepoSpec {
+            repo_config: Some(config(serde_json::json!({
+                "commit_graph_config": {"disable_commit_graph_v2_with_empty_common": false},
+            }))),
+            tier_overrides: Some([preloading("scs", "git_preloaded")].into()),
+            ..Default::default()
+        };
+        fold_tier_overrides(&mut spec, &services, None)?;
+        let folded = json(spec.repo_config.unwrap());
+        assert_eq!(
+            folded["commit_graph_config"]["preloaded_commit_graph_blobstore_key"],
+            "git_preloaded"
+        );
+        assert_eq!(
+            folded["commit_graph_config"]["preload"],
+            json(RawPerServiceBool::per_service(RawServiceBools {
+                others: Some(false),
+                services: Some([(MononokeService::SCS_SERVER, true)].into()),
+                ..Default::default()
+            }))
+        );
+
+        let mut two_keys = RepoSpec {
+            tier_overrides: Some(
+                [
+                    preloading("scs", "one"),
+                    preloading("aosp_multi_repo_land", "two"),
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let error = fold_tier_overrides(&mut two_keys, &services, None)
+            .expect_err("a repo has one preloaded key");
+        assert!(
+            format!("{error}").contains("different commit graph keys"),
+            "{error}"
+        );
+
+        // A service without an override sees its preset's value: here the
+        // land service tails the preset's category and SCS another.
+        let tailing_to = |category: &str| {
+            config(serde_json::json!({
+                "metadata_cache_config": {"wbc_update_mode": {"tailing": {"category": category}}},
+            }))
+        };
+        let presets: Presets = [("git".to_owned(), tailing_to("a"))].into();
+        let mut over_preset = RepoSpec {
+            preset: Some("git".to_owned()),
+            tier_overrides: Some([("scs".to_owned(), tailing_to("b"))].into()),
+            ..Default::default()
+        };
+        let error = fold_tier_overrides(&mut over_preset, &services, Some(&presets))
+            .expect_err("the services tail different categories");
+        assert!(
+            format!("{error}").contains("different categories"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_per_service_metadata_cache() -> Result<()> {
+        let config = |value: Value| Some(value);
+        let tags = serde_json::json!({"tailing": {"category": "tags"}});
+        let merged = per_service_metadata_cache(vec![
+            (
+                MononokeService::GIT_SERVER,
+                config(serde_json::json!({"tags_update_mode": tags})),
+            ),
+            (
+                MononokeService::BACKFILL_WORKER,
+                config(serde_json::json!({
+                    "wbc_update_mode": {"tailing": {"category": "bookmarks"}},
+                    "tags_update_mode": {"polling": {}},
+                })),
+            ),
+            (MononokeService::SCS_SERVER, None),
+        ])?;
+        assert_eq!(
+            merged.tailing,
+            Some(RawPerServiceBool::per_service(RawServiceBools {
+                others: Some(false),
+                services: Some([(MononokeService::GIT_SERVER, true)].into()),
+                ..Default::default()
+            })),
+            "only the git server tails a category something reads"
+        );
+        let mut modes = serde_json::to_value(RawMetadataCacheConfig {
+            tailing: None,
+            ..merged
+        })?;
+        strip_nulls(&mut modes);
+        assert_eq!(
+            modes,
+            serde_json::json!({
+                "wbc_update_mode": {"tailing": {"category": "bookmarks"}},
+                "tags_update_mode": tags,
+            }),
+            "every service sees every tailing mode"
+        );
+
+        let error = per_service_metadata_cache(vec![
+            (
+                MononokeService::GIT_SERVER,
+                config(serde_json::json!({
+                    "tags_update_mode": tags,
+                    "content_refs_update_mode": {"tailing": {"category": "refs"}},
+                })),
+            ),
+            (
+                MononokeService::BACKFILL_WORKER,
+                config(serde_json::json!({"tags_update_mode": tags})),
+            ),
+        ])
+        .expect_err("a service tails all of the categories or none");
+        assert!(format!("{error}").contains("tails only some"), "{error}");
+
+        let error = per_service_metadata_cache(vec![
+            (
+                MononokeService::GIT_SERVER,
+                config(serde_json::json!({"wbc_update_mode": {"tailing": {"category": "a"}}})),
+            ),
+            (
+                MononokeService::BACKFILL_WORKER,
+                config(serde_json::json!({"wbc_update_mode": {"tailing": {"category": "b"}}})),
+            ),
+        ])
+        .expect_err("one category per mode");
+        assert!(
+            format!("{error}").contains("different categories for wbc_update_mode"),
+            "{error}"
+        );
+        Ok(())
     }
 
     #[mononoke::test]

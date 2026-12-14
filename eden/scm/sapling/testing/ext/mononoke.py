@@ -1685,7 +1685,8 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
     $LOCAL_CONFIGERATOR_PATH as `scm/mononoke/repos/tiers/<tier>_manifest`
     plus one `scm/mononoke/repos/<tier>/<repo>` RepoSpec per repo.
     `common/presets.toml`, if present, becomes the deployment's `presets` (tier
-    manifests have none), and a repo definition's `preset` the RepoSpec's.
+    manifests have none), and a repo definition's `preset` and `tier_overrides`
+    the RepoSpec's.
 
     The TOML keys are the thrift field names, so a repo's `server.toml`
     becomes the RepoSpec's `repo_config` as-is; `repo_definitions` supplies the
@@ -1732,6 +1733,8 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
             spec["enable_git_bundle_uri"] = bool(definition["enable_git_bundle_uri"])
         if "preset" in definition:
             spec["preset"] = definition["preset"]
+        if "tier_overrides" in definition:
+            spec["tier_overrides"] = definition["tier_overrides"]
         config_path = f"scm/mononoke/repos/{tier}/{encoded}"
         _write_json(fs, f"{dst}/{config_path}", spec)
         entry = {
