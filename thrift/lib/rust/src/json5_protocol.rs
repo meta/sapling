@@ -87,7 +87,7 @@ pub enum Json5Mode {
     /// Emit strict JSON. This is the stable default and remains valid JSON5.
     #[default]
     BasicJson,
-    /// Emit JSON5 conveniences such as unquoted keys and trailing commas.
+    /// Emit JSON5 conveniences: trailing commas, and `NaN` and `Infinity` unquoted.
     Json5,
 }
 
@@ -523,7 +523,7 @@ impl<B: BufMutExt> ProtocolWriter for Json5ProtocolSerializer<B> {
         );
         let root = self.root.take().expect("missing root JSON5 value");
         let mut output = Vec::new();
-        write_value(&mut output, &root, self.options, 0, false)
+        write_value(&mut output, &root, self.options, 0)
             .expect("writing JSON5 into memory cannot fail");
         self.buffer.put_slice(&output);
         self.buffer.finalize()
@@ -607,7 +607,6 @@ fn write_value(
     value: &Value,
     options: Json5WriterOptions,
     depth: usize,
-    object_name: bool,
 ) -> std::io::Result<()> {
     match value {
         Value::Null => output.put_slice(b"null"),
@@ -618,7 +617,7 @@ fn write_value(
                 Some(name) => format!("{name} ({value})"),
                 None => format!("({value})"),
             };
-            write_string(output, &encoded, options, object_name);
+            write_string(output, &encoded);
         }
         Value::Float32(value) if value.is_nan() => {
             write_special_float(output, signed_nan(*value), options.mode)
@@ -642,14 +641,9 @@ fn write_value(
         Value::Float64(value) | Value::ParsedFloat { value, .. } => {
             write_finite_float(output, value, 16)
         }
-        Value::String(value) => write_string(output, value, options, object_name),
+        Value::String(value) => write_string(output, value),
         Value::Binary(value) if options.binary_as_base64_string => {
-            write_string(
-                output,
-                &STANDARD_NO_PAD_INDIFFERENT.encode(value),
-                options,
-                object_name,
-            );
+            write_string(output, &STANDARD_NO_PAD_INDIFFERENT.encode(value));
         }
         Value::Binary(value) => {
             let (encoding, encoded) = match printable_utf8(value) {
@@ -754,18 +748,8 @@ fn printable_utf8(value: &[u8]) -> Option<&str> {
     })
 }
 
-fn write_string(output: &mut Vec<u8>, value: &str, options: Json5WriterOptions, object_name: bool) {
-    if object_name && options.mode == Json5Mode::Json5 && is_identifier(value) {
-        output.put_slice(value.as_bytes());
-    } else {
-        serde_json::to_writer(output, value).expect("writing JSON into memory cannot fail");
-    }
-}
-
-fn is_identifier(value: &str) -> bool {
-    let mut chars = value.chars();
-    matches!(chars.next(), Some('_' | '$' | 'a'..='z' | 'A'..='Z'))
-        && chars.all(|ch| matches!(ch, '_' | '$' | 'a'..='z' | 'A'..='Z' | '0'..='9'))
+fn write_string(output: &mut Vec<u8>, value: &str) {
+    serde_json::to_writer(output, value).expect("writing JSON into memory cannot fail");
 }
 
 fn write_array(
@@ -777,7 +761,7 @@ fn write_array(
     output.put_u8(b'[');
     for (index, value) in values.iter().enumerate() {
         write_separator(output, index, options, depth + 1);
-        write_value(output, value, options, depth + 1, false)?;
+        write_value(output, value, options, depth + 1)?;
     }
     write_container_end(output, values.is_empty(), options, depth, b']');
     Ok(())
@@ -792,12 +776,12 @@ fn write_object(
     output.put_u8(b'{');
     for (index, (name, value)) in fields.iter().enumerate() {
         write_separator(output, index, options, depth + 1);
-        write_string(output, name, options, true);
+        write_string(output, name);
         output.put_u8(b':');
         if options.indent_width != 0 {
             output.put_u8(b' ');
         }
-        write_value(output, value, options, depth + 1, false)?;
+        write_value(output, value, options, depth + 1)?;
     }
     write_container_end(output, fields.is_empty(), options, depth, b'}');
     Ok(())
@@ -812,12 +796,12 @@ fn write_struct(
     output.put_u8(b'{');
     for (index, (_, name, value)) in fields.iter().enumerate() {
         write_separator(output, index, options, depth + 1);
-        write_string(output, name, options, true);
+        write_string(output, name);
         output.put_u8(b':');
         if options.indent_width != 0 {
             output.put_u8(b' ');
         }
-        write_value(output, value, options, depth + 1, false)?;
+        write_value(output, value, options, depth + 1)?;
     }
     write_container_end(output, fields.is_empty(), options, depth, b'}');
     Ok(())

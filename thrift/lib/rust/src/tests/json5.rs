@@ -195,7 +195,10 @@ fn emits_json5_mode_and_round_trips_special_floats() {
         options,
     );
 
-    assert_eq!(encoded, "{\n  finite: 1.5,\n  infinite: Infinity,\n}");
+    assert_eq!(
+        encoded,
+        "{\n  \"finite\": 1.5,\n  \"infinite\": Infinity,\n}"
+    );
     let decoded: BTreeMap<String, f64> =
         json5_protocol::deserialize(&encoded).expect("JSON5 output must be readable");
     assert_eq!(decoded["finite"], 1.5);
@@ -222,12 +225,9 @@ fn emits_json5_mode_and_round_trips_special_floats() {
 #[test]
 fn json5_identifier_keys_do_not_interfere_with_number_parsing() {
     let value = BTreeMap::from([("NaN_value".to_owned(), 1_i32)]);
-    let encoded =
-        json5_protocol::serialize_with_options(value.clone(), Json5WriterOptions::json5());
-    assert_eq!(encoded, "{NaN_value:1,}");
     assert_eq!(
-        json5_protocol::deserialize::<BTreeMap<String, i32>, _, _>(&encoded)
-            .expect("writer output must round-trip"),
+        json5_protocol::deserialize::<BTreeMap<String, i32>, _, _>("{NaN_value:1,}")
+            .expect("an unquoted name can start with NaN"),
         value
     );
 
