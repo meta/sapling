@@ -1869,6 +1869,7 @@ mod test {
                 commit_graph_config: CommitGraphConfig {
                     scuba_table: Some("commit_graph".to_string()),
                     preloaded_commit_graph_blobstore_key: None,
+                    preload: true,
                     disable_commit_graph_v2_with_empty_common: false,
                 },
                 deep_sharding_config: Some(ShardingModeConfig { status: hashmap!() }),
@@ -1922,6 +1923,7 @@ mod test {
                     }),
                     tags_update_mode: Some(MetadataCacheUpdateMode::Polling),
                     content_refs_update_mode: None,
+                    tailing: true,
                 }),
                 restricted_paths_config: RestrictedPathsConfig::default(),
                 remote_diff_config: None,

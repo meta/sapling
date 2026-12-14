@@ -41,6 +41,7 @@ fn converts_update_modes() {
             content_refs_update_mode: Some(MetadataCacheUpdateMode::Tailing {
                 category: "content_refs".to_string(),
             }),
+            tailing: true,
         }
     );
 }

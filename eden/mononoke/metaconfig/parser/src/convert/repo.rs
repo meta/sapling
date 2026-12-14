@@ -1420,6 +1420,7 @@ impl Convert for RawCommitGraphConfig {
         Ok(CommitGraphConfig {
             scuba_table: self.scuba_table,
             preloaded_commit_graph_blobstore_key: self.preloaded_commit_graph_blobstore_key,
+            preload: true,
             disable_commit_graph_v2_with_empty_common: self
                 .disable_commit_graph_v2_with_empty_common,
         })
@@ -1685,6 +1686,7 @@ impl Convert for RawMetadataCacheConfig {
                 .content_refs_update_mode
                 .map(|mode| mode.convert())
                 .transpose()?,
+            tailing: true,
         })
     }
 }

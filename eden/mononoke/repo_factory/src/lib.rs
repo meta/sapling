@@ -2103,12 +2103,11 @@ impl RepoFactory {
                 Arc::new(sql_storage)
             };
 
-        match &repo_config
-            .commit_graph_config
-            .preloaded_commit_graph_blobstore_key
-        {
+        let commit_graph_config = &repo_config.commit_graph_config;
+        match &commit_graph_config.preloaded_commit_graph_blobstore_key {
             Some(preloaded_commit_graph_key)
-                if !self.env.commit_graph_options.skip_preloading_commit_graph =>
+                if commit_graph_config.preload
+                    && !self.env.commit_graph_options.skip_preloading_commit_graph =>
             {
                 let blobstore_without_cache = self
                     .mutable_repo_blobstore_from_blobstore(

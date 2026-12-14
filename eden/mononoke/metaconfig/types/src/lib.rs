@@ -2756,6 +2756,9 @@ pub struct CommitGraphConfig {
     pub scuba_table: Option<String>,
     /// Blobstore key for a preloaded commit graph
     pub preloaded_commit_graph_blobstore_key: Option<String>,
+    /// Whether this job builds the commit graph from the preloaded one, if
+    /// there is a key.
+    pub preload: bool,
     /// Whether to disable commit_graph_v2 queries that specify an empty common set for this repo.
     pub disable_commit_graph_v2_with_empty_common: bool,
 }
@@ -2949,6 +2952,9 @@ pub struct MetadataCacheConfig {
     pub tags_update_mode: Option<MetadataCacheUpdateMode>,
     /// Mode for updating the content refs metadata cache
     pub content_refs_update_mode: Option<MetadataCacheUpdateMode>,
+    /// Whether this job tails the categories of the update modes. A job that
+    /// doesn't reads tags and content refs on demand.
+    pub tailing: bool,
 }
 
 impl MetadataCacheConfig {
