@@ -34,7 +34,12 @@ import type {Deferred} from 'shared/utils';
 import {defer} from 'shared/utils';
 import * as vscode from 'vscode';
 import {executeVSCodeCommand, workingCopyUriForModifiedUri} from './commands';
-import {getCLICommand, PERSISTED_STORAGE_KEY_PREFIX, shouldOpenBeside} from './config';
+import {
+  getCLICommand,
+  PERSISTED_STORAGE_KEY_PREFIX,
+  shouldOpenBeside,
+  shouldShowGeneratedFiles,
+} from './config';
 import {assignWebviewHtml, getWebviewOptions} from './htmlForWebview';
 import {locale, t} from './i18n';
 import {Internal} from './Internal';
@@ -328,10 +333,17 @@ async function openNativeMultiDiffEditor(
       return true; // Handled, just nothing to show
     }
 
+    const filesToShow = await sortGeneratedFilesToEnd(repo, files, logger, {
+      hideGenerated: !shouldShowGeneratedFiles(),
+    });
+    if (filesToShow.length === 0) {
+      vscode.window.showInformationMessage(t('No changed files to display'));
+      return true;
+    }
     await openMultiDiffEditor(
       repo.info.repoRoot,
       comparison,
-      await sortGeneratedFilesToEnd(repo, files, logger),
+      filesToShow,
       repo.getHeadCommit()?.hash,
     );
     return true;
@@ -346,12 +358,15 @@ async function openNativeMultiDiffEditor(
  * Sort generated files to the end of the native multi-diff editor, matching how
  * ISL sorts generated files to the end of its own comparison view: manual files
  * first, then partially generated, then fully generated last.
- * Falls back to the original order if generated statuses can't be determined.
+ * With `hideGenerated`, fully generated files are excluded instead; partially
+ * generated files stay visible.
+ * Falls back to the original, unfiltered list if generated statuses can't be determined.
  */
 export async function sortGeneratedFilesToEnd<T extends {path: string}>(
   repo: Repository,
   files: Array<T>,
   logger?: Logger,
+  options?: {hideGenerated?: boolean},
 ): Promise<Array<T>> {
   let statuses: Record<string, GeneratedStatus>;
   try {
@@ -372,7 +387,11 @@ export async function sortGeneratedFilesToEnd<T extends {path: string}>(
   // PartiallyGenerated = 1, Generated = 2), so a numeric ascending sort places
   // manual files first and generated files last. Unknown paths sort as manual.
   // Array.prototype.sort is stable, so relative order within each group is preserved.
-  return [...files].sort(
+  const visibleFiles =
+    options?.hideGenerated === true
+      ? files.filter(file => statuses[file.path] !== GeneratedStatus.Generated)
+      : [...files];
+  return visibleFiles.sort(
     (a, b) =>
       (statuses[a.path] ?? GeneratedStatus.Manual) - (statuses[b.path] ?? GeneratedStatus.Manual),
   );

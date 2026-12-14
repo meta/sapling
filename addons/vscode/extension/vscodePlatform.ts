@@ -54,6 +54,7 @@ const COMMANDS_ALLOWED_FROM_WEBVIEW: ReadonlySet<string> = new Set([
 const CONFIGS_ALLOWED_FROM_WEBVIEW: ReadonlySet<string> = new Set([
   'sapling.isl.openBeside',
   'sapling.isl.showInSidebar',
+  'sapling.isl.showGeneratedFiles',
   'sapling.comparisonPanelMode',
 ]);
 

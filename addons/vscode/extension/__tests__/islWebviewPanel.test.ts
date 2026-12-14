@@ -136,28 +136,16 @@ describe('sortGeneratedFilesToEnd', () => {
     jest.clearAllMocks();
   });
 
-  it('moves generated files to the end while preserving relative order', async () => {
+  it('excludes generated files but keeps manual and partially generated files', async () => {
     jest.spyOn(generatedFilesDetector, 'queryFilesGenerated').mockResolvedValue({
-      'gen-a.ts': GeneratedStatus.Generated,
-      'manual-a.ts': GeneratedStatus.Manual,
-      'gen-b.ts': GeneratedStatus.Generated,
-      'manual-b.ts': GeneratedStatus.Manual,
+      'manual.ts': GeneratedStatus.Manual,
       'partial.ts': GeneratedStatus.PartiallyGenerated,
+      'generated.ts': GeneratedStatus.Generated,
     });
-    const files = [
-      {path: 'gen-a.ts'},
-      {path: 'manual-a.ts'},
-      {path: 'gen-b.ts'},
-      {path: 'manual-b.ts'},
-      {path: 'partial.ts'},
-    ];
-    await expect(sortGeneratedFilesToEnd(mockRepo, files)).resolves.toEqual([
-      {path: 'manual-a.ts'},
-      {path: 'manual-b.ts'},
-      {path: 'partial.ts'},
-      {path: 'gen-a.ts'},
-      {path: 'gen-b.ts'},
-    ]);
+    const files = [{path: 'manual.ts'}, {path: 'partial.ts'}, {path: 'generated.ts'}];
+    await expect(
+      sortGeneratedFilesToEnd(mockRepo, files, undefined, {hideGenerated: true}),
+    ).resolves.toEqual([{path: 'manual.ts'}, {path: 'partial.ts'}]);
   });
 
   it('orders manual first, then partially generated, then generated', async () => {
@@ -184,9 +172,20 @@ describe('sortGeneratedFilesToEnd', () => {
       {path: 'gen.ts'},
     ]);
   });
-  it('leaves order unchanged when statuses cannot be determined', async () => {
+  it('returns an empty list when every file is generated', async () => {
+    jest.spyOn(generatedFilesDetector, 'queryFilesGenerated').mockResolvedValue({
+      'generated.ts': GeneratedStatus.Generated,
+    });
+    await expect(
+      sortGeneratedFilesToEnd(mockRepo, [{path: 'generated.ts'}], undefined, {hideGenerated: true}),
+    ).resolves.toEqual([]);
+  });
+
+  it('falls back to the unfiltered list when statuses cannot be determined', async () => {
     jest.spyOn(generatedFilesDetector, 'queryFilesGenerated').mockRejectedValue(new Error('boom'));
-    const files = [{path: 'gen.ts'}, {path: 'manual.ts'}];
-    await expect(sortGeneratedFilesToEnd(mockRepo, files)).resolves.toEqual(files);
+    const files = [{path: 'generated.ts'}];
+    await expect(
+      sortGeneratedFilesToEnd(mockRepo, files, undefined, {hideGenerated: true}),
+    ).resolves.toEqual(files);
   });
 });

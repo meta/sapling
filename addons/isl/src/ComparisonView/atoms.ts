@@ -10,8 +10,10 @@ import type {RepoRelativePath} from '../types';
 
 import {atom} from 'jotai';
 import {ComparisonType} from 'shared/Comparison';
+import serverAPI from '../ClientToServerAPI';
 import {writeAtom} from '../jotaiUtils';
 import platform from '../platform';
+import {registerDisposable} from '../utils';
 
 export type ComparisonMode = {
   comparison: Comparison;
@@ -41,4 +43,26 @@ export async function showComparison(comparison: Comparison, focusedFile?: RepoR
 
 export function dismissComparison() {
   writeAtom(currentComparisonMode, last => ({...last, visible: false, focusedFile: undefined}));
+}
+
+/**
+ * Whether generated files should be shown in comparisons. Controlled by the
+ * `sapling.isl.showGeneratedFiles` VS Code setting and defaults to shown so
+ * users must explicitly opt out.
+ */
+export const showGeneratedFilesInComparison = atom<boolean>(true);
+if (platform.platformName === 'vscode') {
+  serverAPI.postMessage({
+    type: 'platform/subscribeToVSCodeConfig',
+    config: 'sapling.isl.showGeneratedFiles',
+  });
+  registerDisposable(
+    showGeneratedFilesInComparison,
+    serverAPI.onMessageOfType('platform/vscodeConfigChanged', config => {
+      if (config.config === 'sapling.isl.showGeneratedFiles') {
+        writeAtom(showGeneratedFilesInComparison, config.value !== false);
+      }
+    }),
+    import.meta.hot,
+  );
 }

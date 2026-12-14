@@ -25,6 +25,7 @@ export default function VSCodeSettings() {
   const [openBesides, setOpenBesides] = useAtom(openBesidesSetting);
   const [checkDiagnostics, setCheckDiagnostics] = useAtom(shouldWarnAboutDiagnosticsAtom);
   const [showInSidebar, setShowInSidebar] = useAtom(showInSidebarSetting);
+  const [showGeneratedFiles, setShowGeneratedFiles] = useAtom(showGeneratedFilesSetting);
   return (
     <Setting title={<T>VS Code Settings</T>}>
       <Column alignStart>
@@ -60,6 +61,16 @@ export default function VSCodeSettings() {
         </Tooltip>
         <Tooltip
           title={t(
+            'If true, always show generated files in comparisons. If false, generated files are hidden from the comparison.',
+          )}>
+          <Checkbox
+            checked={showGeneratedFiles}
+            onChange={checked => setShowGeneratedFiles(checked)}>
+            <T>Show generated files in comparisons</T>
+          </Checkbox>
+        </Tooltip>
+        <Tooltip
+          title={t(
             'If true, Interactive Smartlog will appear in the sidebar. If false, it will appear as a normal editor panel. Reload required to take effect.',
           )}>
           <Checkbox checked={showInSidebar} onChange={checked => setShowInSidebar(checked)}>
@@ -76,6 +87,10 @@ export default function VSCodeSettings() {
 
 const openBesidesSetting = vscodeConfigBackedAtom<boolean>('sapling.isl.openBeside', false);
 const showInSidebarSetting = vscodeConfigBackedAtom<boolean>('sapling.isl.showInSidebar', false);
+const showGeneratedFilesSetting = vscodeConfigBackedAtom<boolean>(
+  'sapling.isl.showGeneratedFiles',
+  true,
+);
 
 function vscodeConfigBackedAtom<T extends Json>(
   configName: string,

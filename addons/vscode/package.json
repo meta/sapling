@@ -91,6 +91,11 @@
           "default": false,
           "description": "%settings.isl.showInSidebar.description%"
         },
+        "sapling.isl.showGeneratedFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "%settings.isl.showGeneratedFiles.description%"
+        },
         "sapling.isl.showOpenOrFocusButtonOnEditorTitle": {
           "type": "boolean",
           "default": true,

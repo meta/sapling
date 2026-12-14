@@ -14,9 +14,10 @@ import {ComparisonType} from 'shared/Comparison';
 import {nextTick, nullthrows} from 'shared/utils';
 import App from '../App';
 import serverAPI from '../ClientToServerAPI';
-import {showComparison} from '../ComparisonView/atoms';
+import {showComparison, showGeneratedFilesInComparison} from '../ComparisonView/atoms';
 import {cancelAllHighlightingTasks} from '../ComparisonView/SplitDiffView/syntaxHighlighting';
 import {parsePatchAndFilter, sortFilesByType} from '../ComparisonView/utils';
+import {writeAtom} from '../jotaiUtils';
 import {
   COMMIT,
   expectMessageSentToServer,
@@ -949,6 +950,109 @@ ${content}
         expect(inComparisonView().getByText('generated_contents')).toBeInTheDocument();
       });
       unmountNow();
+    });
+
+    it('generated files are hidden when the setting is off', async () => {
+      act(() => {
+        writeAtom(showGeneratedFilesInComparison, false);
+      });
+      try {
+        const NORMAL_FILE = makeFileDiff('normal4', '+normal_contents');
+        const PARTIAL_FILE = makeFileDiff('partial4', '+partial_contents');
+        const GENERATED_FILE = makeFileDiff('generated4', '+generated_contents');
+        const ALL = [GENERATED_FILE, PARTIAL_FILE, NORMAL_FILE].join('\n');
+
+        await openUncommittedChangesComparison(ALL, {
+          'filenormal4.txt': GeneratedStatus.Manual,
+          'filegenerated4.txt': GeneratedStatus.Generated,
+          'filepartial4.txt': GeneratedStatus.PartiallyGenerated,
+        });
+
+        // normal, partial stay visible; generated is filtered out entirely
+        expect(inComparisonView().getByText('normal_contents')).toBeInTheDocument();
+        expect(inComparisonView().getByText('partial_contents')).toBeInTheDocument();
+        expect(inComparisonView().queryByText('generated_contents')).not.toBeInTheDocument();
+        expect(inComparisonView().queryByText('This file is generated')).not.toBeInTheDocument();
+        unmountNow();
+      } finally {
+        act(() => {
+          writeAtom(showGeneratedFilesInComparison, true);
+        });
+      }
+    });
+
+    it('shows an empty state when every file is hidden', async () => {
+      act(() => {
+        writeAtom(showGeneratedFilesInComparison, false);
+      });
+      try {
+        const GENERATED_FILE = makeFileDiff('generated5', '+generated_contents');
+
+        await openUncommittedChangesComparison(GENERATED_FILE, {
+          'filegenerated5.txt': GeneratedStatus.Generated,
+        });
+
+        expect(inComparisonView().queryByText('generated_contents')).not.toBeInTheDocument();
+        expect(inComparisonView().getByText('All changed files are generated')).toBeInTheDocument();
+        expect(inComparisonView().queryByText('No Changes')).not.toBeInTheDocument();
+        unmountNow();
+      } finally {
+        act(() => {
+          writeAtom(showGeneratedFilesInComparison, true);
+        });
+      }
+    });
+
+    it('shows an explicitly focused generated file when the setting is off', async () => {
+      act(() => {
+        writeAtom(showGeneratedFilesInComparison, false);
+      });
+      try {
+        const NORMAL_FILE = makeFileDiff('normal6', '+normal_contents');
+        const GENERATED_FILE = makeFileDiff('generated6', '+generated_contents');
+        const comparison = {type: ComparisonType.UncommittedChanges} as const;
+
+        await act(async () => {
+          showComparison(comparison, 'filegenerated6.txt');
+          await nextTick();
+        });
+        await waitFor(
+          () =>
+            expectMessageSentToServer({
+              type: 'requestComparison',
+              comparison,
+              ignoreWhitespace: true,
+            }),
+          {timeout: 10_000},
+        );
+        act(() => {
+          simulateMessageFromServer({
+            type: 'fetchedGeneratedStatuses',
+            results: {
+              'filenormal6.txt': GeneratedStatus.Manual,
+              'filegenerated6.txt': GeneratedStatus.Generated,
+            },
+          });
+        });
+        await act(async () => {
+          simulateMessageFromServer({
+            type: 'comparison',
+            comparison,
+            data: {diff: {value: [GENERATED_FILE, NORMAL_FILE].join('\n')}},
+            ignoreWhitespace: true,
+          });
+          await nextTick();
+        });
+
+        expect(inComparisonView().getByText('This file is generated')).toBeInTheDocument();
+        expect(inComparisonView().queryByText('normal_contents')).not.toBeInTheDocument();
+        expect(inComparisonView().queryByText('No Changes')).not.toBeInTheDocument();
+        unmountNow();
+      } finally {
+        act(() => {
+          writeAtom(showGeneratedFilesInComparison, true);
+        });
+      }
     });
   });
 });

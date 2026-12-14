@@ -27,3 +27,8 @@ export function getCLICommand(): string {
 export function shouldOpenBeside(): boolean {
   return vscode.workspace.getConfiguration('sapling').get<boolean>('isl.openBeside') === true;
 }
+
+/** Whether generated files should be shown in comparisons. Defaults to shown unless explicitly disabled. */
+export function shouldShowGeneratedFiles(): boolean {
+  return vscode.workspace.getConfiguration('sapling').get<boolean>('isl.showGeneratedFiles', true);
+}

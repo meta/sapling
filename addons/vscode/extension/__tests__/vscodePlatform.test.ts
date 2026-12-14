@@ -249,6 +249,20 @@ describe('messages that reach VS Code commands and settings', () => {
     );
   });
 
+  it('writes the show generated files setting', async () => {
+    await send({
+      type: 'platform/setVSCodeConfig',
+      config: 'sapling.isl.showGeneratedFiles',
+      value: false,
+      scope: 'global',
+    });
+    expect(update).toHaveBeenCalledWith(
+      'sapling.isl.showGeneratedFiles',
+      false,
+      vscode.ConfigurationTarget.Global,
+    );
+  });
+
   it('does not write other settings', async () => {
     await send({
       type: 'platform/setVSCodeConfig',
@@ -271,6 +285,19 @@ describe('messages that reach VS Code commands and settings', () => {
       type: 'platform/vscodeConfigChanged',
       config: 'sapling.comparisonPanelMode',
       value: 'Auto',
+    });
+  });
+
+  it('reports the show generated files setting', async () => {
+    get.mockReturnValue(false);
+    const postMessage = await send({
+      type: 'platform/subscribeToVSCodeConfig',
+      config: 'sapling.isl.showGeneratedFiles',
+    });
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'platform/vscodeConfigChanged',
+      config: 'sapling.isl.showGeneratedFiles',
+      value: false,
     });
   });
 

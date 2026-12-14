@@ -48,7 +48,7 @@ import {
 import {copyAndShowToast} from '../toast';
 import {GeneratedStatus} from '../types';
 import {SplitDiffView} from './SplitDiffView';
-import {currentComparisonMode} from './atoms';
+import {currentComparisonMode, showGeneratedFilesInComparison} from './atoms';
 import {parsePatchAndFilter, sortFilesByType} from './utils';
 
 import './ComparisonView.css';
@@ -273,6 +273,7 @@ export default function ComparisonView({
     [data?.value],
   );
   const generatedStatuses = useGeneratedFileStatuses(paths);
+  const showGeneratedFiles = useAtomValue(showGeneratedFilesInComparison);
   const [collapsedFiles, setCollapsedFile] = useCollapsedFilesState({
     isLoading: compared.state === 'loading',
     data,
@@ -302,54 +303,83 @@ export default function ComparisonView({
       );
   } else {
     let files = [...(data.value ?? [])];
+    let hidGeneratedFiles = false;
     if (focusedFile != null) {
       files = files.filter(f => f.newFileName === focusedFile || f.oldFileName === focusedFile);
+    } else if (!showGeneratedFiles) {
+      const visibleFiles = files.filter(
+        f => generatedStatuses[f.newFileName ?? ''] !== GeneratedStatus.Generated,
+      );
+      hidGeneratedFiles = visibleFiles.length < files.length;
+      files = visibleFiles;
     }
-    sortFilesByType(files);
-    const fileGroups = group(files, file => generatedStatuses[file.newFileName ?? '']);
-    content = (
-      <>
-        {fileGroups[GeneratedStatus.Manual]?.map((parsed, i) => (
-          <ComparisonViewFile
-            diff={parsed}
-            comparison={comparison}
-            key={i}
-            collapsed={collapsedFiles.get(parsed.newFileName ?? '') ?? false}
-            setCollapsed={(collapsed: boolean) =>
-              setCollapsedFile(parsed.newFileName ?? '', collapsed)
-            }
-            generatedStatus={GeneratedStatus.Manual}
-            displayMode={displayMode}
-          />
-        ))}
-        {fileGroups[GeneratedStatus.PartiallyGenerated]?.map((parsed, i) => (
-          <ComparisonViewFile
-            diff={parsed}
-            comparison={comparison}
-            key={i}
-            collapsed={collapsedFiles.get(parsed.newFileName ?? '') ?? false}
-            setCollapsed={(collapsed: boolean) =>
-              setCollapsedFile(parsed.newFileName ?? '', collapsed)
-            }
-            generatedStatus={GeneratedStatus.PartiallyGenerated}
-            displayMode={displayMode}
-          />
-        ))}
-        {fileGroups[GeneratedStatus.Generated]?.map((parsed, i) => (
-          <ComparisonViewFile
-            diff={parsed}
-            comparison={comparison}
-            key={i}
-            collapsed={collapsedFiles.get(parsed.newFileName ?? '') ?? false}
-            setCollapsed={(collapsed: boolean) =>
-              setCollapsedFile(parsed.newFileName ?? '', collapsed)
-            }
-            generatedStatus={GeneratedStatus.Generated}
-            displayMode={displayMode}
-          />
-        ))}
-      </>
-    );
+    if (files.length === 0) {
+      content = hidGeneratedFiles ? (
+        <EmptyState>
+          <T>All changed files are generated</T>
+          <Subtle>
+            <T>Generated files are hidden by the "Show generated files in comparisons" setting</T>
+          </Subtle>
+        </EmptyState>
+      ) : comparison.type === ComparisonType.SinceLastCodeReviewSubmit ? (
+        <EmptyState>
+          <T>No Content Changes</T>
+          <Subtle>
+            <T>This commit might have been rebased</T>
+          </Subtle>
+        </EmptyState>
+      ) : (
+        <EmptyState>
+          <T>No Changes</T>
+        </EmptyState>
+      );
+    } else {
+      sortFilesByType(files);
+      const fileGroups = group(files, file => generatedStatuses[file.newFileName ?? '']);
+      content = (
+        <>
+          {fileGroups[GeneratedStatus.Manual]?.map((parsed, i) => (
+            <ComparisonViewFile
+              diff={parsed}
+              comparison={comparison}
+              key={i}
+              collapsed={collapsedFiles.get(parsed.newFileName ?? '') ?? false}
+              setCollapsed={(collapsed: boolean) =>
+                setCollapsedFile(parsed.newFileName ?? '', collapsed)
+              }
+              generatedStatus={GeneratedStatus.Manual}
+              displayMode={displayMode}
+            />
+          ))}
+          {fileGroups[GeneratedStatus.PartiallyGenerated]?.map((parsed, i) => (
+            <ComparisonViewFile
+              diff={parsed}
+              comparison={comparison}
+              key={i}
+              collapsed={collapsedFiles.get(parsed.newFileName ?? '') ?? false}
+              setCollapsed={(collapsed: boolean) =>
+                setCollapsedFile(parsed.newFileName ?? '', collapsed)
+              }
+              generatedStatus={GeneratedStatus.PartiallyGenerated}
+              displayMode={displayMode}
+            />
+          ))}
+          {fileGroups[GeneratedStatus.Generated]?.map((parsed, i) => (
+            <ComparisonViewFile
+              diff={parsed}
+              comparison={comparison}
+              key={i}
+              collapsed={collapsedFiles.get(parsed.newFileName ?? '') ?? false}
+              setCollapsed={(collapsed: boolean) =>
+                setCollapsedFile(parsed.newFileName ?? '', collapsed)
+              }
+              generatedStatus={GeneratedStatus.Generated}
+              displayMode={displayMode}
+            />
+          ))}
+        </>
+      );
+    }
   }
 
   return (
