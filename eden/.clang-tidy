@@ -7,5 +7,6 @@
 InheritParentConfig: true
 Checks: '
 -facebook-hte-ContextDependentStaticInit,
+facebook-bugprone-temporary-snapshot-borrow,
 '
 ...
