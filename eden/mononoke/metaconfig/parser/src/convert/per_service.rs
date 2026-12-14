@@ -79,6 +79,11 @@ fn sharded_service_owner(
     }
 }
 
+/// The name `service` registers with ShardManager under, if it has one.
+pub fn sharded_service(service: MononokeService) -> Option<ShardedService> {
+    ShardedService::all().find(|sharded| sharded_service_owner(sharded, Some(service)) == service)
+}
+
 /// The sharded services `setting` is on for, by their services' values, for a
 /// job running as `job`.
 pub(crate) fn sharded_services_on(
@@ -186,5 +191,22 @@ mod tests {
         let all = sharded_services_on(&RawPerServiceBool::all(true), None)?;
         assert_eq!(all.len(), ShardedService::all().count());
         Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_sharded_service() {
+        assert_eq!(
+            sharded_service(MononokeService::GIT_SERVER),
+            Some(ShardedService::MononokeGitServer)
+        );
+        assert_eq!(
+            sharded_service(MononokeService::BACKFILL_WORKER),
+            Some(ShardedService::AsyncRequestsWorker)
+        );
+        assert_eq!(
+            sharded_service(MononokeService::GIT_LFS_SERVER),
+            Some(ShardedService::LargeFilesService)
+        );
+        assert_eq!(sharded_service(MononokeService::COMMAND), None);
     }
 }

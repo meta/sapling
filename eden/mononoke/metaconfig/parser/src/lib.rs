@@ -35,6 +35,7 @@ pub use crate::config::resolve_repo_config_with_provenance;
 pub use crate::config::resolve_repo_spec_with_provenance;
 pub use crate::config_hash::SharedGenerations;
 pub use crate::config_hash::spec_hash;
+pub use crate::convert::per_service::sharded_service;
 pub use crate::deployment::ConfigRoot;
 pub use crate::deployment::DeploymentLocation;
 pub use crate::deployment::ServiceManifest;

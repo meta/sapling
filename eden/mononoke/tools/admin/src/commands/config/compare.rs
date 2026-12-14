@@ -6,7 +6,8 @@
  */
 
 //! `mononoke_admin config compare`: whether each service of this deployment
-//! sees what a job running with the service's legacy tier sees.
+//! sees what a job running with the service's legacy tier sees, and whether
+//! its repos' loading profiles agree with their configs.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -17,14 +18,17 @@ use anyhow::Result;
 use anyhow::bail;
 use cached_config::ConfigStore;
 use clap::Parser;
+use metaconfig_parser::ConfigFor;
 use metaconfig_parser::ConfigRoot;
 use metaconfig_parser::DeploymentLocation;
 use metaconfig_parser::Presets;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::configerator_manifest_handle;
 use metaconfig_parser::configerator_repo_spec_handle;
+use metaconfig_parser::parse_repo_spec;
 use metaconfig_parser::resolve_repo_spec_with_provenance;
 use metaconfig_parser::service_view;
+use metaconfig_parser::sharded_service;
 use mononoke_app::MononokeApp;
 use mononoke_configs::tier_manifest_path;
 use repos::MononokeService;
@@ -52,7 +56,8 @@ pub struct CompareArgs {
     /// Also resolve every repo's config both ways and compare the results:
     /// the deployment's spec with the service's legacy tier, and the tier's
     /// spec with the tier. A deployment read from a `--config` directory needs
-    /// this to compare its specs.
+    /// this to compare its specs. Also check each loading profile against the
+    /// config of each repo that names it.
     #[clap(long)]
     specs: bool,
 }
@@ -113,6 +118,16 @@ pub async fn run(app: MononokeApp, args: CompareArgs) -> Result<()> {
                 tier: &tier,
             }),
         ));
+        if args.specs {
+            differences.extend(loading_differences(
+                *service,
+                view.manifest.repos(),
+                repo_store,
+                &view.manifest.storage,
+                &view.legacy_tier,
+                view.manifest.presets.as_ref(),
+            ));
+        }
         differences.extend(compare_values(
             "common config",
             &view.manifest.common,
@@ -228,8 +243,11 @@ fn compare_repos(
         list(what, repos);
     };
     differing("repos with a different id", &|d, t| d.repo_id != t.repo_id);
-    differing("repos with different deep sharding", &|d, t| {
-        d.is_deep_sharded != t.is_deep_sharded
+    // A tier entry says whether any service deep-shards the repo, a service
+    // view entry whether this service does: `--specs` checks the latter against
+    // the repo's config.
+    differing("repos deep-sharded here but not in the tier", &|d, t| {
+        d.is_deep_sharded && !t.is_deep_sharded
     });
     differing("repos enabled differently", &|d, t| {
         d.enabled.unwrap_or(true) != t.enabled.unwrap_or(true)
@@ -284,6 +302,65 @@ fn compare_repos(
                 listed(&names)
             ));
         }
+    }
+    differences
+}
+
+/// The repos of `entries`, a service view, whose deep sharding or lazy loading
+/// disagrees with their config as `service` loads it.
+fn loading_differences(
+    service: MononokeService,
+    entries: &[TierRepoEntry],
+    store: &ConfigStore,
+    storage: &HashMap<String, RawStorageConfig>,
+    legacy_tier: &str,
+    presets: Option<&Presets>,
+) -> Vec<String> {
+    let Some(sharded) = sharded_service(service) else {
+        return Vec::new();
+    };
+    let mut disagree = Vec::new();
+    let mut fails = Vec::new();
+    for entry in entries {
+        let config = configerator_repo_spec_handle(&entry.config_path, store).and_then(|spec| {
+            parse_repo_spec(
+                (*spec.get()).clone(),
+                ConfigFor {
+                    tier: legacy_tier.to_owned(),
+                    service: Some(service),
+                },
+                storage,
+                presets,
+            )
+        });
+        match config {
+            Ok(config) => {
+                let deep = config
+                    .deep_sharding_config
+                    .is_some_and(|c| c.status.get(&sharded) == Some(&true));
+                let lazy = config
+                    .lazy_loading_config
+                    .is_some_and(|c| c.sharded.get(&sharded) == Some(&true));
+                if deep != entry.is_deep_sharded || entry.lazy_loading != Some(lazy) {
+                    disagree.push(&entry.repo_name);
+                }
+            }
+            Err(e) => fails.push((&entry.repo_name, e)),
+        }
+    }
+    let mut differences = Vec::new();
+    if !disagree.is_empty() {
+        differences.push(format!(
+            "repos whose loading profile disagrees with their config: {}",
+            listed(&disagree)
+        ));
+    }
+    if let Some((first, error)) = fails.first() {
+        let names: Vec<&String> = fails.iter().map(|(name, _)| *name).collect();
+        differences.push(format!(
+            "repos whose loading profile cannot be checked: {} ({first}: {error:#})",
+            listed(&names)
+        ));
     }
     differences
 }
