@@ -1067,6 +1067,21 @@ TEST_F(FSKitDispatcherImplTest, setattrOfDirectoryReportsItsLinkCount) {
   EXPECT_EQ(3, st.st_nlink);
 }
 
+TEST_F(FSKitDispatcherImplTest, refusesFseventsdLogDirectoryAtTheRoot) {
+  const auto& context = ObjectFetchContext::getNullContext();
+  const PathComponent name{".fseventsd"};
+
+  EXPECT_THROW_ERRNO(
+      dispatcher->mkdir(kRootNodeId, name, 0700, context).get(0ms), EACCES);
+  EXPECT_FALSE(lookupIfExists(kRootNodeId, ".fseventsd").has_value());
+
+  // fseventsd keeps its log only at the root of a volume.
+  const auto dir = mount.getTreeInode("dir"_relpath)->getNodeId();
+  const auto created = dispatcher->mkdir(dir, name, 0700, context).get(0ms);
+  EXPECT_TRUE(S_ISDIR(created.attr.st_mode));
+  dispatcher->reclaim(created.ino, 1);
+}
+
 TEST_F(FSKitDispatcherImplTest, lookupIfExistsReportsMissingNameAsEmpty) {
   EXPECT_FALSE(lookupIfExists(kRootNodeId, "missing").has_value());
 

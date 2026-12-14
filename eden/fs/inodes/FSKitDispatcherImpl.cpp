@@ -221,6 +221,15 @@ bool overlayDiscards(const EdenMount& mount, PathComponentPiece name) {
       name.view().starts_with("._");
 }
 
+/**
+ * Whether name in dir is the directory that fseventsd makes at the root of a
+ * local volume for its event log. In a checkout it would be an untracked
+ * directory. fseventsd delivers events without it.
+ */
+bool isFseventsdLog(InodeNumber dir, PathComponentPiece name) {
+  return dir == kRootNodeId && name.view() == ".fseventsd";
+}
+
 ImmediateFuture<FSKitDispatcher::CreateRes> discardedName() {
   return makeImmediateFuture<FSKitDispatcher::CreateRes>(
       std::system_error(EACCES, std::generic_category()));
@@ -418,7 +427,7 @@ ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::mkdir(
     PathComponent name,
     mode_t mode,
     const ObjectFetchContextPtr& context) {
-  if (overlayDiscards(*mount_, name)) {
+  if (overlayDiscards(*mount_, name) || isFseventsdLog(dir, name)) {
     return discardedName();
   }
   return inodeMap_->lookupTreeInode(dir, context)
