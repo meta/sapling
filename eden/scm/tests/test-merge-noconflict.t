@@ -198,13 +198,12 @@ A conflict-free merge can be the parent of another one
   (both parents must be draft; rebase onto the public commit instead)
   [255]
 
-FIXME: a tracked file missing from the working copy is taken for an
-uncommitted change, although --parent does not involve the working copy
+A tracked file missing from the working copy does not matter either
   $ rm h
   $ sl merge --noconflict -m wv --parent $v --parent $w
-  abort: uncommitted changes
-  (use 'sl status' to list changes)
-  [255]
+  created conflict-free merge * (glob)
+  $ sl status
+  ! h
   $ sl revert -q h
 
 Where merges are disabled, the hint of a merge that would conflict does not

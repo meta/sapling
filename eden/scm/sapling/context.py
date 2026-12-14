@@ -2467,6 +2467,11 @@ class overlayworkingctx(committablectx):
             if not self._cache[f]["exists"] and self._existsinparent(f)
         ]
 
+    def deleted(self):
+        # The inherited method lists the files missing from the on-disk
+        # working copy, which this context does not represent.
+        return []
+
     def isinmemory(self):
         return True
 
