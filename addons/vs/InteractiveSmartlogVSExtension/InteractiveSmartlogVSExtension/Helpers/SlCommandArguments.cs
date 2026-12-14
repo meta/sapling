@@ -11,7 +11,7 @@ namespace InteractiveSmartlogVSExtension.Helpers
     {
         internal static string Cat(string revision, string filename)
         {
-            return $"cat -r {revision} \"{filename}\"";
+            return $"cat -r {revision} -- \"relpath:{filename}\"";
         }
 
         internal static string Revert(string filename)

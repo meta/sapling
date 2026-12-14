@@ -21,12 +21,18 @@ namespace InteractiveSmartlogVSExtension.Tests.Helpers
         [DataRow("--")]
         [DataRow("with spaces.txt")]
         [DataRow("é雪.txt")]
+        [DataRow("path:target.txt")]
+        [DataRow("glob:*.txt")]
+        [DataRow("re:.*")]
+        [DataRow("listfile:-")]
+        [DataRow("listfile0:-")]
+        [DataRow("set:modified()")]
+        [DataRow("relpath:target.txt")]
         public void CatTreatsFilenameAsOperand(string filename)
         {
             foreach (var revision in new[] { ".", ".^", "bottom^" })
             {
-                // FIXME: Quoting a filename does not end option parsing.
-                Assert.AreEqual($"cat -r {revision} \"{filename}\"", SlCommandArguments.Cat(revision, filename));
+                Assert.AreEqual($"cat -r {revision} -- \"relpath:{filename}\"", SlCommandArguments.Cat(revision, filename));
             }
         }
     }
