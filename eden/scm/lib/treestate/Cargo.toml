@@ -31,7 +31,7 @@ twox-hash = { version = "2.1.5", features = ["std", "xxhash64"], default-feature
 uuid = { version = "1.29.3", features = ["rng-getrandom", "serde", "v4", "v5", "v6", "v7", "v8"] }
 
 [dev-dependencies]
-itertools = "0.15.0"
+itertools = "0.16.0"
 pretty_assertions = { version = "1.4.1", features = ["alloc"], default-features = false }
 quickcheck = "1.1"
 rand = "0.10.3"

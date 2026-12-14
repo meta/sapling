@@ -12,7 +12,7 @@ anyhow = "1.0.105"
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main", features = ["impl_never_type"] }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-itertools = "0.15.0"
+itertools = "0.16.0"
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 sql_construct = { version = "0.1.0", path = "../../common/sql_construct" }

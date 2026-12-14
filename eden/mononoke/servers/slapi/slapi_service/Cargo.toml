@@ -38,7 +38,7 @@ hex = { version = "0.4.3", features = ["alloc"] }
 hooks = { version = "0.1.0", path = "../../../features/hooks" }
 http = "1.6.0"
 http-body-util = "0.1.5"
-itertools = "0.15.0"
+itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../../common/rust/justknobs_ext" }
 manifest = { version = "0.1.0", path = "../../../manifest" }
 maplit = "1.0"

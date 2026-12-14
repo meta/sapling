@@ -21,7 +21,7 @@ ephemeral_blobstore = { version = "0.1.0", path = "../../blobstore/ephemeral_blo
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures-util = { version = "0.3.34", features = ["compat"] }
 futures_watchdog = { version = "0.1.0", path = "../../common/futures_watchdog" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }
 maplit = "1.0"
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }

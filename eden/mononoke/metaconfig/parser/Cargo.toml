@@ -15,7 +15,7 @@ cached_config = { version = "0.1.0", git = "https://github.com/facebookexperimen
 commitsync = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/commitsync" }
 derive_more = { version = "2.1.1", features = ["full"] }
 im = { version = "15.1", features = ["rayon", "serde"] }
-itertools = "0.15.0"
+itertools = "0.16.0"
 metaconfig_types = { version = "0.1.0", path = "../types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 nonzero_ext = "0.3.0"

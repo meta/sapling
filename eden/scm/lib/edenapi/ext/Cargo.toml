@@ -19,7 +19,7 @@ blake2 = { version = "0.11.0", features = ["zeroize"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 crossbeam = "0.8.5"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
-itertools = "0.15.0"
+itertools = "0.16.0"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 sapling-configmodel = { version = "0.2.0", path = "../../config/model" }
 sapling-edenapi = { version = "0.1.0", path = ".." }

@@ -45,7 +45,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 hash_memo = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 hex = { version = "0.4.3", features = ["alloc"] }
 internment = { version = "0.8.6", features = ["arc", "serde"] }
-itertools = "0.15.0"
+itertools = "0.16.0"
 manifest = { version = "0.1.0", path = "../../manifest" }
 maplit = "1.0"
 mercurial_derivation = { version = "0.1.0", path = "../../derived_data/mercurial_derivation" }

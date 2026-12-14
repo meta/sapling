@@ -24,7 +24,7 @@ facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust
 fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

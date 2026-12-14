@@ -18,7 +18,7 @@ content_manifest_derivation = { version = "0.1.0", path = "../../../derived_data
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 derivation_queue_thrift = { version = "0.1.0", path = "../../../repo_attributes/repo_derivation_queues/if" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-itertools = "0.15.0"
+itertools = "0.16.0"
 manifest = { version = "0.1.0", path = "../../../manifest" }
 mercurial_derivation = { version = "0.1.0", path = "../../../derived_data/mercurial_derivation" }
 mercurial_types = { version = "0.1.0", path = "../../../mercurial/types" }

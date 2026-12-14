@@ -47,7 +47,7 @@ git_symbolic_refs = { version = "0.1.0", path = "../../../repo_attributes/git_sy
 git_types = { version = "0.1.0", path = "../../../git/git_types" }
 gix-hash = { version = "0.29.0", features = ["sha1"] }
 hooks = { version = "0.1.0", path = "../../../features/hooks" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../../common/rust/justknobs_ext" }
 maplit = "1.0"
 megarepo_api = { version = "0.1.0", path = "../../../megarepo_api" }

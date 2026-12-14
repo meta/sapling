@@ -15,7 +15,7 @@ edenfs-error = { version = "0.1.0", path = "../../cli_rs/edenfs-error" }
 edenfs-telemetry = { path = "../edenfs-telemetry" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 hex = { version = "0.4.3", features = ["alloc"] }
-itertools = "0.15.0"
+itertools = "0.16.0"
 sapling-spawn-ext = { version = "0.1.0", path = "../../../scm/lib/spawn-ext" }
 sapling-util = { version = "0.2.0", path = "../../../scm/lib/util" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }

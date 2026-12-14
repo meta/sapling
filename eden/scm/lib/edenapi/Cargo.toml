@@ -20,7 +20,7 @@ blake3 = { version = "=1.8.6", features = ["mmap", "rayon", "traits-preview"] }
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 hashbrown = "0.17.2"
-itertools = "0.15.0"
+itertools = "0.16.0"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 sapling-async-runtime = { version = "0.1.0", path = "../async-runtime" }
 sapling-cats = { version = "0.1.0", path = "../cats" }

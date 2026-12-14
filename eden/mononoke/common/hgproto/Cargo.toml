@@ -13,7 +13,7 @@ async-stream = "0.3"
 bytes = { version = "1.12.2", features = ["serde"] }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 hex = { version = "0.4.3", features = ["alloc"] }
-itertools = "0.15.0"
+itertools = "0.16.0"
 mercurial_bundles = { version = "0.1.0", path = "../../mercurial/bundles" }
 mercurial_types = { version = "0.1.0", path = "../../mercurial/types" }
 nom = "8"

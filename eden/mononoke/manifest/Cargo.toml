@@ -19,7 +19,7 @@ context = { version = "0.1.0", path = "../servers/slapi/slapi_server/context" }
 derive_more = { version = "2.1.1", features = ["full"] }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_watchdog = { version = "0.1.0", path = "../common/futures_watchdog" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 maplit = "1.0"
 mononoke_macros = { version = "0.1.0", path = "../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../mononoke_types" }

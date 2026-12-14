@@ -17,7 +17,7 @@ context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_ext = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 futures_stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 maplit = "1.0"
 mercurial_mutation = { version = "0.1.0", path = "../mutation" }
 mercurial_types = { version = "0.1.0", path = "../types" }

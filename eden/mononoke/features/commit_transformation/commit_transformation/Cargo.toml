@@ -38,7 +38,7 @@ filestore = { version = "0.1.0", path = "../../../repo_attributes/filestore" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 git_types = { version = "0.1.0", path = "../../../git/git_types" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 manifest = { version = "0.1.0", path = "../../../manifest" }
 maplit = "1.0"
 megarepo_configs = { version = "0.1.0", path = "../../../megarepo_api/if/megarepo_configs" }

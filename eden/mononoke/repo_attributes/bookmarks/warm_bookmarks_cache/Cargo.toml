@@ -35,7 +35,7 @@ futures_watchdog = { version = "0.1.0", path = "../../../common/futures_watchdog
 git_types = { version = "0.1.0", path = "../../../git/git_types" }
 history_manifest = { version = "0.1.0", path = "../../../derived_data/history_manifest" }
 inferred_copy_from = { version = "0.1.0", path = "../../../derived_data/inferred_copy_from" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../../common/rust/justknobs_ext" }
 lock_ext = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 mercurial_derivation = { version = "0.1.0", path = "../../../derived_data/mercurial_derivation" }
