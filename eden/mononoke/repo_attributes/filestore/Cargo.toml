@@ -22,7 +22,7 @@ futures_watchdog = { version = "0.1.0", path = "../../common/futures_watchdog" }
 itertools = "0.15.0"
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 sapling-edenapi_types = { version = "0.1.0", path = "../../../scm/lib/edenapi/types" }
 sha1 = "0.11.0"
 sha2 = "0.11.0"

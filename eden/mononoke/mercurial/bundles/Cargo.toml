@@ -25,7 +25,7 @@ mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 percent-encoding = "2.1"
 phases = { version = "0.1.0", path = "../../repo_attributes/phases" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 quickcheck = "1.1"
 sapling-revisionstore_types = { version = "0.1.0", path = "../../../scm/lib/revisionstore/types" }
 sapling-types = { version = "0.1.0", path = "../../../scm/lib/types" }

@@ -40,7 +40,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 obsolete = { version = "0.1.0", path = "../obsolete" }
 phases = { version = "0.1.0", path = "../../repo_attributes/phases" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 pushrebase = { version = "0.1.0", path = "../../features/pushrebase" }
 pushrebase_client = { version = "0.1.0", path = "../../features/pushrebase/pushrebase_client" }
 quickcheck = "1.1"

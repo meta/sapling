@@ -41,7 +41,7 @@ mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }
 openssl = "0.10.80"
 percent-encoding = "2.1"
 permission_checker = { version = "0.1.0", path = "../permission_checker" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 quiet_stream = { version = "0.1.0", path = "../quiet_stream" }
 rate_limiting = { version = "0.1.0", path = "../rate_limiting" }
 request_context_ext = { version = "0.1.0", path = "../rust/request_context_ext" }

@@ -45,7 +45,7 @@ mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 ods_counters = { version = "0.1.0", path = "../../../common/ods_counters" }
 openssl = "0.10.80"
 permission_checker = { version = "0.1.0", path = "../../../common/permission_checker" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 rand = "0.10.3"
 rate_limiting = { version = "0.1.0", path = "../../../common/rate_limiting" }
 redactedblobstore = { version = "0.1.0", path = "../../../blobstore/redactedblobstore" }

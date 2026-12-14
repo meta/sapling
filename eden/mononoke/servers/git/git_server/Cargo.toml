@@ -58,7 +58,7 @@ ods_counters = { version = "0.1.0", path = "../../../common/ods_counters" }
 packetline = { version = "0.1.0", path = "../../../git/packetline" }
 packfile = { version = "0.1.0", path = "../../../git/packfile" }
 permission_checker = { version = "0.1.0", path = "../../../common/permission_checker" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 protocol = { version = "0.1.0", path = "../../../git/protocol" }
 rate_limiting = { version = "0.1.0", path = "../../../common/rate_limiting" }
 repo_authorization = { version = "0.1.0", path = "../../../repo_authorization" }

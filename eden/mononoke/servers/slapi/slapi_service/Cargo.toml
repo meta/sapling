@@ -52,7 +52,7 @@ mononoke_macros = { version = "0.1.0", path = "../../../common/mononoke_macros" 
 mononoke_types = { version = "0.1.0", path = "../../../mononoke_types" }
 nonzero_ext = "0.3.0"
 permission_checker = { version = "0.1.0", path = "../../../common/permission_checker" }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 rand = "0.10.3"
 rate_limiting = { version = "0.1.0", path = "../../../common/rate_limiting" }
 rate_limiting_config = { version = "0.1.0", path = "../../../../../configerator/structs/scm/mononoke/ratelimiting" }

@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 
 [dev-dependencies]
 bytes = { version = "1.12.2", features = ["serde"] }

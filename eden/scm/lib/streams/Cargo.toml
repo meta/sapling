@@ -16,7 +16,7 @@ name = "streams"
 [dependencies]
 async-trait = "0.1.92"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
-pin-project = "1.1.13"
+pin-project = "1.2.0"
 
 [dev-dependencies]
 anyhow = "1.0.105"
