@@ -3830,6 +3830,7 @@ class PrivHelperRestartTestServer : public PrivHelperServer {
     AbsolutePath binary;
     std::vector<std::string> argv;
     std::vector<std::pair<std::string, std::string>> env;
+    bool afterCleanup{false};
   };
 
   PrivHelperRestartTestServer() {
@@ -3838,7 +3839,8 @@ class PrivHelperRestartTestServer : public PrivHelperServer {
             const AbsolutePath& binary,
             const std::vector<std::string>& argv,
             const std::vector<std::pair<std::string, std::string>>& env) {
-          spawns.wlock()->push_back(Spawn{binary, argv, env});
+          spawns.wlock()->push_back(
+              Spawn{binary, argv, env, cleanupRan.load()});
           return spawnSucceeds.load();
         };
     now_ = [this] { return now.load(); };
@@ -4114,13 +4116,12 @@ class PrivHelperRestartRunTest : public ::testing::Test {
   std::unique_ptr<TemporaryFile> sentinel_;
 };
 
-TEST_F(PrivHelperRestartRunTest, crashRestartsAndLeavesTheMountsAlone) {
+TEST_F(PrivHelperRestartRunTest, crashUnmountsBeforeRestarting) {
   armTheServer();
   killTheDaemon();
 
-  EXPECT_EQ(1, server_.spawnCount());
-  // The new daemon detects and replaces the stale mounts itself.
-  EXPECT_FALSE(server_.cleanupRan.load());
+  ASSERT_EQ(1, server_.spawnCount());
+  EXPECT_TRUE(server_.spawns.rlock()->at(0).afterCleanup);
 }
 
 TEST_F(PrivHelperRestartRunTest, receiveErrorDoesNotRestart) {

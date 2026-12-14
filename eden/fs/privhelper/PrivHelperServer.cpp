@@ -1971,6 +1971,11 @@ void PrivHelperServer::run() {
 
   if (peerExited_) {
     if (const auto plan = prepareRestart()) {
+      // An NFS mount left in place reconnects to the relaunched daemon, whose
+      // nfsd socket has the same path, so the new daemon's stale mount check
+      // passes and it mounts on top; once that daemon stops, the old mount is
+      // left dead in the mount table.
+      cleanupMountPoints();
       if (launchRestart(*plan)) {
         return;
       }
