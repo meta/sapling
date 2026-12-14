@@ -209,10 +209,135 @@ fn plain_entry(
         enabled: true,
         readonly: false,
         enable_git_bundle_uri: None,
+        preset: None,
+        loading_config: None,
+        deep_sharded_for: Vec::new(),
+        lazy_loading_for: Vec::new(),
         walker_scrub_enabled: None,
         walker_validate_enabled: None,
         storage_config_key: None,
     }
+}
+
+#[mononoke::test]
+fn append_to_repo_index_emits_preset_and_loading() {
+    let mut spec = RepoSpec {
+        repo_id: 7,
+        repo_name: "r".to_string(),
+        default_commit_identity_scheme: RawCommitIdentityScheme::GIT,
+        t_shirt_size: TShirtSize::SMALL,
+        preset: Some("git".to_string()),
+        repo_config: Some(repos::RawRepoConfig {
+            loading_config: Some(repos::RawLoadingConfig {
+                deep_sharded: Some(repos::RawPerServiceBool::per_service(
+                    repos::RawServiceBools {
+                        others: Some(false),
+                        services: Some(
+                            [(repos::MononokeService::SCS_SERVER, true)]
+                                .into_iter()
+                                .collect(),
+                        ),
+                        ..Default::default()
+                    },
+                )),
+                lazy_loading: Some(repos::RawPerServiceBool::all(false)),
+                served: Some(repos::RawPerServiceBool::all(true)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let entry = RepoIndexEntry::from_repo_spec(&spec).unwrap();
+    assert!(entry.is_deep_sharded, "a service deep-shards it");
+    let updated = append_to_repo_index("REPOS = {\n}\n", &[("r".to_string(), entry)]).unwrap();
+    assert!(updated.contains("\"preset\": \"git\","), "{updated}");
+    assert!(
+        updated.contains(
+            "\"loading_config\": RawLoadingConfig(deep_sharded=RawPerServiceBool(\
+             per_service=RawServiceBools(others=False, services={MononokeService.SCS_SERVER: \
+             True})), lazy_loading=RawPerServiceBool(all=False), \
+             served=RawPerServiceBool(all=True)),"
+        ),
+        "{updated}"
+    );
+
+    spec.repo_config = Some(repos::RawRepoConfig {
+        loading_config: Some(repos::RawLoadingConfig {
+            deep_sharded: Some(repos::RawPerServiceBool::all(false)),
+            ..Default::default()
+        }),
+        deep_sharding_config: Some(repos::RawShardingModeConfig {
+            status: [(repos::RawShardedService::EDEN_API, true)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert!(
+        !RepoIndexEntry::from_repo_spec(&spec)
+            .unwrap()
+            .is_deep_sharded,
+        "loading_config replaces the old map"
+    );
+
+    // A service this binary doesn't know would print as a number.
+    let unknown = repos::RawPerServiceBool::per_service(repos::RawServiceBools {
+        services: Some([(repos::MononokeService(9999), true)].into_iter().collect()),
+        ..Default::default()
+    });
+    assert!(format_per_service_bool_python(&unknown).is_err());
+}
+
+#[mononoke::test]
+fn append_to_repo_index_emits_old_loading_maps() {
+    let spec = RepoSpec {
+        repo_id: 7,
+        repo_name: "r".to_string(),
+        default_commit_identity_scheme: RawCommitIdentityScheme::GIT,
+        t_shirt_size: TShirtSize::SMALL,
+        repo_config: Some(repos::RawRepoConfig {
+            deep_sharding_config: Some(RawShardingModeConfig {
+                status: [
+                    (RawShardedService::MONONOKE_GIT_SERVER, true),
+                    (RawShardedService::EDEN_API, true),
+                    (RawShardedService::SOURCE_CONTROL_SERVICE, false),
+                ]
+                .into_iter()
+                .collect(),
+            }),
+            lazy_loading_config: Some(repos::RawLazyLoadingConfig {
+                sharded: Some(
+                    [(RawShardedService::MONONOKE_GIT_SERVER, true)]
+                        .into_iter()
+                        .collect(),
+                ),
+                unsharded: Some(false),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let entry = RepoIndexEntry::from_repo_spec(&spec).unwrap();
+    let updated = append_to_repo_index("REPOS = {\n}\n", &[("r".to_string(), entry)]).unwrap();
+    assert!(
+        updated.contains(
+            "\"deep_sharded_for\": [RawShardedService.EDEN_API, \
+             RawShardedService.MONONOKE_GIT_SERVER],"
+        ),
+        "the names turned on, in value order: {updated}"
+    );
+    assert!(
+        updated.contains("\"lazy_loading_for\": [RawShardedService.MONONOKE_GIT_SERVER],"),
+        "{updated}"
+    );
+
+    let unknown = [RawShardedService(9999)];
+    assert!(
+        format_sharded_services_python(&unknown).is_err(),
+        "an unknown name would print as a number"
+    );
 }
 
 #[mononoke::test]
@@ -469,6 +594,7 @@ fn append_emits_scheme_enabled_and_walker_trio_in_python_order() {
         "enabled": False,
         "readonly": True,
         "enable_git_bundle_uri": True,
+        "deep_sharded_for": [RawShardedService.EDEN_API],
         "walker_scrub_enabled": True,
         "walker_validate_enabled": True,
         "storage_config_key": "manifold_x",
@@ -552,7 +678,8 @@ fn index_entry_matches_python_extractor_golden() {
     // The Python regen copies Configo's int literals; Rust writes symbolic names.
     let normalized = rust
         .replace("TShirtSize.LARGE", "2")
-        .replace("RawCommitIdentityScheme.GIT", "3");
+        .replace("RawCommitIdentityScheme.GIT", "3")
+        .replace("RawShardedService.SOURCE_CONTROL_SERVICE", "2");
     assert_eq!(index_body(&normalized), index_body(golden));
-    assert_eq!(index_body(golden).len(), 15, "one entry with all keys");
+    assert_eq!(index_body(golden).len(), 16, "one entry with all keys");
 }

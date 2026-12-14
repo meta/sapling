@@ -11,10 +11,17 @@
 //! configerator. The path computation, Python-literal formatters, and
 //! `repo_index.cinc` updater live here.
 
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::str::FromStr;
+
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use repos::RawCommitIdentityScheme;
+use repos::RawLoadingConfig;
+use repos::RawPerServiceBool;
+use repos::RawShardedService;
 use repos::RepoSpec;
 use repos::TShirtSize;
 use sha2::Digest;
@@ -143,6 +150,15 @@ pub struct RepoIndexEntry {
     pub enabled: bool,
     pub readonly: bool,
     pub enable_git_bundle_uri: Option<bool>,
+    /// The spec's preset and its per-service loading settings, which the
+    /// deployment generator reads. Sparse: unset fields are omitted.
+    pub preset: Option<String>,
+    pub loading_config: Option<RawLoadingConfig>,
+    /// The ShardManager names the spec's old `deep_sharding_config` and
+    /// `lazy_loading_config` maps turn on, which the deployment generator
+    /// resolves per service. Sparse: an empty list is omitted.
+    pub deep_sharded_for: Vec<RawShardedService>,
+    pub lazy_loading_for: Vec<RawShardedService>,
     /// Sparse walker/storage keys consumed by detectors/walker_scrub.detector.cconf.
     /// All three are `None` unless scrub or validate is enabled, mirroring
     /// `extract_walker_and_storage` in generate_repo_index.py.
@@ -165,9 +181,43 @@ impl RepoIndexEntry {
         let dir = RepoSpecDir::for_scheme(spec.default_commit_identity_scheme)
             .with_context(|| format!("repo {}", spec.repo_name))?;
         let cfg = spec.repo_config.as_ref();
-        let is_deep_sharded = cfg
-            .and_then(|c| c.deep_sharding_config.as_ref())
-            .is_some_and(|s| s.status.values().any(|v| *v));
+        let loading_config = cfg.and_then(|c| c.loading_config.clone());
+        // Whether any service deep-shards the repo.
+        let is_deep_sharded = match &loading_config {
+            Some(loading) => match &loading.deep_sharded {
+                None => false,
+                Some(RawPerServiceBool::all(on)) => *on,
+                Some(RawPerServiceBool::per_service(values)) => {
+                    values.others == Some(true)
+                        || values.services.iter().flatten().any(|(_, on)| *on)
+                }
+                Some(other) => {
+                    return Err(anyhow!(
+                        "repo {}: unknown deep_sharded {other:?}",
+                        spec.repo_name
+                    ));
+                }
+            },
+            None => cfg
+                .and_then(|c| c.deep_sharding_config.as_ref())
+                .is_some_and(|s| s.status.values().any(|v| *v)),
+        };
+        // In the order of the names' values, as Configo writes the maps.
+        let names_on = |names: Option<&BTreeMap<RawShardedService, bool>>| -> Vec<_> {
+            names
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, on)| on.then_some(*name))
+                .collect()
+        };
+        let deep_sharded_for = names_on(
+            cfg.and_then(|c| c.deep_sharding_config.as_ref())
+                .map(|c| &c.status),
+        );
+        let lazy_loading_for = names_on(
+            cfg.and_then(|c| c.lazy_loading_config.as_ref())
+                .and_then(|c| c.sharded.as_ref()),
+        );
         let (walker_scrub_enabled, walker_validate_enabled, storage_config_key) =
             match cfg.and_then(|c| c.walker_config.as_ref()) {
                 Some(w) if w.scrub_enabled || w.validate_enabled => (
@@ -188,6 +238,10 @@ impl RepoIndexEntry {
             enabled: spec.enabled,
             readonly: spec.readonly,
             enable_git_bundle_uri: spec.enable_git_bundle_uri,
+            preset: spec.preset.clone(),
+            loading_config,
+            deep_sharded_for,
+            lazy_loading_for,
             walker_scrub_enabled,
             walker_validate_enabled,
             storage_config_key,
@@ -230,6 +284,82 @@ pub fn format_tshirt_size_python(size: TShirtSize) -> Result<&'static str> {
         TShirtSize::HUGE => Ok("TShirtSize.HUGE"),
         other => Err(anyhow!("unexpected TShirtSize variant: {other:?}")),
     }
+}
+
+/// A loading config as a configerator Python literal, such as
+/// `RawLoadingConfig(lazy_loading=RawPerServiceBool(all=True))`.
+pub fn format_loading_config_python(value: &RawLoadingConfig) -> Result<String> {
+    let mut fields = Vec::new();
+    for (field, setting) in [
+        ("deep_sharded", &value.deep_sharded),
+        ("lazy_loading", &value.lazy_loading),
+        ("served", &value.served),
+    ] {
+        if let Some(setting) = setting {
+            fields.push(format!(
+                "{field}={}",
+                format_per_service_bool_python(setting)?
+            ));
+        }
+    }
+    Ok(format!("RawLoadingConfig({})", fields.join(", ")))
+}
+
+/// A per-service bool as a configerator Python literal, such as
+/// `RawPerServiceBool(per_service=RawServiceBools(services={MononokeService.SCS_SERVER: True}))`.
+pub fn format_per_service_bool_python(value: &RawPerServiceBool) -> Result<String> {
+    match value {
+        RawPerServiceBool::all(on) => Ok(format!(
+            "RawPerServiceBool(all={})",
+            format_python_bool(*on)
+        )),
+        RawPerServiceBool::per_service(values) => {
+            let mut fields = Vec::new();
+            if let Some(others) = values.others {
+                fields.push(format!("others={}", format_python_bool(others)));
+            }
+            if let Some(services) = &values.services {
+                let entries: Vec<String> = services
+                    .iter()
+                    .map(|(service, on)| {
+                        Ok(format!(
+                            "{}: {}",
+                            format_enum_python("MononokeService", *service)?,
+                            format_python_bool(*on)
+                        ))
+                    })
+                    .collect::<Result<_>>()?;
+                fields.push(format!("services={{{}}}", entries.join(", ")));
+            }
+            Ok(format!(
+                "RawPerServiceBool(per_service=RawServiceBools({}))",
+                fields.join(", ")
+            ))
+        }
+        other => Err(anyhow!("unexpected RawPerServiceBool variant: {other:?}")),
+    }
+}
+
+/// ShardManager names as a configerator Python literal, such as
+/// `[RawShardedService.EDEN_API]`.
+pub fn format_sharded_services_python(names: &[RawShardedService]) -> Result<String> {
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| format_enum_python("RawShardedService", *name))
+        .collect::<Result<_>>()?;
+    Ok(format!("[{}]", names.join(", ")))
+}
+
+/// A thrift enum value as `<enum_name>.<VALUE>`. A known value prints as its
+/// name; an unknown one prints as a number, which isn't Python.
+fn format_enum_python<T>(enum_name: &str, value: T) -> Result<String>
+where
+    T: Copy + Display + FromStr + PartialEq,
+{
+    if value.to_string().parse::<T>().ok() != Some(value) {
+        return Err(anyhow!("unknown {enum_name} {value}"));
+    }
+    Ok(format!("{enum_name}.{value}"))
 }
 
 /// Escape a string for embedding in a Python string literal (double-quoted).
@@ -288,6 +418,28 @@ pub fn append_to_repo_index(
                 "\n        \"enable_git_bundle_uri\": {},",
                 format_python_bool(bundle_uri)
             ));
+        }
+        // In generate_repo_index.py's order.
+        if let Some(preset) = &entry.preset {
+            entry_str.push_str(&format!(
+                "\n        \"preset\": \"{}\",",
+                escape_python_string(preset)
+            ));
+        }
+        if let Some(loading) = &entry.loading_config {
+            let literal = format_loading_config_python(loading)
+                .with_context(|| format!("formatting loading_config for repo {repo_name}"))?;
+            entry_str.push_str(&format!("\n        \"loading_config\": {literal},"));
+        }
+        for (field, names) in [
+            ("deep_sharded_for", &entry.deep_sharded_for),
+            ("lazy_loading_for", &entry.lazy_loading_for),
+        ] {
+            if !names.is_empty() {
+                let literal = format_sharded_services_python(names)
+                    .with_context(|| format!("formatting {field} for repo {repo_name}"))?;
+                entry_str.push_str(&format!("\n        \"{field}\": {literal},"));
+            }
         }
         // Sparse, same as generate_index_content in generate_repo_index.py:
         // a False scrub/validate flag is omitted, not written as False.
