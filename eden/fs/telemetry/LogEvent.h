@@ -603,6 +603,7 @@ struct FinishedMount : public EdenFSEvent {
   std::string backing_store_type;
   std::string repo_type;
   std::string repo_source;
+  std::string mount_path;
   std::string fs_channel_type;
   std::optional<std::string> fuse_transport;
   bool is_takeover = false;
@@ -615,6 +616,7 @@ struct FinishedMount : public EdenFSEvent {
       std::string backing_store_type,
       std::string repo_type,
       std::string repo_source,
+      std::string mount_path,
       std::string fs_channel_type,
       std::optional<std::string> fuse_transport,
       bool is_takeover,
@@ -625,6 +627,7 @@ struct FinishedMount : public EdenFSEvent {
       : backing_store_type(std::move(backing_store_type)),
         repo_type(std::move(repo_type)),
         repo_source(std::move(repo_source)),
+        mount_path(std::move(mount_path)),
         fs_channel_type(std::move(fs_channel_type)),
         fuse_transport(std::move(fuse_transport)),
         is_takeover(is_takeover),
@@ -637,6 +640,7 @@ struct FinishedMount : public EdenFSEvent {
     event.addString("backing_store_type", backing_store_type);
     event.addString("repo_type", repo_type);
     event.addString("repo_source", repo_source);
+    event.addString("mount_path", mount_path);
     event.addString("fs_channel_type", fs_channel_type);
     if (fuse_transport.has_value()) {
       event.addString("fuse_transport", *fuse_transport);

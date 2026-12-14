@@ -3260,6 +3260,7 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
                       edenMount->getCheckoutConfig()->getRepoType(),
                       std::string{basename(
                           edenMount->getCheckoutConfig()->getRepoSource())},
+                      edenMount->getPath().asString(),
                       fsChannel ? fsChannel->getName() : "unknown",
                       std::move(fsTransportName),
                       doTakeover,
