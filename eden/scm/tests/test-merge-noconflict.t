@@ -243,3 +243,8 @@ Adding or removing files with amend -A cannot change a conflict-free merge
   [255]
   $ sl cat -r . b
   b (no-eol)
+
+Both flags are listed in the short help
+  $ sl help merge | grep -E '^ +--(noconflict|parent) '
+      --noconflict       commit a conflict-free merge directly, or abort without
+      --parent REV [+]   parent of the conflict-free merge, given twice; the

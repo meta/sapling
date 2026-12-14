@@ -4322,8 +4322,7 @@ def manifest(ui, repo, node=None, rev=None, **opts):
             None,
             _(
                 "commit a conflict-free merge directly, or abort without "
-                "touching the working copy if the merge would have conflicts "
-                "(EXPERIMENTAL)"
+                "touching the working copy if the merge would have conflicts"
             ),
         ),
         (
@@ -4332,7 +4331,7 @@ def manifest(ui, repo, node=None, rev=None, **opts):
             [],
             _(
                 "parent of the conflict-free merge, given twice; the working "
-                "copy is not involved (with --noconflict, EXPERIMENTAL)"
+                "copy is not involved (with --noconflict)"
             ),
             _("REV"),
         ),
