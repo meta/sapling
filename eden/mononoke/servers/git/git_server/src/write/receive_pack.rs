@@ -6,6 +6,7 @@
  */
 
 use std::collections::HashMap;
+use std::pin::pin;
 use std::sync::Arc;
 
 use bonsai_git_mapping::BonsaiGitMappingArc;
@@ -27,6 +28,7 @@ use gotham_ext::response::TryIntoResponse;
 use http::Response;
 use import_tools::GitImportLfs;
 use import_tools::LfsServerUrlFormat;
+use import_tools::git_reader::GitReader;
 use metaconfig_types::RepoConfigRef;
 use mononoke_macros::mononoke;
 use packetline::encode::flush_to_write;
@@ -174,6 +176,22 @@ async fn push(
 
         // Generate the GitObjectStore using the parsed objects
         let object_store = Arc::new(GitObjectStore::new(parsed_objects, ctx, blobstore.clone()));
+        // Checked for every ref before anything is stored, so a refused push stores no ref.
+        if justknobs::eval(
+            "scm/mononoke:git_server_reject_non_commit_branches",
+            None,
+            Some(repo_name.as_str()),
+        ) && let Some(message) =
+            non_commit_branch_update(object_store.clone(), &ref_updates, concurrency).await?
+        {
+            return reject_push_with_message(
+                state,
+                &ref_updates,
+                message,
+                false, /* with_unpack_error */
+            )
+            .await;
+        }
         // Instantiate the LFS configuration. `git_ctx.internal_lfs()` is the
         // effective decision the CLI computed — it's true whenever the user
         // either passed `--internal-lfs` or did not pass
@@ -571,6 +589,34 @@ async fn reject_too_large_push(
         true, /* with_unpack_error */
     )
     .await
+}
+
+/// Git's rule that a branch (`refs/heads/*`) can only point at a commit: the
+/// message for the first update in `ref_updates` that breaks it, if any. Unlike
+/// Git, a branch may name an annotated tag of a commit; the tag is peeled.
+async fn non_commit_branch_update(
+    object_store: Arc<GitObjectStore>,
+    ref_updates: &[RefUpdate],
+    concurrency: usize,
+) -> anyhow::Result<Option<String>> {
+    let branch_updates: Vec<_> = ref_updates
+        .iter()
+        .filter(|update| update.ref_name.starts_with("refs/heads/") && !update.to.is_null())
+        .map(|update| (update.ref_name.clone(), update.to))
+        .collect();
+    let messages = stream::iter(branch_updates)
+        .map(move |(ref_name, to)| {
+            cloned!(object_store);
+            async move {
+                let (kind, _) = object_store.peel_to_target(to).await?;
+                anyhow::Ok((!kind.is_commit()).then(|| {
+                    format!("trying to write non-commit object {to} to branch '{ref_name}'")
+                }))
+            }
+        })
+        .buffered(concurrency)
+        .try_filter_map(|message| async move { Ok(message) });
+    pin!(messages).try_next().await
 }
 
 async fn reject_push_with_message(

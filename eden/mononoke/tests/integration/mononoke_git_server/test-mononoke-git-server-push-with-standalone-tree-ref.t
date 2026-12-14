@@ -75,6 +75,8 @@
   $ git tag simple_tag_to_tree $root_tree_hash
 # Create a branch pointing to a blob in the repo
   $ echo $blob_hash > .git/refs/heads/branch_to_blob
+# Create a simple tag pointing to the standalone blob
+  $ git tag simple_tag_to_blob $blob_hash
 # Create a recursive tag to check if it gets imported
   $ git config advice.nestedTag false
   $ git tag -a recursive_tag -m "this recursive tag points to tag_to_tree" $(git rev-parse tag_to_tree)
@@ -86,18 +88,26 @@
   $ git commit -qam "just a commit"
 
 
-# Push all the changes made so far
-  $ git push origin main branch_to_blob branch_to_root_tree tag_to_tree simple_tag_to_tree recursive_tag
+# Like Git, the server refuses to point a branch at a tree or a blob, and stores nothing from the push
+  $ git push origin main branch_to_blob branch_to_root_tree
+  To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
+   ! [remote rejected] main -> main (trying to write non-commit object 4fc57ab40b2792507fa920b2ffc730eedd9d8bce to branch 'refs/heads/branch_to_blob')
+   ! [remote rejected] branch_to_blob -> branch_to_blob (trying to write non-commit object 4fc57ab40b2792507fa920b2ffc730eedd9d8bce to branch 'refs/heads/branch_to_blob')
+   ! [remote rejected] branch_to_root_tree -> branch_to_root_tree (trying to write non-commit object 4fc57ab40b2792507fa920b2ffc730eedd9d8bce to branch 'refs/heads/branch_to_blob')
+  error: failed to push some refs to 'https://localhost:$LOCAL_PORT/repos/git/ro/repo.git'
+  [1]
+
+# Tags can point at trees and blobs, as in Git
+  $ git push origin main tag_to_tree simple_tag_to_tree simple_tag_to_blob recursive_tag
   To https://*/repos/git/ro/repo.git (glob)
      e8615d6..dbe48b4  main -> main
-   * [new branch]      branch_to_blob -> branch_to_blob
-   * [new branch]      branch_to_root_tree -> branch_to_root_tree
    * [new tag]         tag_to_tree -> tag_to_tree
    * [new tag]         simple_tag_to_tree -> simple_tag_to_tree
+   * [new tag]         simple_tag_to_blob -> simple_tag_to_blob
    * [new tag]         recursive_tag -> recursive_tag
 
 # Since Mononoke Git clone doesn't work with standalone tree refs, verify if we have stored the root tree
-# blob pointed to by heads/branch_to_root_tree, tags/tag_to_tree and tags/simple_tag_to_tree
+# blob pointed to by tags/tag_to_tree and tags/simple_tag_to_tree
   $ admin git-objects -R repo fetch --id $root_tree_hash
   The object is a Git Tree
   
@@ -126,7 +136,7 @@
       ],
   }
 
-# Verify if we have stored the standalone blob pointed to by heads/branch_to_blob
+# Verify if we have stored the standalone blob pointed to by tags/simple_tag_to_blob
   $ admin git-objects -R repo fetch --id $blob_hash
   The object is a Git Blob
   

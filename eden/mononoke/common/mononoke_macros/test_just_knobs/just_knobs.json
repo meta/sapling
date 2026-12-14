@@ -172,6 +172,7 @@
     "scm/mononoke:git_server_enable_v1_protocol": false,
     "scm/mononoke:git_server_enable_memory_tracking": false,
     "scm/mononoke:git_server_enable_push_memory_tracking": false,
+    "scm/mononoke:git_server_reject_non_commit_branches": true,
     "scm/mononoke:git_server_enable_memory_health_check": true,
     "scm/mononoke:git_atomic_tag_mapping": false,
     "scm/mononoke:http1_vectored_writes_enabled": false,

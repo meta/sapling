@@ -53,15 +53,31 @@
   $ echo $(git log --pretty=format:"%T" -1 HEAD) > .git/refs/heads/new_branch
 # Create a new tag that points to a blob instead of pointing to a commit
   $ git tag -a push_tag $(git hash-object new_file) -m "Tag for push"
-# Capture all the known Git objects from the repo
-  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
 
-# Push all the changes made so far
-  $ git push origin main push_tag new_branch
+# Push the commit and the tag
+  $ git push origin main push_tag
   To https://*/repos/git/ro/repo.git (glob)
      e8615d6..e8b927e  main -> main
    * [new tag]         push_tag -> push_tag
-   * [new branch]      new_branch -> new_branch
+
+# Like Git, the server refuses to point a branch at anything but a commit, whether the branch is new
+# or existing
+  $ git push origin new_branch
+  To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
+   ! [remote rejected] new_branch -> new_branch (trying to write non-commit object 215c6866a56fcc82c4b848cc199a4813e4a4c9bf to branch 'refs/heads/new_branch')
+  error: failed to push some refs to 'https://localhost:$LOCAL_PORT/repos/git/ro/repo.git'
+  [1]
+  $ git push -f origin $(git log --pretty=format:"%T" -1 HEAD):refs/heads/main
+  To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
+   ! [remote rejected] 215c6866a56fcc82c4b848cc199a4813e4a4c9bf -> main (trying to write non-commit object 215c6866a56fcc82c4b848cc199a4813e4a4c9bf to branch 'refs/heads/main')
+  error: failed to push some refs to 'https://localhost:$LOCAL_PORT/repos/git/ro/repo.git'
+  [1]
+  $ git ls-remote origin refs/heads/main refs/heads/new_branch
+  e8b927ed84aa5ab33aeada81770a2aaa94f111be	refs/heads/main
+
+# Capture all the known Git objects from the repo, without the refused branch
+  $ git update-ref -d refs/heads/new_branch
+  $ git rev-list --objects --all | git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' | sort > $TESTTMP/object_list
 
 # Reclone the repo and validate that we get back all the expected objects
   $ cd $TESTTMP
@@ -73,21 +89,14 @@
 
 # Attempt to delete the content refs. The server should error out with the message that the operation is not supported
   $ cd "$TESTTMP"/repo
-  $ git push origin --delete push_tag new_branch
+  $ git push origin --delete push_tag
   To https://localhost:$LOCAL_PORT/repos/git/ro/repo.git
-   ! [remote rejected] new_branch (Deletion of refs pointing to trees or blobs (e.g. refs/heads/new_branch) is not permitted in Mononoke Git for repo repo)
    ! [remote rejected] push_tag (Deletion of refs pointing to trees or blobs (e.g. refs/tags/push_tag) is not permitted in Mononoke Git for repo repo)
   error: failed to push some refs to 'https://localhost:$LOCAL_PORT/repos/git/ro/repo.git'
   [1]
 
 # Validate if the content refs moves got logged by Mononoke Git Content Refs logger
   $ sort "$MONOLODE_DIR/scribe/mononoke_git_content_refs" | jq '{repo_name,ref_name,git_hash,object_type}'
-  {
-    "repo_name": "repo",
-    "ref_name": "heads/new_branch",
-    "git_hash": "215c6866a56fcc82c4b848cc199a4813e4a4c9bf",
-    "object_type": "tree"
-  }
   {
     "repo_name": "repo",
     "ref_name": "tags/push_tag",
