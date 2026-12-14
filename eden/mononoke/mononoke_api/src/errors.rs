@@ -12,6 +12,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use anyhow::Error;
+use artillery_http_ext::LandFailure;
+use artillery_http_ext::LandFailureReason;
+use artillery_http_ext::LandOperation;
 use blame::BlameError;
 use blobrepo_hg::AclFileChangeRejectedInChangeset;
 use blobstore::LoadableError;
@@ -133,6 +136,43 @@ impl MononokeError {
             Self::RestrictedPathsAuthorizationError(e) => Some(e),
             _ => None,
         }
+    }
+
+    /// How the trace of a failed `operation` names this error.
+    pub fn land_failure(&self, operation: LandOperation) -> LandFailure<'_> {
+        use LandFailureReason as Reason;
+        let (reason, exception) = match self {
+            Self::HookFailure(rejections) => {
+                return LandFailure::hook_rejected(
+                    operation,
+                    "HookFailure",
+                    rejections
+                        .iter()
+                        .map(|rejection| rejection.hook_name.as_str()),
+                );
+            }
+            Self::InvalidRequest(_) => (Reason::InvalidRequest, "InvalidRequest"),
+            Self::LargeRepoNotFound(_) => (Reason::LargeRepoNotFound, "LargeRepoNotFound"),
+            Self::MergeConflicts { .. } => (Reason::MergeConflicts, "MergeConflicts"),
+            Self::PushrebaseConflicts(_) => (Reason::PushrebaseConflict, "PushrebaseConflicts"),
+            Self::NonFastForwardMove { .. } => (Reason::InvalidRequest, "NonFastForwardMove"),
+            Self::ServicePermissionDenied { .. } => {
+                (Reason::PermissionDenied, "ServicePermissionDenied")
+            }
+            Self::NotAvailable(_) => (Reason::NotAvailable, "NotAvailable"),
+            Self::ManifestNotDerived(_) => (Reason::ManifestNotDerived, "ManifestNotDerived"),
+            Self::AuthorizationError(_) => (Reason::PermissionDenied, "AuthorizationError"),
+            Self::RestrictedPathsAuthorizationError(_) => (
+                Reason::PermissionDenied,
+                "RestrictedPathsAuthorizationError",
+            ),
+            Self::InternalError(_) => (Reason::InternalError, "InternalError"),
+            Self::RedactionError { .. } => (Reason::Redacted, "RedactionError"),
+            Self::BookmarkMoveAlreadyProcessed => {
+                (Reason::InternalError, "BookmarkMoveAlreadyProcessed")
+            }
+        };
+        LandFailure::new(operation, reason, exception)
     }
 }
 
@@ -437,5 +477,160 @@ mod tests {
             Error::from(parent).context("While creating Changeset child"),
         ));
         Error::from(child)
+    }
+
+    #[mononoke::test]
+    fn every_variant_has_a_land_failure_reason_and_its_name() -> Result<()> {
+        let cs_id = ChangesetId::from_bytes([1; 32])?;
+        let acl = MononokeIdentity::from_str("REPO_REGION:acl")?;
+        let denial = RestrictedPathsAuthorizationError::new(
+            RestrictedPathAccess::Path(MPath::new("restricted/file")?),
+            DenyingRestriction {
+                restriction_root: Some(NonRootMPath::new("restricted")?),
+                repo_region_acl: acl.clone(),
+                permission_request_group: acl,
+            },
+            None,
+        );
+        let rejection = HookRejection {
+            hook_name: "limit_filesize".to_owned(),
+            cs_id,
+            reason: hooks::HookRejectionInfo::new("rejected"),
+        };
+        let errors = [
+            (
+                MononokeError::InvalidRequest("bad".to_owned()),
+                LandFailureReason::InvalidRequest,
+                "InvalidRequest",
+            ),
+            (
+                MononokeError::LargeRepoNotFound("large".to_owned()),
+                LandFailureReason::LargeRepoNotFound,
+                "LargeRepoNotFound",
+            ),
+            (
+                MononokeError::MergeConflicts {
+                    conflict_paths: vec![],
+                },
+                LandFailureReason::MergeConflicts,
+                "MergeConflicts",
+            ),
+            (
+                MononokeError::PushrebaseConflicts(vec![]),
+                LandFailureReason::PushrebaseConflict,
+                "PushrebaseConflicts",
+            ),
+            (
+                MononokeError::NonFastForwardMove {
+                    bookmark: BookmarkKey::new("master")?,
+                    from: cs_id,
+                    to: cs_id,
+                },
+                LandFailureReason::InvalidRequest,
+                "NonFastForwardMove",
+            ),
+            (
+                MononokeError::ServicePermissionDenied {
+                    identities: "USER:test".to_owned(),
+                    reponame: "repo".to_owned(),
+                    service_identity: "svc".to_owned(),
+                },
+                LandFailureReason::PermissionDenied,
+                "ServicePermissionDenied",
+            ),
+            (
+                MononokeError::HookFailure(vec![rejection]),
+                LandFailureReason::HookRejected,
+                "HookFailure",
+            ),
+            (
+                MononokeError::NotAvailable("off".to_owned()),
+                LandFailureReason::NotAvailable,
+                "NotAvailable",
+            ),
+            (
+                MononokeError::ManifestNotDerived(cs_id),
+                LandFailureReason::ManifestNotDerived,
+                "ManifestNotDerived",
+            ),
+            (
+                MononokeError::AuthorizationError("denied".to_owned()),
+                LandFailureReason::PermissionDenied,
+                "AuthorizationError",
+            ),
+            (
+                MononokeError::RestrictedPathsAuthorizationError(denial),
+                LandFailureReason::PermissionDenied,
+                "RestrictedPathsAuthorizationError",
+            ),
+            (
+                MononokeError::from(format_err!("boom")),
+                LandFailureReason::InternalError,
+                "InternalError",
+            ),
+            (
+                MononokeError::RedactionError {
+                    key: "key".to_owned(),
+                    reason: "task".to_owned(),
+                },
+                LandFailureReason::Redacted,
+                "RedactionError",
+            ),
+            (
+                MononokeError::BookmarkMoveAlreadyProcessed,
+                LandFailureReason::InternalError,
+                "BookmarkMoveAlreadyProcessed",
+            ),
+        ];
+        for (error, reason, exception) in &errors {
+            assert!(
+                exception.len() <= 256,
+                "a variant name fits the 256-byte exception value"
+            );
+            let expected = if *reason == LandFailureReason::HookRejected {
+                LandFailure::hook_rejected(LandOperation::Land, exception, ["limit_filesize"])
+            } else {
+                LandFailure::new(LandOperation::Land, *reason, exception)
+            };
+            assert_eq!(
+                error.land_failure(LandOperation::Land),
+                expected,
+                "{error:?}: only a hook rejection names hooks"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn the_record_carries_the_callers_operation() -> Result<()> {
+        assert_eq!(
+            MononokeError::AuthorizationError("denied".to_owned())
+                .land_failure(LandOperation::SetBookmark),
+            LandFailure::new(
+                LandOperation::SetBookmark,
+                LandFailureReason::PermissionDenied,
+                "AuthorizationError"
+            )
+        );
+        let rejection = |hook_name: &str| -> Result<HookRejection> {
+            Ok(HookRejection {
+                hook_name: hook_name.to_owned(),
+                cs_id: ChangesetId::from_bytes([1; 32])?,
+                reason: hooks::HookRejectionInfo::new("rejected"),
+            })
+        };
+        assert_eq!(
+            MononokeError::HookFailure(vec![
+                rejection("limit_filesize")?,
+                rejection("block_agentic_pushes")?,
+            ])
+            .land_failure(LandOperation::GitPush),
+            LandFailure::hook_rejected(
+                LandOperation::GitPush,
+                "HookFailure",
+                ["limit_filesize", "block_agentic_pushes"]
+            )
+        );
+        Ok(())
     }
 }

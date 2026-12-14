@@ -223,17 +223,19 @@ impl<'a> LandFailure<'a> {
         }
     }
 
-    /// The git push record: its first refused ref's reason plus every hook that rejected one of its refs.
-    pub fn refused_push(
-        reason: LandFailureReason,
-        exception: &'static str,
-        hooks: impl IntoIterator<Item = &'a str>,
-    ) -> Self {
+    /// A refused push: its first refused ref's failure, plus every hook that rejected one of its refs.
+    pub fn refused_push<'b>(first: &Self, failures: impl IntoIterator<Item = &'b Self>) -> Self
+    where
+        'a: 'b,
+    {
         Self {
-            operation: LandOperation::GitPush,
-            reason,
-            exception,
-            rejected_hooks: hooks.into_iter().collect(),
+            operation: first.operation,
+            reason: first.reason,
+            exception: first.exception,
+            rejected_hooks: failures
+                .into_iter()
+                .flat_map(|failure| failure.rejected_hooks.iter().copied())
+                .collect(),
         }
     }
 }
@@ -538,15 +540,22 @@ mod tests {
                 "mononoke_land.rejected_hooks=limit_filesize",
             ]
         );
+        let non_fast_forward = LandFailure::new(
+            LandOperation::GitPush,
+            LandFailureReason::InvalidRequest,
+            "NonFastForwardMove",
+        );
+        let rejected = LandFailure::hook_rejected(
+            LandOperation::GitPush,
+            "HookFailure",
+            ["limit_filesize", "block_new_bookmark_creations_by_name"],
+        );
+        let also_rejected =
+            LandFailure::hook_rejected(LandOperation::GitPush, "HookFailure", ["limit_filesize"]);
         assert_eq!(
             annotations(LandFailure::refused_push(
-                LandFailureReason::InvalidRequest,
-                "NonFastForwardMove",
-                [
-                    "limit_filesize",
-                    "block_new_bookmark_creations_by_name",
-                    "limit_filesize",
-                ],
+                &non_fast_forward,
+                [&rejected, &non_fast_forward, &also_rejected],
             )),
             [
                 "mononoke_land.operation=git_push",
@@ -555,6 +564,16 @@ mod tests {
                 "mononoke_land.rejected_hooks=block_new_bookmark_creations_by_name,limit_filesize",
             ],
             "a push names its first refused ref and every hook that rejected one of its refs"
+        );
+        assert_eq!(
+            LandFailure::refused_push(&non_fast_forward, [&non_fast_forward]),
+            non_fast_forward,
+            "a push with one refused ref records that ref's failure"
+        );
+        assert_eq!(
+            LandFailure::refused_push(&rejected, [&rejected]),
+            rejected,
+            "a push with one rejected ref records that rejection"
         );
     }
 
