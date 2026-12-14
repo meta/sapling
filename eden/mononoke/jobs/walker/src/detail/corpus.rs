@@ -7,11 +7,13 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fs::FileTimes;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::SystemTime;
 
 use anyhow::Error;
 use blobstore::BlobstoreGetData;
@@ -19,7 +21,6 @@ use cloned::cloned;
 use context::CoreContext;
 use context::SamplingKey;
 use fbinit::FacebookInit;
-use filetime::FileTime;
 use futures::future;
 use futures::future::FutureExt;
 use futures::future::TryFutureExt;
@@ -253,9 +254,9 @@ async fn move_node_files(
         source_path.push(&key_file);
 
         if let Some(mtime) = mtime {
-            filetime::set_file_mtime(
-                source_path.clone(),
-                FileTime::from_unix_time(mtime.timestamp_secs(), 0),
+            std::fs::set_times(
+                &source_path,
+                FileTimes::new().set_modified(SystemTime::from(*mtime.as_chrono())),
             )?;
         }
 
