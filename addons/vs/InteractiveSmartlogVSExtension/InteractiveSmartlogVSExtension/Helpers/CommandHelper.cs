@@ -92,7 +92,7 @@ namespace InteractiveSmartlogVSExtension
 
                 var workingDir = Path.GetDirectoryName(path);
                 var filename = Path.GetFileName(path);
-                var arguments = $"revert \"{filename}\"";
+                var arguments = SlCommandArguments.Revert(filename);
                 var cancellationTokenSource = new CancellationTokenSource(TimeSpan.FromMilliseconds(Constants.OverallSlOperationTimeoutMs));
                 await RetryHelper.RetryWithExponentialBackoffAsync(
                     () => RunAndGetOutputWithTimeoutAsync(
@@ -293,7 +293,7 @@ namespace InteractiveSmartlogVSExtension
                 try
                 {
                     var (revision, revisionDesc, diffDesc) = GetDiffStrings(diffType);
-                    var arguments = $"cat -r {revision} \"{filename}\"";
+                    var arguments = SlCommandArguments.Cat(revision, filename);
                     var result = await RunAndGetOutputWithTimeoutAsync(
                         "sl.exe",
                         arguments,

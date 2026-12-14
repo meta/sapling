@@ -57,6 +57,7 @@
     <Compile Include="Converters\DiffToolConverter.cs" />
     <Compile Include="Helpers\RetryHelper.cs" />
     <Compile Include="Helpers\SmartlogUrlHelper.cs" />
+    <Compile Include="Helpers\SlCommandArguments.cs" />
     <Compile Include="Models\Comparison.cs" />
     <Compile Include="Models\FileLocation.cs" />
     <Compile Include="Models\DiffData.cs" />
