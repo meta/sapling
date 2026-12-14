@@ -620,7 +620,7 @@ fn manifest_configs(
     );
     let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
     let configs = Arc::new(
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
+        MononokeConfigs::new(TIER, None, &store, tokio::runtime::Handle::current(), None)
             .expect("manifest mode constructs"),
     );
     (configs, source, store)
@@ -887,7 +887,7 @@ fn on_demand_fixture_with_disabled(
     }
     let store = ConfigStore::new(source, Duration::from_secs(3600), None);
     let configs = Arc::new(
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
+        MononokeConfigs::new(TIER, None, &store, tokio::runtime::Handle::current(), None)
             .expect("manifest mode constructs"),
     );
     let loader = Arc::new(CountingLoader::default());
@@ -989,9 +989,14 @@ async fn test_get_or_load_repo_member_without_a_readable_spec_is_an_error() {
 async fn test_get_or_load_repo_filtered_out_member_is_unknown() {
     let (repos, loader, _, store) = on_demand_fixture(&["a"], &[("a", true)]);
     let scope = RepoScope::Matching(Regex::new("^b$").unwrap());
-    let configs =
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), Some(scope))
-            .expect("manifest mode constructs");
+    let configs = MononokeConfigs::new(
+        TIER,
+        None,
+        &store,
+        tokio::runtime::Handle::current(),
+        Some(scope),
+    )
+    .expect("manifest mode constructs");
     assert!(
         get_or_load_repo_in(&repos, &configs, "a")
             .await
@@ -1090,6 +1095,7 @@ where
         let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
         let configs = Arc::new(MononokeConfigs::new(
             TIER,
+            None,
             &store,
             tokio::runtime::Handle::current(),
             None,
@@ -1350,6 +1356,7 @@ async fn idle_lazy_repo_after_passes(
     let store = ConfigStore::new(source, Duration::from_secs(3600), None);
     let configs = Arc::new(MononokeConfigs::new(
         TIER,
+        None,
         &store,
         tokio::runtime::Handle::current(),
         None,
@@ -1538,6 +1545,7 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
     let configs = Arc::new(
         MononokeConfigs::new(
             TIER,
+            None,
             &store,
             tokio::runtime::Handle::current(),
             Some(RepoScope::Matching(Regex::new("^served$").unwrap())),
@@ -1564,7 +1572,7 @@ async fn test_reconcile_manifest_is_limited_to_the_served_repos() {
     // A manager opened for named repos builds and drops those alone; it keeps
     // any other repo it loaded up to date like a deep-sharded one.
     let configs = Arc::new(
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
+        MononokeConfigs::new(TIER, None, &store, tokio::runtime::Handle::current(), None)
             .expect("manifest mode constructs"),
     );
     let config = ReconcileConfigSource {
@@ -1760,6 +1768,7 @@ impl ReloadFixture {
         let store = ConfigStore::new(source.clone(), Duration::from_secs(3600), None);
         let configs = Arc::new(MononokeConfigs::new(
             TIER,
+            None,
             &store,
             tokio::runtime::Handle::current(),
             None,

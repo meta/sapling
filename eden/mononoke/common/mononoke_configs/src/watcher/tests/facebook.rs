@@ -313,7 +313,7 @@ async fn test_spec_change_reloads_unlisted_repo() {
         Ok(Arc::new(RepoSpec::default())),
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         Some(&ServiceManifest::from(good_manifest("tier", vec![]))),
         &configs,
         &receivers,

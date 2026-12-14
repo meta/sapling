@@ -35,6 +35,7 @@ use cached_config::ConfigUpdateWatcher;
 use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 use futures::stream::StreamExt;
+use metaconfig_parser::ConfigFor;
 use metaconfig_parser::RepoConfigEntry;
 use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::ServiceManifest;
@@ -43,6 +44,7 @@ use metaconfig_parser::StorageConfigs;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
+use repos::MononokeService;
 use repos::RepoSpec;
 use repos::TierRepoEntry;
 use stats::prelude::*;
@@ -95,6 +97,17 @@ pub(crate) enum RepoHandleEvent {
 pub(crate) struct ConfigSource {
     pub(crate) manifest: Arc<ManifestSource>,
     pub(crate) tier: String,
+    /// The service whose per-service settings resolve repo configs.
+    pub(crate) service: Option<MononokeService>,
+}
+
+impl ConfigSource {
+    fn config_for(&self) -> ConfigFor {
+        ConfigFor {
+            tier: self.tier.clone(),
+            service: self.service,
+        }
+    }
 }
 
 /// Background task that periodically bumps the `liveness_count` stat so
@@ -366,7 +379,7 @@ pub(crate) async fn unified_config_watcher(
                         rejected.extend(
                             apply_repo_specs(
                                 &repo_handles,
-                                &config_source.tier,
+                                &config_source.config_for(),
                                 state.prev_manifest.as_deref(),
                                 &repo_configs,
                                 &update_receivers,
@@ -401,7 +414,7 @@ pub(crate) async fn unified_config_watcher(
                     result,
                     watcher,
                     &repo_handles,
-                    Some(&config_source.tier),
+                    Some(config_source.config_for()),
                     state.prev_manifest.as_deref(),
                     &repo_configs,
                     &update_receivers,
@@ -473,7 +486,7 @@ async fn run_reload_pass(
 ) -> Vec<anyhow::Error> {
     run_manifest_reload_pass(
         &config_source.manifest,
-        &config_source.tier,
+        config_source.config_for(),
         repo_handles,
         config_store,
         repo_configs,
@@ -495,7 +508,7 @@ async fn run_reload_pass(
 )]
 async fn run_manifest_reload_pass(
     manifest_source: &ManifestSource,
-    tier: &str,
+    config_for: ConfigFor,
     repo_handles: &RepoHandles,
     config_store: &ConfigStore,
     repo_configs: &Swappable<RepoConfigs>,
@@ -538,7 +551,7 @@ async fn run_manifest_reload_pass(
 
     match sync_repo_handles(
         &current_manifest,
-        tier,
+        &config_for.tier,
         repo_handles,
         config_store,
         bootstrap,
@@ -616,7 +629,8 @@ async fn run_manifest_reload_pass(
                 // The previous parse, if the shared configs its spec names are unchanged.
                 let previous = shared_generations.as_ref().and_then(|(before, after)| {
                     state.parsed_specs.get(&entry.repo_name).filter(|parsed| {
-                        before.of_repo(&parsed.spec, tier) == after.of_repo(&parsed.spec, tier)
+                        before.of_repo(&parsed.spec, &config_for.tier)
+                            == after.of_repo(&parsed.spec, &config_for.tier)
                     })
                 });
                 // Reuse only a parse that is still the one served: the per-repo path and on-demand
@@ -644,7 +658,11 @@ async fn run_manifest_reload_pass(
                     continue;
                 }
                 STATS::bulk_reload_spec_parsed.add_value(1);
-                match current_manifest.repo_config(&entry.repo_name, RepoSpec::clone(&spec), tier) {
+                match current_manifest.repo_config(
+                    &entry.repo_name,
+                    RepoSpec::clone(&spec),
+                    config_for.clone(),
+                ) {
                     Ok(config) => {
                         let parsed_entry = Arc::new(RepoConfigEntry {
                             config,
@@ -771,7 +789,7 @@ async fn handle_per_repo_fire(
     result: Result<Arc<RepoSpec>>,
     watcher: ConfigUpdateWatcher<RepoSpec>,
     repo_handles: &RepoHandles,
-    tier_name: Option<&str>,
+    config_for: Option<ConfigFor>,
     prev_manifest: Option<&ServiceManifest>,
     repo_configs: &Swappable<RepoConfigs>,
     update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
@@ -804,7 +822,7 @@ async fn handle_per_repo_fire(
     if let SpecUpdate::Unchanged = apply_repo_spec(
         &name,
         &subscription,
-        tier_name,
+        config_for,
         prev_manifest,
         repo_configs,
         update_receivers,
@@ -823,7 +841,7 @@ async fn handle_per_repo_fire(
 /// last applied, as its watcher firing would.
 async fn apply_repo_specs(
     repo_handles: &RepoHandles,
-    tier_name: &str,
+    config_for: &ConfigFor,
     prev_manifest: Option<&ServiceManifest>,
     repo_configs: &Swappable<RepoConfigs>,
     update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
@@ -844,7 +862,7 @@ async fn apply_repo_specs(
         if let SpecUpdate::Rejected(e) = apply_repo_spec(
             &name,
             &subscription,
-            Some(tier_name),
+            Some(config_for.clone()),
             prev_manifest,
             repo_configs,
             update_receivers,
@@ -884,7 +902,7 @@ fn flush_result(rejected: Vec<anyhow::Error>) -> Result<()> {
 async fn apply_repo_spec(
     name: &str,
     subscription: &RepoSpecHandle,
-    tier_name: Option<&str>,
+    config_for: Option<ConfigFor>,
     prev_manifest: Option<&ServiceManifest>,
     repo_configs: &Swappable<RepoConfigs>,
     update_receivers: &Swappable<Vec<Arc<dyn ConfigUpdateReceiver>>>,
@@ -904,8 +922,10 @@ async fn apply_repo_spec(
         return SpecUpdate::Unchanged;
     }
 
-    let Some(tier) = tier_name else {
-        error!("Per-repo watcher fired without tier_name set (repo {name}); skipping");
+    let Some(config_for) = config_for else {
+        error!(
+            "Per-repo watcher fired with no service or tier to resolve configs for (repo {name}); skipping"
+        );
         STATS::per_repo_refresh_failure_count.add_value(1);
         return SpecUpdate::Rejected(anyhow!(
             "No tier is set to apply the spec of {name} against"
@@ -937,7 +957,7 @@ async fn apply_repo_spec(
         manifest_for_storage,
         name,
         Arc::unwrap_or_clone(spec),
-        tier,
+        config_for,
     ) {
         Ok(c) => c,
         Err(e) => {

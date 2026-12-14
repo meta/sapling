@@ -134,9 +134,8 @@ impl ConfigArgs {
         }
     }
 
-    /// The configs for this program. Without `--service`, a deployment is seen
-    /// as `default_service`, or as `COMMAND` if that is `None`. `repo_scope`
-    /// limits the repos it loads.
+    /// The configs for this program, seen as [`Self::program_service`] in both
+    /// modes. `repo_scope` limits the repos it loads.
     pub fn create_mononoke_configs(
         &self,
         handle: Handle,
@@ -144,21 +143,28 @@ impl ConfigArgs {
         default_service: Option<MononokeService>,
         repo_scope: Option<RepoScope>,
     ) -> Result<Arc<MononokeConfigs>> {
+        let service = self.program_service(default_service);
         let configs = match self.source() {
             ConfigSource::Tier(tier) => {
-                MononokeConfigs::new(&tier, config_store, handle, repo_scope)?
+                MononokeConfigs::new(&tier, Some(service), config_store, handle, repo_scope)?
             }
             ConfigSource::Deployment(location) => MononokeConfigs::new_from_deployment(
                 &location,
-                self.service
-                    .or(default_service)
-                    .unwrap_or(MononokeService::COMMAND),
+                service,
                 config_store,
                 handle,
                 repo_scope,
             )?,
         };
         Ok(Arc::new(configs))
+    }
+
+    /// The service this program runs as: `--service`, else the one it declares,
+    /// else `COMMAND`.
+    fn program_service(&self, default_service: Option<MononokeService>) -> MononokeService {
+        self.service
+            .or(default_service)
+            .unwrap_or(MononokeService::COMMAND)
     }
 }
 
@@ -263,6 +269,18 @@ mod tests {
         );
         assert_eq!(local.mode(), ConfigMode::Development);
         assert_eq!(local.service, None);
+
+        // Both modes see a program as the same service.
+        assert_eq!(tier.program_service(None), MononokeService::COMMAND);
+        assert_eq!(local.program_service(None), MononokeService::COMMAND);
+        assert_eq!(
+            tier.program_service(Some(MononokeService::SCS_SERVER)),
+            MononokeService::SCS_SERVER
+        );
+        assert_eq!(
+            deployment.program_service(Some(MononokeService::SCS_SERVER)),
+            MononokeService::GIT_SERVER
+        );
     }
 
     #[mononoke::test]

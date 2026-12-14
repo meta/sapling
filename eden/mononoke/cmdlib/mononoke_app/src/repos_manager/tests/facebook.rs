@@ -50,7 +50,7 @@ fn unlisted_fixture() -> (
     );
     let store = ConfigStore::new(source, Duration::from_secs(3600), None);
     let configs = Arc::new(
-        MononokeConfigs::new(TIER, &store, tokio::runtime::Handle::current(), None)
+        MononokeConfigs::new(TIER, None, &store, tokio::runtime::Handle::current(), None)
             .expect("manifest mode constructs"),
     );
     let loader = Arc::new(CountingLoader::default());

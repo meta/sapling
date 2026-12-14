@@ -23,6 +23,7 @@ use anyhow::Result;
 use anyhow::bail;
 use cached_config::ConfigHandle;
 use cached_config::ConfigStore;
+use metaconfig_parser::ConfigFor;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::configerator_repo_spec_handle;
 use metaconfig_parser::parse_repo_spec;
@@ -94,7 +95,7 @@ impl SpecSource {
         }
     }
 
-    /// The config of the repo called `name` from `spec` on `tier`, resolved
+    /// The config of the repo called `name` from `spec` for `config_for`, resolved
     /// with `manifest`'s storage configs and presets. A repo the manifest lists
     /// must match its manifest entry, whatever source found it; a repo found by
     /// name and not listed has none, and must not take the repo id of a repo
@@ -104,13 +105,18 @@ impl SpecSource {
         manifest: &ServiceManifest,
         name: &str,
         spec: RepoSpec,
-        tier: &str,
+        config_for: ConfigFor,
     ) -> Result<RepoConfig> {
         if !self.decided_by_spec() || manifest.repo(name).is_some() {
-            return manifest.repo_config(name, spec, tier);
+            return manifest.repo_config(name, spec, config_for);
         }
-        let config = parse_repo_spec(spec, tier, &manifest.storage, manifest.presets.as_ref())
-            .with_context(|| format!("Failed to parse RepoSpec for repo {name}"))?;
+        let config = parse_repo_spec(
+            spec,
+            config_for,
+            &manifest.storage,
+            manifest.presets.as_ref(),
+        )
+        .with_context(|| format!("Failed to parse RepoSpec for repo {name}"))?;
         if let Some(listed) = listed_with_id(manifest, config.repoid.id()) {
             bail!(
                 "Repo {name} has repo id {}, which the manifest lists for repo {}",

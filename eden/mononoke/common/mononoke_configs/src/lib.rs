@@ -39,6 +39,7 @@ use arc_swap::ArcSwap;
 use cached_config::ConfigStore;
 use cached_config::ConfigVersionInfo;
 use cloned::cloned;
+use metaconfig_parser::ConfigFor;
 use metaconfig_parser::ConfigRoot;
 use metaconfig_parser::DeploymentLocation;
 use metaconfig_parser::RepoConfigEntry;
@@ -196,6 +197,8 @@ pub struct MononokeConfigs {
     /// The tier whose `tier_overrides` resolve repo configs: the tier, or the
     /// service's legacy tier when configs come from a deployment.
     tier_name: Option<String>,
+    /// The service whose per-service settings resolve repo configs.
+    settings_service: Option<MononokeService>,
     /// Sender side of the control channel that notifies `unified_config_watcher`
     /// when a new per-repo `ConfigUpdateWatcher<RepoSpec>` has been created
     /// (via sync_repo_handles or load_repo_config_handle) so it can be added
@@ -209,8 +212,10 @@ impl MononokeConfigs {
     /// `config_store`: `scm/mononoke/repos/tiers/<tier>_manifest` plus the
     /// per-repo `RepoSpec` each manifest entry names, all watched for changes.
     /// With `repo_scope`, the manifest lists only the repos in it.
+    /// Per-service settings resolve for `service`, the one the program declares.
     pub fn new(
         tier: &str,
+        service: Option<MononokeService>,
         config_store: &ConfigStore,
         runtime_handle: Handle,
         repo_scope: Option<RepoScope>,
@@ -220,6 +225,7 @@ impl MononokeConfigs {
         Self::from_source(
             narrowed(ManifestSource::tier(manifest_handle), repo_scope)?,
             tier.to_owned(),
+            service,
             config_store,
             config_store.clone(),
             runtime_handle,
@@ -262,6 +268,7 @@ impl MononokeConfigs {
         Self::from_source(
             source,
             tier,
+            Some(service),
             config_store,
             repo_config_store,
             runtime_handle,
@@ -271,6 +278,7 @@ impl MononokeConfigs {
     fn from_source(
         source: ManifestSource,
         tier: String,
+        settings_service: Option<MononokeService>,
         config_store: &ConfigStore,
         repo_config_store: ConfigStore,
         runtime_handle: Handle,
@@ -302,6 +310,7 @@ impl MononokeConfigs {
         let config_source = ConfigSource {
             manifest: source.clone(),
             tier: tier.clone(),
+            service: settings_service,
         };
 
         let maybe_liveness_updater = Some(runtime_handle.spawn(liveness_updater()));
@@ -336,6 +345,7 @@ impl MononokeConfigs {
             config_store: Some(config_store.clone()),
             repo_config_store: Some(repo_config_store),
             tier_name: Some(tier),
+            settings_service,
             repo_handle_event_tx,
         })
     }
@@ -353,6 +363,7 @@ impl MononokeConfigs {
             config_store: None,
             repo_config_store: None,
             tier_name: None,
+            settings_service: None,
             repo_handle_event_tx: None,
         }
     }
@@ -478,6 +489,12 @@ impl MononokeConfigs {
     /// the service's legacy tier.
     pub fn tier_name(&self) -> Option<&str> {
         self.tier_name.as_deref()
+    }
+
+    /// The service whose per-service settings resolve repo configs: the
+    /// deployment service, or the service the program declares.
+    pub fn settings_service(&self) -> Option<MononokeService> {
+        self.settings_service
     }
 
     /// The live per-repo `RepoSpec` read straight from its subscribed config
@@ -883,7 +900,10 @@ impl MononokeConfigs {
             manifest,
             repo_name,
             Arc::unwrap_or_clone(repo_spec),
-            tier,
+            ConfigFor {
+                tier: tier.to_owned(),
+                service: self.settings_service,
+            },
         )?;
         // Provenance comes only from the ConfigHandle accessor, never from thrift RepoSpec fields.
         Ok((repo_config, source_of(version_info)))

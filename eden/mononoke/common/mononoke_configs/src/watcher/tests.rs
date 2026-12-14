@@ -420,7 +420,7 @@ async fn test_handle_per_repo_fire_drops_removed_repo() {
         Ok(Arc::new(RepoSpec::default())),
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         None,
         &configs,
         &receivers,
@@ -453,7 +453,7 @@ async fn test_handle_per_repo_fire_drops_on_err_result() {
         Err(anyhow!("simulated watch channel closed")),
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         None,
         &configs,
         &receivers,
@@ -487,7 +487,7 @@ async fn test_handle_per_repo_fire_repushes_when_tier_missing() {
         Ok(Arc::new(RepoSpec::default())),
         fresh_watcher(),
         &handles,
-        None, // tier_name missing
+        None, // tier missing
         None,
         &configs,
         &receivers,
@@ -517,7 +517,7 @@ async fn test_handle_per_repo_fire_repushes_when_manifest_missing() {
         Ok(Arc::new(RepoSpec::default())),
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         None, // manifest missing
         &configs,
         &receivers,
@@ -556,7 +556,7 @@ async fn test_handle_per_repo_fire_defers_repo_missing_from_manifest() {
         Ok(Arc::new(RepoSpec::default())),
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         Some(&ServiceManifest::from(good_manifest("tier", vec![]))),
         &configs,
         &receivers,
@@ -625,7 +625,7 @@ async fn test_handle_per_repo_fire_applies_the_spec_the_handle_holds() {
         Ok(Arc::new(old_path_spec)),
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         Some(&manifest),
         &configs,
         &receivers,
@@ -666,7 +666,7 @@ async fn test_handle_per_repo_fire_skips_unchanged_spec() {
         Ok(spec.clone()), // identical content to the seeded prev_spec
         fresh_watcher(),
         &handles,
-        Some("test_tier"),
+        Some("test_tier".into()),
         Some(&manifest),
         &configs,
         &receivers,
@@ -908,6 +908,7 @@ impl ReloadFixture {
         let source = ConfigSource {
             manifest: self.manifest.clone(),
             tier: "test_tier".to_string(),
+            service: None,
         };
         run_reload_pass(
             &source,

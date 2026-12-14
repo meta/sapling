@@ -139,6 +139,7 @@ async fn check_model_history(ops: Vec<ModelOp>) -> Result<(), TestCaseError> {
         config_store: Some(fx.store.clone()),
         repo_config_store: Some(fx.store.clone()),
         tier_name: Some("test_tier".to_owned()),
+        settings_service: None,
         repo_handle_event_tx: None,
     };
 

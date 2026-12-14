@@ -35,6 +35,7 @@ use repos::TierManifest;
 use repos::TierRepoEntry;
 
 use crate::Presets;
+use crate::config::ConfigFor;
 use crate::config::StorageConfigs;
 use crate::config::check_manifest_repo_id;
 use crate::config::parse_common_and_storage;
@@ -95,14 +96,19 @@ impl ServiceManifest {
         self.by_name.get(repo_name).map(|index| &self.repos[*index])
     }
 
-    /// `repo_name`'s config from `spec`, resolved for `tier` with this
+    /// `repo_name`'s config from `spec`, resolved for `config_for` with this
     /// manifest's storage configs and presets. Fails if the manifest doesn't
     /// list the repo, or lists it under another repo id.
-    pub fn repo_config(&self, repo_name: &str, spec: RepoSpec, tier: &str) -> Result<RepoConfig> {
+    pub fn repo_config(
+        &self,
+        repo_name: &str,
+        spec: RepoSpec,
+        config_for: impl Into<ConfigFor>,
+    ) -> Result<RepoConfig> {
         let entry = self
             .repo(repo_name)
             .ok_or_else(|| ConfigurationError::RepoNotInManifest(repo_name.to_owned()))?;
-        let config = parse_repo_spec(spec, tier, &self.storage, self.presets.as_ref())
+        let config = parse_repo_spec(spec, config_for, &self.storage, self.presets.as_ref())
             .with_context(|| format!("Failed to parse RepoSpec for repo {repo_name}"))?;
         check_manifest_repo_id(entry, &config)?;
         Ok(config)

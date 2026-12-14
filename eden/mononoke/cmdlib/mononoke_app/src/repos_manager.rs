@@ -49,6 +49,7 @@ use futures::stream;
 use futures::stream::StreamExt;
 use futures::stream::TryStreamExt;
 use itertools::Itertools;
+use metaconfig_parser::ConfigFor;
 use metaconfig_parser::RepoConfigs;
 use metaconfig_parser::ServiceManifest;
 use metaconfig_parser::SharedGenerations;
@@ -866,7 +867,14 @@ where
         let spec_hash = spec_hash(&spec)?;
         let shared_gen = self.shared.of_repo(&spec, &self.tier);
         let manifest = self.configs.manifest().context("reconcile: no manifest")?;
-        let mut repo_config = manifest.repo_config(name, Arc::unwrap_or_clone(spec), &self.tier)?;
+        let mut repo_config = manifest.repo_config(
+            name,
+            Arc::unwrap_or_clone(spec),
+            ConfigFor {
+                tier: self.tier.clone(),
+                service: self.configs.settings_service(),
+            },
+        )?;
         if self.redaction_disabled {
             repo_config.redaction = Redaction::Disabled;
         }
