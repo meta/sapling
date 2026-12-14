@@ -492,12 +492,8 @@ pub enum ShardedService {
     WalkerValidateAll,
     /// Derived Data Tailer
     DerivedDataTailer,
-    /// Alias Verify
-    AliasVerify,
     /// Diff Service,
     DiffService,
-    /// Draft Commit Deletion,
-    DraftCommitDeletion,
     /// Mononoke Git Server
     MononokeGitServer,
     /// Repo Metadata Logger,

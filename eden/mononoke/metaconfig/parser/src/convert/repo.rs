@@ -1501,8 +1501,6 @@ impl Convert for RawShardedService {
             RawShardedService::WALKER_SCRUB_ALL => ShardedService::WalkerScrubAll,
             RawShardedService::WALKER_VALIDATE_ALL => ShardedService::WalkerValidateAll,
             RawShardedService::DERIVED_DATA_TAILER => ShardedService::DerivedDataTailer,
-            RawShardedService::ALIAS_VERIFY => ShardedService::AliasVerify,
-            RawShardedService::DRAFT_COMMIT_DELETION => ShardedService::DraftCommitDeletion,
             RawShardedService::MONONOKE_GIT_SERVER => ShardedService::MononokeGitServer,
             RawShardedService::REPO_METADATA_LOGGER => ShardedService::RepoMetadataLogger,
             RawShardedService::BOOKMARK_SERVICE => ShardedService::BookmarkService,

@@ -9,7 +9,6 @@ use std::cmp;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -17,7 +16,6 @@ use std::sync::atomic::Ordering;
 use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
-use anyhow::bail;
 use anyhow::format_err;
 use async_trait::async_trait;
 use blobstore::Loadable;
@@ -28,7 +26,6 @@ use clap::ValueEnum;
 use context::CoreContext;
 use executor_lib::RepoShardedProcess;
 use executor_lib::RepoShardedProcessExecutor;
-use executor_lib::ShardedProcessExecutor;
 use fbinit::FacebookInit;
 use filestore::Alias;
 use filestore::AliasBlob;
@@ -45,11 +42,11 @@ use futures::stream::TryStreamExt;
 use mercurial_types::FileBytes;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::RepoConfig;
-use metaconfig_types::ShardedService;
 use mononoke_app::MononokeApp;
 use mononoke_app::MononokeAppBuilder;
 use mononoke_app::MononokeReposManager;
-use mononoke_app::args::OptRepoArgs;
+use mononoke_app::args::AsRepoArg;
+use mononoke_app::args::RepoArgs;
 use mononoke_app::monitoring::AliveService;
 use mononoke_app::monitoring::MonitoringAppExtension;
 use mononoke_repos::MononokeRepos;
@@ -72,8 +69,6 @@ use tracing::info;
 use tracing::warn;
 
 const LIMIT: usize = 1000;
-const SM_SERVICE_SCOPE: &str = "global";
-const SM_CLEANUP_TIMEOUT_SECS: u64 = 120;
 
 #[facet::container]
 pub struct Repo {
@@ -161,10 +156,6 @@ impl RepoShardedProcess for AliasVerifyProcess {
         let total = repo.total_chunks.unwrap_or(1) as u64;
         info!("Setting up alias verify for repo {}", repo_name);
         let ctx = self.app.new_basic_context();
-        self.repos_mgr
-            .add_repo(repo_name.as_ref())
-            .await
-            .with_context(|| format!("Failure in opening repo {repo_name}"))?;
         let db_config = self
             .app
             .repo_config_by_name(repo_name.as_ref())?
@@ -211,10 +202,7 @@ struct AliasVerifyArgs {
     concurrency: usize,
     /// The repo against which the alias verify command needs to be executed
     #[clap(flatten)]
-    repo: OptRepoArgs,
-    /// The name of ShardManager service to be used when running alias verify in sharded setting.
-    #[clap(long, conflicts_with_all = &["repo-name", "repo-id"])]
-    pub sharded_service_name: Option<String>,
+    repo: RepoArgs,
 }
 
 /// Struct representing the Alias Verify process over the context of Repo.
@@ -449,42 +437,6 @@ impl AliasVerification {
                         counter_name, self.repo_name, max_id
                     )
                 })?;
-            let mut updated = false;
-            if self.args.sharded_service_name.is_some() && completed > 0 {
-                // Counter to keep track of overall number of commits for the repo.
-                let overall_counter_name =
-                    format!("overall_{}_alias_backfill_counter", self.repo_name);
-                while !updated {
-                    let maybe_counter_val = repo
-                        .mutable_counters()
-                        .get_counter(&self.ctx, &overall_counter_name)
-                        .await
-                        .with_context(|| {
-                            format!("Error while getting mutable counter {overall_counter_name}")
-                        })?;
-                    let new_counter_val =
-                        maybe_counter_val.clone().unwrap_or(0) + (completed as i64);
-                    updated = repo
-                        .mutable_counters()
-                        .set_counter(
-                            &self.ctx,
-                            &overall_counter_name,
-                            new_counter_val,
-                            maybe_counter_val,
-                        )
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "Failed to set {} for {} to {}",
-                                overall_counter_name, self.repo_name, new_counter_val
-                            )
-                        })?;
-                    info!(
-                        "Updated total commits processed for {} to {}",
-                        self.repo_name, new_counter_val
-                    );
-                }
-            }
         }
         Ok(())
     }
@@ -602,61 +554,19 @@ impl AliasVerification {
             .try_for_each(move |chunk_bounds| self.get_bounded(chunk_bounds))
             .await?;
         self.print_report(RunStatus::Finished);
-        if self.args.sharded_service_name.is_some() {
-            let finished_counter_name = format!("finished_{}", self.counter_name());
-            repo.mutable_counters()
-                .set_counter(&self.ctx, &finished_counter_name, 0, None)
-                .await
-                .with_context(|| {
-                    format!(
-                        "Failed to set {} for {}",
-                        finished_counter_name, self.repo_name
-                    )
-                })?;
-        }
         Ok(())
     }
 }
 
 async fn async_main(app: MononokeApp) -> Result<(), Error> {
     let args: AliasVerifyArgs = app.args()?;
-    let repo_mgr = app
-        .open_managed_repos(Some(ShardedService::AliasVerify))
-        .await?;
+    let repo_mgr = app.open_managed_repo_arg(&args.repo).await?;
     let process = AliasVerifyProcess::new(app, repo_mgr)?;
-    match args.sharded_service_name {
-        None => {
-            let maybe_repo_arg = args.repo.as_repo_arg();
-            let (repo_name, _) = match maybe_repo_arg {
-                Some(repo_arg) => process.app.repo_config(repo_arg)?,
-                None => bail!(
-                    "Repo name or ID not provided. Either sharded-service-name or repo id/name should be provided."
-                ),
-            };
-            let alias_verify = process
-                .setup(&RepoShard::with_repo_name(repo_name.as_ref()))
-                .await?;
-            alias_verify.execute().await
-        }
-        Some(name) => {
-            // The service name needs to be 'static to satisfy SM contract
-            static SM_SERVICE_NAME: OnceLock<String> = OnceLock::new();
-            let executor = ShardedProcessExecutor::new(
-                process.app.fb,
-                process.app.runtime().clone(),
-                SM_SERVICE_NAME.get_or_init(|| name),
-                SM_SERVICE_SCOPE,
-                SM_CLEANUP_TIMEOUT_SECS,
-                Arc::new(process),
-                true, // enable shard (repo) level healing
-                None,
-            )?;
-            let (sender, receiver) = tokio::sync::oneshot::channel::<bool>();
-            executor.block_and_execute(receiver).await?;
-            drop(sender);
-            Ok(())
-        }
-    }
+    let (repo_name, _) = process.app.repo_config(args.repo.as_repo_arg())?;
+    let alias_verify = process
+        .setup(&RepoShard::with_repo_name(repo_name.as_ref()))
+        .await?;
+    alias_verify.execute().await
 }
 
 #[fbinit::main]
