@@ -1378,9 +1378,17 @@ async fn test_manifest_reload_reparses_on_a_named_preset_change_only() {
             repo_name: "repo/x".to_owned(),
             repo_id: 1,
             spec_path: "x".to_owned(),
-            services: Some([(repos::MononokeService::SCS_SERVER, true)].into()),
+            loading_profile: "scs".to_owned(),
             ..Default::default()
         }],
+        loading_profiles: [(
+            "scs".to_owned(),
+            repos::LoadingProfile {
+                services: vec![repos::MononokeService::SCS_SERVER],
+                ..Default::default()
+            },
+        )]
+        .into(),
         presets: Some(
             std::iter::once(("git".to_string(), git_preset))
                 .chain(other.map(|name| (name.to_string(), Default::default())))

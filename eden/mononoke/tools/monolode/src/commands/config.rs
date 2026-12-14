@@ -652,7 +652,7 @@ pub(crate) fn run(
     command: Commands,
     json_output: bool,
 ) -> Result<()> {
-    let read_manifest = || config::read_json(&deployment.deployment_path());
+    let read_manifest = || config::read_deployment(&deployment.deployment_path());
     match command {
         Commands::Get(args) => {
             let manifest = read_manifest()?;
@@ -744,7 +744,10 @@ pub(crate) fn run(
                 bail!("services read the Deployment at startup; restart them instead of --wait");
             }
             let path = target.path(deployment);
-            let mut doc = config::read_json(&path)?;
+            let mut doc = match &target {
+                Target::Deployment => manifest.clone(),
+                Target::Repo(_) => config::read_json(&path)?,
+            };
             let effective = |repo: &str, spec: &Value| -> Result<Value> {
                 let (effective, _) =
                     effective_repo(&deployment.state.deployment, &manifest, repo, spec.clone())
@@ -769,7 +772,7 @@ pub(crate) fn run(
                     // the servers will load.
                     let specs = all_specs(&deployment.config_dir(), &doc)?;
                     config::validate(&doc, &specs)?;
-                    config::write_json_atomic(&path, &doc)?;
+                    config::write_deployment(&path, &doc)?;
                     for key in &applied {
                         println!("set {key} in the Deployment");
                     }
@@ -822,7 +825,10 @@ pub(crate) fn run(
                 if !status.success() {
                     bail!("editor exited with {status}; config unchanged");
                 }
-                let edited = config::read_json(&tmp)?;
+                let edited = match &target {
+                    Target::Deployment => config::read_deployment(&tmp)?,
+                    Target::Repo(_) => config::read_json(&tmp)?,
+                };
                 check_doc(&target, &edited)
                     .context("edited config does not fit its schema; unchanged")?;
                 match &target {
@@ -842,7 +848,10 @@ pub(crate) fn run(
                             .context("edited RepoSpec does not validate; unchanged")?;
                     }
                 }
-                config::write_json_atomic(&path, &edited)?;
+                match &target {
+                    Target::Deployment => config::write_deployment(&path, &edited)?,
+                    Target::Repo(_) => config::write_json_atomic(&path, &edited)?,
+                }
                 println!("config updated and validated");
                 Ok(())
             })();
@@ -968,7 +977,8 @@ mod tests {
         );
         assert!(
             out.iter()
-                .any(|leaf| leaf.shown == "service_groups.local[1]" && leaf.text == "SLAPI_SERVER"),
+                .any(|leaf| leaf.shown == "loading_profiles.local.services[1]"
+                    && leaf.text == "SLAPI_SERVER"),
             "enum values in lists print by name"
         );
     }

@@ -183,13 +183,20 @@ impl ManagedRepos {
     }
 }
 
-/// Whether `service` should defer building this repo until its first request.
+/// Whether `service` defers building this repo until its first request.
 ///
-/// Anything short of an explicit `true` is eager. Lazy is opt-in per repo
-/// rather than a default with exclusions, because a repo slow enough to load
-/// is one worth having resident before a request arrives, and that is exactly
-/// the population an "everything except" default would catch.
-fn lazy_for_service(repo_config: &RepoConfig, service: Option<ShardedService>) -> bool {
+/// A deployment's service view says so in the repo's manifest entry, from the
+/// repo's loading profile, for every task of the service. A tier manifest says
+/// nothing, so the repo's config decides, and only a task under ShardManager
+/// loads lazily. Anything short of an explicit `true` is eager.
+fn lazy_for_service(
+    entry_lazy_loading: Option<bool>,
+    repo_config: &RepoConfig,
+    service: Option<ShardedService>,
+) -> bool {
+    if let Some(lazy) = entry_lazy_loading {
+        return lazy;
+    }
     let Some(lazy_loading_config) = repo_config.lazy_loading_config.as_ref() else {
         return false;
     };
@@ -485,6 +492,12 @@ impl<Repo> MononokeReposManager<Repo> {
         Ok(())
     }
 
+    /// Whether the job's manifest says this job loads `repo_name` lazily: only
+    /// a deployment's service view says.
+    fn manifest_lazy_loading(&self, repo_name: &str) -> Option<bool> {
+        self.configs.manifest()?.repo(repo_name)?.lazy_loading
+    }
+
     /// Register a repo that has just been assigned to `service`, building it
     /// now unless its config defers the build to the repo's first request.
     ///
@@ -501,7 +514,7 @@ impl<Repo> MononokeReposManager<Repo> {
         let (repo_config, _) = self
             .enabled_repo_config_and_source(repo_name)
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
-        if lazy_for_service(&repo_config, service) {
+        if lazy_for_service(self.manifest_lazy_loading(repo_name), &repo_config, service) {
             return self
                 .add_lazy_repo(repo_name)
                 .inspect_err(|_| STATS::add_repo_failed.add_value(1));
@@ -580,9 +593,12 @@ impl<Repo> MononokeReposManager<Repo> {
             + Sync
             + 'static,
     {
-        let repo_configs = repo_names
+        let (lazy_names, eager_names): (Vec<_>, Vec<_>) = repo_names
             .into_iter()
             .unique()
+            .partition(|repo_name| self.manifest_lazy_loading(repo_name) == Some(true));
+        let repo_configs = eager_names
+            .into_iter()
             .map(|repo_name| {
                 self.repo_config_and_source(&repo_name)
                     .map(|(repo_config, source)| (repo_name, repo_config, source))
@@ -624,6 +640,10 @@ impl<Repo> MononokeReposManager<Repo> {
             .try_collect::<Vec<_>>()
             .await?;
         self.repos.populate(repos_input);
+        // `populate` replaces the collection, so lazy repos join after it.
+        for repo_name in &lazy_names {
+            self.add_lazy_repo(repo_name)?;
+        }
         Ok(())
     }
 }

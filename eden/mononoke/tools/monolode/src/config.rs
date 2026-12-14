@@ -29,6 +29,7 @@ use metaconfig_parser::parse_manifest_common_and_storage;
 use metaconfig_parser::parse_repo_spec;
 use repos::Deployment;
 use repos::DeploymentRepo;
+use repos::LoadingProfile;
 use repos::MononokeService;
 use repos::RawAllowlistIdentity;
 use repos::RawAsyncRequestsConfig;
@@ -93,6 +94,10 @@ const DERIVED_DATA_TYPES: &[&str] = &[
     "ccsm",
     "skeleton_manifests_v2",
 ];
+
+/// The loading profile of every repo of a local deployment: every local
+/// service serves it and builds it at startup.
+const LOCAL_LOADING_PROFILE: &str = "local";
 
 /// The Mercurial types Mercurial-personality repos derive as well.
 const HG_DERIVED_DATA_TYPES: &[&str] = &[
@@ -259,7 +264,7 @@ fn preset_config(types: &[&[&str]]) -> RawRepoConfig {
             ..Default::default()
         }),
         infinitepush: Some(RawInfinitepushParams {
-            allow_writes: true,
+            allow_writes: Some(true),
             namespace_pattern: Some("(^scratch/.*)".to_owned()),
         }),
         source_control_service: Some(RawSourceControlServiceParams {
@@ -315,7 +320,13 @@ pub(crate) fn empty_deployment(deployment_dir: &Path, deployment: &str) -> Value
             })
             .collect(),
         repos: Vec::new(),
-        service_groups: Some(BTreeMap::from([("local".to_owned(), services)])),
+        loading_profiles: BTreeMap::from([(
+            LOCAL_LOADING_PROFILE.to_owned(),
+            LoadingProfile {
+                services,
+                ..Default::default()
+            },
+        )]),
         presets: Some(BTreeMap::from([
             (
                 "hg".to_owned(),
@@ -333,9 +344,8 @@ pub(crate) fn deployment_repo(repo_name: &str, repo_id: i32) -> Value {
         repo_name: repo_name.to_owned(),
         repo_id,
         spec_path: spec_path(repo_name),
-        is_deep_sharded: false,
-        service_groups: Some(vec!["local".to_owned()]),
         enabled: Some(true),
+        loading_profile: LOCAL_LOADING_PROFILE.to_owned(),
         ..Default::default()
     })
 }
@@ -426,6 +436,54 @@ pub(crate) fn validate(deployment: &Value, specs: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// The keys the production server reads to find which services serve each
+/// repo, until it reads loading profiles: each profile as a service group of
+/// the same name, and each repo naming its profile's group. Monolode writes
+/// them beside the profiles and drops them on reading, so the production
+/// server it can run (`init --prod`, the prod Trinity smoke tests) still finds
+/// the repos. Delete once the production server reads loading profiles.
+const LEGACY_SERVICE_GROUPS: &str = "service_groups";
+
+fn add_legacy_service_groups(deployment: &mut Value) {
+    let groups: serde_json::Map<String, Value> = deployment["loading_profiles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, profile)| (name.clone(), profile["services"].clone()))
+        .collect();
+    deployment[LEGACY_SERVICE_GROUPS] = Value::Object(groups);
+    for repo in deployment["repos"].as_array_mut().into_iter().flatten() {
+        let profile = repo["loading_profile"].clone();
+        repo[LEGACY_SERVICE_GROUPS] = Value::Array(vec![profile]);
+    }
+}
+
+fn remove_legacy_service_groups(deployment: &mut Value) {
+    if let Some(deployment) = deployment.as_object_mut() {
+        deployment.remove(LEGACY_SERVICE_GROUPS);
+    }
+    for repo in deployment["repos"].as_array_mut().into_iter().flatten() {
+        if let Some(repo) = repo.as_object_mut() {
+            repo.remove(LEGACY_SERVICE_GROUPS);
+        }
+    }
+}
+
+/// The deployment at `path`, without the keys only the production server
+/// reads.
+pub(crate) fn read_deployment(path: &Path) -> Result<Value> {
+    let mut deployment = read_json(path)?;
+    remove_legacy_service_groups(&mut deployment);
+    Ok(deployment)
+}
+
+/// Write `deployment` atomically, with the keys the production server reads.
+pub(crate) fn write_deployment(path: &Path, deployment: &Value) -> Result<()> {
+    let mut deployment = deployment.clone();
+    add_legacy_service_groups(&mut deployment);
+    write_json_atomic(path, &deployment)
+}
+
 pub(crate) fn read_json(path: &Path) -> Result<Value> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -489,9 +547,34 @@ mod tests {
             "unset optional fields are left out, as in production configs"
         );
         assert_eq!(
-            deployment["service_groups"]["local"],
+            deployment["loading_profiles"]["local"]["services"],
             serde_json::json!([1, 2, 3, 4, 5, 7, 24]),
             "COMMAND, the MononokeService of each local service, then GITIMPORT"
+        );
+    }
+
+    #[test]
+    fn written_deployments_name_service_groups_for_the_production_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("deployment");
+        let mut deployment = empty_deployment(dir.path(), "test");
+        deployment["repos"] = serde_json::json!([deployment_repo("repo", 1)]);
+        write_deployment(&path, &deployment).expect("write");
+
+        let written = read_json(&path).expect("read");
+        assert_eq!(
+            written["service_groups"]["local"], written["loading_profiles"]["local"]["services"],
+            "each loading profile is a service group of the same name"
+        );
+        assert_eq!(
+            written["repos"][0]["service_groups"],
+            serde_json::json!(["local"])
+        );
+        validate(&written, &[]).expect("readers of loading profiles ignore the groups");
+        assert_eq!(
+            read_deployment(&path).expect("read"),
+            deployment,
+            "Monolode drops the groups on reading"
         );
     }
 

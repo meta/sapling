@@ -57,7 +57,7 @@ pub(crate) fn run(deployment: &LocalDeployment, Args { name, hg, git, id }: &Arg
 /// push need. Returns the repo id.
 fn create(deployment: &LocalDeployment, name: &str, git: bool, id: Option<i32>) -> Result<i32> {
     let _lock = DeploymentLock::acquire(&deployment.dir)?;
-    let mut manifest = config::read_json(&deployment.deployment_path())?;
+    let mut manifest = config::read_deployment(&deployment.deployment_path())?;
     if config::repo_names(&manifest).iter().any(|n| n == name) {
         bail!("repo {name} already exists in this local deployment");
     }
@@ -83,7 +83,7 @@ fn create(deployment: &LocalDeployment, name: &str, git: bool, id: Option<i32>) 
         create_head_symref(&db, repo_id)?;
     }
     config::write_json_atomic(&spec_path, &spec)?;
-    config::write_json_atomic(&deployment.deployment_path(), &manifest)?;
+    config::write_deployment(&deployment.deployment_path(), &manifest)?;
     Ok(repo_id)
 }
 

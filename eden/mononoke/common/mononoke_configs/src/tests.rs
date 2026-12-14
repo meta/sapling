@@ -724,17 +724,17 @@ fn prod_location() -> DeploymentLocation {
 /// A deployment with an SCS server serving `hg` and `git`, and a git server
 /// serving `git`, each with its own legacy tier.
 fn test_deployment() -> repos::Deployment {
-    let repo = |name: &str, repo_id, services: Vec<MononokeService>| repos::DeploymentRepo {
+    let repo = |name: &str, repo_id, profile: &str| repos::DeploymentRepo {
         repo_name: name.to_owned(),
         repo_id,
         spec_path: name.to_owned(),
-        is_deep_sharded: true,
-        services: Some(
-            services
-                .into_iter()
-                .map(|service| (service, true))
-                .collect(),
-        ),
+        loading_profile: profile.to_owned(),
+        ..Default::default()
+    };
+    // Every service that serves a repo deep-shards it.
+    let profile = |services: Vec<MononokeService>| repos::LoadingProfile {
+        deep_sharded: services.clone(),
+        services,
         ..Default::default()
     };
     repos::Deployment {
@@ -757,14 +757,17 @@ fn test_deployment() -> repos::Deployment {
                 },
             ),
         ]),
-        repos: vec![
-            repo("hg", 1, vec![MononokeService::SCS_SERVER]),
-            repo(
-                "git",
-                2,
-                vec![MononokeService::SCS_SERVER, MononokeService::GIT_SERVER],
+        repos: vec![repo("hg", 1, "scs"), repo("git", 2, "scs_git")],
+        loading_profiles: std::collections::BTreeMap::from([
+            ("scs".to_owned(), profile(vec![MononokeService::SCS_SERVER])),
+            (
+                "scs_git".to_owned(),
+                profile(vec![
+                    MononokeService::SCS_SERVER,
+                    MononokeService::GIT_SERVER,
+                ]),
             ),
-        ],
+        ]),
         ..Default::default()
     }
 }
@@ -942,10 +945,7 @@ fn test_deployment_source_keeps_its_legacy_tier() {
     assert_eq!(manifest_source.version().as_deref(), Some("v0"));
 
     // A change to the service's repos is picked up.
-    deployment.repos[0]
-        .services
-        .get_or_insert_default()
-        .insert(MononokeService::GIT_SERVER, true);
+    deployment.repos[0].loading_profile = "scs_git".to_owned();
     publish(&deployment, 1, "v1");
     store.force_update_configs();
     let accepted = manifest_source.get();

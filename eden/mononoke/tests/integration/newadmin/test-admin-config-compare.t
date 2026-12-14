@@ -23,7 +23,7 @@ Every service of the deployment sees what a job running with its legacy tier see
 
 A deployment that stops serving the repo from SCS and changes a common config
 field differs from the tier:
-  $ jq '.repos[0].services = {"3": false} | .common.loadlimiter_category = "elsewhere"' \
+  $ jq '.loading_profiles.no_scs = (.loading_profiles[.repos[0].loading_profile] | .services -= [3] | .deep_sharded -= [3]) | .repos[0].loading_profile = "no_scs" | .common.loadlimiter_category = "elsewhere"' \
   >   "$DEPLOYMENTS/test" > "$DEPLOYMENTS/changed"
   $ mononoke_admin_with --deployment changed config compare SCS_SERVER GIT_SERVER
   SCS_SERVER (test): differs

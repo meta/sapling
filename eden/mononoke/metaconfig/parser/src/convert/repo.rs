@@ -557,7 +557,7 @@ impl Convert for RawInfinitepushParams {
 
     fn convert(self) -> Result<Self::Output> {
         Ok(InfinitepushParams {
-            allow_writes: self.allow_writes,
+            allow_writes: self.allow_writes.unwrap_or(false),
             namespace: self.namespace_pattern.and_then(|ns| {
                 ComparableRegex::new(ns)
                     .ok()

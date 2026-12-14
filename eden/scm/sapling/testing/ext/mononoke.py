@@ -3,6 +3,7 @@
 # This software may be used and distributed according to the terms of the
 # GNU General Public License version 2.
 
+import hashlib
 import json
 import os
 import re
@@ -1598,6 +1599,29 @@ def urlencode(args: List[str], stderr: BinaryIO) -> Union[str, int]:
 MONONOKE_TEST_TIER = "test"
 # Every `MononokeService` value (repos.thrift), COMMAND included.
 MONONOKE_SERVICES = list(range(1, 26))
+# The `RawShardedService` value each `MononokeService` registers with
+# ShardManager under, as Mononoke's `sharded_service` gives it.
+SHARDED_NAMES = {
+    2: 1,  # SLAPI_SERVER: EDEN_API
+    3: 2,  # SCS_SERVER: SOURCE_CONTROL_SERVICE
+    4: 15,  # GIT_SERVER: MONONOKE_GIT_SERVER
+    5: 6,  # LFS_SERVER: LARGE_FILES_SERVICE
+    6: 6,  # GIT_LFS_SERVER: LARGE_FILES_SERVICE
+    7: 4,  # LAND_SERVICE
+    9: 3,  # DERIVED_DATA_SERVICE
+    10: 17,  # BOOKMARK_SERVICE
+    11: 18,  # DIFF_SERVICE
+    12: 5,  # DERIVATION_WORKER
+    13: 12,  # DERIVED_DATA_TAILER
+    14: 20,  # DERIVATION_PIPELINE_WORKER
+    15: 19,  # DERIVATION_PIPELINE_TAILER
+    16: 7,  # ASYNC_REQUESTS_WORKER
+    17: 21,  # P4_SYNC
+    19: 7,  # BACKFILL_WORKER: ASYNC_REQUESTS_WORKER
+    21: 8,  # WALKER_SCRUB: WALKER_SCRUB_ALL
+    22: 9,  # WALKER_VALIDATE: WALKER_VALIDATE_ALL
+    23: 16,  # REPO_METADATA_LOGGER
+}
 # repos.thrift RawCommitIdentityScheme::HG
 RAW_COMMIT_IDENTITY_SCHEME_HG = 2
 
@@ -1607,6 +1631,38 @@ def _read_toml(fs: ShellFS, path: str) -> dict:
         return {}
     with fs.open(path, "rb") as f:
         return tomllib.loads(f.read().decode())
+
+
+def _loading_profile(repo_config: dict) -> dict:
+    """The services that serve the repo, and those of them that deep-shard it or
+    load it lazily, as configerator's deployment generator resolves its old
+    loading maps (repos/common/loading_profiles.cinc). The test tier lists every
+    repo, so every service serves it."""
+
+    def named(names: dict) -> List[int]:
+        on = {int(name) for name, value in names.items() if value}
+        return [s for s in MONONOKE_SERVICES if SHARDED_NAMES.get(s) in on]
+
+    return {
+        "services": MONONOKE_SERVICES,
+        "deep_sharded": named(
+            repo_config.get("deep_sharding_config", {}).get("status", {})
+        ),
+        "lazy_loading": named(
+            repo_config.get("lazy_loading_config", {}).get("sharded", {})
+        ),
+    }
+
+
+def _loading_profile_key(profile: dict) -> str:
+    """The first 8 hex digits of the sha256 of `profile`'s canonical JSON, as
+    configerator keys loading profiles."""
+    canonical = json.dumps(
+        {field: sorted(values) for field, values in profile.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()[:8]
 
 
 def _write_json(fs: ShellFS, path: str, value: dict) -> None:
@@ -1645,6 +1701,7 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
     tier = MONONOKE_TEST_TIER
 
     entries = []
+    profiles = {}
     defs_dir = f"{src}/repo_definitions"
     for encoded in sorted(fs.listdir(defs_dir)) if fs.exists(defs_dir) else []:
         definition = _read_toml(fs, f"{defs_dir}/{encoded}/server.toml")
@@ -1685,6 +1742,9 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
                 repo_config.get("deep_sharding_config", {}).get("status", {}).values()
             ),
         }
+        profile = _loading_profile(repo_config)
+        entry["loading_profile"] = _loading_profile_key(profile)
+        profiles[entry["loading_profile"]] = profile
         # As configerator generates them, entries record only a disabled repo.
         if not spec["enabled"]:
             entry["enabled"] = False
@@ -1695,7 +1755,17 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
         "common": _read_toml(fs, f"{src}/common/common.toml"),
         "storage": _read_toml(fs, f"{src}/common/storage.toml"),
     }
-    _write_json(fs, f"{dst}/scm/mononoke/repos/tiers/{tier}_manifest", manifest)
+    _write_json(
+        fs,
+        f"{dst}/scm/mononoke/repos/tiers/{tier}_manifest",
+        {
+            **manifest,
+            "repos": [
+                {key: value for key, value in entry.items() if key != "loading_profile"}
+                for entry in entries
+            ],
+        },
+    )
 
     # The same repos as a deployment, `scm/mononoke/deployments/<tier>`, in
     # which every service sees the tier: a program run with `--deployment
@@ -1706,18 +1776,17 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
         "services": {
             str(service): {"legacy_tier": tier} for service in MONONOKE_SERVICES
         },
-        "service_groups": {tier: MONONOKE_SERVICES},
         "repos": [
             {
                 "repo_name": entry["repo_name"],
                 "repo_id": entry["repo_id"],
                 "spec_path": entry["config_path"].removeprefix("scm/mononoke/repos/"),
-                "is_deep_sharded": entry["is_deep_sharded"],
-                "service_groups": [tier],
+                "loading_profile": entry["loading_profile"],
                 **({"enabled": False} if "enabled" in entry else {}),
             }
             for entry in entries
         ],
+        "loading_profiles": profiles,
     }
     presets_path = f"{src}/common/presets.toml"
     if fs.exists(presets_path):

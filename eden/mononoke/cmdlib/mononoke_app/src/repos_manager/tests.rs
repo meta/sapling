@@ -729,10 +729,11 @@ fn test_no_lazy_loading_config_is_eager() {
     let repo_config = repo_config_with(None);
 
     assert!(!lazy_for_service(
+        None,
         &repo_config,
         Some(ShardedService::MononokeGitServer)
     ));
-    assert!(!lazy_for_service(&repo_config, None));
+    assert!(!lazy_for_service(None, &repo_config, None));
 }
 
 #[mononoke::test]
@@ -743,16 +744,18 @@ fn test_lazy_only_for_the_service_it_names() {
     }));
 
     assert!(lazy_for_service(
+        None,
         &repo_config,
         Some(ShardedService::MononokeGitServer)
     ));
     // A service with no entry has no opinion, which is eager rather than
     // inheriting the answer given to another service.
     assert!(!lazy_for_service(
+        None,
         &repo_config,
         Some(ShardedService::SourceControlService)
     ));
-    assert!(!lazy_for_service(&repo_config, None));
+    assert!(!lazy_for_service(None, &repo_config, None));
 }
 
 #[mononoke::test]
@@ -763,10 +766,11 @@ fn test_explicit_false_is_eager() {
     }));
 
     assert!(!lazy_for_service(
+        None,
         &repo_config,
         Some(ShardedService::MononokeGitServer)
     ));
-    assert!(!lazy_for_service(&repo_config, None));
+    assert!(!lazy_for_service(None, &repo_config, None));
 }
 
 #[mononoke::test]
@@ -778,8 +782,26 @@ fn test_unsharded_is_independent_of_the_sharded_map() {
 
     // A task with no service identity reads `unsharded` and nothing else, so
     // an eager sharded entry does not hold it back.
-    assert!(lazy_for_service(&repo_config, None));
+    assert!(lazy_for_service(None, &repo_config, None));
     assert!(!lazy_for_service(
+        None,
+        &repo_config,
+        Some(ShardedService::MononokeGitServer)
+    ));
+}
+
+#[mononoke::test]
+fn test_manifest_entry_decides_over_the_config() {
+    let repo_config = repo_config_with(Some(LazyLoadingConfig {
+        sharded: HashMap::from([(ShardedService::MononokeGitServer, true)]),
+        unsharded: false,
+    }));
+
+    // A deployment's service view says for every task of the service, with
+    // or without ShardManager, whatever the repo's config says.
+    assert!(lazy_for_service(Some(true), &repo_config, None));
+    assert!(!lazy_for_service(
+        Some(false),
         &repo_config,
         Some(ShardedService::MononokeGitServer)
     ));

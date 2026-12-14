@@ -39,6 +39,7 @@ pub use crate::deployment::DeploymentLocation;
 pub use crate::deployment::ServiceManifest;
 pub use crate::deployment::ServiceView;
 pub use crate::deployment::deployment_config_handle;
+pub use crate::deployment::repo_profile;
 pub use crate::deployment::repo_services;
 pub use crate::deployment::service_view;
 pub use crate::errors::ConfigurationError;

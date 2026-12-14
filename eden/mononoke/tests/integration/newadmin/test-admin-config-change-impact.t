@@ -77,7 +77,7 @@ edited copies of the deployment with the unedited one:
   COMMAND: 1 of 1 repos change, 0 added, 0 removed
     changed repo
       storage.metadata.local.local_db_path: "$TESTTMP/monsql" -> "/elsewhere"
-  $ jq '.repos[0].is_deep_sharded = true' "$DEPLOYMENTS/test" > "$CANDIDATES/entry"
+  $ jq '.loading_profiles.deep = (.loading_profiles[.repos[0].loading_profile] | .deep_sharded = .services) | .repos[0].loading_profile = "deep"' "$DEPLOYMENTS/test" > "$CANDIDATES/entry"
   $ mononoke_admin_with --deployment entry config change-impact --candidate-local-configerator-path "$CANDIDATE" --diff
   COMMAND: 1 of 1 repos change, 0 added, 0 removed
     changed repo

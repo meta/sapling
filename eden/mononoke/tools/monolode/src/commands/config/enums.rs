@@ -122,8 +122,9 @@ impl EnumSlots {
     pub(super) fn deployment() -> Self {
         let mut slots = vec![
             Slot::new::<MononokeService>("services.*", Position::Key),
-            Slot::new::<MononokeService>("service_groups.*.*", Position::Value),
-            Slot::new::<MononokeService>("repos.*.services.*", Position::Key),
+            Slot::new::<MononokeService>("loading_profiles.*.services.*", Position::Value),
+            Slot::new::<MononokeService>("loading_profiles.*.deep_sharded.*", Position::Value),
+            Slot::new::<MononokeService>("loading_profiles.*.lazy_loading.*", Position::Value),
             Slot::new::<RawP4ReadFrom>("p4_servers.*.mirror.read_from", Position::Value),
         ];
         slots.extend(repo_config_slots("presets.*"));
@@ -226,7 +227,7 @@ mod tests {
     fn names_values_and_keys() {
         let deployment = EnumSlots::deployment();
         assert_eq!(
-            deployment.value_name(&parts("service_groups.local.0"), &json!(3)),
+            deployment.value_name(&parts("loading_profiles.local.services.0"), &json!(3)),
             Some("SCS_SERVER")
         );
         assert_eq!(
@@ -284,7 +285,7 @@ mod tests {
         );
         let mut value = json!(["COMMAND", "SCS_SERVER"]);
         deployment
-            .names_to_numbers(&mut parts("service_groups.local"), &mut value)
+            .names_to_numbers(&mut parts("loading_profiles.local.services"), &mut value)
             .expect("known names");
         assert_eq!(value, json!([1, 3]));
 

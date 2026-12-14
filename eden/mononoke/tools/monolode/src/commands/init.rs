@@ -379,7 +379,7 @@ fn write_config(dir: &Path, deployment: &str) -> Result<()> {
     let cfgr = dir.join("configerator");
     let deployment_config = config::empty_deployment(dir, deployment);
     config::validate(&deployment_config, &[])?;
-    config::write_json_atomic(
+    config::write_deployment(
         &config::deployment_path(&dir.join("config"), deployment),
         &deployment_config,
     )?;
