@@ -384,8 +384,12 @@ def mononoke(args: List[str], stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
         bind_addr,
         "--bound-address-file",
         mononoke_server_addr_file,
-        "--config-tier",
-        MONONOKE_TEST_TIER,
+        # A server can load the test tier rendered as a deployment instead.
+        *(
+            ["--deployment", deployment]
+            if (deployment := env.getenv("MONONOKE_DEPLOYMENT"))
+            else ["--config-tier", MONONOKE_TEST_TIER]
+        ),
         "--no-default-scuba-dataset",
         "--tracing-test-format",
         "--with-dynamic-observability=true",
@@ -1111,6 +1115,21 @@ RAW_SHARDED_SERVICES = {
     "DIFF_SERVICE": 18,
 }
 
+# `MononokeService` values (repos.thrift) by name.
+MONONOKE_SERVICE_IDS = {
+    "SLAPI_SERVER": 2,
+    "SCS_SERVER": 3,
+    "GIT_SERVER": 4,
+    "LFS_SERVER": 5,
+    "LAND_SERVICE": 7,
+    "DERIVED_DATA_SERVICE": 9,
+    "BOOKMARK_SERVICE": 10,
+    "DIFF_SERVICE": 11,
+    "DERIVATION_WORKER": 12,
+    "ASYNC_REQUESTS_WORKER": 16,
+    "BACKFILL_WORKER": 19,
+}
+
 
 def setup_mononoke_repo_config(
     args: List[str],
@@ -1222,6 +1241,20 @@ hipster_acl="{env.getenv("ACL_NAME", "default")}"
         # An inline table, so that later top-level keys stay top-level.
         append_config(
             f"deep_sharding_config = {{ status = {{ {', '.join(status)} }} }}"
+        )
+
+    # Services, named as in `MononokeService`, that deep-shard the repo, in the
+    # per-service form a deployment resolves into a loading profile.
+    if deep_sharded_for := env.getenv("DEEP_SHARDED_FOR"):
+        services = []
+        for service in deep_sharded_for.split():
+            if service not in MONONOKE_SERVICE_IDS:
+                stderr.write(f"Unknown service {service}\n".encode())
+                return 1
+            services.append(f'"{MONONOKE_SERVICE_IDS[service]}" = true')
+        append_config(
+            "loading_config = { deep_sharded = { per_service = { services = "
+            + f"{{ {', '.join(services)} }} }} }} }}"
         )
 
     if env.getenv("COMMIT_IDENTITY_SCHEME"):
@@ -1633,24 +1666,69 @@ def _read_toml(fs: ShellFS, path: str) -> dict:
         return tomllib.loads(f.read().decode())
 
 
-def _loading_profile(repo_config: dict) -> dict:
-    """The services that serve the repo, and those of them that deep-shard it or
-    load it lazily, as configerator's deployment generator resolves its old
-    loading maps (repos/common/loading_profiles.cinc). The test tier lists every
-    repo, so every service serves it."""
+LOADING_FIELDS = ("deep_sharded", "lazy_loading")
+
+
+def _loading_profile(repo_config: dict, preset: Union[dict, None]) -> dict:
+    """The services that serve the repo, and those of them that deep-shard it
+    or load it lazily, as configerator's deployment generator resolves its spec
+    over its preset, or else its old loading maps
+    (repos/common/loading_profiles.cinc). The test tier lists every repo, so a
+    service `served` sets no value for serves the repo."""
+
+    def layered(base, layer):
+        if layer is None or base is None:
+            return base if layer is None else layer
+        if "per_service" in base and "per_service" in layer:
+            under, over = base["per_service"], layer["per_service"]
+            others = over.get("others", under.get("others"))
+            merged = {
+                "services": {**under.get("services", {}), **over.get("services", {})}
+            }
+            if others is not None:
+                merged["others"] = others
+            return {"per_service": merged}
+        return layer
+
+    def on(setting, service, default=False):
+        if setting is None:
+            return default
+        if "all" in setting:
+            return setting["all"]
+        values = setting["per_service"]
+        services = values.get("services", {})
+        if str(service) in services:
+            return services[str(service)]
+        return values.get("others", default)
 
     def named(names: dict) -> List[int]:
-        on = {int(name) for name, value in names.items() if value}
-        return [s for s in MONONOKE_SERVICES if SHARDED_NAMES.get(s) in on]
+        turned_on = {int(name) for name, value in names.items() if value}
+        return [s for s in services if SHARDED_NAMES.get(s) in turned_on]
 
+    under = (preset or {}).get("loading_config")
+    over = repo_config.get("loading_config")
+    served = layered((under or {}).get("served"), (over or {}).get("served"))
+    services = [s for s in MONONOKE_SERVICES if on(served, s, True)]
+    if under is None and over is None:
+        return {
+            "services": services,
+            "deep_sharded": named(
+                repo_config.get("deep_sharding_config", {}).get("status", {})
+            ),
+            "lazy_loading": named(
+                repo_config.get("lazy_loading_config", {}).get("sharded", {})
+            ),
+        }
     return {
-        "services": MONONOKE_SERVICES,
-        "deep_sharded": named(
-            repo_config.get("deep_sharding_config", {}).get("status", {})
-        ),
-        "lazy_loading": named(
-            repo_config.get("lazy_loading_config", {}).get("sharded", {})
-        ),
+        "services": services,
+        **{
+            field: [
+                s
+                for s in services
+                if on(layered((under or {}).get(field), (over or {}).get(field)), s)
+            ]
+            for field in LOADING_FIELDS
+        },
     }
 
 
@@ -1700,6 +1778,8 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
     if not fs.exists(src) or not dst:
         return 0
     tier = MONONOKE_TEST_TIER
+    presets_path = f"{src}/common/presets.toml"
+    presets = _read_toml(fs, presets_path) if fs.exists(presets_path) else {}
 
     entries = []
     profiles = {}
@@ -1745,7 +1825,8 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
                 repo_config.get("deep_sharding_config", {}).get("status", {}).values()
             ),
         }
-        profile = _loading_profile(repo_config)
+        profile = _loading_profile(repo_config, presets.get(spec.get("preset")))
+        entry["is_deep_sharded"] = bool(profile["deep_sharded"])
         entry["loading_profile"] = _loading_profile_key(profile)
         profiles[entry["loading_profile"]] = profile
         # As configerator generates them, entries record only a disabled repo.
@@ -1791,9 +1872,8 @@ def render_mononoke_config(stderr: BinaryIO, fs: ShellFS, env: Env) -> int:
         ],
         "loading_profiles": profiles,
     }
-    presets_path = f"{src}/common/presets.toml"
-    if fs.exists(presets_path):
-        deployment["presets"] = _read_toml(fs, presets_path)
+    if presets:
+        deployment["presets"] = presets
     _write_json(fs, f"{dst}/scm/mononoke/deployments/{tier}", deployment)
     return 0
 
