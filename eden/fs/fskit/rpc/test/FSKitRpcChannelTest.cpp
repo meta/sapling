@@ -235,14 +235,6 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return contents_;
   }
 
-  ImmediateFuture<folly::Unit>
-  fsync(InodeNumber ino, bool, const ObjectFetchContextPtr&) override {
-    if (ino != InodeNumber{42}) {
-      throw std::system_error(ENOENT, std::generic_category());
-    }
-    return folly::unit;
-  }
-
   ImmediateFuture<CreateRes> create(
       InodeNumber parent,
       PathComponent,
@@ -2694,18 +2686,6 @@ TEST_F(FSKitRpcChannelTest, fileDataOperationsReturnPostAttributes) {
   ASSERT_TRUE(attrlessResponse.ParseFromString(attrlessFrame.payload));
   EXPECT_EQ("byelo", attrlessFrame.raw);
   EXPECT_FALSE(attrlessResponse.has_attributes());
-
-  fskit::rpc::v1::FsyncRequest fsyncRequest;
-  fsyncRequest.set_inode(42);
-  fsyncRequest.set_data_only(true);
-  writeAll(
-      clientSocket_.fd(),
-      makeFrame(
-          fskit::rpc::Opcode::Fsync, 14, fsyncRequest.SerializeAsString()));
-  auto fsyncFrame = readResponse(clientSocket_.fd());
-  ASSERT_EQ(0, fsyncFrame.header.error);
-  fskit::rpc::v1::FsyncResponse fsyncResponse;
-  ASSERT_TRUE(fsyncResponse.ParseFromString(fsyncFrame.payload));
 }
 
 TEST_F(FSKitRpcChannelTest, largeWriteSentInPiecesReachesTheDispatcherIntact) {

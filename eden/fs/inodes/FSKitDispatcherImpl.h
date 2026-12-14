@@ -57,11 +57,6 @@ class FSKitDispatcherImpl final : public FSKitDispatcher {
       FileOffset offset,
       const ObjectFetchContextPtr& context) override;
 
-  ImmediateFuture<folly::Unit> fsync(
-      InodeNumber ino,
-      bool datasync,
-      const ObjectFetchContextPtr& context) override;
-
   ImmediateFuture<CreateRes> create(
       InodeNumber dir,
       PathComponent name,

@@ -111,11 +111,6 @@ class FSKitDispatcher {
       FileOffset offset,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual ImmediateFuture<folly::Unit> fsync(
-      InodeNumber ino,
-      bool datasync,
-      const ObjectFetchContextPtr& context) = 0;
-
   /**
    * The result of an entry-creating operation. The new child has one fs
    * refcount already taken. `parent` has the attributes of the directory,

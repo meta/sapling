@@ -167,7 +167,6 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   ImmediateFuture<Reply> handleReadLink(Request& request);
   ImmediateFuture<Reply> handleRead(Request& request);
   ImmediateFuture<Reply> handleWrite(Request& request);
-  ImmediateFuture<Reply> handleFsync(const Request& request);
   ImmediateFuture<Reply> handleCreate(const Request& request);
   ImmediateFuture<Reply> handleMkdir(const Request& request);
   ImmediateFuture<Reply> handleSymlink(const Request& request);

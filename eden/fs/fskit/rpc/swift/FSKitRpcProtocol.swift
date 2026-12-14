@@ -37,7 +37,6 @@ public enum FSKitRpcOpcode: UInt16 {
   case readLink = 20
   case read = 21
   case write = 22
-  case fsync = 23
   case create = 30
   case mkdir = 31
   case symlink = 32

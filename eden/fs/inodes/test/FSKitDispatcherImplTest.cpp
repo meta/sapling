@@ -544,9 +544,6 @@ TEST_F(FSKitDispatcherTest, createWriteReadUnlink) {
       dispatcher_->write(ino, folly::IOBuf::copyBuffer("abc"), 0, context_));
   EXPECT_EQ(3, written);
 
-  get(dispatcher_->fsync(ino, false, context_));
-  get(dispatcher_->fsync(ino, true, context_));
-
   auto res = get(dispatcher_->read(ino, 4096, 0, context_));
   EXPECT_EQ("abc", res.data->moveToFbString().toStdString());
 

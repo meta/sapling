@@ -50,7 +50,6 @@ enum class Opcode : uint16_t {
   ReadLink = 20,
   Read = 21,
   Write = 22,
-  Fsync = 23,
   Create = 30,
   Mkdir = 31,
   Symlink = 32,

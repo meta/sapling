@@ -174,13 +174,6 @@ message WriteResponse {
   Attributes attributes = 2;
 }
 
-message FsyncRequest {
-  uint64 inode = 1;
-  bool data_only = 2;
-}
-
-message FsyncResponse {}
-
 message CreateRequest {
   uint64 parent_inode = 1;
   bytes name = 2;

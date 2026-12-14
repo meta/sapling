@@ -90,8 +90,6 @@ std::string_view opcodeName(fskit::rpc::Opcode opcode) {
       return "fskit_read";
     case fskit::rpc::Opcode::Write:
       return "fskit_write";
-    case fskit::rpc::Opcode::Fsync:
-      return "fskit_fsync";
     case fskit::rpc::Opcode::Create:
       return "fskit_create";
     case fskit::rpc::Opcode::Mkdir:
@@ -598,7 +596,6 @@ bool returnsReply(fskit::rpc::Opcode opcode) {
     case fskit::rpc::Opcode::ReadLink:
     case fskit::rpc::Opcode::Read:
     case fskit::rpc::Opcode::Write:
-    case fskit::rpc::Opcode::Fsync:
     case fskit::rpc::Opcode::Create:
     case fskit::rpc::Opcode::Mkdir:
     case fskit::rpc::Opcode::Symlink:
@@ -1425,8 +1422,6 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleOperation(
       return handleRead(request);
     case fskit::rpc::Opcode::Write:
       return handleWrite(request);
-    case fskit::rpc::Opcode::Fsync:
-      return handleFsync(request);
     case fskit::rpc::Opcode::Create:
       return handleCreate(request);
     case fskit::rpc::Opcode::Mkdir:
@@ -1813,19 +1808,6 @@ ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleWrite(
               *response.mutable_attributes() = makeAttributes(attributes);
               return Reply{.payload = response.SerializeAsString()};
             });
-      });
-}
-
-ImmediateFuture<FSKitRpcChannel::Reply> FSKitRpcChannel::handleFsync(
-    const Request& request) {
-  const auto message =
-      parseMessage<fskit::rpc::v1::FsyncRequest>(request.payload);
-  const auto inode = requireInode(message.inode());
-  return dispatcher_->fsync(inode, message.data_only(), request.context)
-      .thenValue([](folly::Unit) {
-        // The extension discards post-fsync attributes, so none are fetched.
-        return Reply{
-            .payload = fskit::rpc::v1::FsyncResponse{}.SerializeAsString()};
       });
 }
 

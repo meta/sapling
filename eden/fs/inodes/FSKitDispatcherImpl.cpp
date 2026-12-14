@@ -405,15 +405,6 @@ ImmediateFuture<size_t> FSKitDispatcherImpl::write(
       });
 }
 
-ImmediateFuture<folly::Unit> FSKitDispatcherImpl::fsync(
-    InodeNumber ino,
-    bool datasync,
-    const ObjectFetchContextPtr& context) {
-  return inodeMap_->lookupFileInode(ino, context)
-      .thenValue(
-          [datasync](FileInodePtr inode) { return inode->fsync(datasync); });
-}
-
 ImmediateFuture<FSKitDispatcher::CreateRes> FSKitDispatcherImpl::create(
     InodeNumber dir,
     PathComponent name,

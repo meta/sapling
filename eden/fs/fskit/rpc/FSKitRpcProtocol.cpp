@@ -47,7 +47,6 @@ bool isValidOpcode(uint16_t opcode) {
     case Opcode::ReadLink:
     case Opcode::Read:
     case Opcode::Write:
-    case Opcode::Fsync:
     case Opcode::Create:
     case Opcode::Mkdir:
     case Opcode::Symlink:
