@@ -152,12 +152,15 @@ therefore keep the original child on P rather than replay it onto partial C.
 
 A fresh receiver that pulls the canonical final child as well has the full
 stack. It is a control for the absent-canonical case, not a client-side fix.
+The pull leaves P hidden, as its split successors are visible; unhiding it
+lets the bulk obsolete check see it.
 
   $ cd "$TESTTMP"
   $ sl clone -q mono:repo canonical-receiver --noupdate
   $ cd canonical-receiver
   $ sl debugchangelog --migrate lazy
   $ sl pull -q -r "$P" -r "$S"
+  $ sl unhide -q "$P"
   $ sl debugpython -- "$TESTTMP/read-state.py" "$TESTTMP/marks.json"
   local P/C/S: True True True
   member split entry: :s split preds=:p split=:c,:d

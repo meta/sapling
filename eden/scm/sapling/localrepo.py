@@ -959,6 +959,7 @@ class localrepository:
         visible=True,
         remotebookmarks=None,
         force=False,
+        hideobsolete=False,
     ):
         """Pull specified revisions and remote bookmarks.
 
@@ -973,6 +974,9 @@ class localrepository:
         commit hashes will not be visible, although bookmarks are still updated.
 
         - force=true allows pulling unrelated heads (i.e. empty common)
+
+        - hideobsolete=True leaves pulled commits hidden when their newer
+        versions are visible (see rewriteutil.showpulled).
 
         If a remote bookmark no longer exists on the server-side, it will be
         removed.
@@ -1001,7 +1005,9 @@ class localrepository:
                     ctx = self[n]
                     if ctx.phase() == phases.secret:
                         nodes.append(ctx.node())
-                if nodes:
+                if hideobsolete:
+                    rewriteutil.showpulled(self, nodes)
+                elif nodes:
                     visibility.add(self, nodes)
             return
 
@@ -1252,7 +1258,9 @@ class localrepository:
                 if self.ui.configbool("experimental", "narrow-heads"):
                     nondraftheads = self.heads(includepublic=True, includedraft=False)
                     heads = sorted(set(heads) - set(nondraftheads))
-                if heads:
+                if hideobsolete:
+                    rewriteutil.showpulled(self, heads)
+                elif heads:
                     visibility.add(self, heads)
 
     def conn(self, source="default", **opts):

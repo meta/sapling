@@ -116,6 +116,7 @@ Test how they are propagated to client 2
   DEBUG pull::httphashlookup: edenapi hash lookups: ['88be7633b9a1204e3f5746bb619e8acacf4bb742']
   DEBUG pull::httpgraph: edenapi fetched 1 graph nodes
   DEBUG pull::httpgraph: edenapi fetched graph with known 1 draft commits
+  $ hg unhide 88be7633b9a1
   $ smartlog
   x  88be7633b9a1 'A' (Rewritten using metaedit into 7dfd038512d1)
   │

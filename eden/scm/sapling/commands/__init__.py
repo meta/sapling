@@ -4890,6 +4890,7 @@ def _newpull(ui, repo, source, **opts):
         headnames=revs,
         quiet=False,
         force=opts.get("force"),
+        hideobsolete=True,
     )
     newlen = len(repo)
 

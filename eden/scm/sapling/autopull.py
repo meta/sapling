@@ -90,6 +90,7 @@ class pullattempt:
                 headnodes=self.headnodes,
                 headnames=self.headnames,
                 visible=visible,
+                hideobsolete=True,
             )
         except Exception as ex:
             repo.ui.status_err(_("pull failed: %s\n") % ex)

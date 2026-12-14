@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 from bindings import agentdetect
 
-from . import error, extensions, hintutil, mutation, node, slacl
+from . import error, extensions, hintutil, mutation, node, slacl, visibility
 from .i18n import _
 from .node import short
 
@@ -153,16 +153,8 @@ def _checkobsolete(
             continue
         fates = mutation.fate(repo, ctx.node())
         # After every successor lands, working on top of the old draft is a
-        # routine post-land state rather than new divergence. A fate with no
-        # successors (e.g. a prune) is not "landed", so it does not qualify.
-        if (
-            allow_public_successors
-            and fates
-            and all(
-                successors and all(ispublic(successor) for successor in successors)
-                for successors, _operation in fates
-            )
-        ):
+        # routine post-land state rather than new divergence.
+        if allow_public_successors and _landed(fates, ispublic):
             continue
         obsolete.append((ctx, fates))
     if not obsolete:
@@ -172,11 +164,7 @@ def _checkobsolete(
         message = _("changing an old version of a commit will diverge your stack")
     details = []
     for ctx, fates in obsolete:
-        for successors, operation in fates:
-            successor_ids = ", ".join(short(successor) for successor in successors)
-            details.append(
-                "- %s -> %s (%s)" % (short(ctx.node()), successor_ids, operation)
-            )
+        details.extend(_fatelines(ctx.node(), fates))
         if not fates:
             details.append("- %s is obsolete" % short(ctx.node()))
     if details:
@@ -203,6 +191,103 @@ def _checkobsolete(
 
     repo.ui.metrics.inc(actormetric(prefix, "warned"), 1)
     return [ctx for ctx, _fates in obsolete]
+
+
+def _landed(fates, ispublic):
+    """Return whether every newer version in ``fates`` has landed."""
+    return bool(fates) and all(
+        all(ispublic(successor) for successor in successors)
+        for successors, _operation in fates
+    )
+
+
+def _fatelines(n, fates):
+    """Return a line per fate of ``n``, naming its newer versions."""
+    return [
+        "- %s -> %s (%s)"
+        % (
+            short(n),
+            ", ".join(short(successor) for successor in successors),
+            operation,
+        )
+        for successors, operation in fates
+    ]
+
+
+def _oldversions(repo, nodes):
+    """Return ``(node, fates)`` for each of ``nodes`` that has a visible newer
+    version, unless all its newer versions have landed."""
+    ispublic = mutation.getispublicfunc(repo)
+    old = []
+    for n in nodes:
+        fates = mutation.fate(repo, n)
+        if fates and not _landed(fates, ispublic):
+            old.append((n, fates))
+    return old
+
+
+def showpulled(repo, nodes):
+    """Make the pulled ``nodes`` visible, leaving old versions hidden.
+
+    A pulled commit whose newer version is visible stays hidden: making it
+    visible would bring an old version back into the stack, and Commit Cloud
+    would spread it to every machine. It stays available by hash, and
+    '@prog@ unhide' shows it. Commits whose newer versions have all landed are
+    made visible, as '@prog@ goto' allows.
+    """
+    if not nodes:
+        return
+    if (
+        not mutation.enabled(repo)
+        # developer config: pull.hide-obsolete
+        or not repo.ui.configbool("pull", "hide-obsolete", True)
+        or repo.ui.plain()
+        or mutation.allow_divergence(repo.ui)
+    ):
+        visibility.add(repo, nodes)
+        return
+
+    pulled = set(repo.nodes("%ln & hidden()", nodes))
+    # Showing a pulled commit also shows its hidden ancestors. An old version
+    # whose newer version is among them is checked once the newer version is
+    # visible.
+    toshow = set(repo.nodes("(::%ln) & hidden()", pulled))
+    older = {
+        n
+        for n in pulled
+        if any(
+            successor in toshow
+            for successor in mutation.allsuccessors(repo, [n], startdepth=1)
+        )
+    }
+    # A complete obsolete cache covers only visible commits, so it would report
+    # a hidden commit as current.
+    mutation.clearobsoletecache(repo)
+    old = []
+    for batch in (
+        [n for n in nodes if n not in older],
+        [n for n in nodes if n in older],
+    ):
+        if not batch:
+            continue
+        found = _oldversions(repo, repo.nodes("%ln & hidden()", batch))
+        old.extend(found)
+        oldnodes = {n for n, _fates in found}
+        shown = [n for n in batch if n not in oldnodes]
+        if shown:
+            visibility.add(repo, shown)
+    if not old:
+        return
+
+    repo.ui.metrics.inc(actormetric("pull.obsolete.", "hidden"), len(old))
+    repo.ui.status_err(
+        _("left old versions of commits hidden, as their newer versions are visible:\n")
+        + "".join(line + "\n" for n, fates in old for line in _fatelines(n, fates))
+        + _(
+            "(use the newer versions, or run '@prog@ unhide %s' to show the old ones)\n"
+        )
+        % " ".join(sorted(short(n) for n, _fates in old))
+    )
 
 
 def restackdescendants(ui, repo, oldnode, descendants, source) -> None:
