@@ -30,7 +30,6 @@ use source_control as thrift;
 use tracing::warn;
 
 use crate::async_requests::enqueue;
-use crate::async_requests::poll;
 use crate::from_request::FromRequest;
 use crate::source_control_impl::SourceControlServiceImpl;
 
@@ -222,7 +221,8 @@ impl SourceControlServiceImpl {
         token: thrift::MegarepoAddTargetToken,
     ) -> Result<thrift::MegarepoAddTargetPollResponse, scs_errors::ServiceError> {
         let token = MegarepoAddTargetToken(token);
-        poll::<MegarepoAddTargetToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<MegarepoAddTargetToken>(&ctx, token)
+            .await
     }
 
     pub(crate) async fn megarepo_add_branching_sync_target(
@@ -248,7 +248,8 @@ impl SourceControlServiceImpl {
         token: thrift::MegarepoAddBranchingTargetToken,
     ) -> Result<thrift::MegarepoAddBranchingTargetPollResponse, scs_errors::ServiceError> {
         let token = MegarepoAddBranchingTargetToken(token);
-        poll::<MegarepoAddBranchingTargetToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<MegarepoAddBranchingTargetToken>(&ctx, token)
+            .await
     }
 
     pub(crate) async fn megarepo_change_target_config(
@@ -274,7 +275,8 @@ impl SourceControlServiceImpl {
         token: thrift::MegarepoChangeConfigToken,
     ) -> Result<thrift::MegarepoChangeTargetConfigPollResponse, scs_errors::ServiceError> {
         let token = MegarepoChangeTargetConfigToken(token);
-        poll::<MegarepoChangeTargetConfigToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<MegarepoChangeTargetConfigToken>(&ctx, token)
+            .await
     }
 
     pub(crate) async fn megarepo_sync_changeset(
@@ -300,7 +302,8 @@ impl SourceControlServiceImpl {
         token: thrift::MegarepoSyncChangesetToken,
     ) -> Result<thrift::MegarepoSyncChangesetPollResponse, scs_errors::ServiceError> {
         let token = MegarepoSyncChangesetToken(token);
-        poll::<MegarepoSyncChangesetToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<MegarepoSyncChangesetToken>(&ctx, token)
+            .await
     }
 
     pub(crate) async fn megarepo_remerge_source(
@@ -326,7 +329,8 @@ impl SourceControlServiceImpl {
         token: thrift::MegarepoRemergeSourceToken,
     ) -> Result<thrift::MegarepoRemergeSourcePollResponse, scs_errors::ServiceError> {
         let token = MegarepoRemergeSourceToken(token);
-        poll::<MegarepoRemergeSourceToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<MegarepoRemergeSourceToken>(&ctx, token)
+            .await
     }
 }
 

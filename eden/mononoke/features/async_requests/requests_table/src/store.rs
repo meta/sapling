@@ -1727,6 +1727,21 @@ impl LongRunningRequestsQueue for SqlLongRunningRequestsQueue {
         self.get_request_entry_by_id(ctx, id).await
     }
 
+    async fn get_request_entry(
+        &self,
+        ctx: &CoreContext,
+        req_id: &RequestId,
+    ) -> Result<Option<LongRunningRequestEntry>> {
+        let rows = GetRequest::query(
+            &self.connections.read_master_connection,
+            ctx.sql_query_telemetry(),
+            &req_id.0,
+            &req_id.1,
+        )
+        .await?;
+        Ok(rows.into_iter().next().map(row_to_entry))
+    }
+
     async fn mark_in_progress(
         &self,
         ctx: &CoreContext,

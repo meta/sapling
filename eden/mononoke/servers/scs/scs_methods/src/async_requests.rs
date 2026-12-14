@@ -14,6 +14,9 @@ use async_requests::types::ThriftParams;
 use async_requests::types::Token;
 use context::CoreContext;
 use mononoke_api::RepositoryId;
+use source_control as thrift;
+
+use crate::source_control_impl::SourceControlServiceImpl;
 
 fn async_requests_disabled() -> scs_errors::ServiceError {
     scs_errors::internal_error(
@@ -40,21 +43,47 @@ pub(crate) async fn enqueue<P: ThriftParams>(
     }
 }
 
-pub(crate) async fn poll<T: Token>(
-    ctx: &CoreContext,
-    queue: &Option<Arc<AsyncMethodRequestQueue>>,
-    token: T,
-) -> Result<<T::R as Request>::PollResponse, scs_errors::ServiceError> {
-    match queue {
-        Some(queue) => match queue.poll(ctx, token).await {
-            Ok(res) => Ok(res),
-            Err(e) => match e {
-                PollError::Poll(err) => {
-                    Err(scs_errors::poll_error(format!("Failed to poll the results: {err}")).into())
-                }
-                PollError::Fatal(err) => Err(err.into()),
+impl SourceControlServiceImpl {
+    /// Poll for the result of an async request. Polling returns the result
+    /// and marks the request as polled, so the caller must first be able to
+    /// open the repo the request was enqueued for.
+    pub(crate) async fn poll_async_request<T: Token>(
+        &self,
+        ctx: &CoreContext,
+        token: T,
+    ) -> Result<<T::R as Request>::PollResponse, scs_errors::ServiceError> {
+        let queue = self
+            .async_requests_queue
+            .as_ref()
+            .ok_or_else(async_requests_disabled)?;
+
+        let repo_id = queue
+            .request_repo_id(ctx, &token)
+            .await
+            .map_err(poll_error)?
+            .ok_or_else(|| scs_errors::internal_error("async request has no repo"))?;
+        let (repo_name, _) = self
+            .configs
+            .get_or_load_repo_config_by_id(repo_id.id())
+            .map_err(|_| scs_errors::repo_not_found(repo_id.to_string()))?;
+        self.repo(
+            ctx.clone(),
+            &thrift::RepoSpecifier {
+                name: repo_name,
+                ..Default::default()
             },
-        },
-        None => Err(async_requests_disabled()),
+        )
+        .await?;
+
+        queue.poll(ctx, token).await.map_err(poll_error)
+    }
+}
+
+fn poll_error(err: PollError) -> scs_errors::ServiceError {
+    match err {
+        PollError::Poll(err) => {
+            scs_errors::poll_error(format!("Failed to poll the results: {err}")).into()
+        }
+        PollError::Fatal(err) => err.into(),
     }
 }

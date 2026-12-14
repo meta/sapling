@@ -32,6 +32,10 @@ pub(super) struct CommandArgs {
 
     #[clap(flatten)]
     sparse_profiles_args: SparseProfilesArgs,
+
+    /// Poll the existing request with this token instead of starting one.
+    #[clap(long, hide = true)]
+    token: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -62,25 +66,33 @@ impl Render for SparseProfileSizeOutput {
 
 pub(super) async fn run(app: ScscApp, args: CommandArgs) -> Result<()> {
     let repo = args.repo_args.clone().into_repo_specifier();
-
-    let commit_id = args.commit_id_args.clone().into_commit_id();
-    let conn = app.get_connection(Some(&repo.name)).await?;
-    let commit_id = resolve_commit_id(&conn, &repo, &commit_id).await?;
-
     let profiles = args.sparse_profiles_args.clone().into_sparse_profiles();
 
-    let commit = thrift::CommitSpecifier {
-        repo: repo.clone(),
-        id: commit_id,
-        ..Default::default()
-    };
+    let token = match args.token {
+        Some(id) => thrift::CommitSparseProfileSizeToken {
+            target: profiles,
+            id,
+            ..Default::default()
+        },
+        None => {
+            let commit_id = args.commit_id_args.clone().into_commit_id();
+            let conn = app.get_connection(Some(&repo.name)).await?;
+            let commit_id = resolve_commit_id(&conn, &repo, &commit_id).await?;
 
-    let params = thrift::CommitSparseProfileSizeParamsV2 {
-        commit: commit.clone(),
-        profiles,
-        ..Default::default()
+            let commit = thrift::CommitSpecifier {
+                repo: repo.clone(),
+                id: commit_id,
+                ..Default::default()
+            };
+
+            let params = thrift::CommitSparseProfileSizeParamsV2 {
+                commit,
+                profiles,
+                ..Default::default()
+            };
+            conn.commit_sparse_profile_size_async(&params).await?
+        }
     };
-    let token = conn.commit_sparse_profile_size_async(&params).await?;
 
     let now = std::time::Instant::now();
     let response = loop {

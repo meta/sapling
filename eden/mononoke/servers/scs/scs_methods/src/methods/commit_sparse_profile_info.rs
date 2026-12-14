@@ -19,7 +19,6 @@ use mononoke_api::sparse_profile::get_profile_delta_size;
 use source_control as thrift;
 
 use crate::async_requests::enqueue;
-use crate::async_requests::poll;
 use crate::source_control_impl::SourceControlServiceImpl;
 
 impl SourceControlServiceImpl {
@@ -44,7 +43,8 @@ impl SourceControlServiceImpl {
         token: thrift::CommitSparseProfileSizeToken,
     ) -> Result<thrift::CommitSparseProfileSizePollResponse, scs_errors::ServiceError> {
         let token = CommitSparseProfileSizeToken(token);
-        poll::<CommitSparseProfileSizeToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<CommitSparseProfileSizeToken>(&ctx, token)
+            .await
     }
 
     pub(crate) async fn commit_sparse_profile_delta_async(
@@ -68,7 +68,8 @@ impl SourceControlServiceImpl {
         token: thrift::CommitSparseProfileDeltaToken,
     ) -> Result<thrift::CommitSparseProfileDeltaPollResponse, scs_errors::ServiceError> {
         let token = CommitSparseProfileDeltaToken(token);
-        poll::<CommitSparseProfileDeltaToken>(&ctx, &self.async_requests_queue, token).await
+        self.poll_async_request::<CommitSparseProfileDeltaToken>(&ctx, token)
+            .await
     }
 }
 

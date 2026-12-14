@@ -116,6 +116,14 @@ pub trait LongRunningRequestsQueue: Send + Sync {
         id: &RowId,
     ) -> Result<Option<LongRunningRequestEntry>>;
 
+    /// Get the request entry with this id and type. Reads from the primary,
+    /// so a request is found as soon as `add_request` has returned.
+    async fn get_request_entry(
+        &self,
+        ctx: &CoreContext,
+        req_id: &RequestId,
+    ) -> Result<Option<LongRunningRequestEntry>>;
+
     /// Get the full request object entry by id.
     /// Since this does not take `request_type`, it is
     /// mainly intended to be used in tests (`request_type`
