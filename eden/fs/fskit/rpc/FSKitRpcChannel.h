@@ -25,6 +25,7 @@
 #include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
 #include "eden/fs/inodes/FsChannel.h"
 #include "eden/fs/inodes/InodeNumber.h"
+#include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/utils/ProcessAccessLog.h"
 
 struct iovec;
@@ -106,6 +107,9 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
     fskit::rpc::FrameHeader header;
     std::vector<uint8_t> payload;
     std::vector<uint8_t> raw;
+    // What the request's handler fetches with; set before the handler runs.
+    // A handler may move it into the continuation that uses it last.
+    ObjectFetchContextPtr context;
   };
 
   // What a handler leaves for finishRequest() to send.
@@ -160,8 +164,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   ImmediateFuture<Reply> handleLookup(const Request& request);
   ImmediateFuture<Reply> handleVerifyRoot(const Request& request);
   ImmediateFuture<Reply> handleReadDirectory(const Request& request);
-  ImmediateFuture<Reply> handleReadLink(const Request& request);
-  ImmediateFuture<Reply> handleRead(const Request& request);
+  ImmediateFuture<Reply> handleReadLink(Request& request);
+  ImmediateFuture<Reply> handleRead(Request& request);
   ImmediateFuture<Reply> handleWrite(Request& request);
   ImmediateFuture<Reply> handleFsync(const Request& request);
   ImmediateFuture<Reply> handleCreate(const Request& request);

@@ -70,6 +70,7 @@ cpp_library(
         "//eden/common/utils:process_info_cache",
         "//eden/fs/fskit:dispatcher",
         "//eden/fs/inodes:inode_metadata",
+        "//eden/fs/inodes:request_context",
         "//eden/fs/takeover:takeover",
         "//eden/fs/telemetry:stats",
     ],
@@ -81,6 +82,7 @@ cpp_library(
         ":protocol",
         "//eden/fs/inodes:fs_channel",
         "//eden/fs/inodes:inode_number",
+        "//eden/fs/store:context",
         "//eden/fs/utils:process_access_log",
     ],
 )

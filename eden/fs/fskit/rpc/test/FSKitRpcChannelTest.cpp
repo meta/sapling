@@ -42,6 +42,8 @@
 #include "eden/fs/fskit/rpc/FSKitRpcChannel.h"
 #include "eden/fs/fskit/rpc/FSKitRpcProtocol.h"
 #include "eden/fs/inodes/InodeMetadata.h"
+#include "eden/fs/store/ImportPriority.h"
+#include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/takeover/TakeoverData.h"
 #include "eden/fs/telemetry/EdenStats.h"
 
@@ -81,8 +83,12 @@ class MetadataDispatcher final : public FSKitDispatcher {
 
   ImmediateFuture<struct stat> getattr(
       InodeNumber ino,
-      const ObjectFetchContextPtr& /*context*/) override {
+      const ObjectFetchContextPtr& context) override {
     std::unique_lock lock{mutex_};
+    getattrFetch_ = FetchInfo{
+        context->getCause(),
+        context->getPriority(),
+        std::string{context->getCauseDetail().value_or("")}};
     getattrThreads_.push_back(folly::getCurrentThreadName().value_or(""));
     if (ino == InodeNumber{kBlockedInode}) {
       blockedGetattrsCondition_.wait(
@@ -494,6 +500,18 @@ class MetadataDispatcher final : public FSKitDispatcher {
     return unlinks_;
   }
 
+  struct FetchInfo {
+    ObjectFetchContext::Cause cause;
+    ImportPriority priority;
+    std::string detail;
+  };
+
+  // What the last getattr() was asked to fetch with.
+  std::optional<FetchInfo> getattrFetch() {
+    std::lock_guard guard{mutex_};
+    return getattrFetch_;
+  }
+
   // The name of the thread that made each getattr() call, in order.
   std::vector<std::string> getattrThreads() {
     std::lock_guard guard{mutex_};
@@ -643,6 +661,7 @@ class MetadataDispatcher final : public FSKitDispatcher {
   ReaddirRes lastReaddirPage_{{}, 0, false};
   size_t lastReaddirPageSize_{0};
   std::mutex mutex_;
+  std::optional<FetchInfo> getattrFetch_;
   std::vector<std::string> getattrThreads_;
   std::condition_variable reclaimedCondition_;
   std::condition_variable blockedGetattrsCondition_;
@@ -1323,6 +1342,51 @@ TEST_F(FSKitRpcChannelTest, metadataOperationsAndBatchedReclaim) {
   EXPECT_TRUE(dispatcher_->waitForReclaim(42, 1));
 }
 
+TEST_F(FSKitRpcChannelTest, requestsFetchAsTheFileSystem) {
+  completeHello();
+  const auto expectFetch = [&](std::string_view detail) {
+    const auto fetch = dispatcher_->getattrFetch();
+    ASSERT_TRUE(fetch.has_value());
+    EXPECT_EQ(ObjectFetchContext::Cause::Fs, fetch->cause);
+    EXPECT_EQ(kDefaultFsImportPriority, fetch->priority);
+    EXPECT_EQ(detail, fetch->detail);
+  };
+
+  fskit::rpc::v1::GetAttributesRequest getattrRequest;
+  getattrRequest.set_inode(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes,
+          10,
+          getattrRequest.SerializeAsString()));
+  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  ASSERT_NO_FATAL_FAILURE(expectFetch("fskit_getattr"));
+
+  fskit::rpc::v1::ReadRequest readRequest;
+  readRequest.set_inode(42);
+  readRequest.set_size(5);
+  readRequest.set_requested_attributes(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(fskit::rpc::Opcode::Read, 11, readRequest.SerializeAsString()));
+  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  ASSERT_NO_FATAL_FAILURE(expectFetch("fskit_read"));
+
+  fskit::rpc::v1::WriteRequest writeRequest;
+  writeRequest.set_inode(42);
+  writeRequest.set_requested_attributes(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::Write,
+          12,
+          writeRequest.SerializeAsString(),
+          "bye"));
+  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  ASSERT_NO_FATAL_FAILURE(expectFetch("fskit_write"));
+}
+
 TEST_F(FSKitRpcChannelTest, lookupOfMissingNameRepliesEnoent) {
   completeHello();
 
@@ -1599,9 +1663,15 @@ TEST_F(FSKitRpcChannelTest, pendingReadLinkStatsAfterTheTarget) {
   // The getattr waits for the readlink.
   ASSERT_TRUE(dispatcher_->waitForPendingCalls(1));
   EXPECT_FALSE(dispatcher_->waitForPendingCalls(2, 250ms));
+  EXPECT_FALSE(dispatcher_->getattrFetch().has_value());
 
   dispatcher_->completePendingCall(0);
   ASSERT_TRUE(dispatcher_->waitForPendingCalls(2));
+  const auto fetch = dispatcher_->getattrFetch();
+  ASSERT_TRUE(fetch.has_value());
+  EXPECT_EQ(ObjectFetchContext::Cause::Fs, fetch->cause);
+  EXPECT_EQ(kDefaultFsImportPriority, fetch->priority);
+  EXPECT_EQ("fskit_readlink", fetch->detail);
   dispatcher_->completePendingCall(1);
 
   ASSERT_TRUE(isReadable(clientSocket_.fd(), 10s));
