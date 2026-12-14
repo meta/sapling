@@ -13,6 +13,14 @@ namespace facebook::eden {
 
 class EdenMount;
 class InodeMap;
+struct LinuxKernelVersion;
+
+/**
+ * Returns true if the given Linux kernel version has the FUSE regression
+ * (commit c9ba789dad15) where FUSE_NOTIFY_INVAL_ENTRY cannot invalidate
+ * negative dentries. Fixed upstream in 7.1.4 / 7.2-rc1 (commit 6e1b235627bb).
+ */
+bool hasFuseInvalEntryNegativeDentryBug(const LinuxKernelVersion& version);
 
 /**
  * Implement the FuseDispatcher interface.

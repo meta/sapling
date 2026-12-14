@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
@@ -25,6 +26,7 @@
 #include "eden/fs/config/EdenConfig.h"
 #include "eden/fs/inodes/EdenMount.h"
 #include "eden/fs/inodes/FileInode.h"
+#include "eden/fs/inodes/FuseDispatcherImpl.h"
 #include "eden/fs/inodes/InodeMap.h"
 #include "eden/fs/inodes/Overlay.h"
 #include "eden/fs/inodes/TreeInode.h"
@@ -61,8 +63,7 @@ static const auto kTooLong = PathComponentPiece{kTooLongPiece};
 // FuseDispatcherImpl::computeNegativeEntryTtl().
 uint64_t expectedNegativeTtl(uint64_t configured) {
 #ifdef __linux__
-  auto version = getRunningLinuxKernelVersion();
-  if (version.major > 6 || (version.major == 6 && version.minor >= 19)) {
+  if (hasFuseInvalEntryNegativeDentryBug(getRunningLinuxKernelVersion())) {
     return 0;
   }
 #endif
@@ -447,6 +448,25 @@ TEST(RawEdenDispatcherTest, lookup_returns_configured_negative_dcache_ttl) {
   EXPECT_EQ(0u, entry.nodeid);
   EXPECT_EQ(expectedNegativeTtl(7), entry.entry_valid);
   EXPECT_EQ(expectedNegativeTtl(7), entry.attr_valid);
+}
+
+TEST(RawEdenDispatcherTest, hasFuseInvalEntryNegativeDentryBug) {
+  constexpr std::array<std::pair<folly::StringPiece, bool>, 7> kCases{{
+      {"6.18.61", false},
+      {"6.19.0", true},
+      {"7.0.12-101.fc43.x86_64", true},
+      {"7.1", true},
+      {"7.1.3", true},
+      {"7.1.4", false},
+      {"7.2.0-rc1", false},
+  }};
+
+  for (const auto& [release, expected] : kCases) {
+    EXPECT_EQ(
+        expected,
+        hasFuseInvalEntryNegativeDentryBug(parseLinuxKernelVersion(release)))
+        << release;
+  }
 }
 
 TEST(RawEdenDispatcherTest, lookup_returns_dynamic_ttl_with_pressure_gc) {

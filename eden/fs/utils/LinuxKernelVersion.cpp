@@ -7,10 +7,10 @@
 
 #include "eden/fs/utils/LinuxKernelVersion.h"
 
+#include <cctype>
 #include <cerrno>
-#include <cstdio>
+#include <charconv>
 #include <stdexcept>
-#include <string>
 #include <system_error>
 
 #ifdef __linux__
@@ -19,14 +19,48 @@
 
 namespace facebook::eden {
 
+namespace {
+
+bool parseUint32(const char*& p, const char* end, uint32_t& out) {
+  if (p >= end || !std::isdigit(static_cast<unsigned char>(*p))) {
+    return false;
+  }
+  auto [ptr, ec] = std::from_chars(p, end, out);
+  if (ec != std::errc{}) {
+    return false;
+  }
+  p = ptr;
+  return true;
+}
+
+} // namespace
+
 LinuxKernelVersion parseLinuxKernelVersion(folly::StringPiece release) {
-  unsigned major;
-  unsigned minor;
-  if (sscanf(release.str().c_str(), "%u.%u", &major, &minor) != 2) {
+  const char* p = release.data();
+  const char* end = release.data() + release.size();
+  uint32_t major = 0;
+  uint32_t minor = 0;
+  uint32_t patch = 0;
+
+  if (!parseUint32(p, end, major) || p >= end || *p != '.') {
     throw std::invalid_argument("invalid Linux kernel release");
   }
-  return LinuxKernelVersion{
-      static_cast<uint32_t>(major), static_cast<uint32_t>(minor)};
+  ++p;
+  if (!parseUint32(p, end, minor)) {
+    throw std::invalid_argument("invalid Linux kernel release");
+  }
+  if (p < end && *p == '.') {
+    const char* patchStart = p + 1;
+    if (patchStart < end &&
+        std::isdigit(static_cast<unsigned char>(*patchStart))) {
+      p = patchStart;
+      if (!parseUint32(p, end, patch)) {
+        throw std::invalid_argument("invalid Linux kernel release");
+      }
+    }
+  }
+
+  return LinuxKernelVersion{major, minor, patch, release.str()};
 }
 
 LinuxKernelVersion getRunningLinuxKernelVersion() {

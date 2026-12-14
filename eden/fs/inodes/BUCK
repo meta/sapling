@@ -180,6 +180,7 @@ cpp_library(
         "//eden/common/utils:synchronized",
         "//eden/common/utils:system_error",
         "//eden/fs/digest:blake3_hash",
+        "//eden/fs/facebook:fbk_kernel_version",  # @manual
         "//eden/fs/inodes/memcatalog:meminodecatalog",
         "//eden/fs/nfs:dirlist",
         "//eden/fs/nfs:nfs_server",

@@ -13,6 +13,10 @@
 
 #include "eden/common/utils/FaultInjector.h"
 #include "eden/common/utils/SystemError.h"
+#include "eden/fs/eden-config.h"
+#ifdef EDEN_HAVE_FBK_KERNEL_VERSION
+#include "eden/fs/facebook/FbkKernelVersion.h" // @manual
+#endif
 #include "eden/fs/fuse/FuseDirList.h"
 #include "eden/fs/inodes/EdenMount.h"
 #include "eden/fs/inodes/FileInode.h"
@@ -89,18 +93,39 @@ uint64_t FuseDispatcherImpl::computeTtlForStat(const struct stat& st) const {
   return computeTtl();
 }
 
+bool hasFuseInvalEntryNegativeDentryBug(const LinuxKernelVersion& version) {
+  // Linux regression c9ba789dad15ba65662bba17595c0aeaa0cfcf1c (included since
+  // 6.19) broke FUSE_NOTIFY_INVAL_ENTRY for negative dentries.
+  // Reverted upstream in 6e1b235627bb (7.2-rc1) and 779b7f1fcdee (7.1.4).
+  // https://lore.kernel.org/linux-fsdevel/CAFbF8N7++zopZuEcsKRxBV_sgOGCbzCY0hOyMw1SiGAtuzGhyQ@mail.gmail.com/
+  if (version.major == 6) {
+    return version.minor >= 19;
+  }
+  if (version.major == 7) {
+    if (version.minor == 0) {
+      return true;
+    }
+    if (version.minor == 1) {
+      if (version.patch >= 4) {
+        return false;
+      }
+#ifdef EDEN_HAVE_FBK_KERNEL_VERSION
+      if (hasBackportedFuseInvalEntryFix(version)) {
+        return false;
+      }
+#endif
+      return true;
+    }
+  }
+  return false;
+}
+
 uint64_t FuseDispatcherImpl::computeNegativeEntryTtl() const {
 #ifdef __linux__
-  // Workaround Linux regression where INVAL_ENTRY cannot invalidate negative
-  // dentries by setting TTL to 0.
-  // First bad commit: c9ba789dad15ba65662bba17595c0aeaa0cfcf1c, included
-  // since 6.19.
-  // https://lore.kernel.org/linux-fsdevel/CAFbF8N7++zopZuEcsKRxBV_sgOGCbzCY0hOyMw1SiGAtuzGhyQ@mail.gmail.com/
-  // TODO: Check upstream fix version and disable the mitigation accordingly.
   static const bool hasBrokenKernel = [] {
     try {
       auto version = getRunningLinuxKernelVersion();
-      if (version.major > 6 || (version.major == 6 && version.minor >= 19)) {
+      if (hasFuseInvalEntryNegativeDentryBug(version)) {
         XLOG(INFO, "Mitigate kernel INVAL_ENTRY bug. Negative dentry TTL=0.");
         return true;
       }

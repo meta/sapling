@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include <folly/Range.h>
 
@@ -16,6 +17,8 @@ namespace facebook::eden {
 struct LinuxKernelVersion {
   uint32_t major{};
   uint32_t minor{};
+  uint32_t patch{};
+  std::string release;
 };
 
 LinuxKernelVersion parseLinuxKernelVersion(folly::StringPiece release);
