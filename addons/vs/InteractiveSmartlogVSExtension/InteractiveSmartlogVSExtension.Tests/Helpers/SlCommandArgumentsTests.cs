@@ -21,6 +21,20 @@ namespace InteractiveSmartlogVSExtension.Tests.Helpers
         [DataRow("--")]
         [DataRow("with spaces.txt")]
         [DataRow("é雪.txt")]
+        public void RevertTreatsFilenameAsOperand(string filename)
+        {
+            // FIXME: Quoting a filename does not end option parsing.
+            Assert.AreEqual($"revert \"{filename}\"", SlCommandArguments.Revert(filename));
+        }
+
+        [DataTestMethod]
+        [DataRow("ordinary.txt")]
+        [DataRow("--config=ui.test=value")]
+        [DataRow("--cwd=other")]
+        [DataRow("-Rother")]
+        [DataRow("--")]
+        [DataRow("with spaces.txt")]
+        [DataRow("é雪.txt")]
         [DataRow("path:target.txt")]
         [DataRow("glob:*.txt")]
         [DataRow("re:.*")]
