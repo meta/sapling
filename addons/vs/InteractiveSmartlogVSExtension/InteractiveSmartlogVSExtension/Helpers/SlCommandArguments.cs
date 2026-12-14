@@ -16,7 +16,7 @@ namespace InteractiveSmartlogVSExtension.Helpers
 
         internal static string Revert(string filename)
         {
-            return $"revert \"{filename}\"";
+            return $"revert -- \"relpath:{filename}\"";
         }
     }
 }
