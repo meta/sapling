@@ -752,6 +752,7 @@ impl Convert for RawDerivedDataTypesConfig {
         Ok(DerivedDataTypesConfig {
             types,
             ephemeral_bubbles_disabled_types,
+            frozen_types: HashSet::new(),
             mapping_key_prefixes,
             blame_v2_filesize_limit: blame_filesize_limit,
             blame_v3_filesize_limit: blame_filesize_limit,
@@ -944,7 +945,11 @@ fn check_pipeline_types(
             .types
             .iter()
             .copied()
-            .filter(|ty| !config.is_some_and(|config| config.types.contains(ty)))
+            .filter(|ty| {
+                !config.is_some_and(|config| {
+                    config.types.contains(ty) && !config.frozen_types.contains(ty)
+                })
+            })
             .collect::<Vec<_>>()
     };
     if enabled_config_name == DERIVED_DATA_DEFAULT_CONFIG {
@@ -2127,7 +2132,14 @@ mod tests {
         };
 
         states(S::ENABLED, layout(&["unodes"])).convert()?;
-        for state in [S::DERIVED, S::SHADOW, S::AVAILABLE, S::READABLE, S::OFF] {
+        for state in [
+            S::DERIVED,
+            S::SHADOW,
+            S::AVAILABLE,
+            S::READABLE,
+            S::FROZEN,
+            S::OFF,
+        ] {
             let err = states(state, layout(&["unodes"]))
                 .convert()
                 .expect_err("the default config doesn't derive unodes");

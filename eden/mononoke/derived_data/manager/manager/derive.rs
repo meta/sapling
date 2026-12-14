@@ -388,7 +388,8 @@ impl DerivedDataManager {
     where
         Derivable: BonsaiDerivable,
     {
-        self.check_enabled::<Derivable>()?;
+        // Only reads, so a FROZEN type can be counted too.
+        self.check_readable::<Derivable>()?;
         let last_derived = self
             .commit_graph()
             .ancestors_frontier_with(ctx, vec![csid], |csid| {
@@ -428,6 +429,7 @@ impl DerivedDataManager {
             return Ok(value);
         }
 
+        self.check_not_frozen::<Derivable>(ctx)?;
         self.check_blocked_derivation::<Derivable>(&[csid])?;
 
         if let Some(value) = self
@@ -455,6 +457,7 @@ impl DerivedDataManager {
         if let Some(value) = self.fetch_derived(ctx, csid, rederivation.clone()).await? {
             return Ok(value);
         }
+        self.check_not_frozen::<Derivable>(ctx)?;
 
         let derivation_ctx = self.derivation_context(rederivation.clone());
 
@@ -677,7 +680,7 @@ impl DerivedDataManager {
     where
         Derivable: BonsaiDerivable,
     {
-        self.check_enabled::<Derivable>()?;
+        self.check_enabled::<Derivable>(ctx)?;
 
         let pc = ctx.clone().fork_perf_counters();
 
@@ -755,7 +758,7 @@ impl DerivedDataManager {
             } else {
                 (csids, future::ready(Ok(Duration::ZERO)).right_future())
             };
-            self.check_enabled::<Derivable>()?;
+            self.check_enabled::<Derivable>(ctx)?;
             self.check_blocked_derivation::<Derivable>(&csids)?;
             let mut derivation_ctx = self.derivation_context(rederivation.clone());
 
@@ -971,7 +974,7 @@ impl DerivedDataManager {
         csids: Vec<ChangesetId>,
         stages: &[crate::DerivationStagePayload],
     ) -> Result<Vec<crate::PreparedStageInputs>, DerivationError> {
-        self.check_enabled::<Derivable>()?;
+        self.check_enabled::<Derivable>(ctx)?;
         let ctx = self.set_derivation_session_class(ctx.clone_and_reset())?;
         let derivation = self.derivation_context(None);
         let bonsais = stream::iter(csids)
@@ -1025,7 +1028,7 @@ impl DerivedDataManager {
         };
 
         async {
-            self.check_enabled::<Derivable>()?;
+            self.check_enabled::<Derivable>(ctx)?;
 
             let mut derivation_ctx = self.derivation_context(None);
             derivation_ctx.enable_write_batching();

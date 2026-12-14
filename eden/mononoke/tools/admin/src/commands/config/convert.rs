@@ -320,7 +320,13 @@ fn convert_layer(
     {
         if derived_data.types.is_none() {
             let mut types = derived_data.clone();
-            convert_derived_data(&mut types)?;
+            let frozen = convert_derived_data(&mut types)?;
+            if !frozen.is_empty() {
+                converted.push(format!(
+                    "{layer} derived data: {} FROZEN, as a dependency isn't derived",
+                    frozen.into_iter().collect::<Vec<_>>().join(", ")
+                ));
+            }
             if drop_named_configs {
                 *derived_data = types;
                 converted.push(format!("{layer} derived data"));
@@ -679,7 +685,9 @@ fn label(bookmark: &RawBookmarkConfig) -> String {
     }
 }
 
-fn convert_derived_data(config: &mut RawDerivedDataConfig) -> Result<()> {
+/// Converts named configs to types and their states, and returns the types made
+/// FROZEN.
+fn convert_derived_data(config: &mut RawDerivedDataConfig) -> Result<BTreeSet<String>> {
     let named = config.available_configs.take().unwrap_or_default();
     let enabled_name = config.enabled_config_name.take().unwrap_or_default();
     let Some(enabled) = named.get(&enabled_name) else {
@@ -687,16 +695,34 @@ fn convert_derived_data(config: &mut RawDerivedDataConfig) -> Result<()> {
     };
     let gdm_version = enabled.git_delta_manifest_version.unwrap_or(2);
 
+    // Readers use the newest ENABLED git delta manifest version, so v3 is
+    // served only where it is the version read.
+    let served = |name: &str| name != "git_delta_manifests_v3" || gdm_version == 3;
     let mut types: BTreeMap<String, RawDerivedTypeSettings> = BTreeMap::new();
     for name in &enabled.types {
-        // Readers use the newest ENABLED git delta manifest version, so v3 is
-        // ENABLED only where it is the version read.
-        let state = if name == "git_delta_manifests_v3" && gdm_version != 3 {
-            RawDerivedDataState::DERIVED
-        } else {
+        let state = if served(name) {
             RawDerivedDataState::ENABLED
+        } else {
+            RawDerivedDataState::DERIVED
         };
         set_state(&mut types, name, &enabled.mapping_key_prefixes, state)?;
+    }
+    // A served type that the enabled config can't derive, because a dependency
+    // isn't in it, is FROZEN: read, but never derived. One that isn't served
+    // stays DERIVED, so loading the spec names the missing dependency.
+    let frozen: BTreeSet<String> = underivable(&enabled.types)
+        .into_iter()
+        .filter(|name| served(name))
+        .collect();
+    for name in &frozen {
+        if types.contains_key(name) {
+            set_state(
+                &mut types,
+                name,
+                &enabled.mapping_key_prefixes,
+                RawDerivedDataState::FROZEN,
+            )?;
+        }
     }
     // Types read beyond the enabled config's are READABLE, or AVAILABLE if
     // another config derives them; that config's other types are BACKFILL.
@@ -789,7 +815,39 @@ fn convert_derived_data(config: &mut RawDerivedDataConfig) -> Result<()> {
         }
     }
     config.types = Some(types);
-    Ok(())
+    Ok(frozen)
+}
+
+/// The types `config_types` can't derive: those with a dependency it doesn't
+/// list, or can't derive.
+fn underivable(config_types: &BTreeSet<String>) -> BTreeSet<String> {
+    let known: BTreeMap<&String, DerivableType> = config_types
+        .iter()
+        .filter_map(|name| Some((name, DerivableType::from_name(name).ok()?)))
+        .collect();
+    let mut underivable: BTreeSet<DerivableType> = BTreeSet::new();
+    loop {
+        let more: Vec<DerivableType> = known
+            .values()
+            .filter(|derivable_type| !underivable.contains(*derivable_type))
+            .filter(|derivable_type| {
+                derivable_type.dependencies().iter().any(|dependency| {
+                    underivable.contains(dependency)
+                        || !known.values().any(|known| known == dependency)
+                })
+            })
+            .copied()
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        underivable.extend(more);
+    }
+    known
+        .into_iter()
+        .filter(|(_, derivable_type)| underivable.contains(derivable_type))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Sets on a regeneration the settings that `config`, a named config that
@@ -1602,6 +1660,71 @@ mod tests {
             blame.batch_size,
             Some(20),
             "the backfill config's batch size, not that of the enabled config, which doesn't derive blame"
+        );
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_underivable_types_are_frozen() -> Result<()> {
+        // No ACL or augmented manifests, which Hg changesets depend on (as on
+        // AWS), and no skeleton manifests, which bssm_v3 depends on.
+        let mut config = RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(
+                [(
+                    "default".to_owned(),
+                    RawDerivedDataTypesConfig {
+                        types: ["unodes", "hgchangesets", "filenodes", "bssm_v3"]
+                            .iter()
+                            .map(|t| t.to_string())
+                            .collect(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let frozen = convert_derived_data(&mut config)?;
+        assert_eq!(
+            frozen,
+            ["bssm_v3", "filenodes", "hgchangesets"]
+                .iter()
+                .map(|t| t.to_string())
+                .collect()
+        );
+        let types = config.types.expect("converted");
+        let state = |name: &str| types[name].regenerations.as_ref().expect("on")["r1"].state;
+        assert_eq!(state("unodes"), Some(RawDerivedDataState::ENABLED));
+        for name in &frozen {
+            assert_eq!(state(name), Some(RawDerivedDataState::FROZEN), "{name}");
+        }
+
+        // A Git delta manifest version that isn't read stays DERIVED, rather
+        // than becoming read as FROZEN.
+        let mut config = RawDerivedDataConfig {
+            enabled_config_name: Some("default".to_owned()),
+            available_configs: Some(
+                [(
+                    "default".to_owned(),
+                    RawDerivedDataTypesConfig {
+                        types: ["git_delta_manifests_v3".to_owned()].into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        assert!(convert_derived_data(&mut config)?.is_empty());
+        let types = config.types.expect("converted");
+        assert_eq!(
+            types["git_delta_manifests_v3"]
+                .regenerations
+                .as_ref()
+                .expect("on")["r1"]
+                .state,
+            Some(RawDerivedDataState::DERIVED)
         );
         Ok(())
     }

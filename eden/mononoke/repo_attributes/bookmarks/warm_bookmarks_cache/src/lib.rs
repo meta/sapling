@@ -453,8 +453,11 @@ impl WarmBookmarksCacheBuilder {
         let types = types.into_iter().collect::<HashSet<_>>();
 
         let config = repo_derived_data.config();
+        // A FROZEN type is read but never derived, so there is nothing to warm.
+        let frozen = &repo_derived_data.active_config().frozen_types;
         for ty in types.iter() {
-            if config.is_enabled(**ty) && !config.is_excluded_from_wbc(**ty) {
+            if config.is_enabled(**ty) && !config.is_excluded_from_wbc(**ty) && !frozen.contains(ty)
+            {
                 self.warmers
                     .extend(self.derived_data_warmer(ty, repo_derived_data));
             }

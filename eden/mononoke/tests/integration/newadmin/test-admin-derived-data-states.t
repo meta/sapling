@@ -21,7 +21,7 @@ Derived data configured as regenerations: unodes ENABLED, skeleton_manifests BAC
   B=* (glob)
   C=* (glob)
 
-An ENABLED type is derived for new commits:
+An ENABLED type is in the default config:
   $ mononoke_admin derived-data -R repo derive -T unodes -i $C
   $ mononoke_admin derived-data -R repo exists -T unodes -i $C
   Derived: * (glob)
@@ -41,11 +41,26 @@ but the default config doesn't derive it yet:
   Error: Derivation of skeleton_manifests is not enabled for repo=repo repoid=0
   [1]
 
-At ENABLED every reader reads it, and new commits get it:
+At ENABLED every reader reads it, and it is in the default config:
   $ sed -i 's/^regenerations.r1.state = 5$/regenerations.r1.state = 8/' "$CONFIG"
   $ mononoke_admin derived-data -R repo derive -T skeleton_manifests -i $C
   $ mononoke_admin derived-data -R repo exists -T skeleton_manifests -i $C
   Derived: * (glob)
+
+At FROZEN it is read by default but never derived: what exists is read, and a
+commit without it fails instead of being derived:
+  $ sed -i '/^\[derived_data_config.types.skeleton_manifests\]$/{n;s/state = 8$/state = 6/}' "$CONFIG"
+  $ testtool_drawdag -R repo << 'EOF'
+  > Z
+  > EOF
+  Z=* (glob)
+  $ mononoke_admin derived-data -R repo derive -T skeleton_manifests -i $C
+  $ mononoke_admin derived-data -R repo exists -T skeleton_manifests -i $C
+  Derived: * (glob)
+  $ mononoke_admin derived-data -R repo derive -T skeleton_manifests -i $Z
+  Error: skeleton_manifests is FROZEN in repo=repo repoid=0: it is read but never derived
+  [1]
+  $ sed -i '/^\[derived_data_config.types.skeleton_manifests\]$/{n;s/state = 6$/state = 8/}' "$CONFIG"
 
 A type whose dependencies are not on enough stops the config loading:
   $ cp "$CONFIG" "$TESTTMP/server.toml.good"

@@ -23,6 +23,8 @@ pub enum DerivationError {
     Failed(&'static str, u32, #[source] Error),
     #[error("Derivation of {0} for {1} is blocked in config")]
     Blocked(&'static str, ChangesetId),
+    #[error("{0} is FROZEN in repo={2} repoid={1}: it is read but never derived")]
+    Frozen(&'static str, RepositoryId, String),
     #[error(transparent)]
     Error(#[from] Error),
 }

@@ -1814,6 +1814,7 @@ mod test {
                             DerivableType::BlameV2,
                         },
                         ephemeral_bubbles_disabled_types: Default::default(),
+                        frozen_types: Default::default(),
                         mapping_key_prefixes: hashmap! {},
                             blame_v2_filesize_limit: Some(101),
                             blame_v3_filesize_limit: Some(101),

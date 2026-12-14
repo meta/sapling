@@ -111,6 +111,12 @@ impl<Derivable: BonsaiDerivable> DerivedDataScuba<Derivable> {
         self.scuba.add("changed_files_count", changed_files_count);
     }
 
+    /// Log a refusal to derive a FROZEN type to the derived data scuba table.
+    pub(super) fn log_frozen_refusal(&mut self) {
+        self.scuba
+            .log_with_msg("Derivation refused: type is FROZEN", None);
+    }
+
     /// Log the start of derivation to both the request and derived data scuba
     /// tables.
     pub(super) fn log_derivation_start(&mut self, ctx: &CoreContext) {

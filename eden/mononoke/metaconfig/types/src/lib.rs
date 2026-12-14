@@ -790,6 +790,10 @@ pub struct DerivedDataTypesConfig {
     /// Types that shouldn't be derived in ephemeral bubbles.
     pub ephemeral_bubbles_disabled_types: HashSet<DerivableType>,
 
+    /// Types read from this config but never derived (FROZEN): one missing for a
+    /// commit is an error.
+    pub frozen_types: HashSet<DerivableType>,
+
     /// Key prefixes for mappings.  These are used to generate unique
     /// mapping keys when rederiving existing derived data types.
     ///
@@ -829,6 +833,16 @@ pub struct DerivedDataTypesConfig {
     /// Maps DerivableType to XDB shard ID. Types in this map store their
     /// mapping in XDB rather than the blobstore.
     pub xdb_mapping_shard_ids: HashMap<DerivableType, usize>,
+}
+
+impl DerivedDataTypesConfig {
+    /// The types this config derives: its types that aren't frozen.
+    pub fn derived_types(&self) -> impl Iterator<Item = DerivableType> + '_ {
+        self.types
+            .iter()
+            .copied()
+            .filter(|derivable_type| !self.frozen_types.contains(derivable_type))
+    }
 }
 
 /// What `GitDeltaManifest` version should be used.

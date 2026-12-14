@@ -334,6 +334,7 @@ fn state_levels(state: Option<RawDerivedDataState>) -> Option<(u8, u8)> {
         RawDerivedDataState::READABLE => (0, 1),
         RawDerivedDataState::AVAILABLE => (1, 1),
         RawDerivedDataState::DERIVED => (2, 1),
+        RawDerivedDataState::FROZEN => (0, 2),
         RawDerivedDataState::ENABLED => (2, 2),
         _ => return None,
     })
@@ -345,6 +346,18 @@ fn state_levels(state: Option<RawDerivedDataState>) -> Option<(u8, u8)> {
 fn transition_risk(before: (u8, u8), after: (u8, u8)) -> Option<&'static str> {
     let derivation = i16::from(after.0) - i16::from(before.0);
     let reads = i16::from(after.1) - i16::from(before.1);
+    // FROZEN: read by default, never derived.
+    if after == (0, 2) {
+        return if before.0 > 0 {
+            Some(
+                "it is read by default but no longer derived, so reading a commit that lacks it fails",
+            )
+        } else if before.1 == 0 {
+            Some("it is read by default without first being read where present")
+        } else {
+            None
+        };
+    }
     if derivation == 2 {
         Some(
             "it is derived for new commits without first being derived on request, so the tailer derives all its missing history at once",
@@ -413,19 +426,21 @@ fn state_transitions(before: &Comparable, after: &Comparable) -> Vec<String> {
         .collect()
 }
 
-/// Each type's regeneration that readers use by default: its newest ENABLED one.
-fn read_by_default(comparable: &Comparable) -> BTreeMap<&str, (u32, &str)> {
+/// Each type's regeneration that readers use by default: its newest ENABLED one,
+/// else its newest FROZEN one.
+fn read_by_default(comparable: &Comparable) -> BTreeMap<&str, ((u8, u32), &str)> {
     let mut read = BTreeMap::new();
     for ((type_name, name), regeneration) in &comparable.regenerations {
         let number = name
             .strip_prefix('r')
             .and_then(|digits| digits.parse().ok());
-        if let (Some(number), Some(RawDerivedDataState::ENABLED)) = (number, regeneration.state) {
-            let newest = read
+        if let (Some(number), Some((derivation, 2))) = (number, state_levels(regeneration.state)) {
+            let rank = (derivation, number);
+            let best = read
                 .entry(type_name.as_str())
-                .or_insert((number, name.as_str()));
-            if number > newest.0 {
-                *newest = (number, name.as_str());
+                .or_insert((rank, name.as_str()));
+            if rank > best.0 {
+                *best = (rank, name.as_str());
             }
         }
     }
@@ -785,6 +800,8 @@ mod tests {
             (S::ENABLED, S::DERIVED),
             (S::ENABLED, S::READABLE),
             (S::DERIVED, S::OFF),
+            (S::READABLE, S::FROZEN),
+            (S::FROZEN, S::READABLE),
         ];
         for (old, new) in safe {
             assert!(
@@ -811,6 +828,13 @@ mod tests {
             ),
             (S::BACKFILL, S::DERIVED, "change at once"),
             (S::ENABLED, S::OFF, "readers lose it at once"),
+            (S::ENABLED, S::FROZEN, "no longer derived"),
+            (S::OFF, S::FROZEN, "without first being read where present"),
+            (
+                S::FROZEN,
+                S::ENABLED,
+                "without first being derived on request",
+            ),
         ];
         for (old, new, reason) in risky {
             let warnings = state_transitions(&states(&[("r1", old)]), &states(&[("r1", new)]));
@@ -899,6 +923,17 @@ mod tests {
             )
             .is_empty(),
             "r10 is newer than r2"
+        );
+        assert_eq!(
+            reader_changes(
+                &states(&[("r1", S::ENABLED), ("r2", S::FROZEN)]),
+                &states(&[("r1", S::DERIVED), ("r2", S::FROZEN)]),
+            ),
+            vec![
+                "fastlog readers move from r1 to r2: check r2 is derived for every commit"
+                    .to_owned()
+            ],
+            "readers prefer ENABLED to FROZEN, then use a FROZEN one"
         );
     }
 }

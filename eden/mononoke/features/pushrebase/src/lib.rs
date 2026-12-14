@@ -1946,11 +1946,12 @@ async fn check_filenodes_backfilled(
     head: &ChangesetId,
     limit: u64,
 ) -> Result<(), Error> {
+    // A FROZEN type is never derived, so it has no backfill to wait for.
     let derives_filenodes = repo
         .repo_derived_data()
         .active_config()
-        .types
-        .contains(&DerivableType::FileNodes);
+        .derived_types()
+        .any(|derivable_type| derivable_type == DerivableType::FileNodes);
 
     if !derives_filenodes {
         // Repo doesn't have filenodes derivation enabled, so no need to check

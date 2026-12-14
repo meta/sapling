@@ -1055,6 +1055,9 @@ def _append_derived_data_states(append_config, derived_data_types, env: Env) -> 
     """The derived data config as regenerations: each enabled type's r1 is
     ENABLED (with both git delta manifest versions, readers use v3), and each
     type of OTHER_DERIVED_DATA BACKFILL."""
+    if env.getenv("BLAME_VERSION"):
+        # Regenerations have no blame_version: blame v3 is its own type.
+        raise ValueError("BLAME_VERSION has no effect with DERIVED_DATA_STATES")
     append_config(
         f"""
 [derived_data_config]

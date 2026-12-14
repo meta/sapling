@@ -31,10 +31,11 @@ impl DerivedDataManager {
         Ok(ctx)
     }
 
-    pub(super) fn check_enabled<Derivable>(&self) -> Result<(), DerivationError>
+    pub(super) fn check_enabled<Derivable>(&self, ctx: &CoreContext) -> Result<(), DerivationError>
     where
         Derivable: BonsaiDerivable,
     {
+        self.check_not_frozen::<Derivable>(ctx)?;
         if self.config().types.contains(&Derivable::VARIANT) {
             Ok(())
         } else {
@@ -44,6 +45,27 @@ impl DerivedDataManager {
                 self.repo_name().to_string(),
             ))
         }
+    }
+
+    /// A frozen type is read but never derived here. Each refusal is logged to
+    /// derived-data Scuba, so a type that is never derived shows why.
+    pub(super) fn check_not_frozen<Derivable>(
+        &self,
+        ctx: &CoreContext,
+    ) -> Result<(), DerivationError>
+    where
+        Derivable: BonsaiDerivable,
+    {
+        if !self.config().frozen_types.contains(&Derivable::VARIANT) {
+            return Ok(());
+        }
+        self.derived_data_scuba::<Derivable>(ctx)
+            .log_frozen_refusal();
+        Err(DerivationError::Frozen(
+            Derivable::NAME,
+            self.repo_id(),
+            self.repo_name().to_string(),
+        ))
     }
 
     pub(super) fn check_readable<Derivable>(&self) -> Result<(), DerivationError>

@@ -87,23 +87,25 @@ enum State {
     Readable,
     Available,
     Derived,
+    Frozen,
     Enabled,
 }
 
 impl State {
-    const ALL: [State; 7] = [
+    const ALL: [State; 8] = [
         State::Off,
         State::Backfill,
         State::Shadow,
         State::Readable,
         State::Available,
         State::Derived,
+        State::Frozen,
         State::Enabled,
     ];
 
     fn derivation(self) -> Derivation {
         match self {
-            State::Off | State::Readable => Derivation::None,
+            State::Off | State::Readable | State::Frozen => Derivation::None,
             State::Backfill | State::Available => Derivation::OnRequest,
             State::Shadow | State::Derived | State::Enabled => Derivation::NewCommits,
         }
@@ -113,21 +115,24 @@ impl State {
         match self {
             State::Off | State::Backfill | State::Shadow => Reads::None,
             State::Readable | State::Available | State::Derived => Reads::WherePresent,
-            State::Enabled => Reads::Served,
+            State::Frozen | State::Enabled => Reads::Served,
         }
     }
 
     /// Whether the config new commits are derived with has the type: every
-    /// reader reads it. Readers use a DERIVED type only where it exists.
+    /// reader reads it (FROZEN and ENABLED). Readers use a DERIVED type only
+    /// where it exists.
     fn in_enabled_config(self) -> bool {
         self.reads() == Reads::Served
     }
 
     /// Whether a type in this state may derive from one in `dependency`'s:
-    /// one derived at least as much, and in the enabled config if this is.
+    /// one derived at least as much, and in the enabled config if this is. A
+    /// type that is never derived may have any dependencies.
     fn may_derive_from(self, dependency: State) -> bool {
-        dependency.derivation() >= self.derivation()
-            && (!self.in_enabled_config() || dependency.in_enabled_config())
+        self.derivation() == Derivation::None
+            || (dependency.derivation() >= self.derivation()
+                && (!self.in_enabled_config() || dependency.in_enabled_config()))
     }
 }
 
@@ -140,6 +145,7 @@ impl fmt::Display for State {
             State::Readable => "READABLE",
             State::Available => "AVAILABLE",
             State::Derived => "DERIVED",
+            State::Frozen => "FROZEN",
             State::Enabled => "ENABLED",
         };
         f.write_str(name)
@@ -159,8 +165,8 @@ pub(crate) struct TypeConfigs {
 }
 
 /// Converts derived-data states, one regeneration per type, into two named
-/// configs: types in the enabled config (ENABLED), and types derived on request.
-/// Each type has the settings of its regeneration that is on.
+/// configs: types in the enabled config (FROZEN and ENABLED), and types derived
+/// on request. Each type has the settings of its regeneration that is on.
 pub(crate) fn convert_derived_data_states(
     types: BTreeMap<String, RawDerivedTypeSettings>,
 ) -> Result<TypeConfigs> {
@@ -212,8 +218,11 @@ pub(crate) fn convert_derived_data_states(
         .collect();
     check_dependencies(&states, &unknown_states)?;
 
-    // Git delta manifests are read from v3 when it is ENABLED, else from v2.
-    if states.get(&DerivableType::GitDeltaManifestsV3) == Some(&State::Enabled) {
+    // Git delta manifests are read from v3 when every reader reads it, else from v2.
+    if states
+        .get(&DerivableType::GitDeltaManifestsV3)
+        .is_some_and(|state| state.reads() == Reads::Served)
+    {
         base.git_delta_manifest_version = GitDeltaManifestVersion::V3;
     }
 
@@ -225,6 +234,7 @@ pub(crate) fn convert_derived_data_states(
     };
     let enabled = DerivedDataTypesConfig {
         types: types_where(State::in_enabled_config).collect(),
+        frozen_types: types_where(|state| state == State::Frozen).collect(),
         ..base.clone()
     };
     let available = DerivedDataTypesConfig {
@@ -301,6 +311,7 @@ fn known_state(state: RawDerivedDataState) -> Option<State> {
         RawDerivedDataState::READABLE => State::Readable,
         RawDerivedDataState::AVAILABLE => State::Available,
         RawDerivedDataState::DERIVED => State::Derived,
+        RawDerivedDataState::FROZEN => State::Frozen,
         RawDerivedDataState::ENABLED => State::Enabled,
         _ => return None,
     })
@@ -940,6 +951,51 @@ mod tests {
             sorted(&converted.available_configs[DERIVED_DATA_DEFAULT_CONFIG].types),
             vec![DerivableType::Fastlog],
             "unodes r1 is OFF, and fastlog still loads"
+        );
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_frozen() -> Result<()> {
+        // Read by default but never derived here, so the types it depends on
+        // needn't be on.
+        let converted = convert_derived_data_states(btreemap! {
+            "unodes".to_owned() => settings(&[("r1", RawDerivedDataState::ENABLED)]),
+            "hgchangesets".to_owned() => settings(&[("r1", RawDerivedDataState::FROZEN)]),
+            "filenodes".to_owned() => settings(&[("r1", RawDerivedDataState::FROZEN)]),
+        })?;
+        let enabled = &converted.available_configs[&converted.enabled_config_name];
+        let frozen = HashSet::from([DerivableType::FileNodes, DerivableType::HgChangesets]);
+        assert_eq!(
+            sorted(&enabled.types),
+            sorted(&HashSet::from([
+                DerivableType::FileNodes,
+                DerivableType::HgChangesets,
+                DerivableType::Unodes,
+            ]))
+        );
+        assert_eq!(sorted(&enabled.frozen_types), sorted(&frozen));
+        assert_eq!(
+            enabled.derived_types().collect::<Vec<_>>(),
+            vec![DerivableType::Unodes]
+        );
+        assert_eq!(
+            sorted(&converted.available_configs[DERIVED_DATA_AVAILABLE_CONFIG].types),
+            vec![DerivableType::Unodes],
+            "FROZEN types aren't derived on request"
+        );
+        assert!(converted.extra_types_available_for_read.is_empty());
+
+        let error = convert_derived_data_states(btreemap! {
+            "hgchangesets".to_owned() => settings(&[("r1", RawDerivedDataState::FROZEN)]),
+            "filenodes".to_owned() => settings(&[("r1", RawDerivedDataState::ENABLED)]),
+        })
+        .expect_err("filenodes is derived from Hg changesets");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("filenodes is ENABLED, so its dependency hgchangesets must be")
+                && message.contains("not FROZEN"),
+            "{message}"
         );
         Ok(())
     }
