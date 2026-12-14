@@ -816,12 +816,12 @@ pub fn maybe_refresh_internalconfig_on_disk(
     allow_remote_snapshot: bool,
     client_network_override: Option<crate::fb::routing::ClientNetwork>,
 ) -> Result<()> {
+    use std::fs::FileTimes;
     use std::io::Write;
+    use std::time::SystemTime;
 
     use faccess::AccessMode;
     use faccess::PathExt;
-    use filetime::FileTime;
-    use filetime::set_file_mtime;
 
     tracing::debug!(
         repo_path = ?info.map(|i| &i.path),
@@ -901,9 +901,9 @@ pub fn maybe_refresh_internalconfig_on_disk(
 
     // If the file exists and will be unchanged, just update the mtime.
     if hgrc_path.exists() && read_to_string(&hgrc_path).unwrap_or_default() == config_str {
-        let time = FileTime::now();
+        let time = SystemTime::now();
         tracing::debug!("bump {:?} mtime to {:?}", &hgrc_path, &time);
-        set_file_mtime(hgrc_path, time)?;
+        fs::set_times(hgrc_path, FileTimes::new().set_modified(time))?;
     } else {
         tracing::debug!("rewrite {:?}", &hgrc_path);
         util::file::atomic_write(&hgrc_path, |f| {

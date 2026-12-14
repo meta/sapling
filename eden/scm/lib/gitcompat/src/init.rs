@@ -8,14 +8,15 @@
 use std::cmp::max;
 use std::collections::BTreeMap;
 use std::env;
+use std::fs::FileTimes;
 use std::io;
 use std::path::MAIN_SEPARATOR_STR as SEP;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
-use filetime::FileTime;
-use filetime::set_file_mtime;
 use fs_err as fs;
 use identity::Identity;
 use identity::dotgit::follow_dotgit_path;
@@ -92,8 +93,14 @@ pub fn maybe_init_inside_dotgit(root_path: &Path, ident: Identity) -> Result<()>
         let (user_config, repo_config) = git.translate_git_config()?;
         fs::write(&user_config_path, user_config)?;
         fs::write(&repo_config_path, repo_config)?;
-        set_file_mtime(&user_config_path, git_user_mtime)?;
-        set_file_mtime(&repo_config_path, git_repo_mtime)?;
+        std::fs::set_times(
+            &user_config_path,
+            FileTimes::new().set_modified(git_user_mtime),
+        )?;
+        std::fs::set_times(
+            &repo_config_path,
+            FileTimes::new().set_modified(git_repo_mtime),
+        )?;
     } else {
         debug!("skipped translating git configs");
     }
@@ -129,7 +136,7 @@ pub fn init_empty_dirstate(dot_dir: &Path) -> Result<()> {
     )
 }
 
-fn git_repo_config_mtime(git: &BareGit) -> FileTime {
+fn git_repo_config_mtime(git: &BareGit) -> SystemTime {
     max(
         try_mtime(&git.common_dir().join("config")),
         try_mtime(&git.git_dir().join("config.worktree")),
@@ -140,19 +147,18 @@ fn git_repo_config_mtime(git: &BareGit) -> FileTime {
 // - XDG_CONFIG_HOME config file changes
 // - system config file changes
 // - "(conditional) include" config files (https://git-scm.com/docs/git-config#_includes)
-fn git_user_config_mtime() -> FileTime {
+fn git_user_config_mtime() -> SystemTime {
     let home = match env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        Err(_) => return FileTime::zero(),
+        Err(_) => return UNIX_EPOCH,
         Ok(v) => v,
     };
     try_mtime(Path::new(&format!("{home}{SEP}.gitconfig")))
 }
 
-fn try_mtime(path: &Path) -> FileTime {
-    match fs::metadata(path) {
-        Err(_) => FileTime::zero(),
-        Ok(m) => FileTime::from_last_modification_time(&m),
-    }
+fn try_mtime(path: &Path) -> SystemTime {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(UNIX_EPOCH)
 }
 
 /// Obtain path to the sapling config translated from git's user config.

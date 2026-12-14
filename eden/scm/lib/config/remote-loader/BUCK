@@ -13,7 +13,6 @@ sl_rust_library(
                     "sapling-types",
                     "sapling-io",
                     "base64",
-                    "filetime",
                     "serde_urlencoded",
                     "sha2",
                     "tracing",
@@ -35,7 +34,6 @@ sl_rust_library(
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:base64",
-        "fbsource//third-party/rust:filetime",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_json",
         "fbsource//third-party/rust:serde_urlencoded",

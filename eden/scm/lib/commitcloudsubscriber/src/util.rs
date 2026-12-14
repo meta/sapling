@@ -18,7 +18,6 @@ use std::time::SystemTime;
 use anyhow::Result;
 use base64::Engine;
 use configset::Config;
-use filetime::FileTime;
 use log::error;
 use log::info;
 use serde_json::json;
@@ -79,7 +78,10 @@ pub fn read_subscriptions(joined_pool_path: &Path) -> Result<HashMap<Subscriptio
 
     for ref path in paths {
         let metadata = fs::metadata(path)?;
-        let mtime = FileTime::from_last_modification_time(&metadata).unix_seconds() as u64;
+        let mtime = metadata
+            .modified()?
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_secs();
         let timenow = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
             .as_secs();

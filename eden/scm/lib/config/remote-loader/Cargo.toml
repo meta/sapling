@@ -16,7 +16,6 @@ name = "remote_loader"
 [dependencies]
 anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"], optional = true }
-filetime = { version = "0.2.29", optional = true }
 sapling-http-client = { version = "0.1.0", path = "../../http-client" }
 sapling-io = { version = "0.1.0", path = "../../io", optional = true }
 sapling-types = { version = "0.1.0", path = "../../types", optional = true }
@@ -34,5 +33,5 @@ tempfile = "3.27.0"
 
 [features]
 default = []
-fb = ["base64", "filetime", "sapling-io", "sapling-types", "serde_urlencoded", "sha2", "tracing", "url", "zstd"]
+fb = ["base64", "sapling-io", "sapling-types", "serde_urlencoded", "sha2", "tracing", "url", "zstd"]
 sl_oss = []

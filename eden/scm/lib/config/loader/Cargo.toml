@@ -23,7 +23,6 @@ anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"], optional = true }
 dirs = "7.0"
 faccess = "0.2.4"
-filetime = { version = "0.2.29", optional = true }
 hostcaps = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 hostname = "0.4.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
@@ -63,5 +62,5 @@ libc = "0.2.191"
 
 [features]
 default = []
-fb = ["base64", "filetime", "regex", "sapling-config-remote-loader/fb", "sapling-hgtime", "sapling-http-client", "sapling-identity/fb", "sapling-types", "serde", "serde_json", "serde_urlencoded"]
+fb = ["base64", "regex", "sapling-config-remote-loader/fb", "sapling-hgtime", "sapling-http-client", "sapling-identity/fb", "sapling-types", "serde", "serde_json", "serde_urlencoded"]
 sl_oss = []
