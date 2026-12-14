@@ -211,6 +211,7 @@ pub fn service_view(
             is_deep_sharded: profile.deep_sharded.contains(&service),
             lazy_loading: Some(profile.lazy_loading.contains(&service)),
             enabled: repo.enabled,
+            default_commit_identity_scheme: repo.default_commit_identity_scheme,
             ..Default::default()
         });
     }

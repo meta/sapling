@@ -18,6 +18,7 @@ pub mod layering;
 
 pub use convert::Convert;
 
+pub use crate::config::ConfigFor;
 pub use crate::config::RepoConfigEntry;
 pub use crate::config::RepoConfigs;
 pub use crate::config::ResolvedRepoConfig;

@@ -1197,7 +1197,7 @@ mod tests {
             &mut spec,
             &[
                 "repo_config.lfs.threshold=abc".to_owned(),
-                "repo_config.infinitepush.allow_writes=true".to_owned(),
+                "repo_config.list_keys_patterns_max=5".to_owned(),
             ],
             None,
         )
@@ -1215,7 +1215,7 @@ mod tests {
             &mut spec,
             &[
                 "repo_config.lfs.threshold=1000".to_owned(),
-                "repo_config.infinitepush.allow_writes=true".to_owned(),
+                "repo_config.list_keys_patterns_max=5".to_owned(),
             ],
             None,
         )

@@ -22,6 +22,7 @@ rust_library(
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_derive",
         "fbsource//third-party/rust:serde_json",
+        "fbsource//third-party/rust:strum",
         "//common/rust/shed/facet:facet",
         "//common/rust/shed/scuba_stub:scuba",
         "//common/rust/shed/sql:sql",

@@ -54,6 +54,7 @@ use repos::RawHgChangesetsRegenerationConfig;
 use repos::RawHookManagerParams;
 use repos::RawInfinitepushParams;
 use repos::RawMetadataConfig;
+use repos::RawPerServiceBool;
 use repos::RawRedactionConfig;
 use repos::RawRepoConfig;
 use repos::RawSourceControlServiceParams;
@@ -264,9 +265,10 @@ fn preset_config(types: &[&[&str]]) -> RawRepoConfig {
             ..Default::default()
         }),
         infinitepush: Some(RawInfinitepushParams {
-            allow_writes: Some(true),
+            allow_writes: None,
             namespace_pattern: Some("(^scratch/.*)".to_owned()),
         }),
+        draft_writes: Some(RawPerServiceBool::all(true)),
         source_control_service: Some(RawSourceControlServiceParams {
             permit_writes: true,
             permit_service_writes: true,

@@ -52,6 +52,8 @@ use serde_derive::Deserialize;
 use sql::mysql;
 use sql::mysql_async::FromValueError;
 use sql::mysql_async::Value;
+use strum::EnumIter;
+use strum::IntoEnumIterator;
 
 static KNOWN_REGEXES: LazyLock<RwLock<HashMap<String, Arc<Regex>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
@@ -470,7 +472,7 @@ pub struct LazyLoadingConfig {
 }
 
 /// Mononoke services for which sharding can be enabled.
-#[derive(Eq, Clone, Debug, PartialEq, Hash)]
+#[derive(Eq, Clone, Debug, PartialEq, Hash, EnumIter)]
 pub enum ShardedService {
     /// Eden / Mononoke Service
     SaplingRemoteApi,
@@ -510,6 +512,13 @@ pub enum ShardedService {
     DerivationPipelineWorker,
     /// Perforce mirror tailer (p4import)
     P4Sync,
+}
+
+impl ShardedService {
+    /// Every sharded service.
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::iter()
+    }
 }
 
 /// Indicates types of commit hashes used in a repo context.

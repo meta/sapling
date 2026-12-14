@@ -25,10 +25,13 @@ use im::HashMap as ImHashMap;
 use metaconfig_types::AsyncRequestsConfig;
 use metaconfig_types::BlobConfig;
 use metaconfig_types::CensoredScubaParams;
+use metaconfig_types::CommitGraphConfig;
 use metaconfig_types::CommitIdentityScheme;
 use metaconfig_types::CommonConfig;
 use metaconfig_types::GitConfigs;
+use metaconfig_types::LazyLoadingConfig;
 use metaconfig_types::ManifestFormatKind;
+use metaconfig_types::MetadataCacheConfig;
 use metaconfig_types::MetadataDatabaseConfig;
 use metaconfig_types::ObjectsCountMultiplier;
 use metaconfig_types::Redaction;
@@ -37,9 +40,11 @@ use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use metaconfig_types::RepoReadOnly;
 use metaconfig_types::ShardableRemoteDatabaseConfig;
+use metaconfig_types::ShardingModeConfig;
 use metaconfig_types::StorageConfig;
 use mononoke_types::NonRootMPath;
 use mononoke_types::RepositoryId;
+use repos::MononokeService;
 use repos::RawCommonConfig;
 use repos::RawDerivedDataConfig;
 use repos::RawP4ServerConfig;
@@ -55,6 +60,8 @@ use crate::ServiceManifest;
 use crate::convert::Convert;
 use crate::convert::derived_data::set_types_form_xdb_shards;
 use crate::convert::hooks::convert_bookmark_rules;
+use crate::convert::per_service::for_service;
+use crate::convert::per_service::sharded_services_on;
 use crate::errors::ConfigurationError;
 use crate::layering::ConfigSource;
 use crate::layering::Layer;
@@ -350,6 +357,18 @@ fn old_forms(config: &RawRepoConfig) -> Vec<&'static str> {
             "derived_data_config.wbc_excluded_types",
             derived_data(|config| config.wbc_excluded_types.is_some()),
         ),
+        (
+            "deep_sharding_config",
+            config.deep_sharding_config.is_some(),
+        ),
+        ("lazy_loading_config", config.lazy_loading_config.is_some()),
+        (
+            "infinitepush.allow_writes",
+            config
+                .infinitepush
+                .as_ref()
+                .is_some_and(|infinitepush| infinitepush.allow_writes.is_some()),
+        ),
     ]
     .into_iter()
     .filter_map(|(form, set)| set.then_some(form))
@@ -425,11 +444,12 @@ fn repo_config_layers<'a>(
 /// listed in; only a deployment has presets.
 pub fn parse_repo_spec(
     repo_spec: RepoSpec,
-    tier_name: &str,
+    config_for: impl Into<ConfigFor>,
     named_storage_configs: &HashMap<String, RawStorageConfig>,
     presets: Option<&Presets>,
 ) -> Result<RepoConfig> {
-    let resolved = resolve_repo_spec(&repo_spec, tier_name, named_storage_configs, presets)?;
+    let config_for = config_for.into();
+    let resolved = resolve_repo_spec(&repo_spec, &config_for.tier, named_storage_configs, presets)?;
 
     let readonly = if repo_spec.readonly {
         RepoReadOnly::ReadOnly("Set by config option".to_string())
@@ -451,19 +471,48 @@ pub fn parse_repo_spec(
             default_commit_identity_scheme,
             enable_git_bundle_uri: repo_spec.enable_git_bundle_uri.unwrap_or(false),
         },
+        config_for.service,
     )
 }
 
+/// What a repo's config is resolved for: the tier whose override applies, and
+/// the service whose per-service settings apply, if the job knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigFor {
+    /// Such as `scs`.
+    pub tier: String,
+    /// `None` resolves per-service settings to their value for other services.
+    pub service: Option<MononokeService>,
+}
+
+impl From<&str> for ConfigFor {
+    fn from(tier: &str) -> Self {
+        Self {
+            tier: tier.to_owned(),
+            service: None,
+        }
+    }
+}
+
+impl From<&String> for ConfigFor {
+    fn from(tier: &String) -> Self {
+        tier.as_str().into()
+    }
+}
+
 /// Converts a resolved raw repo config, its storage config and the repo's
-/// identity into a `RepoConfig`.
+/// identity into a `RepoConfig`, with per-service settings for `service`.
 fn build_repo_config(
     resolved: ResolvedRepoConfig<RawRepoConfig>,
     metadata: RepoMetadata,
+    service: Option<MononokeService>,
 ) -> Result<RepoConfig> {
     let RawRepoConfig {
         bookmarks,
         bookmark_rules,
         hook_definitions,
+        draft_writes,
+        loading_config,
         hook_manager_params,
         hooks,
         redaction,
@@ -543,7 +592,12 @@ fn build_repo_config(
     let mirror_upload_redaction_bypass_enabled =
         mirror_upload_redaction_bypass_enabled.unwrap_or(false);
 
-    let infinitepush = infinitepush.convert()?.unwrap_or_default();
+    let mut infinitepush = infinitepush.convert()?.unwrap_or_default();
+    if let Some(allow_writes) =
+        for_service(draft_writes.as_ref(), service).context("Invalid `draft_writes`")?
+    {
+        infinitepush.allow_writes = allow_writes;
+    }
 
     let list_keys_patterns_max: u64 = list_keys_patterns_max
         .map(|v| v.try_into())
@@ -574,9 +628,35 @@ fn build_repo_config(
 
     let update_logging_config = update_logging_config.convert()?.unwrap_or_default();
 
-    let commit_graph_config = commit_graph_config.convert()?.unwrap_or_default();
-    let deep_sharding_config = deep_sharding_config.convert()?;
-    let lazy_loading_config = lazy_loading_config.convert()?;
+    let commit_graph_config = match commit_graph_config {
+        Some(raw) => CommitGraphConfig {
+            preload: for_service(raw.preload.as_ref(), service)
+                .context("Invalid `commit_graph_config.preload`")?
+                .unwrap_or(true),
+            ..raw.convert()?
+        },
+        None => CommitGraphConfig::default(),
+    };
+    let (deep_sharded, lazy_loading) = loading_config.map_or((None, None), |loading| {
+        (loading.deep_sharded, loading.lazy_loading)
+    });
+    let deep_sharding_config = match &deep_sharded {
+        Some(deep_sharded) => Some(ShardingModeConfig {
+            status: sharded_services_on(deep_sharded, service)
+                .context("Invalid `loading_config.deep_sharded`")?,
+        }),
+        None => deep_sharding_config.convert()?,
+    };
+    // As with `lazy_loading_config.sharded`, only a job running under
+    // ShardManager loads lazily.
+    let lazy_loading_config = match &lazy_loading {
+        Some(lazy_loading) => Some(LazyLoadingConfig {
+            sharded: sharded_services_on(lazy_loading, service)
+                .context("Invalid `loading_config.lazy_loading`")?,
+            unsharded: false,
+        }),
+        None => lazy_loading_config.convert()?,
+    };
     let metadata_logger_config = metadata_logger_config.convert()?.unwrap_or_default();
     let zelos_config = zelos_config.convert()?;
     let pipeline_zelos_config = pipeline_zelos_config.convert()?;
@@ -595,7 +675,15 @@ fn build_repo_config(
     let modern_sync_config = modern_sync_config.convert()?;
     let objects_count_multiplier = objects_count_multiplier.map(ObjectsCountMultiplier::new);
     let metadata_cache_config = metadata_cache_config
-        .map(|cache_config| cache_config.convert())
+        .map(|cache_config| -> Result<_> {
+            let tailing = for_service(cache_config.tailing.as_ref(), service)
+                .context("Invalid `metadata_cache_config.tailing`")?
+                .unwrap_or(true);
+            Ok(MetadataCacheConfig {
+                tailing,
+                ..cache_config.convert()?
+            })
+        })
         .transpose()?;
     let directory_branch_cluster_config = directory_branch_cluster_config.convert()?;
     let restricted_paths_config = restricted_paths_config
@@ -3492,6 +3580,224 @@ mod test {
         );
         parse_repo_spec(old_override, "other", &named_storage, Some(&presets))
             .expect("another tier's override does not apply");
+    }
+
+    #[mononoke::test]
+    fn test_presets_replace_old_per_service_forms() {
+        let named_storage = hashmap! {
+            "test_storage".to_string() => test_raw_storage_config(),
+        };
+        let presets = |preset: RawRepoConfig| {
+            btreemap! {
+                "git".to_string() => RawRepoConfig {
+                    storage_config: Some("test_storage".to_string()),
+                    ..preset
+                },
+            }
+        };
+        let spec = |repo_config: RawRepoConfig| repos::RepoSpec {
+            repo_id: 42,
+            repo_name: "test/repo".to_string(),
+            hipster_acl: "acl.test.repo".to_string(),
+            enabled: true,
+            default_commit_identity_scheme: repos::RawCommitIdentityScheme::GIT,
+            tiers: vec!["scs".to_string()],
+            preset: Some("git".to_string()),
+            repo_config: Some(repo_config),
+            ..Default::default()
+        };
+        let error = |spec, presets| {
+            format!(
+                "{:#}",
+                parse_repo_spec(spec, "scs", &named_storage, Some(&presets))
+                    .expect_err("an old form is refused")
+            )
+        };
+        let deep_sharded = RawRepoConfig {
+            deep_sharding_config: Some(repos::RawShardingModeConfig {
+                status: btreemap! {repos::RawShardedService::EDEN_API => true},
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let writes = |allow_writes| RawRepoConfig {
+            infinitepush: Some(repos::RawInfinitepushParams {
+                allow_writes,
+                namespace_pattern: Some("scratch/.*".to_string()),
+            }),
+            ..Default::default()
+        };
+
+        let message = error(
+            spec(RawRepoConfig::default()),
+            presets(deep_sharded.clone()),
+        );
+        assert!(
+            message.contains("Presets set only the forms that layer, not deep_sharding_config"),
+            "{message}"
+        );
+        let message = error(spec(RawRepoConfig::default()), presets(writes(Some(true))));
+        assert!(
+            message.contains("not infinitepush.allow_writes"),
+            "{message}"
+        );
+        let message = error(spec(deep_sharded), presets(RawRepoConfig::default()));
+        assert!(
+            message.contains("spec sets deep_sharding_config, which preset 'git'"),
+            "{message}"
+        );
+        let message = error(spec(writes(Some(false))), presets(RawRepoConfig::default()));
+        assert!(
+            message.contains("spec sets infinitepush.allow_writes, which preset 'git'"),
+            "{message}"
+        );
+        let config = parse_repo_spec(
+            spec(writes(None)),
+            "scs",
+            &named_storage,
+            Some(&presets(RawRepoConfig {
+                draft_writes: Some(repos::RawPerServiceBool::all(true)),
+                ..Default::default()
+            })),
+        )
+        .expect("infinitepush without allow_writes is fine");
+        assert!(
+            config.infinitepush.allow_writes,
+            "the preset's draft_writes decides"
+        );
+    }
+
+    #[mononoke::test]
+    fn test_parse_repo_spec_per_service() {
+        use repos::MononokeService;
+        use repos::RawPerServiceBool;
+        use repos::RawServiceBools;
+
+        let named_storage = hashmap! {
+            "test_storage".to_string() => test_raw_storage_config(),
+        };
+        let repo_spec = repos::RepoSpec {
+            repo_id: 42,
+            repo_name: "test/repo".to_string(),
+            hipster_acl: "acl.test.repo".to_string(),
+            enabled: true,
+            default_commit_identity_scheme: repos::RawCommitIdentityScheme::GIT,
+            tiers: vec!["scs".to_string()],
+            repo_config: Some(RawRepoConfig {
+                storage_config: Some("test_storage".to_string()),
+                draft_writes: Some(RawPerServiceBool::per_service(RawServiceBools {
+                    others: Some(false),
+                    services: Some(btreemap! {MononokeService::MULTI_REPO_LAND_SERVICE => true}),
+                    ..Default::default()
+                })),
+                loading_config: Some(repos::RawLoadingConfig {
+                    deep_sharded: Some(RawPerServiceBool::per_service(RawServiceBools {
+                        services: Some(btreemap! {MononokeService::GIT_SERVER => true}),
+                        ..Default::default()
+                    })),
+                    lazy_loading: Some(RawPerServiceBool::all(true)),
+                    ..Default::default()
+                }),
+                deep_sharding_config: Some(repos::RawShardingModeConfig {
+                    status: btreemap! {repos::RawShardedService::EDEN_API => true},
+                    ..Default::default()
+                }),
+                bookmark_rules: Some(btreemap! {
+                    "all".to_string() => repos::RawBookmarkRule {
+                        includes: Some(vec![repos::RawBookmarkMatcher::regex(".*".to_string())]),
+                        only_fast_forward: Some(true),
+                        ..Default::default()
+                    },
+                }),
+                commit_graph_config: Some(repos::RawCommitGraphConfig {
+                    preloaded_commit_graph_blobstore_key: Some("preloaded".to_string()),
+                    preload: Some(RawPerServiceBool::per_service(RawServiceBools {
+                        services: Some(btreemap! {MononokeService::SCS_SERVER => false}),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                }),
+                metadata_cache_config: Some(repos::RawMetadataCacheConfig {
+                    tags_update_mode: Some(repos::RawMetadataCacheUpdateMode::polling(
+                        repos::RawPolling::default(),
+                    )),
+                    tailing: Some(RawPerServiceBool::per_service(RawServiceBools {
+                        others: Some(false),
+                        services: Some(btreemap! {MononokeService::GIT_SERVER => true}),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let parse = |service| {
+            parse_repo_spec(
+                repo_spec.clone(),
+                ConfigFor {
+                    tier: "scs".to_owned(),
+                    service,
+                },
+                &named_storage,
+                None,
+            )
+            .expect("parse should succeed")
+        };
+
+        let land = parse(Some(MononokeService::MULTI_REPO_LAND_SERVICE));
+        assert!(land.infinitepush.allow_writes);
+        assert_eq!(land.bookmarks.len(), 1);
+        assert!(
+            land.commit_graph_config.preload,
+            "services preload unless `preload` turns it off"
+        );
+
+        let scs = parse(Some(MononokeService::SCS_SERVER));
+        assert!(!scs.infinitepush.allow_writes);
+        assert!(!scs.commit_graph_config.preload);
+        assert_eq!(
+            scs.commit_graph_config
+                .preloaded_commit_graph_blobstore_key
+                .as_deref(),
+            Some("preloaded"),
+            "a service that doesn't preload still sees the key"
+        );
+        let scs_cache = scs
+            .metadata_cache_config
+            .as_ref()
+            .expect("every service sees the metadata cache config");
+        assert!(!scs_cache.tailing);
+        assert!(scs_cache.tags_update_mode.is_some());
+        assert!(
+            parse(Some(MononokeService::GIT_SERVER))
+                .metadata_cache_config
+                .is_some_and(|config| config.tailing),
+            "the git server tails"
+        );
+
+        let no_service = parse(None);
+        assert!(
+            !no_service.infinitepush.allow_writes,
+            "no service gets the others' value"
+        );
+        assert_eq!(no_service.bookmarks.len(), 1);
+
+        // `loading_config.deep_sharded` replaces the old map, naming each
+        // sharded service by its service's value, as `lazy_loading` does.
+        use metaconfig_types::ShardedService;
+        assert_eq!(
+            scs.deep_sharding_config,
+            Some(ShardingModeConfig {
+                status: hashmap! {ShardedService::MononokeGitServer => true},
+            })
+        );
+        let lazy = scs.lazy_loading_config.expect("lazy loading is set");
+        assert!(lazy.sharded.get(&ShardedService::SourceControlService) == Some(&true));
+        assert!(
+            !lazy.unsharded,
+            "only a job running under ShardManager loads lazily"
+        );
     }
 
     #[mononoke::test]
