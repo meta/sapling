@@ -100,14 +100,6 @@ message for one. The daemons negotiate FSKit takeover in their takeover
 capability exchange, and a receiving daemon without it is refused before
 shutdown begins.
 
-Takeover requires the extension to advertise mutation deadlines (feature bit
-2) at Hello. On requests that write file data or change metadata or names,
-the extension sends its reply deadline in `start_deadline_uptime_nanos`,
-using the shared macOS uptime clock (`CLOCK_UPTIME_RAW`). If that deadline
-has passed when the daemon dispatches the request, it replies with
-`ETIMEDOUT` before starting the mutation. This covers requests left in the
-socket or the old reader's buffer. A mutation already in progress can finish.
-
 The old daemon's reader stops before the first byte of a frame. It looks for
 the stop before every frame, so an extension that keeps sending cannot keep it
 reading. A frame whose first byte it has read is read in full and served by the

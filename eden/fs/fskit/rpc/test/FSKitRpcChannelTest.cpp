@@ -18,7 +18,6 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -906,9 +905,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
     fskit::rpc::v1::HelloRequest hello;
     hello.set_minimum_version(1);
     hello.set_maximum_version(1);
-    hello.set_features(
-        fskit::rpc::kFeatureInvalidationAcks |
-        fskit::rpc::kFeatureMutationDeadlines);
+    hello.set_features(fskit::rpc::kFeatureInvalidationAcks);
     hello.set_maximum_frame_bytes(fskit::rpc::kMaximumFrameBytes);
     hello.set_maximum_read_bytes(fskit::rpc::kMaximumReadBytes);
     hello.set_maximum_write_bytes(fskit::rpc::kMaximumWriteBytes);
@@ -1000,10 +997,7 @@ TEST_F(FSKitRpcChannelTest, fragmentedHelloNegotiatesVersionAndLimits) {
   EXPECT_EQ(fskit::rpc::kMaximumFrameBytes, hello.maximum_frame_bytes());
   EXPECT_EQ(fskit::rpc::kMaximumReadBytes, hello.maximum_read_bytes());
   EXPECT_EQ(fskit::rpc::kMaximumWriteBytes, hello.maximum_write_bytes());
-  EXPECT_EQ(
-      fskit::rpc::kFeatureInvalidationAcks |
-          fskit::rpc::kFeatureMutationDeadlines,
-      hello.features());
+  EXPECT_EQ(fskit::rpc::kFeatureInvalidationAcks, hello.features());
 }
 
 TEST_F(FSKitRpcChannelTest, coalescedPipelinedPingsUseRequestIds) {
@@ -3343,45 +3337,6 @@ TEST_F(FSKitRpcChannelTest, handOffCarriesUnreadFramesToTheNextChannel) {
   // Nothing was served twice: the next answer is to the next request.
   writeAll(clientSocket_.fd(), makeFrame(fskit::rpc::Opcode::Ping, 5));
   EXPECT_EQ(5, readResponse(clientSocket_.fd()).header.requestId);
-}
-
-TEST_F(FSKitRpcChannelTest, takeoverNeedsClientMutationDeadlines) {
-  fskit::rpc::v1::HelloRequest hello;
-  ASSERT_TRUE(hello.ParseFromString(helloPayload()));
-  hello.set_features(fskit::rpc::kFeatureInvalidationAcks);
-  writeAll(
-      clientSocket_.fd(),
-      makeFrame(fskit::rpc::Opcode::Hello, 1, hello.SerializeAsString()));
-  ASSERT_EQ(0, readResponse(clientSocket_.fd()).header.error);
-  EXPECT_FALSE(channel_->takeoverStop());
-}
-
-TEST_F(FSKitRpcChannelTest, handOffSkipsAnExpiredRename) {
-  completeHello();
-  ASSERT_TRUE(channel_->takeoverStop());
-  FSKitChannelData takeoverData;
-  ASSERT_NO_FATAL_FAILURE(handOff(takeoverData));
-
-  fskit::rpc::v1::RenameRequest rename;
-  rename.set_source_parent_inode(1);
-  rename.set_source_name("child");
-  rename.set_destination_parent_inode(1);
-  rename.set_destination_name("renamed");
-  rename.set_start_deadline_uptime_nanos(
-      clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-  writeAll(
-      clientSocket_.fd(),
-      makeFrame(fskit::rpc::Opcode::Rename, 2, rename.SerializeAsString()));
-  resumeFromTakeover(std::move(takeoverData));
-  EXPECT_EQ(ETIMEDOUT, readResponse(clientSocket_.fd()).header.error);
-  EXPECT_EQ(0, dispatcher_->renames());
-
-  rename.set_start_deadline_uptime_nanos(std::numeric_limits<uint64_t>::max());
-  writeAll(
-      clientSocket_.fd(),
-      makeFrame(fskit::rpc::Opcode::Rename, 3, rename.SerializeAsString()));
-  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
-  EXPECT_EQ(1, dispatcher_->renames());
 }
 
 TEST_F(FSKitRpcChannelTest, frameOfTheMaximumSizeStartsInTheUnreadBytes) {

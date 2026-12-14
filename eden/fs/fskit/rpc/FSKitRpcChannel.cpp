@@ -24,7 +24,6 @@
 #include <sys/event.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
-#include <time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
@@ -159,13 +158,6 @@ Message parseMessage(const std::vector<uint8_t>& payload) {
           payload.data(), static_cast<int>(payload.size()))) {
     throw std::system_error(
         EPROTO, std::generic_category(), "invalid FSKit RPC payload");
-  }
-  if constexpr (requires { message.start_deadline_uptime_nanos(); }) {
-    const auto deadline = message.start_deadline_uptime_nanos();
-    if (deadline != 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) {
-      throw std::system_error(
-          ETIMEDOUT, std::generic_category(), "FSKit RPC mutation expired");
-    }
   }
   return message;
 }
@@ -1008,8 +1000,6 @@ bool FSKitRpcChannel::takeoverStop() {
 
 bool FSKitRpcChannel::canTakeover(uint64_t protocolCapabilities) const {
   return helloComplete_.load(std::memory_order_acquire) &&
-      (negotiatedFeatures_.load(std::memory_order_acquire) &
-       fskit::rpc::kFeatureMutationDeadlines) != 0 &&
       (protocolCapabilities & TakeoverCapabilities::FSKIT) != 0;
 }
 
@@ -1553,9 +1543,7 @@ void FSKitRpcChannel::handleHello(const Request& request) {
 
   fskit::rpc::v1::HelloResponse response;
   response.set_version(fskit::rpc::kProtocolVersion);
-  const auto features = hello.features() &
-      (fskit::rpc::kFeatureInvalidationAcks |
-       fskit::rpc::kFeatureMutationDeadlines);
+  const auto features = hello.features() & fskit::rpc::kFeatureInvalidationAcks;
   response.set_features(features);
   response.set_maximum_frame_bytes(frameBytes);
   response.set_maximum_read_bytes(readBytes);

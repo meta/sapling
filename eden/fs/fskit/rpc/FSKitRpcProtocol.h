@@ -30,7 +30,6 @@ inline constexpr uint16_t kKnownFlags = 0;
 // begins. Every other feature must still work against a daemon that does not
 // know it.
 inline constexpr uint64_t kFeatureInvalidationAcks = 1 << 0;
-inline constexpr uint64_t kFeatureMutationDeadlines = 1 << 2;
 
 enum class FrameKind : uint8_t {
   Request = 1,

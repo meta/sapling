@@ -17,7 +17,6 @@ let fskitRpcMaximumWriteBytes = 1 << 20
 let fskitRpcKnownFlags: UInt16 = 0
 
 let fskitRpcInvalidationAcksFeature: UInt64 = 1 << 0
-let fskitRpcMutationDeadlinesFeature: UInt64 = 1 << 2
 
 enum FSKitRpcFrameKind: UInt8 {
   case request = 1
