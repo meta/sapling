@@ -448,6 +448,10 @@ impl<'a> DfsCursor<'a> {
                             } else {
                                 match durable_entry.materialize_links(self.store, &self.path) {
                                     Err(err) => {
+                                        // The entry caches a denied fetch.
+                                        if let Some(denied) = self.move_past_denied(durable_entry) {
+                                            return Step::Denied(denied);
+                                        }
                                         self.state = State::Done;
                                         return Step::Err(err);
                                     }
@@ -1193,17 +1197,14 @@ mod tests {
             }
         };
 
-        // The walk's cursor loads `b` itself and the fetch is denied. This documents that the
-        // denial ends the walk, losing `c/g`; the expected behavior is to report `b` denied like
-        // a directory a batch prefetch already marked, so the walk skips it.
-        assert_eq!(files, ["a/f"]);
-        let Step::Err(err) = end else {
-            panic!("expected the walk to end with the denial of b, got {end:?}");
-        };
-        let denied = err
-            .downcast_ref::<types::errors::PermissionDenied>()
-            .expect("the walk should end with a permission-denied error");
-        assert_eq!(denied.path, repo_path_buf("b"));
+        // The walk's cursor loads `b` itself and the fetch is denied. The cursor reports `b`
+        // denied like a directory a batch prefetch already marked, so the walk skips it and goes
+        // on to `c/g`.
+        assert_eq!(files, ["a/f", "c/g"]);
+        assert!(
+            matches!(end, Step::End),
+            "the walk should skip b, got {end:?}"
+        );
     }
 
     #[test]
