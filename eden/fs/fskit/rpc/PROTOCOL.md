@@ -84,7 +84,9 @@ invalidation and sends ordered notification batches promptly from a dedicated
 flush thread — delivery latency is the extension's cache-staleness window, so
 batches do not wait for a `completeInvalidations()` fence. The extension processes
 those batches on one serial queue and sends the highest-contiguous-sequence ACK
-only after every affected live item has completed `setCacheState(.revoke)`.
+only after `setCacheState` has completed for every affected live item. The
+action is `.invalidate` for a directory or a regular file and `.revoke` for any
+other item.
 `completeInvalidations()` waits for that ACK, and a disconnect fails outstanding
 fences rather than treating unsent or unobserved invalidations as complete. A
 fence left unacknowledged for `fskit:rpc-peer-timeout` (one minute by default)
