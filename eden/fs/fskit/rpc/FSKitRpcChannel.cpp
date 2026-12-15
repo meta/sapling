@@ -49,10 +49,6 @@
 namespace facebook::eden {
 namespace {
 
-// A dispatch thread serves a request until its result is ready or pending,
-// and writes the replies of pending ones later. FuseChannel uses the same
-// worker count.
-constexpr size_t kDispatchThreadCount = 16;
 // The smallest limit on requests in flight. The extension keeps a few dozen
 // requests outstanding when its background queues are full, and each request
 // it timed out still counts here. Below that the reader would stop on a
@@ -850,6 +846,7 @@ FSKitRpcChannel::FSKitRpcChannel(
     std::unique_ptr<FSKitDispatcher> dispatcher,
     std::shared_ptr<ProcessInfoCache> processInfoCache,
     std::chrono::nanoseconds peerTimeout,
+    size_t numDispatchThreads,
     size_t maximumInFlightRequests,
     std::optional<TakeoverState> takeoverState)
     : socket_{std::move(socket)},
@@ -857,7 +854,9 @@ FSKitRpcChannel::FSKitRpcChannel(
       processAccessLog_{
           std::make_shared<ProcessAccessLog>(std::move(processInfoCache))},
       peerTimeout_{peerTimeout},
-      takeoverState_{std::move(takeoverState)} {
+      takeoverState_{std::move(takeoverState)},
+      dispatchThreadCount_{numDispatchThreads} {
+  XCHECK_GE(dispatchThreadCount_, 1ul);
   // FSKit always has a limit: the dispatch queue is unbounded, so nothing
   // else bounds the requests that were read and not answered. The session
   // end also waits for those requests.
@@ -952,7 +951,7 @@ folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
         sequences.acknowledged);
   }
   dispatchPool_ = std::make_unique<folly::CPUThreadPoolExecutor>(
-      kDispatchThreadCount,
+      dispatchThreadCount_,
       folly::CPUThreadPoolExecutor::makeLifoSemQueue(),
       std::make_shared<folly::InitThreadFactory>(
           std::make_shared<folly::NamedThreadFactory>("FSKitRpcDispatch"),

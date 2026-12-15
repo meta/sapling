@@ -64,7 +64,8 @@ three size limits. The mount fails when this exchange cannot complete.
 ## Session core
 
 `FSKitRpcChannel` owns one connected stream socket, a single framing reader,
-and sixteen dispatch workers, the same count as FuseChannel. Once
+and `fskit:num-dispatcher-threads` dispatch workers (16 by default, as for
+FUSE). Once
 `fschannel:max-inflight-requests` requests (80 or more) are unanswered, it
 holds the next request it reads and reads nothing behind it until one of them
 finishes. A request that waits on a fetch holds no worker. Its reply is

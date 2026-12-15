@@ -64,6 +64,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
       std::unique_ptr<FSKitDispatcher> dispatcher,
       std::shared_ptr<ProcessInfoCache> processInfoCache,
       std::chrono::nanoseconds peerTimeout,
+      size_t numDispatchThreads,
       size_t maximumInFlightRequests,
       std::optional<TakeoverState> takeoverState = std::nullopt);
 
@@ -228,6 +229,7 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   // TODO: use FsChannel's limiter instead to share code with FUSE and NFS.
   std::atomic<size_t> requestsInFlight_{0};
   size_t maximumRequestsInFlight_{0};
+  const size_t dispatchThreadCount_;
   // Set while the session thread waits in waitForRequestsInFlight().
   std::atomic<bool> inFlightWaiter_{false};
   std::mutex inFlightMutex_;

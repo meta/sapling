@@ -1440,6 +1440,17 @@ class EdenConfig : private ConfigSettingManager {
   /**
    * ========== MACOS ONLY ==========
    *
+   * The number of FSKit dispatcher threads to spawn for each mount. A request
+   * holds one until its result is ready or pending.
+   */
+  ConfigSetting<int32_t> fskitNumDispatcherThreads{
+      "fskit:num-dispatcher-threads",
+      16,
+      this};
+
+  /**
+   * ========== MACOS ONLY ==========
+   *
    * Set the maximum read-ahead count to the specified value. This may be in the
    * range of 0 - 128, and determines how many Read RPCs will be read ahead when
    * a large file is being read sequentially. Trying larger values for this is

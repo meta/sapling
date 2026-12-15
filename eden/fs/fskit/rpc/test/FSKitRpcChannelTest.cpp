@@ -774,6 +774,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
         std::move(dispatcher),
         std::make_shared<ProcessInfoCache>(),
         peerTimeout_,
+        dispatchThreads_,
         maximumInFlightRequests_));
     clientSocket_ = folly::File{sockets[1], true};
     stopFuture_.emplace(channel_->initialize().get());
@@ -814,6 +815,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
         std::move(dispatcher),
         std::make_shared<ProcessInfoCache>(),
         peerTimeout_,
+        dispatchThreads_,
         maximumInFlightRequests_,
         FSKitRpcChannel::TakeoverState{
             takeoverData.protocolVersion,
@@ -939,6 +941,7 @@ class FSKitRpcChannelTest : public ::testing::Test {
   }
 
   std::chrono::nanoseconds peerTimeout_{1min};
+  size_t dispatchThreads_{16};
   // More than any test keeps in flight, unless its fixture lowers it.
   size_t maximumInFlightRequests_{128};
   folly::File clientSocket_;
@@ -961,6 +964,13 @@ class FSKitRpcChannelTimeoutTest : public FSKitRpcChannelTest {
 };
 
 // A configured limit of zero selects the 80-request minimum.
+class FSKitRpcChannelOneDispatchThreadTest : public FSKitRpcChannelTest {
+ protected:
+  FSKitRpcChannelOneDispatchThreadTest() {
+    dispatchThreads_ = 1;
+  }
+};
+
 class FSKitRpcChannelLimitTest : public FSKitRpcChannelTest {
  protected:
   FSKitRpcChannelLimitTest() {
@@ -1553,6 +1563,28 @@ TEST_F(FSKitRpcChannelTest, dispatchCountsReadyAndPendingResults) {
   if (!folly::kIsDebug && !folly::kIsSanitize) {
     EXPECT_EQ(1, immediate);
   }
+}
+
+TEST_F(FSKitRpcChannelOneDispatchThreadTest, requestsWaitForTheOneThread) {
+  completeHello();
+  fskit::rpc::v1::GetAttributesRequest blocked;
+  blocked.set_inode(kBlockedInode);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 10, blocked.SerializeAsString()));
+  fskit::rpc::v1::GetAttributesRequest ready;
+  ready.set_inode(1);
+  writeAll(
+      clientSocket_.fd(),
+      makeFrame(
+          fskit::rpc::Opcode::GetAttributes, 11, ready.SerializeAsString()));
+
+  // The first request holds the only thread.
+  EXPECT_FALSE(isReadable(clientSocket_.fd(), 100ms));
+  dispatcher_->releaseBlockedGetattrs();
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
+  EXPECT_EQ(0, readResponse(clientSocket_.fd()).header.error);
 }
 
 TEST_F(FSKitRpcChannelTest, pendingFailuresBecomeErrorReplies) {
