@@ -1112,6 +1112,22 @@ export default class ServerToClientAPI {
         );
         break;
       }
+      case 'fetchRemoteBookmarkCacheStatus': {
+        const respond = (warmed: boolean) => {
+          this.postMessage({type: 'fetchedRemoteBookmarkCacheStatus', id: data.id, warmed});
+        };
+        Promise.resolve(
+          Internal.fetchRemoteBookmarkCacheStatus?.(
+            repo.initialConnectionContext,
+            data.bookmark,
+            data.hash,
+          ),
+        ).then(
+          warmed => respond(warmed ?? false),
+          () => respond(false),
+        );
+        break;
+      }
       case 'fetchStableLocationAutocompleteOptions': {
         Internal.fetchStableLocationAutocompleteOptions?.(ctx).then(
           (result: Result<Array<TypeaheadResult>>) => {

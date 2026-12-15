@@ -1144,6 +1144,7 @@ export type ClientToServerMessage =
   | {type: 'fetchDiffComments'; diffId: DiffId}
   | {type: 'fetchLandInfo'; topOfStack: DiffId}
   | {type: 'fetchAndSetStables'; additionalStables: Array<string>}
+  | {type: 'fetchRemoteBookmarkCacheStatus'; id: string; bookmark: string; hash: Hash}
   | {type: 'fetchStableLocationAutocompleteOptions'}
   | {type: 'confirmLand'; landConfirmationInfo: LandConfirmationInfo}
   | {type: 'getSuggestedReviewers'; context: {paths: Array<string>}; key: string}
@@ -1309,6 +1310,7 @@ export type ServerToClientMessage =
   | {type: 'confirmedLand'; result: Result<undefined>}
   | {type: 'fetchedCommitCloudState'; state: Result<CommitCloudSyncState>}
   | {type: 'fetchedStables'; stables: StableLocationData}
+  | {type: 'fetchedRemoteBookmarkCacheStatus'; id: string; warmed: boolean}
   | {
       type: 'fetchedRecommendedBookmarks';
       repoRoot: AbsolutePath;

@@ -816,6 +816,12 @@ export const Commit = memo(
               stable={commit?.stableCommitMetadata ?? []}
               fullRepoBranch={commit.fullRepoBranch}
             />
+            {isPublic && Internal.RemoteBookmarkCacheBadge && (
+              <Internal.RemoteBookmarkCacheBadge
+                hash={commit.hash}
+                bookmarks={commit.remoteBookmarks}
+              />
+            )}
             {isPublic ? <CommitDate date={commit.date} /> : null}
             {treeWidth !== 'wide' ? (
               <>
