@@ -105,6 +105,7 @@ rust_library(
                 },
             },
             "package": {
+                "authors": ["Joshua Kehn <kehn@meta.com>"],
                 "publish": False,
             },
         },

@@ -3,7 +3,7 @@
 [package]
 name = "nativeclient"
 version = "0.0.1+unstable"
-authors = ["Daniel Xu <dlxu@fb.com>", "Facebook"]
+authors = ["Joshua Kehn <kehn@meta.com>"]
 edition = "2024"
 repository = "https://github.com/facebook/fbthrift"
 license = "Apache-2.0"
