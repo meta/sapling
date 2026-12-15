@@ -39,7 +39,7 @@ xxhash-rust = { version = "0.8.19", features = ["xxh3", "xxh64"] }
 zstd = { version = "0.14.5", features = ["experimental", "zstdmt"], optional = true }
 
 [dev-dependencies]
-rcgen = { version = "0.14.10", features = ["x509-parser"] }
+rcgen = { version = "0.14.12", features = ["x509-parser"] }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]

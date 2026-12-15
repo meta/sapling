@@ -49,7 +49,7 @@ x509-parser = "0.18.1"
 
 [dev-dependencies]
 async-trait = "0.1.92"
-rcgen = { version = "0.14.10", features = ["x509-parser"] }
+rcgen = { version = "0.14.12", features = ["x509-parser"] }
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing", "serde-human-readable"] }
 toml = { version = "1.2.1", features = ["preserve_order"] }
