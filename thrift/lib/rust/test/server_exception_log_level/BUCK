@@ -1,0 +1,30 @@
+load("@fbcode_macros//build_defs:thrift_library.bzl", "thrift_library")
+load(
+    "@fbsource//xplat/thrift:defs.bzl",
+    "thrift_rust_unittest",
+)
+
+oncall("rust_thrift")
+
+thrift_library(
+    name = "thrift_test",
+    languages = ["rust"],
+    thrift_srcs = {
+        "test.thrift": [],
+    },
+)
+
+thrift_rust_unittest(
+    name = "test",
+    srcs = ["test.rs"],
+    deps = [
+        "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:async-trait",
+        "fbsource//third-party/rust:futures",
+        "fbsource//third-party/rust:tracing",
+        "fbsource//third-party/rust:tracing-subscriber",
+        ":thrift_test-rust",
+        ":thrift_test-rust-services",
+        "//thrift/lib/rust:fbthrift",
+    ],
+)
