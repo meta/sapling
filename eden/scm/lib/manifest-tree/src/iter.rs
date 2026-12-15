@@ -1169,6 +1169,44 @@ mod tests {
     }
 
     #[test]
+    fn test_dfs_cursor_permission_denied_directory() {
+        let store = Arc::new(TestStore::new());
+        let paths = [("a/f", "10"), ("b/f", "20"), ("c/g", "30")];
+        let mut tree = make_tree_manifest(store.clone(), &paths);
+        let hgid = Manifest::persist(&mut tree, PersistOpts { parents: &[] }).unwrap();
+        store.deny_tree(get_hgid(&tree, repo_path("b")));
+        let tree = TreeManifest::durable(store, hgid);
+
+        let matcher: DynMatcher = Arc::new(AlwaysMatcher::new());
+        let mut cursor = positioned(&tree.store, &tree.root, &matcher, None).unwrap();
+        let mut files = Vec::new();
+        let end = loop {
+            match cursor.step() {
+                Step::Success => {
+                    if let Leaf(_) = cursor.link().as_ref() {
+                        files.push(cursor.path().to_string());
+                    }
+                }
+                // The walk skips a directory the cursor reports denied.
+                Step::Denied(_) => {}
+                step => break step,
+            }
+        };
+
+        // The walk's cursor loads `b` itself and the fetch is denied. This documents that the
+        // denial ends the walk, losing `c/g`; the expected behavior is to report `b` denied like
+        // a directory a batch prefetch already marked, so the walk skips it.
+        assert_eq!(files, ["a/f"]);
+        let Step::Err(err) = end else {
+            panic!("expected the walk to end with the denial of b, got {end:?}");
+        };
+        let denied = err
+            .downcast_ref::<types::errors::PermissionDenied>()
+            .expect("the walk should end with a permission-denied error");
+        assert_eq!(denied.path, repo_path_buf("b"));
+    }
+
+    #[test]
     fn test_dfs_cursor_scouts_ahead_without_fetching() {
         let store = Arc::new(TestStore::new());
         let mut tree = TreeManifest::ephemeral(store.clone());
