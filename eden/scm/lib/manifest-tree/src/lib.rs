@@ -2060,6 +2060,67 @@ mod tests {
         );
     }
 
+    /// A merge that changes `b/sub/x`, with a p2 whose `b` the user can't read and hasn't loaded.
+    /// Returns the tree to persist, p1 and p2.
+    fn merge_with_denied_p2_dir(
+        store: &Arc<TestStore>,
+    ) -> (TreeManifest, TreeManifest, TreeManifest) {
+        let mut p1 = TreeManifest::ephemeral(store.clone());
+        p1.insert(repo_path_buf("b/sub/x"), make_meta("10"))
+            .unwrap();
+        p1.insert(repo_path_buf("c/y"), make_meta("20")).unwrap();
+        p1.persist(&[]).unwrap();
+
+        let mut p2 = TreeManifest::ephemeral(store.clone());
+        p2.insert(repo_path_buf("b/sub/x"), make_meta("30"))
+            .unwrap();
+        p2.insert(repo_path_buf("c/y"), make_meta("20")).unwrap();
+        let p2_root = p2.persist(&[]).unwrap();
+        store.deny_tree(get_hgid(&p2, repo_path("b")));
+        let p2 = TreeManifest::durable(store.clone(), p2_root);
+
+        let mut tree = p1.clone();
+        tree.insert(repo_path_buf("b/sub/x"), make_meta("40"))
+            .unwrap();
+        (tree, p1, p2)
+    }
+
+    #[test]
+    fn test_finalize_merge_with_denied_p2_dir() {
+        // Without `p2/b`, `b/sub` can't get its p2 parent, so persisting fails rather than write
+        // `b/sub` with p1 as its only parent.
+        let store = Arc::new(TestStore::new());
+        let (mut tree, p1, p2) = merge_with_denied_p2_dir(&store);
+
+        let err = tree.persist(&[&p1, &p2]).unwrap_err();
+        let denied = err
+            .downcast_ref::<types::errors::PermissionDenied>()
+            .expect("persisting should fail with a permission-denied error");
+        assert_eq!(denied.path, repo_path_buf("b"));
+    }
+
+    #[test]
+    fn test_finalize_merge_with_p2_dir_denied_by_prefetch() {
+        // A diff of p2 against p1 marks `p2/b` denied in its batch prefetch.
+        let store = Arc::new(TestStore::new());
+        let (mut tree, p1, p2) = merge_with_denied_p2_dir(&store);
+        p2.diff(&p1, AlwaysMatcher::new())
+            .unwrap()
+            .into_iter()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+
+        // This documents that finalizing skips the marked `p2/b`, so persisting succeeds and
+        // writes `b/sub` with p1 as its only parent; the expected behavior is to fail as when
+        // finalizing fetches `p2/b` itself.
+        tree.persist(&[&p1, &p2]).unwrap();
+        let b_sub = get_hgid(&tree, repo_path("b/sub"));
+        assert_eq!(
+            store.get_parents(repo_path("b/sub"), b_sub).unwrap(),
+            vec![get_hgid(&p1, repo_path("b/sub"))]
+        );
+    }
+
     #[test]
     fn test_finalize_file_to_directory() {
         let store = Arc::new(TestStore::new());

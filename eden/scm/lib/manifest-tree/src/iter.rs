@@ -1119,6 +1119,41 @@ mod tests {
     }
 
     #[test]
+    fn test_dfs_iter_skips_directory_a_prefetch_marked_denied() {
+        let store = Arc::new(TestStore::new());
+        let paths = [("a/f", "10"), ("b/f", "20"), ("c/g", "30")];
+        let mut tree = make_tree_manifest(store.clone(), &paths);
+        let hgid = Manifest::persist(&mut tree, PersistOpts { parents: &[] }).unwrap();
+        let b = get_hgid(&tree, repo_path("b"));
+        store.deny_tree(b);
+        let tree = TreeManifest::durable(store.clone(), hgid);
+
+        // With one worker, the batch prefetch marks `b` denied before the walk reaches it.
+        let files = dfs_iter_with_workers(
+            tree.store.clone(),
+            &tree.root,
+            Arc::new(AlwaysMatcher::new()),
+            None,
+            1,
+        )
+        .into_iter()
+        .map(|file| file.map(|file| file.path.to_string()))
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+        assert_eq!(files, ["a/f", "c/g"]);
+        let b_fetches = store
+            .fetches()
+            .into_iter()
+            .flatten()
+            .filter(|key| key.hgid == b);
+        assert_eq!(
+            b_fetches.count(),
+            1,
+            "only the batch prefetch should fetch b"
+        );
+    }
+
+    #[test]
     fn test_dfs_cursor_scouts_ahead_without_fetching() {
         let store = Arc::new(TestStore::new());
         let mut tree = TreeManifest::ephemeral(store.clone());

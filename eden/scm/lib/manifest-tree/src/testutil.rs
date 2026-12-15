@@ -12,6 +12,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use blob::Blob;
+use edenapi_types::SaplingRemoteApiServerError;
+use edenapi_types::SaplingRemoteApiServerErrorKind;
 use manifest::Manifest;
 use manifest::testutil::*;
 use minibytes::Bytes;
@@ -83,6 +85,8 @@ pub struct TestStoreInner {
     parents: HashMap<(RepoPathBuf, HgId), Vec<HgId>>,
     // ACL children indices recorded via insert_data with InsertOpts.acl_children_indices.
     acl_children_indices: HashMap<HgId, Vec<u32>>,
+    // Trees whose remote fetches fail with a permission-denied error.
+    denied_trees: HashSet<HgId>,
     format: SerializationFormat,
     key_fetch_count: AtomicU64,
     insert_count: AtomicU64,
@@ -134,6 +138,12 @@ impl TestStore {
             .write()
             .acl_children_indices
             .insert(hgid, indices);
+    }
+
+    /// Makes tree `hgid` unavailable locally and fails its remote fetches with a
+    /// permission-denied error, as the server does for a restricted directory.
+    pub fn deny_tree(&self, hgid: HgId) {
+        self.inner.write().denied_trees.insert(hgid);
     }
 
     pub fn get_acl_children_indices(&self, hgid: HgId) -> Option<Vec<u32>> {
@@ -273,12 +283,22 @@ impl TreeStore for TestStore {
             .key_fetch_count
             .fetch_add(keys.len() as u64, Ordering::Relaxed);
         inner.fetched.push(keys.clone());
+        let denied = inner.denied_trees.clone();
         drop(inner);
 
         let store = self.clone_tree_store();
         let iter = keys
             .into_iter()
             .map(move |k| match store.get_local_tree(&k.path, k.hgid) {
+                _ if denied.contains(&k.hgid) => Err(SaplingRemoteApiServerError {
+                    err: SaplingRemoteApiServerErrorKind::PermissionDenied {
+                        tree_id: k.hgid,
+                        request_acl: "test-acl".to_string(),
+                        denial_message: None,
+                    },
+                    key: None,
+                }
+                .into()),
                 Err(e) => Err(e),
                 Ok(None) => Err(anyhow::format_err!(
                     "{}@{}: not found locally",
@@ -296,6 +316,9 @@ impl TreeStore for TestStore {
         hgid: HgId,
     ) -> anyhow::Result<Option<Arc<dyn TreeEntry>>> {
         let inner = self.inner.read();
+        if inner.denied_trees.contains(&hgid) {
+            return Ok(None);
+        }
         match inner.entries.get(&hgid) {
             Some(data) => {
                 let format = inner.format;
