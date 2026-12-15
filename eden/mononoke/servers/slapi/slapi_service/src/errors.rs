@@ -132,21 +132,29 @@ impl MononokeErrorExt for MononokeError {
 /// can report them as such, wherever the denial sits in the error's chain of
 /// causes. The message is the same either way.
 pub fn write_server_error(e: &Error) -> ServerError {
-    let message = format!("{e:?}");
     let denied = e.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<MononokeError>(),
-            Some(
-                MononokeError::AuthorizationError(_)
-                    | MononokeError::ServicePermissionDenied { .. }
-            )
-        )
+        cause
+            .downcast_ref::<MononokeError>()
+            .is_some_and(is_permission_denied)
     });
+    server_error(format!("{e:?}"), denied)
+}
+
+/// A reply with `message`, coded as a permission denial when `denied`.
+pub(crate) fn server_error(message: String, denied: bool) -> ServerError {
     if denied {
         ServerError::new(message, CODE_PERMISSION_DENIED)
     } else {
         ServerError::generic(message)
     }
+}
+
+/// Whether `error` denies the caller access.
+pub(crate) fn is_permission_denied(error: &MononokeError) -> bool {
+    matches!(
+        error,
+        MononokeError::AuthorizationError(_) | MononokeError::ServicePermissionDenied { .. }
+    )
 }
 
 #[cfg(test)]
