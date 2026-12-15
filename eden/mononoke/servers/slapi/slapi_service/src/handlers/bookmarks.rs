@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use anyhow::Context;
 use anyhow::Error;
 use anyhow::format_err;
+use artillery_http_ext::LandOperation;
 use async_trait::async_trait;
 use bookmarks::BookmarkKey;
 use bookmarks::BookmarkUpdateReason;
@@ -36,6 +37,7 @@ use mercurial_types::HgNodeHash;
 use mononoke_api::MononokeError;
 use mononoke_api::MononokeRepo;
 use mononoke_api::Repo;
+use mononoke_api::RepoContext;
 use mononoke_api_hg::HgRepoContext;
 
 use super::HandlerResult;
@@ -182,7 +184,10 @@ async fn set_bookmark<R: MononokeRepo>(
                 pushvars,
                 None,
             )
-            .await?
+            .await
+            .inspect_err(|e| {
+                annotate_bookmark_failure(repo, e);
+            })?
         }
         (Some(to_hgid), None) => {
             // Create bookmark
@@ -195,7 +200,10 @@ async fn set_bookmark<R: MononokeRepo>(
                 .id();
 
             repo.create_bookmark(&BookmarkKey::new(&bookmark)?, to, pushvars, None)
-                .await?
+                .await
+                .inspect_err(|e| {
+                    annotate_bookmark_failure(repo, e);
+                })?
         }
         (None, Some(from_hgid)) => {
             // Delete bookmark
@@ -216,6 +224,17 @@ async fn set_bookmark<R: MononokeRepo>(
             ));
         }
     })
+}
+
+fn annotate_bookmark_failure<R: MononokeRepo>(
+    repo: &RepoContext<R>,
+    error: &MononokeError,
+) -> bool {
+    artillery_http_ext::annotate_land_failure(
+        repo.ctx().fb,
+        repo.name(),
+        error.land_failure(LandOperation::SetBookmark),
+    )
 }
 
 /// Mirror a contiguous chain of source bookmark moves to a `*_shadow` replica.
@@ -386,5 +405,50 @@ impl SaplingRemoteApiHandler for Bookmarks2Handler {
             .as_ref()
             .err()
             .map(|err| format_err!("{err:?}"))
+    }
+}
+
+#[cfg(all(test, fbcode_build))]
+mod tests {
+    use std::sync::Arc;
+
+    use context::CoreContext;
+    use fbinit::FacebookInit;
+    use justknobs::test_helpers::JustKnobsInMemory;
+    use justknobs::test_helpers::KnobVal;
+    use justknobs::test_helpers::with_just_knobs;
+    use maplit::hashmap;
+    use mononoke_macros::mononoke;
+
+    use super::*;
+
+    #[mononoke::fbinit_test]
+    async fn a_refused_bookmark_write_is_written_only_on_a_traced_request_with_the_switch_on(
+        fb: FacebookInit,
+    ) -> Result<(), Error> {
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let repo = RepoContext::new_test(ctx, Arc::new(repo)).await?;
+        let error = MononokeError::AuthorizationError("denied".to_owned());
+        let annotate = |knob: bool| {
+            with_just_knobs(
+                JustKnobsInMemory::new(hashmap! {
+                    "scm/artillery:log_land_failure_reason".to_owned() => KnobVal::Bool(knob),
+                }),
+                || annotate_bookmark_failure(&repo, &error),
+            )
+        };
+        assert!(!annotate(true), "an untraced request gets nothing");
+
+        let inbound = tracer::parse_traceparent_to_context(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .expect("a well-formed traceparent should parse");
+        let _trace = tracer::Tracer::new(fb, "mononoke_scm")
+            .continue_managed_trace(&inbound)
+            .expect("continuation bypasses sampling, so it must succeed");
+        assert!(!annotate(false), "switch off writes nothing");
+        assert!(annotate(true), "a traced refusal gets the failure");
+        Ok(())
     }
 }
