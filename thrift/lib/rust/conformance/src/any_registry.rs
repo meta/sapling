@@ -25,6 +25,7 @@ use fbthrift::GetUri;
 use fbthrift::binary_protocol;
 use fbthrift::compact_protocol;
 use fbthrift::json5_protocol;
+use fbthrift::json5_protocol::Json5WriterOptions;
 use fbthrift::simplejson_protocol;
 use itertools::Itertools;
 use protocol::StandardProtocol;
@@ -160,7 +161,11 @@ fn serialize<T: SerializeRef>(obj: &T, protocol: StandardProtocol) -> Result<Vec
     match protocol {
         StandardProtocol::Binary => Ok(binary_protocol::serialize(obj).to_vec()),
         StandardProtocol::Compact => Ok(compact_protocol::serialize(obj).to_vec()),
-        StandardProtocol::Json5 => Ok(json5_protocol::serialize_ref(obj).to_vec()),
+        StandardProtocol::Json5 => Ok(json5_protocol::serialize_with_options(
+            obj,
+            Json5WriterOptions::basic_json().with_indent_width(0)?,
+        )
+        .to_vec()),
         StandardProtocol::SimpleJson => Ok(simplejson_protocol::serialize(obj).to_vec()),
         unsupported => Err(anyhow!("Unsupported protocol: {:?}", unsupported)),
     }

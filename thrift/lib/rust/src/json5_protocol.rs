@@ -103,7 +103,7 @@ impl Default for Json5WriterOptions {
     fn default() -> Self {
         Self {
             mode: Json5Mode::BasicJson,
-            indent_width: 0,
+            indent_width: 2,
             binary_as_base64_string: false,
         }
     }
@@ -113,7 +113,7 @@ impl Json5WriterOptions {
     pub const fn basic_json() -> Self {
         Self {
             mode: Json5Mode::BasicJson,
-            indent_width: 0,
+            indent_width: 2,
             binary_as_base64_string: false,
         }
     }
@@ -121,7 +121,7 @@ impl Json5WriterOptions {
     pub const fn json5() -> Self {
         Self {
             mode: Json5Mode::Json5,
-            indent_width: 0,
+            indent_width: 2,
             binary_as_base64_string: false,
         }
     }
@@ -1774,7 +1774,7 @@ pub trait DeserializeSlice: Deserialize<Json5ProtocolDeserializer> {}
 
 impl<T> DeserializeSlice for T where T: Deserialize<Json5ProtocolDeserializer> {}
 
-/// Serializes a Thrift value as compact, deterministic basic JSON.
+/// Serializes a Thrift value as deterministic basic JSON.
 pub fn serialize<T>(value: T) -> Bytes
 where
     T: Serializable,
@@ -1792,7 +1792,7 @@ where
     serializer.finish()
 }
 
-/// Serializes a borrowed Thrift value as compact, deterministic basic JSON.
+/// Serializes a borrowed Thrift value as deterministic basic JSON.
 pub fn serialize_ref<T>(value: &T) -> Bytes
 where
     T: SerializeRef,

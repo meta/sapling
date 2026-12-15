@@ -90,7 +90,7 @@ fn generated_struct_round_trips_with_canonical_shapes() {
     assert_eq!(decoded, value);
     assert_eq!(
         encoded,
-        "{\"foo\":\"foo\",\"m\":{\"a\":1,\"b\":2},\"bar\":\"bar\",\"s\":{\"optDef\":\"optional\",\"req_def\":\"required\",\"key_map\":[{\"key\":{\"num\":10,\"two\":2},\"value\":1}],\"bin\":{\"base64url\":\"aGVsbG8A\"}},\"l\":[{\"num\":2,\"two\":10}],\"u\":{\"un1\":{\"one\":7}},\"e\":\"TWO (2)\",\"int_keys\":[{\"key\":2,\"value\":2},{\"key\":10,\"value\":1}]}"
+        "{\n  \"foo\": \"foo\",\n  \"m\": {\n    \"a\": 1,\n    \"b\": 2\n  },\n  \"bar\": \"bar\",\n  \"s\": {\n    \"optDef\": \"optional\",\n    \"req_def\": \"required\",\n    \"key_map\": [\n      {\n        \"key\": {\n          \"num\": 10,\n          \"two\": 2\n        },\n        \"value\": 1\n      }\n    ],\n    \"bin\": {\n      \"base64url\": \"aGVsbG8A\"\n    }\n  },\n  \"l\": [\n    {\n      \"num\": 2,\n      \"two\": 10\n    }\n  ],\n  \"u\": {\n    \"un1\": {\n      \"one\": 7\n    }\n  },\n  \"e\": \"TWO (2)\",\n  \"int_keys\": [\n    {\n      \"key\": 2,\n      \"value\": 2\n    },\n    {\n      \"key\": 10,\n      \"value\": 1\n    }\n  ]\n}"
     );
 }
 
@@ -124,7 +124,7 @@ fn generated_struct_round_trips_nested_empty_collections() {
     let decoded: Containers =
         json5_protocol::deserialize(&encoded).expect("nested empty collections must round-trip");
 
-    assert_eq!(encoded, r#"{"m":{},"l":[]}"#);
+    assert_eq!(encoded, "{\n  \"m\": {},\n  \"l\": []\n}");
     assert_eq!(decoded, value);
 }
 
@@ -159,7 +159,7 @@ fn accepts_and_validates_field_and_enum_identifiers() {
     let enum_map = BTreeMap::from([(Box::new(En::TWO), 2), (Box::new(En::ONE), 1)]);
     assert_eq!(
         json5_protocol::serialize(enum_map),
-        r#"{"ONE (1)":1,"TWO (2)":2}"#,
+        "{\n  \"ONE (1)\": 1,\n  \"TWO (2)\": 2\n}",
         "wrapped enum keys preserve object-form map encoding"
     );
 
@@ -181,7 +181,7 @@ fn accepts_and_validates_field_and_enum_identifiers() {
     ]);
     assert_eq!(
         json5_protocol::serialize(union_map),
-        r#"[{"key":{"un2":{"two":2}},"value":2},{"key":{"un1":{"one":1}},"value":1}]"#,
+        "[\n  {\n    \"key\": {\n      \"un2\": {\n        \"two\": 2\n      }\n    },\n    \"value\": 2\n  },\n  {\n    \"key\": {\n      \"un1\": {\n        \"one\": 1\n      }\n    },\n    \"value\": 1\n  }\n]",
         "stable Thrift ordering treats an absent lower-ID field as smaller"
     );
 

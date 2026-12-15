@@ -41,7 +41,6 @@ const KNOWN_ACCEPTED: &[&str] = &[
 ];
 
 fn write(value: &Example, options: Json5WriterOptions) -> String {
-    let options = options.with_indent_width(2).expect("supported indentation");
     let encoded = json5_protocol::serialize_with_options(value, options);
     String::from_utf8(encoded.to_vec()).expect("the writer emits UTF-8")
 }

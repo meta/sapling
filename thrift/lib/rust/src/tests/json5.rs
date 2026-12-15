@@ -96,7 +96,7 @@ fn serializes_complex_map_keys_as_key_value_objects() {
 
     assert_eq!(
         encoded,
-        r#"[{"key":-10,"value":"negative ten"},{"key":-2,"value":"negative two"},{"key":2,"value":"two"},{"key":10,"value":"ten"}]"#
+        "[\n  {\n    \"key\": -10,\n    \"value\": \"negative ten\"\n  },\n  {\n    \"key\": -2,\n    \"value\": \"negative two\"\n  },\n  {\n    \"key\": 2,\n    \"value\": \"two\"\n  },\n  {\n    \"key\": 10,\n    \"value\": \"ten\"\n  }\n]"
     );
     assert_eq!(
         json5_protocol::serialize(BTreeMap::<i32, String>::new()),
@@ -109,15 +109,15 @@ fn serializes_complex_map_keys_as_key_value_objects() {
 fn serializes_binary_using_utf8_or_base64url_wrapper() {
     assert_eq!(
         json5_protocol::serialize(Bytes::from_static(b"hello")),
-        r#"{"utf-8":"hello"}"#
+        "{\n  \"utf-8\": \"hello\"\n}"
     );
     assert_eq!(
         json5_protocol::serialize(Bytes::from_static(&[0xff, 0x00])),
-        r#"{"base64url":"_wA"}"#
+        "{\n  \"base64url\": \"_wA\"\n}"
     );
     assert_eq!(
         json5_protocol::serialize(Bytes::from_static(b"hello\0")),
-        r#"{"base64url":"aGVsbG8A"}"#,
+        "{\n  \"base64url\": \"aGVsbG8A\"\n}",
         "valid but non-printable UTF-8 must use base64url"
     );
 
@@ -174,7 +174,10 @@ fn serializes_binary_as_base64_strings_when_enabled() {
 fn preserves_float_precision_and_negative_zero() {
     let values = vec![0.100_000_01_f32, -0.0];
 
-    assert_eq!(json5_protocol::serialize(values), "[0.10000001,-0.0]");
+    assert_eq!(
+        json5_protocol::serialize(values),
+        "[\n  0.10000001,\n  -0.0\n]"
+    );
     assert_eq!(
         json5_protocol::serialize(-f64::NAN),
         r#""-NaN""#,
@@ -250,7 +253,10 @@ fn hash_map_output_is_deterministic() {
 
     let encoded = json5_protocol::serialize(value);
 
-    assert_eq!(encoded, r#"{"first":1,"second":2,"third":3}"#);
+    assert_eq!(
+        encoded,
+        "{\n  \"first\": 1,\n  \"second\": 2,\n  \"third\": 3\n}"
+    );
 }
 
 #[test]
@@ -259,7 +265,7 @@ fn float_set_output_is_deterministic_with_nan() {
     let second = json5_protocol::serialize(FloatSet(vec![2.0, f64::NAN, 1.0]));
 
     assert_eq!(first, second);
-    assert_eq!(first, r#"[1.0,2.0,"NaN"]"#);
+    assert_eq!(first, "[\n  1.0,\n  2.0,\n  \"NaN\"\n]");
 }
 
 #[test]
