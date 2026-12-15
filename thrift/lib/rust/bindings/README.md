@@ -11,5 +11,6 @@ From the fbsource root:
 buck2 build fbcode//thrift/lib/rust/bindings:generate --show-full-json-output
 ```
 
-Replace `generated/` with the output directory printed by Buck. Do not edit
-files in `generated/` by hand.
+Replace `generated/` with the output directory printed by Buck, then run
+`arc autocargo` to regenerate the `Cargo.toml` manifests. Do not edit generated
+files by hand.
