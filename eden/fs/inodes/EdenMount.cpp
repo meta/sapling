@@ -3150,16 +3150,17 @@ folly::Future<folly::Unit> EdenMount::takeoverNfs(NfsChannelData takeoverData) {
   try {
     beginMount().setValue();
 
+    auto self = shared_from_this();
     return makeNfsChannel(this, std::move(takeoverData.nfsdSocketFd))
-        .thenValue([this](NfsServer::NfsMountInfo mountInfo) {
+        .thenValue([self](NfsServer::NfsMountInfo mountInfo) {
           auto& channel = mountInfo.nfsd;
 
           auto stopFuture = channel->getStopFuture();
-          this->setChannel(std::move(channel));
-          this->fsChannelInitSuccessful(std::move(stopFuture));
+          self->setChannel(std::move(channel));
+          self->fsChannelInitSuccessful(std::move(stopFuture));
         })
-        .thenError([this](auto&& err) {
-          this->transitionToFsChannelInitializationErrorState();
+        .thenError([self = std::move(self)](auto&& err) {
+          self->transitionToFsChannelInitializationErrorState();
           return folly::makeFuture<folly::Unit>(std::move(err));
         });
   } catch (const std::exception& err) {
