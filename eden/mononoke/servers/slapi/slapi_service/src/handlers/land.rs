@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use anyhow::Context;
 use anyhow::Error;
 use anyhow::format_err;
+use artillery_http_ext::LandFailure;
+use artillery_http_ext::LandFailureReason;
+use artillery_http_ext::LandOperation;
 use async_trait::async_trait;
 use bookmarks_movement::BookmarkKindRestrictions;
 use bytes::Bytes;
@@ -106,6 +109,19 @@ impl LandStackError {
         };
         server_error(format!("{:?}", Error::from(self)), denied)
     }
+
+    fn land_failure(&self) -> LandFailure<'_> {
+        match self {
+            Self::HgIdNotFound(_) => LandFailure::new(
+                LandOperation::Land,
+                LandFailureReason::CommitNotFound,
+                "HgIdNotFound",
+            ),
+            Self::ResolveFailed { source, .. } | Self::Land(source) => {
+                source.land_failure(LandOperation::Land)
+            }
+        }
+    }
 }
 
 async fn land_stack_response<R: MononokeRepo>(
@@ -120,9 +136,16 @@ async fn land_stack_response<R: MononokeRepo>(
         Ok(outcome) => land_stack_data(repo, outcome)
             .await
             .map_err(|e| write_server_error(&e)),
-        Err(e) => Err(e.into_server_error()),
+        Err(e) => {
+            annotate_land_failure(repo, &e);
+            Err(e.into_server_error())
+        }
     };
     Ok(LandStackResponse { data })
+}
+
+fn annotate_land_failure<R: MononokeRepo>(repo: &RepoContext<R>, error: &LandStackError) -> bool {
+    artillery_http_ext::annotate_land_failure(repo.ctx().fb, repo.name(), error.land_failure())
 }
 
 async fn land_stack<R: MononokeRepo>(
@@ -439,5 +462,74 @@ mod tests {
                 "{name} keeps its permission-denied code"
             );
         }
+    }
+
+    #[mononoke::test]
+    fn a_land_error_is_named_by_its_cause() {
+        assert_eq!(
+            LandStackError::HgIdNotFound(*HgId::null_id()).land_failure(),
+            LandFailure::new(
+                LandOperation::Land,
+                LandFailureReason::CommitNotFound,
+                "HgIdNotFound"
+            )
+        );
+        assert_eq!(
+            LandStackError::ResolveFailed {
+                what: "head",
+                source: MononokeError::AuthorizationError("denied".to_owned()),
+            }
+            .land_failure(),
+            LandFailure::new(
+                LandOperation::Land,
+                LandFailureReason::PermissionDenied,
+                "AuthorizationError"
+            ),
+            "a commit the caller may not read is named by the refusal"
+        );
+        assert_eq!(
+            LandStackError::Land(MononokeError::HookFailure(vec![rejection(
+                "limit_filesize"
+            )]))
+            .land_failure(),
+            LandFailure::hook_rejected(LandOperation::Land, "HookFailure", ["limit_filesize"])
+        );
+    }
+
+    #[mononoke::fbinit_test]
+    async fn a_land_failure_is_written_only_on_a_traced_request_with_the_switch_on(
+        fb: FacebookInit,
+    ) -> Result<(), Error> {
+        use justknobs::test_helpers::with_just_knobs;
+
+        let ctx = CoreContext::test_mock(fb);
+        let repo: Repo = test_repo_factory::build_empty(fb).await?;
+        let repo = RepoContext::new_test(ctx, Arc::new(repo)).await?;
+        let error = LandStackError::Land(MononokeError::HookFailure(vec![rejection(
+            "limit_filesize",
+        )]));
+        let annotate = |knob: bool| {
+            with_just_knobs(
+                JustKnobsInMemory::new(hashmap! {
+                    "scm/artillery:log_land_failure_reason".to_owned() => KnobVal::Bool(knob),
+                }),
+                || annotate_land_failure(&repo, &error),
+            )
+        };
+        assert!(!annotate(true), "an untraced request gets nothing");
+
+        let inbound = tracer::parse_traceparent_to_context(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .expect("a well-formed traceparent should parse");
+        let _trace = tracer::Tracer::new(fb, "mononoke_scm")
+            .continue_managed_trace(&inbound)
+            .expect("continuation bypasses sampling, so it must succeed");
+        assert!(!annotate(false), "switch off writes nothing");
+        assert!(
+            annotate(true),
+            "a traced request gets the failure, whatever the caller's custom-instrumentation flag"
+        );
+        Ok(())
     }
 }
