@@ -1,125 +1,17 @@
-load("@fbcode_macros//build_defs:native_rules.bzl", "buck_genrule")
-load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
-load("@fbsource//tools/build_defs:fbsource_utils.bzl", "is_fbcode")
-load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
+load(":defs.bzl", "binding_crate", "bindings_genrule")
 
 oncall("rust_thrift")
 
-# Buck's deps(expr, depth, filter) requires a numeric depth when passing a filter;
-# >= 1_000_000_000 means unbounded.
-_UNBOUNDED = 1000000000
+bindings_genrule()
 
-# Select public Thrift Rust libraries that nativeclient transitively depends on.
-_THRIFT_DEPS = (
-    "attrfilter(labels, thrift_library-rust, "
-    + "deps(filter('^fbcode//thrift/', deps('fbcode//thrift/lib/rust/client:nativeclient', 1, target_deps())), "
-    + "{}, kind(rust_library, target_deps())))".format(_UNBOUNDED)
-)
-_CODEGEN = "filter('-rust-.*[.]thrift$', deps({}, 1, target_deps()))".format(_THRIFT_DEPS)
-_INCLUDES = "filter('-thrift-includes$', deps({}, 1, target_deps()))".format(_CODEGEN)
-
-_GENERATE_CMD = """
-set -e
-targets="$(query_targets "{codegen}")"
-[ -n "$targets" ] || {{ echo "No Thrift targets found for nativeclient" >&2; exit 1; }}
-mkdir -p "$OUT"
-for dir in $(query_outputs "{includes}"); do
-    cp -RLf "$dir"/* .
-done
-for target in $targets; do
-    idl=${{target##*-rust-}}
-    name=${{idl##*/}}; name=${{name%.thrift}}
-    pkg=${{target#fbcode//}}; pkg=${{pkg%:*}}
-    [ ! -e "$OUT/$name" ] || {{ echo "Duplicate binding name: $name ($target)" >&2; exit 1; }}
-    mkdir "$OUT/$name"
-    $(exe fbsource//xplat/thrift/compiler:thrift) --gen mstch_rust -I . -out "$OUT/$name" "$pkg/$idl"
-    rm "$OUT/$name/client.rs" "$OUT/$name/server.rs" "$OUT/$name/mock.rs" "$OUT/$name/errors.rs" \
-       "$OUT/$name/namespace-rust" "$OUT/$name/namespace-cpp2" "$OUT/$name/service-names"
-done
-""".format(codegen = _CODEGEN, includes = _INCLUDES)
-
-buck_genrule(
-    name = "generate",
-    out = "generated",
-    cmd = _GENERATE_CMD,
-    compatible_with = ["ovr_config//:none"] if rust_oss.is_oss_build() else [],
-)
-
-_FBTHRIFT = "fbcode//thrift/lib/rust:fbthrift" if is_fbcode() else "fbsource//xplat/thrift/lib/rust:fbthrift"
-
-_BINDING_VISIBILITY = [
-    "fbcode//thrift/lib/rust/bindings/...",
-    "fbcode//thrift/lib/rust/client/...",
-    "fbsource//xplat/thrift/lib/rust/bindings/...",
-    "fbsource//xplat/thrift/lib/rust/client/...",
-]
-
-# Checked-in binding crates used by client OSS builds (`dev-rust-oss` and Cargo).
-# Each tuple is (target/crate name, generated subdir, Cargo package name, sibling __types deps).
-_BINDINGS = [
-    ("scope", "scope", "fbthrift-bindings-scope", {}),
-    ("id", "id", "fbthrift-bindings-id", {}),
-    ("thrift", "thrift", "fbthrift-bindings-thrift", {"scope__types": ":scope"}),
-    ("cpp", "cpp", "fbthrift-bindings-cpp", {"scope__types": ":scope", "thrift__types": ":thrift"}),
-    ("python", "python", "fbthrift-bindings-python", {"scope__types": ":scope"}),
-    ("rust", "rust", "fbthrift-bindings-rust", {"scope__types": ":scope"}),
-    ("standard", "standard", "fbthrift-bindings-standard", {"rust__types": ":rust"}),
-    (
-        "type_rep",
-        "type_rep",
-        "fbthrift-bindings-type-rep",
-        {
-            "id__types": ":id",
-            "python__types": ":python",
-            "rust__types": ":rust",
-            "standard__types": ":standard",
-            "thrift__types": ":thrift",
-        },
-    ),
-    ("type_", "type", "fbthrift-bindings-type", {"type_rep__types": ":type_rep"}),
-    (
-        "any_rep",
-        "any_rep",
-        "fbthrift-bindings-any-rep",
-        {
-            "python__types": ":python",
-            "rust__types": ":rust",
-            "standard__types": ":standard",
-            "thrift__types": ":thrift",
-            "type__types": ":type_",
-        },
-    ),
-    ("rpc_metadata", "RpcMetadata", "fbthrift-bindings-rpc-metadata", {"cpp__types": ":cpp", "thrift__types": ":thrift"}),
-]
-
-[
-    rust_library(
-        name = name,
-        srcs = [
-            "generated/{}/consts.rs".format(subdir),
-            "generated/{}/services.rs".format(subdir),
-            "generated/{}/types.rs".format(subdir),
-        ],
-        autocargo = {
-            "cargo_toml_config": {
-                "package": {
-                    "name": pkg_name,
-                    "publish": False,
-                },
-            },
-            "cargo_toml_dir": "generated/{}".format(subdir),
-        },
-        crate = name,
-        crate_root = "generated/{}/types.rs".format(subdir),
-        doctests = False,
-        named_deps = named_deps,
-        unittests = False,
-        visibility = _BINDING_VISIBILITY,
-        deps = [
-            "fbsource//third-party/rust:anyhow",
-            "fbsource//third-party/rust:ref-cast",
-            _FBTHRIFT,
-        ],
-    )
-    for name, subdir, pkg_name, named_deps in _BINDINGS
-]
+binding_crate("scope")
+binding_crate("id")
+binding_crate("thrift", deps = ["scope"])
+binding_crate("cpp", deps = ["scope", "thrift"])
+binding_crate("python", deps = ["scope"])
+binding_crate("rust", deps = ["scope"])
+binding_crate("standard", deps = ["rust"])
+binding_crate("type_rep", deps = ["id", "python", "rust", "standard", "thrift"])
+binding_crate("type_", deps = ["type_rep"])
+binding_crate("any_rep", deps = ["python", "rust", "standard", "thrift", "type_"])
+binding_crate("rpc_metadata", subdir = "RpcMetadata", deps = ["cpp", "thrift"])
