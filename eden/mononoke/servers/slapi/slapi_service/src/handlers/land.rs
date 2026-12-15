@@ -17,12 +17,14 @@ use edenapi_types::HgId;
 use edenapi_types::LandStackData;
 use edenapi_types::LandStackRequest;
 use edenapi_types::LandStackResponse;
+use edenapi_types::ServerError;
 use futures::StreamExt;
 use futures::stream;
 use hooks::PushAuthoredBy;
 use mercurial_types::HgChangesetId;
 use mercurial_types::HgNodeHash;
 use metaconfig_types::CommitIdentityScheme;
+use mononoke_api::MononokeError;
 use mononoke_api::MononokeRepo;
 use mononoke_api::PushrebaseOutcome;
 use mononoke_api::Repo;
@@ -30,12 +32,15 @@ use mononoke_api::RepoContext;
 use mononoke_api_hg::HgRepoContext;
 use mononoke_types::ChangesetId;
 use repo_identity::RepoIdentityRef;
+use thiserror::Error;
 
 use super::HandlerResult;
 use super::SaplingRemoteApiHandler;
 use super::SaplingRemoteApiMethod;
 use super::handler::SaplingRemoteApiContext;
 use crate::errors::SaplingRemoteApiServiceError;
+use crate::errors::is_permission_denied;
+use crate::errors::server_error;
 use crate::errors::write_server_error;
 
 /// Rebase a stack of commits onto a bookmark, and update the bookmark to the top of the newly-rebased stack.
@@ -77,6 +82,32 @@ impl SaplingRemoteApiHandler for LandStackHandler {
     }
 }
 
+/// Why a `/land` request did not land.
+#[derive(Debug, Error)]
+enum LandStackError {
+    #[error("HgId not found: {0}")]
+    HgIdNotFound(HgId),
+    #[error("failed to resolve {what}")]
+    ResolveFailed {
+        what: &'static str,
+        #[source]
+        source: MononokeError,
+    },
+    #[error(transparent)]
+    Land(MononokeError),
+}
+
+impl LandStackError {
+    /// The client's reply, as `write_server_error` renders the same failure.
+    fn into_server_error(self) -> ServerError {
+        let denied = match &self {
+            Self::HgIdNotFound(_) => false,
+            Self::ResolveFailed { source, .. } | Self::Land(source) => is_permission_denied(source),
+        };
+        server_error(format!("{:?}", Error::from(self)), denied)
+    }
+}
+
 async fn land_stack_response<R: MononokeRepo>(
     repo: HgRepoContext<R>,
     bookmark: String,
@@ -84,44 +115,31 @@ async fn land_stack_response<R: MononokeRepo>(
     base_hgid: HgId,
     pushvars: HashMap<String, Bytes>,
 ) -> Result<LandStackResponse, Error> {
-    Ok(LandStackResponse {
-        data: land_stack(repo, bookmark, head_hgid, base_hgid, pushvars)
+    let repo = repo.repo_ctx();
+    let data = match land_stack(repo, bookmark, head_hgid, base_hgid, pushvars).await {
+        Ok(outcome) => land_stack_data(repo, outcome)
             .await
             .map_err(|e| write_server_error(&e)),
-    })
+        Err(e) => Err(e.into_server_error()),
+    };
+    Ok(LandStackResponse { data })
 }
 
 async fn land_stack<R: MononokeRepo>(
-    repo: HgRepoContext<R>,
+    repo: &RepoContext<R>,
     bookmark: String,
     head_hgid: HgId,
     base_hgid: HgId,
     pushvars: HashMap<String, Bytes>,
-) -> Result<LandStackData, Error> {
-    let repo = repo.repo_ctx();
-
-    let head = HgChangesetId::new(HgNodeHash::from(head_hgid));
-    let base = HgChangesetId::new(HgNodeHash::from(base_hgid));
-    let (head, base) = futures::try_join!(
-        async {
-            anyhow::Ok(
-                repo.changeset(head)
-                    .await
-                    .context("failed to resolve head")?
-                    .ok_or(SaplingRemoteApiServiceError::HgIdNotFound(head_hgid))?
-                    .id(),
-            )
-        },
-        async {
-            anyhow::Ok(
-                repo.changeset(base)
-                    .await
-                    .context("failed to resolve base")?
-                    .ok_or(SaplingRemoteApiServiceError::HgIdNotFound(base_hgid))?
-                    .id(),
-            )
-        },
-    )?;
+) -> Result<PushrebaseOutcome, LandStackError> {
+    let resolve = |what, hgid| async move {
+        repo.changeset(HgChangesetId::new(HgNodeHash::from(hgid)))
+            .await
+            .map_err(|source| LandStackError::ResolveFailed { what, source })?
+            .ok_or(LandStackError::HgIdNotFound(hgid))
+            .map(|changeset| changeset.id())
+    };
+    let (head, base) = futures::try_join!(resolve("head", head_hgid), resolve("base", base_hgid))?;
 
     let force_local_pushrebase = justknobs::eval(
         "scm/mononoke:edenapi_force_local_pushrebase",
@@ -143,9 +161,10 @@ async fn land_stack<R: MononokeRepo>(
             PushAuthoredBy::User,
             force_local_pushrebase,
         )
-        .await?;
+        .await
+        .map_err(LandStackError::Land)?;
 
-    land_stack_data(repo, pushrebase_outcome).await
+    Ok(pushrebase_outcome)
 }
 
 async fn land_stack_data<R: MononokeRepo>(
@@ -248,7 +267,9 @@ mod tests {
     use std::sync::Arc;
 
     use bookmarks::BookmarkUpdateLogId;
+    use bookmarks_movement::HookRejection;
     use context::CoreContext;
+    use edenapi_types::CODE_PERMISSION_DENIED;
     use fbinit::FacebookInit;
     use justknobs::test_helpers::JustKnobsInMemory;
     use justknobs::test_helpers::KnobVal;
@@ -342,5 +363,81 @@ mod tests {
             "a git repo's hash is its git sha1, which this reply does not carry"
         );
         Ok(())
+    }
+
+    fn rejection(hook_name: &str) -> HookRejection {
+        HookRejection {
+            hook_name: hook_name.to_owned(),
+            cs_id: ChangesetId::from_bytes([1; 32]).expect("32 bytes is a changeset id"),
+            reason: hooks::HookRejectionInfo::new("rejected"),
+        }
+    }
+
+    fn reply_parts(reply: ServerError) -> (String, u64) {
+        let message = match reply.message.split_once("\n\nStack backtrace:") {
+            Some((message, _backtrace)) => message.to_owned(),
+            None => reply.message,
+        };
+        (message, reply.code)
+    }
+
+    fn client_reply(error: &Error) -> (String, u64) {
+        reply_parts(write_server_error(error))
+    }
+
+    #[mononoke::test]
+    fn a_land_error_reaches_the_client_byte_for_byte_as_before() {
+        let hgid = *HgId::null_id();
+        let denial = || MononokeError::AuthorizationError("denied".to_owned());
+        let hooks = || MononokeError::HookFailure(vec![rejection("limit_filesize")]);
+        let internal = || MononokeError::from(anyhow::anyhow!("blobstore unavailable"));
+        let service_denial = || MononokeError::ServicePermissionDenied {
+            identities: "USER:test".to_owned(),
+            reponame: "repo".to_owned(),
+            service_identity: "svc".to_owned(),
+        };
+        let cases = [
+            (
+                LandStackError::HgIdNotFound(hgid),
+                Error::from(SaplingRemoteApiServiceError::HgIdNotFound(hgid)),
+            ),
+            (
+                LandStackError::ResolveFailed {
+                    what: "head",
+                    source: denial(),
+                },
+                Error::from(denial()).context("failed to resolve head"),
+            ),
+            (
+                LandStackError::ResolveFailed {
+                    what: "base",
+                    source: internal(),
+                },
+                Error::from(internal()).context("failed to resolve base"),
+            ),
+            (LandStackError::Land(hooks()), Error::from(hooks())),
+            (LandStackError::Land(denial()), Error::from(denial())),
+            (LandStackError::Land(internal()), Error::from(internal())),
+            (
+                LandStackError::Land(service_denial()),
+                Error::from(service_denial()),
+            ),
+        ];
+        for (typed, before) in cases {
+            let name = format!("{typed:?}");
+            assert_eq!(
+                reply_parts(typed.into_server_error()),
+                client_reply(&before),
+                "{name} reaches the client with the same message and code"
+            );
+        }
+        for denied in [denial(), service_denial()] {
+            let name = format!("{denied:?}");
+            assert_eq!(
+                reply_parts(LandStackError::Land(denied).into_server_error()).1,
+                CODE_PERMISSION_DENIED,
+                "{name} keeps its permission-denied code"
+            );
+        }
     }
 }
