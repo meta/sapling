@@ -1,0 +1,44 @@
+load("@fbcode_macros//build_defs:native_rules.bzl", "buck_genrule")
+load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
+
+oncall("rust_thrift")
+
+# Buck's deps(expr, depth, filter) requires a numeric depth when passing a filter;
+# >= 1_000_000_000 means unbounded.
+_UNBOUNDED = 1000000000
+
+# Select public Thrift Rust libraries that nativeclient transitively depends on.
+_THRIFT_DEPS = (
+    "attrfilter(labels, thrift_library-rust, "
+    + "deps(filter('^fbcode//thrift/', deps('fbcode//common/rust/thrift/nativeclient:nativeclient', 1, target_deps())), "
+    + "{}, kind(rust_library, target_deps())))".format(_UNBOUNDED)
+)
+_CODEGEN = "filter('-rust-.*[.]thrift$', deps({}, 1, target_deps()))".format(_THRIFT_DEPS)
+_INCLUDES = "filter('-thrift-includes$', deps({}, 1, target_deps()))".format(_CODEGEN)
+
+_GENERATE_CMD = """
+set -e
+targets="$(query_targets "{codegen}")"
+[ -n "$targets" ] || {{ echo "No Thrift targets found for nativeclient" >&2; exit 1; }}
+mkdir -p "$OUT"
+for dir in $(query_outputs "{includes}"); do
+    cp -RLf "$dir"/* .
+done
+for target in $targets; do
+    idl=${{target##*-rust-}}
+    name=${{idl##*/}}; name=${{name%.thrift}}
+    pkg=${{target#fbcode//}}; pkg=${{pkg%:*}}
+    [ ! -e "$OUT/$name" ] || {{ echo "Duplicate binding name: $name ($target)" >&2; exit 1; }}
+    mkdir "$OUT/$name"
+    $(exe fbsource//xplat/thrift/compiler:thrift) --gen mstch_rust -I . -out "$OUT/$name" "$pkg/$idl"
+    rm "$OUT/$name/client.rs" "$OUT/$name/server.rs" "$OUT/$name/mock.rs" "$OUT/$name/errors.rs" \
+       "$OUT/$name/namespace-rust" "$OUT/$name/namespace-cpp2" "$OUT/$name/service-names"
+done
+""".format(codegen = _CODEGEN, includes = _INCLUDES)
+
+buck_genrule(
+    name = "generate",
+    out = "generated",
+    cmd = _GENERATE_CMD,
+    compatible_with = ["ovr_config//:none"] if rust_oss.is_oss_build() else [],
+)
