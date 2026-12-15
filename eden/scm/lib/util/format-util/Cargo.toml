@@ -15,7 +15,7 @@ name = "format_util"
 
 [dependencies]
 anyhow = "1.0.105"
-memchr = "2.8.3"
+memchr = "2.8.4"
 sapling-hgtime = { version = "0.1.0", path = "../../hgtime" }
 sapling-minibytes = { version = "0.2.0", path = "../../minibytes" }
 sapling-try-once-lock = { version = "0.1.0", path = "../try-once-lock" }

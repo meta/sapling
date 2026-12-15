@@ -17,4 +17,4 @@ name = "bytescan"
 
 [dependencies]
 bytecount = "0.6.9"
-memchr = "2.8.3"
+memchr = "2.8.4"
