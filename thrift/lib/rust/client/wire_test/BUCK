@@ -1,0 +1,36 @@
+load("@fbsource//tools/build_defs:rust_unittest.bzl", "rust_unittest")
+load("@fbsource//tools/build_defs/testinfra:network_access_utils.bzl", "network_access_utils")
+
+oncall("rust_thrift")
+
+rust_unittest(
+    name = "wire_test",
+    srcs = ["src/lib.rs"],
+    allow_oss_build = False,
+    crate_root = "src/lib.rs",
+    # Binds and connects to 127.0.0.1 for testing.
+    network_access = network_access_utils.NETWORK_ACCESS_ALL,
+    deps = [
+        "fbcode//common/rust/shed/fbinit:fbinit",
+        "fbcode//common/rust/shed/fbinit:fbinit-tokio",
+        "fbcode//thrift/lib/rust:fbthrift",
+        "fbcode//thrift/lib/rust/client:nativeclient",
+        "fbcode//thrift/lib/thrift:any-rep-rust",
+        "fbcode//thrift/lib/thrift:rpc_metadata-rust",
+        "fbcode//thrift/lib/thrift:standard-rust",
+        "fbcode//thrift/lib/thrift:type-rep-rust",
+        "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:bytes",
+        "fbsource//third-party/rust:crc32c",
+        "fbsource//third-party/rust:futures",
+        "fbsource//third-party/rust:rcgen",
+        "fbsource//third-party/rust:rustls",
+        "fbsource//third-party/rust:rustls-pemfile",
+        "fbsource//third-party/rust:tempfile",
+        "fbsource//third-party/rust:tokio",
+        "fbsource//third-party/rust:tokio-rustls",
+        "fbsource//third-party/rust:x509-parser",
+        "fbsource//third-party/rust:xxhash-rust",
+        "fbsource//third-party/rust:zstd",
+    ],
+)

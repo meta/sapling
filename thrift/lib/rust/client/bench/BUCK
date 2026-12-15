@@ -1,0 +1,48 @@
+load("@fbsource//xplat/thrift:defs.bzl", "thrift_cxx_binary")
+
+oncall("rust_thrift")
+
+thrift_cxx_binary(
+    name = "bench_server",
+    srcs = [
+        "cpp/bench_server.cpp",
+    ],
+    compatible_with = [
+        "ovr_config//os:linux",
+    ],
+    deps = [
+        "fbcode//thrift/lib/cpp2:server",
+        "fbcode//thrift/lib/cpp2/async:async_processor_factory",
+        "fbcode//thrift/lib/cpp2/async/processor:handler_callback",
+        "fbcode//thrift/lib/cpp2/async/processor:service_handler_base",
+        "fbcode//thrift/lib/cpp2/util:util",
+        "fbcode//thrift/lib/rust/client/bench/if:bench_if-cpp2-services",
+        "fbcode//thrift/lib/rust/client/bench/if:bench_if-cpp2-types",
+        "fbsource//third-party/fmt:fmt",
+        "fbsource//xplat/folly:network_address",
+        "fbsource//xplat/folly/init:init",
+        "fbsource//xplat/folly/io:iobuf",
+    ],
+    external_deps = [
+        "gflags",
+    ],
+)
+thrift_cxx_binary(
+    name = "oneshot_cpp",
+    srcs = [
+        "cpp/oneshot.cpp",
+    ],
+    compatible_with = [
+        "ovr_config//os:linux",
+    ],
+    deps = [
+        "fbcode//thrift/lib/cpp2/async:rocket_client_channel",
+        "fbcode//thrift/lib/rust/client/bench/if:bench_if-cpp2-clients",
+        "fbsource//third-party/fmt:fmt",
+        "fbsource//xplat/folly:network_address",
+        "fbsource//xplat/folly/init:init",
+        "fbsource//xplat/folly/io:iobuf",
+        "fbsource//xplat/folly/io/async:async_base",
+        "fbsource//xplat/folly/io/async:async_socket",
+    ],
+)

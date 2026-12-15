@@ -12,7 +12,7 @@ _UNBOUNDED = 1000000000
 # Select public Thrift Rust libraries that nativeclient transitively depends on.
 _THRIFT_DEPS = (
     "attrfilter(labels, thrift_library-rust, "
-    + "deps(filter('^fbcode//thrift/', deps('fbcode//common/rust/thrift/nativeclient:nativeclient', 1, target_deps())), "
+    + "deps(filter('^fbcode//thrift/', deps('fbcode//thrift/lib/rust/client:nativeclient', 1, target_deps())), "
     + "{}, kind(rust_library, target_deps())))".format(_UNBOUNDED)
 )
 _CODEGEN = "filter('-rust-.*[.]thrift$', deps({}, 1, target_deps()))".format(_THRIFT_DEPS)

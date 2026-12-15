@@ -1,0 +1,46 @@
+load("@fbsource//tools/build_defs:rust_binary.bzl", "rust_binary")
+
+oncall("rust_thrift")
+
+[
+    rust_binary(
+        name = name,
+        srcs = [
+            "cli.rs",
+            name + ".rs",
+        ],
+        allow_oss_build = False,
+        compatible_with = ["ovr_config//os:linux"],
+        crate_root = name + ".rs",
+        deps = [
+            "fbcode//thrift/lib/rust/client:nativeclient",
+            "fbcode//thrift/lib/rust/client/examples/if:nativeclient_example-rust-clients",
+            "fbsource//third-party/rust:anyhow",
+            "fbsource//third-party/rust:clap",
+            "fbsource//third-party/rust:futures",
+            "fbsource//third-party/rust:tracing-subscriber",
+        ]
+        + extra_deps,
+    )
+    for name, extra_deps in [
+        ("echo", []),
+        (
+            "errors",
+            [
+                "fbcode//thrift/lib/rust/client/examples/if:nativeclient_example-rust",
+                "fbcode//thrift/lib/rust:fbthrift",
+            ],
+        ),
+        ("http", []),
+        (
+            "identity",
+            [
+                "fbsource//third-party/rust:rustls",
+                "fbsource//third-party/rust:x509-parser",
+            ],
+        ),
+        ("stream", []),
+        ("tour", []),
+        ("unix", []),
+    ]
+]

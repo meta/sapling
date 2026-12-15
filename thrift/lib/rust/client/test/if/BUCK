@@ -1,0 +1,14 @@
+load("@fbcode_macros//build_defs:thrift_library.bzl", "thrift_library")
+
+oncall("rust_thrift")
+
+thrift_library(
+    name = "nativeclient_test",
+    languages = [
+        "cpp2",
+        "rust",
+    ],
+    thrift_srcs = {
+        "nativeclient_test.thrift": ["NativeClientTest"],
+    },
+)

@@ -1,0 +1,214 @@
+load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
+load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
+load("@fbsource//xplat/thrift:defs.bzl", "thrift_rust_library", "thrift_rust_unittest")
+
+oncall("rust_thrift")
+
+# nativeclient is like bareclient, but native Rust with no cxx bridge or
+# C++ dependencies. It speaks Thrift's Rocket, Header, and HTTP protocols.
+#
+# According to the Thrift conformance tests it supports streams, sinks,
+# bi-directional streams, unix sockets, along with retry/reconnect.
+
+_THRIFT_BINDINGS = (
+    [
+        "fbcode//thrift/lib/rust/bindings:any_rep",
+        "fbcode//thrift/lib/rust/bindings:rpc_metadata",
+        "fbcode//thrift/lib/rust/bindings:standard",
+        "fbcode//thrift/lib/rust/bindings:type_rep",
+    ]
+    if rust_oss.is_oss_build()
+    else [
+        "fbcode//thrift/lib/thrift:any-rep-rust",
+        "fbcode//thrift/lib/thrift:rpc_metadata-rust",
+        "fbcode//thrift/lib/thrift:standard-rust",
+        "fbcode//thrift/lib/thrift:type-rep-rust",
+    ]
+)
+
+NATIVECLIENT_DEPS = (
+    [
+        "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:base64",
+        "fbsource//third-party/rust:bon",
+        "fbsource//third-party/rust:bytes",
+        "fbsource//third-party/rust:crc32c",
+        "fbsource//third-party/rust:futures",
+        "fbsource//third-party/rust:rustls",
+        "fbsource//third-party/rust:rustls-pemfile",
+        "fbsource//third-party/rust:thiserror",
+        "fbsource//third-party/rust:tokio",
+        "fbsource//third-party/rust:tokio-rustls",
+        "fbsource//third-party/rust:tokio-util",
+        "fbsource//third-party/rust:x509-parser",
+        "fbsource//third-party/rust:xxhash-rust",
+        "fbcode//thrift/lib/rust:fbthrift",
+    ]
+    + _THRIFT_BINDINGS
+    + select({
+        "DEFAULT": [
+            "fbsource//third-party/rust:hostname",
+            "fbsource//third-party/rust:rand",
+        ],
+        "ovr_config//cpu:wasm32": [
+            "fbsource//third-party/rust:getrandom",
+            "fbsource//third-party/rust:js-sys",
+            "fbsource//third-party/rust:wasm-bindgen",
+            "fbsource//third-party/rust:wasm-bindgen-futures",
+            "fbsource//third-party/rust:web-time",
+        ],
+    })
+    + select({
+        "DEFAULT": ["fbsource//third-party/rust:libc"],
+        "ovr_config//cpu:wasm32": [],
+        # A unix socket endpoint is an AF_UNIX socket on Windows.
+        "ovr_config//os:windows": ["fbcode//common/rust/shed/tokio-uds-compat:tokio-uds-compat"],
+    })
+)
+
+# Uses rust_library directly because thrift_rust_library's convert_xplat_deps
+# does not support select() expressions in deps.
+rust_library(
+    name = "nativeclient",
+    srcs = glob(["src/**/*.rs"]),
+    autocargo = {
+        "cargo_toml_config": {
+            "features": {
+                "aws-lc-rs": ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"],
+                "compression": [],
+                "default": ["aws-lc-rs", "compression", "http", "lz4", "zlib", "zstd"],
+                "http": ["dep:http"],
+                "lz4": ["compression"],
+                "ring": ["rustls/ring", "tokio-rustls/ring"],
+                "wasm": [],
+                "zlib": ["compression"],
+                "zstd": ["compression", "dep:zstd"],
+            },
+            "oss_dependencies_override": {
+                "dependencies": {
+                    "any_rep": {
+                        "package": "fbthrift-bindings-any-rep",
+                        "path": "../bindings/generated/any_rep",
+                    },
+                    "rpc_metadata": {
+                        "package": "fbthrift-bindings-rpc-metadata",
+                        "path": "../bindings/generated/RpcMetadata",
+                    },
+                    "standard": {
+                        "package": "fbthrift-bindings-standard",
+                        "path": "../bindings/generated/standard",
+                    },
+                    "type_rep": {
+                        "package": "fbthrift-bindings-type-rep",
+                        "path": "../bindings/generated/type_rep",
+                    },
+                },
+            },
+            "package": {
+                "publish": False,
+            },
+        },
+    },
+    # What `wasm-bindgen`'s macros read from Cargo.
+    compile_env = select({
+        "DEFAULT": {},
+        "ovr_config//cpu:wasm32": {
+            "CARGO_MANIFEST_DIR": ".",
+            "CARGO_PKG_NAME": "nativeclient",
+            "CARGO_PKG_VERSION": "0.0.1",
+        },
+    }),
+    features = [
+        "compression",
+        "http",
+        "lz4",
+        "zlib",
+        "zstd",
+    ]
+    + select({
+        "DEFAULT": [],
+        "ovr_config//cpu:wasm32": ["wasm"],
+    })
+    + select({
+        "DEFAULT": ["aws-lc-rs"],
+        # mirrors where third-party/rust/fixups/rustls/fixups.toml omits aws_lc_rs
+        "ovr_config//cpu:wasm32": ["ring"],
+        "ovr_config//os:android": ["ring"],
+        "ovr_config//os:iphoneos": ["ring"],
+    }),
+    test_deps = [
+        "fbsource//third-party/rust:rcgen",
+        "fbsource//third-party/rust:tempfile",
+    ],
+    deps = NATIVECLIENT_DEPS
+    + [
+        "fbsource//third-party/rust:flate2",
+        "fbsource//third-party/rust:h2",
+        "fbsource//third-party/rust:http",
+        "fbsource//third-party/rust:lz4_flex",
+        "fbsource//third-party/rust:zstd",
+    ],
+)
+
+# run unit tests again without any features
+# @rust-guess-deps-ignore
+thrift_rust_unittest(
+    name = "nativeclient-features-off-unittest",
+    srcs = glob(["src/**/*.rs"]),
+    autocargo = {"ignore_rule": True},
+    crate = "nativeclient",
+    crate_root = "src/lib.rs",
+    features = [
+        "ring",
+        "rustls-native-certs",
+    ],
+    deps = NATIVECLIENT_DEPS
+    + [
+        "fbsource//third-party/rust:rcgen",
+        "fbsource//third-party/rust:rustls-native-certs",
+        "fbsource//third-party/rust:tempfile",
+    ],
+)
+
+# nativeclient reading peer identities from Meta certificates with
+# `//common/rust/identity:identity_x509`.
+thrift_rust_library(
+    name = "fbnativeclient",
+    srcs = glob(["facebook/src/**/*.rs"]),
+    allow_oss_build = False,
+    autocargo = {"ignore_rule": True},
+    crate = "nativeclient",
+    crate_root = "facebook/src/lib.rs",
+    features = ["http"],
+    named_deps = {
+        "nativeclient_core": ":nativeclient",
+    },
+    deps = [
+        "fbcode//access/lib/polyglot/mid_uri/rs:mid_uri",
+        "fbcode//common/geico:geico",
+        "fbcode//common/rust/identity:identity_x509",
+        "fbcode//configerator/structs/infrasec/if:acl-rust",
+        "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:rustls",
+    ],
+)
+
+# Named `thriftclient` so a caller moves from `bareclient:thriftclient`
+# to `nativeclient:thriftclient` with a simple dependency swap.
+# TODO(kehn): delete in a few days once split from :nativeclient to :fbnativeclient is recognized
+# @rust-guess-deps-ignore
+thrift_rust_library(
+    name = "thriftclient",
+    srcs = glob(["facebook/compat/src/**/*.rs"]),
+    allow_oss_build = False,
+    autocargo = {"ignore_rule": True},
+    crate_root = "facebook/compat/src/lib.rs",
+    features = ["http"],
+    deps = [
+        "fbcode//common/rust/shed/fbinit:fbinit",
+        "fbcode//configerator/structs/infrasec/if:acl-rust",
+        "fbsource//third-party/rust:anyhow",
+        ":fbnativeclient",
+        "//thrift/lib/rust:fbthrift",
+    ],
+)
