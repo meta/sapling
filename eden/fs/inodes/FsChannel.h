@@ -88,7 +88,7 @@ using FsStopDataPtr = std::unique_ptr<FsStopData>;
 /**
  * A connection to a userspace filesystem driver.
  *
- * In practice, this is FuseChannel, Nfsd3, or PrjfsChannel.
+ * In practice, this is FuseChannel, Nfsd3, PrjfsChannel, or FSKitRpcChannel.
  */
 class FsChannel {
  public:
