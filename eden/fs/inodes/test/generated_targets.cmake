@@ -181,8 +181,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
       Folly::folly_file
       Folly::folly_futures_core
       Folly::folly_futures_future_splitter
+      Folly::folly_io_async_scoped_event_base_thread
       Folly::folly_range
       Folly::folly_scope_guard
+      Folly::folly_synchronization_baton
       Folly::folly_test_test_utils
       eden_fs_config
       eden_fs_fuse

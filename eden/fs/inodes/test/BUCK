@@ -204,7 +204,7 @@ cpp_unittest(
         "ovr_config//os:linux",
         "ovr_config//os:windows",
     ],
-    network_access = network_access_utils.none(),
+    network_access = network_access_utils.all(),
     deps = [
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly:file",
@@ -215,6 +215,8 @@ cpp_unittest(
         "fbsource//xplat/folly/executors:manual_executor",
         "fbsource//xplat/folly/futures:core",
         "fbsource//xplat/folly/futures:future_splitter",
+        "fbsource//xplat/folly/io/async:scoped_event_base_thread",
+        "fbsource//xplat/folly/synchronization:baton",
         "fbsource//xplat/folly/test:test_utils",
         "//eden/common/utils:fault_injector",
         "//eden/fs/config:config",

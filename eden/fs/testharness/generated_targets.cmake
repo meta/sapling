@@ -14,11 +14,13 @@ eden_add_library(eden_fs_testharness_test_mount
     Folly::folly_coro_invoke
     Folly::folly_exception
     Folly::folly_file_util
+    Folly::folly_io_async_async_base
     Folly::folly_io_iobuf
     Folly::folly_logging_logging
     Folly::folly_testing_test_util
     eden_fs_config
     eden_fs_journal
+    eden_fs_nfs_nfs_server
     eden_fs_notifications_command_notifier
     eden_fs_service_pretty_printers
     eden_fs_store
@@ -32,6 +34,7 @@ eden_add_library(eden_fs_testharness_test_mount
     eden_fs_testharness_test_config_source
     eden_fs_testharness_test_util
     eden_fs_utils_eden_error
+    eden_fs_utils_nfs_socket
     edencommon::edencommon_telemetry
     edencommon::edencommon_testharness
     sigbus_memops

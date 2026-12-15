@@ -12,6 +12,7 @@
 #include <folly/coro/Invoke.h>
 #include <folly/executors/ManualExecutor.h>
 #include <folly/io/IOBuf.h>
+#include <folly/io/async/EventBase.h>
 #include <folly/logging/xlog.h>
 #include <folly/testing/TestUtil.h>
 #include <gtest/gtest.h>
@@ -37,6 +38,7 @@
 #include "eden/fs/model/Blob.h"
 #include "eden/fs/model/Hash.h"
 #include "eden/fs/model/Tree.h"
+#include "eden/fs/nfs/NfsServer.h"
 #include "eden/fs/notifications/CommandNotifier.h"
 #include "eden/fs/service/PrettyPrinters.h"
 #include "eden/fs/store/BackingStore.h"
@@ -53,6 +55,7 @@
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/TestConfigSource.h"
 #include "eden/fs/testharness/TestUtil.h"
+#include "eden/fs/utils/NfsSocket.h"
 #include "eden/fs/utils/NotImplemented.h"
 
 using folly::Unit;
@@ -79,7 +82,8 @@ TestMount::TestMount(
     bool enableActivityBuffer,
     CaseSensitivity caseSensitivity,
     std::shared_ptr<ErrorLogger> errorLogger,
-    std::function<void(EdenConfig&)> configureEdenConfig)
+    std::function<void(EdenConfig&)> configureEdenConfig,
+    folly::EventBase* nfsEventBase)
     : configureEdenConfig_{std::move(configureEdenConfig)},
       errorLogger_{std::move(errorLogger)},
       privHelper_{make_shared<FakePrivHelper>()},
@@ -101,7 +105,8 @@ TestMount::TestMount(
 
   // By default, we should not allocate an NFS server (including mountd) on
   // an EventBase in unit tests.
-  edenConfig_->enableNfsServer.setValue(false, ConfigSourceType::Default, true);
+  edenConfig_->enableNfsServer.setValue(
+      nfsEventBase != nullptr, ConfigSourceType::Default, true);
 
   if (configureEdenConfig_) {
     configureEdenConfig_(*edenConfig_);
@@ -134,10 +139,16 @@ TestMount::TestMount(
       errorLogger_ ? errorLogger_ : make_shared<ErrorLogger>(),
       reloadableConfig,
       *edenConfig_,
-      nullptr,
+      nfsEventBase,
       make_shared<CommandNotifier>(reloadableConfig),
       /*enableFaultInjection=*/true,
       make_shared<FakeInodeAccessLogger>());
+
+  if (nfsEventBase) {
+    nfsEventBase->runInEventBaseThreadAndWait([&] {
+      serverState_->getNfsServer()->initialize(makeNfsSocket(std::nullopt));
+    });
+  }
 
   backingStore_ = make_shared<FakeBackingStore>(serverState_);
 }

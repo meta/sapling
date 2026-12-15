@@ -16,6 +16,7 @@ cpp_library(
         "fbsource//xplat/folly:file_util",
         "fbsource//xplat/folly/coro:invoke",
         "fbsource//xplat/folly/io:iobuf",
+        "fbsource//xplat/folly/io/async:async_base",
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/testing:test_util",
         ":fake_backing_store_and_tree_builder",
@@ -32,6 +33,7 @@ cpp_library(
         "//eden/common/utils:utils",
         "//eden/fs/config:config",
         "//eden/fs/journal:journal",
+        "//eden/fs/nfs:nfs_server",
         "//eden/fs/notifications:command_notifier",
         "//eden/fs/service:pretty_printers",
         "//eden/fs/store:backing_store_interface",
@@ -39,6 +41,7 @@ cpp_library(
         "//eden/fs/telemetry:error_logger",
         "//eden/fs/telemetry:stats",
         "//eden/fs/utils:eden_error",
+        "//eden/fs/utils:nfs_socket",
     ],
     exported_deps = [
         "fbsource//xplat/folly:portability",

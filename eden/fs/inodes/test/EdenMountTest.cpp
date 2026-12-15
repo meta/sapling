@@ -17,8 +17,13 @@
 #include <folly/executors/ManualExecutor.h>
 #include <folly/futures/FutureSplitter.h>
 #include <folly/futures/Promise.h>
+#include <folly/io/async/ScopedEventBaseThread.h>
+#include <folly/synchronization/Baton.h>
 #include <folly/test/TestUtils.h>
 #include <gtest/gtest.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <filesystem>
 #include <stdexcept>
 #include <thread>
@@ -139,6 +144,19 @@ class EdenMountShutdownBlocker {
 
   InodePtr inode;
 };
+
+// `_exit` skips the `TestMount` destructor, so remove its temporary directory
+// here or every run leaks it.
+[[noreturn]] void removeTestDirAndExit(
+    const std::filesystem::path& testDir,
+    int status) {
+  if (!testDir.empty()) {
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+  }
+  _exit(status);
+}
+
 } // namespace
 
 TEST(EdenMount, initFailure) {
@@ -868,6 +886,77 @@ TEST(
 
   shutdownBlocker.allowShutdownToComplete();
   EXPECT_TRUE(mountDestroyDetector.mountIsDeleted());
+}
+
+TEST(EdenMount, takeoverNfsRetainsMountThroughQueuedRegistration) {
+  // The child `_exit`s before the blocked EventBase is released, so the
+  // queued continuation never runs in-process.
+  constexpr int kMountDeletedWhileQueued = 42;
+  constexpr int kMountAliveWhileQueued = 43;
+  constexpr int kSetupFailure = 44;
+  constexpr int kTakeoverFailure = 45;
+  constexpr int kUnexpectedDetectorState = 46;
+
+  pid_t pid = fork();
+  ASSERT_NE(pid, -1);
+  if (pid == 0) {
+    auto testDir = std::filesystem::path{};
+    try {
+      auto nfsThread = folly::ScopedEventBaseThread{};
+      auto testMount = TestMount{/*enableActivityBuffer=*/true,
+                                 kPathMapDefaultCaseSensitive,
+                                 /*errorLogger=*/nullptr,
+                                 /*configureEdenConfig=*/{},
+                                 nfsThread.getEventBase()};
+      testDir = testMount.getConfig()->getMountPath().dirname().view();
+      testMount.setMountProtocol(MountProtocol::NFS);
+      auto treeBuilder = FakeTreeBuilder{};
+      testMount.initialize(treeBuilder);
+      auto mountDestroyDetector = EdenMountDestroyDetector{testMount};
+      auto mountOwner = std::move(testMount.getEdenMount());
+      auto& rootInode = testMount.getRootInode();
+
+      auto eventBaseBlocked = folly::Baton<>();
+      auto releaseEventBase = folly::Baton<>();
+      nfsThread.getEventBase()->runInEventBaseThread([&] {
+        eventBaseBlocked.post();
+        releaseEventBase.wait();
+      });
+      if (!eventBaseBlocked.try_wait_for(10s)) {
+        removeTestDirAndExit(testDir, kSetupFailure);
+      }
+
+      int sockets[2];
+      if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0) {
+        removeTestDirAndExit(testDir, kSetupFailure);
+      }
+      auto peer = folly::File{sockets[1], true};
+      auto takeoverFuture = mountOwner->takeoverNfs(
+          NfsChannelData{folly::File{sockets[0], true}});
+      (void)takeoverFuture;
+      (void)peer;
+
+      rootInode.reset();
+      mountOwner.reset();
+      if (mountDestroyDetector.mountIsDeleted()) {
+        removeTestDirAndExit(testDir, kMountDeletedWhileQueued);
+      }
+      if (mountDestroyDetector.mountIsAlive()) {
+        removeTestDirAndExit(testDir, kMountAliveWhileQueued);
+      }
+      removeTestDirAndExit(testDir, kUnexpectedDetectorState);
+    } catch (...) {
+      removeTestDirAndExit(testDir, kTakeoverFailure);
+    }
+  }
+
+  int status = 0;
+  ASSERT_EQ(waitpid(pid, &status, 0), pid);
+  ASSERT_TRUE(WIFEXITED(status))
+      << "child terminated abnormally, status=" << status;
+  EXPECT_EQ(WEXITSTATUS(status), kMountDeletedWhileQueued)
+      << "reproduction expects the mount to be deleted while NFS "
+         "registration is queued on unfixed code";
 }
 
 TEST(EdenMount, unmountSucceedsIfNeverMounted) {

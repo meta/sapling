@@ -28,6 +28,7 @@
 
 namespace folly {
 struct Unit;
+class EventBase;
 class ManualExecutor;
 
 namespace test {
@@ -90,12 +91,16 @@ class TestMount {
    * configureEdenConfig is applied to the EdenConfig before ServerState and
    * the mount's ObjectStore are constructed (and to replacement test configs),
    * so construction-time config snapshots see its values.
+   *
+   * nfsEventBase enables and initializes the NFS server for tests which need
+   * its real asynchronous registration path. It must outlive this TestMount.
    */
   TestMount(
       bool enableActivityBuffer = true,
       CaseSensitivity caseSensitivity = kPathMapDefaultCaseSensitive,
       std::shared_ptr<ErrorLogger> errorLogger = nullptr,
-      std::function<void(EdenConfig&)> configureEdenConfig = {});
+      std::function<void(EdenConfig&)> configureEdenConfig = {},
+      folly::EventBase* nfsEventBase = nullptr);
 
   /**
    * Create a new TestMount
