@@ -803,6 +803,7 @@ impl<'a> HgParents<'a> {
         for cursor in cursors.iter_mut() {
             match cursor.step() {
                 Step::Success | Step::End => {}
+                Step::Denied(denied) => return Err(denied.into()),
                 Step::Err(err) => return Err(err),
             }
         }
@@ -842,6 +843,7 @@ impl<'a> ParentTreeTracker for HgParents<'a> {
             let cursor = &mut self.cursors[*id];
             match cursor.step() {
                 Step::Success | Step::End => {}
+                Step::Denied(denied) => return Err(denied.into()),
                 Step::Err(err) => return Err(err),
             }
         }
@@ -856,6 +858,7 @@ impl<'a> ParentTreeTracker for HgParents<'a> {
                 cursor.skip_subtree();
                 match cursor.step() {
                     Step::Success | Step::End => {}
+                    Step::Denied(denied) => return Err(denied.into()),
                     Step::Err(err) => return Err(err),
                 }
             }
@@ -2110,15 +2113,12 @@ mod tests {
             .collect::<Result<Vec<_>>>()
             .unwrap();
 
-        // This documents that finalizing skips the marked `p2/b`, so persisting succeeds and
-        // writes `b/sub` with p1 as its only parent; the expected behavior is to fail as when
-        // finalizing fetches `p2/b` itself.
-        tree.persist(&[&p1, &p2]).unwrap();
-        let b_sub = get_hgid(&tree, repo_path("b/sub"));
-        assert_eq!(
-            store.get_parents(repo_path("b/sub"), b_sub).unwrap(),
-            vec![get_hgid(&p1, repo_path("b/sub"))]
-        );
+        // Persisting fails as when finalizing fetches `p2/b` itself.
+        let err = tree.persist(&[&p1, &p2]).unwrap_err();
+        let denied = err
+            .downcast_ref::<types::errors::PermissionDenied>()
+            .expect("persisting should fail with a permission-denied error");
+        assert_eq!(denied.path, repo_path_buf("b"));
     }
 
     #[test]
@@ -2220,6 +2220,7 @@ mod tests {
         match cursor.step() {
             Step::Success => panic!("should have reached the end of the tree"),
             Step::End => {} // success
+            Step::Denied(denied) => panic!("{denied:?}"),
             Step::Err(error) => panic!("{}", error),
         }
     }
@@ -2230,6 +2231,7 @@ mod tests {
             match cursor.step() {
                 Step::Success => {}
                 Step::End => panic!("reached the end too soon"),
+                Step::Denied(denied) => panic!("{denied:?}"),
                 Step::Err(error) => panic!("{}", error),
             }
         }
@@ -2257,6 +2259,7 @@ mod tests {
         match cursor.step() {
             Step::Success => panic!("should have reached the end of the tree"),
             Step::End => {} // success
+            Step::Denied(denied) => panic!("{denied:?}"),
             Step::Err(error) => panic!("{}", error),
         }
     }

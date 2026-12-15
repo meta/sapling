@@ -28,9 +28,11 @@ use slex::WorkScope;
 use slex::WorkShape;
 use types::RepoPath;
 use types::RepoPathBuf;
+use types::errors::PermissionDenied;
 
 use crate::bfs;
 use crate::link::Durable;
+use crate::link::DurableEntry;
 use crate::link::Ephemeral;
 use crate::link::Leaf;
 use crate::link::Link;
@@ -220,11 +222,14 @@ pub struct DfsCursor<'a> {
 
 /// The return type of the [`Cursor::step()`] function.
 /// [`Step::Success`] means that the [`Cursor`] has advanced and is now visiting another [`Link`].
+/// [`Step::Denied`] means that the [`Cursor`] moved past a directory the user can't read without
+/// visiting its contents; stepping again continues after it.
 /// [`Step::End`] means there are no other [`Link`]s to visit.
 /// [`Step::Err`] is returned when a failure is encountered.
 #[derive(Debug)]
 pub enum Step {
     Success,
+    Denied(PermissionDenied),
     End,
     Err(Error),
 }
@@ -385,6 +390,7 @@ impl<'a> DfsCursor<'a> {
                         dirs += 1;
                     }
                 }
+                Step::Denied(_) => {}
                 Step::End | Step::Err(_) => break,
             }
         }
@@ -430,12 +436,8 @@ impl<'a> DfsCursor<'a> {
                             self.state = State::Next;
                         }
                         Durable(durable_entry) => {
-                            if let Some(err) = durable_entry.permission_denied_error() {
-                                tracing::debug!(path = %self.path, hgid = %durable_entry.hgid, "skipping permission-denied tree in DfsCursor");
-                                let mut err = err.clone();
-                                err.path = self.path.clone();
-                                self.store.record_permission_denied(err);
-                                self.state = State::Pop;
+                            if let Some(denied) = self.move_past_denied(durable_entry) {
+                                return Step::Denied(denied);
                             } else if let Some(missing) = scouting
                                 .as_deref_mut()
                                 .filter(|_| !durable_entry.links_initialized())
@@ -501,6 +503,15 @@ impl<'a> DfsCursor<'a> {
                 State::Done => return Step::End,
             }
         }
+    }
+
+    /// If `entry`, the directory at `self.path`, is permission-denied, moves past it without
+    /// visiting its contents and returns the denial.
+    fn move_past_denied(&mut self, entry: &DurableEntry) -> Option<PermissionDenied> {
+        let mut denied = entry.permission_denied_error()?.clone();
+        denied.path = self.path.clone();
+        self.state = State::Pop;
+        Some(denied)
     }
 
     /// Whether to visit `link`, found at `self.path`.
@@ -654,6 +665,10 @@ fn run_dfs_walk(
                     }
                     Ephemeral(_) | Durable(_) => entered += 1,
                 }
+            }
+            Step::Denied(denied) => {
+                tracing::debug!(path = %denied.path, hgid = %denied.hgid, "skipping permission-denied tree in depth-first walk");
+                store.record_permission_denied(denied);
             }
             Step::End => {
                 scope.send_result(files);
