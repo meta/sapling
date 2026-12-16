@@ -817,9 +817,14 @@ impl ShardedProcessHandler {
                                 RepoState::InProgress(details)
                             }
                             // The setup is still in-progress.
-                            Ok(None) => RepoState::InProgress(format!(
-                                "Setup still incomplete. Dropping shard {key} is in progress."
-                            )),
+                            Ok(None) => {
+                                let details = format!(
+                                    "Setup still incomplete. Dropping shard {key} is in progress."
+                                );
+                                guarded_repo_map
+                                    .insert(key, RepoProcess::Setup(repo_setup_process));
+                                RepoState::InProgress(details)
+                            }
                             // The setup for the repo failed. However, we would still return success
                             // to SM since this repo was anyway required to be dropped.
                             Err(e) => {
