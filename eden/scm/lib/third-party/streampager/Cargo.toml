@@ -28,7 +28,7 @@ terminfo = "0.9"
 termwiz = { version = "0.23.3", default-features = false }
 thiserror = "2.0.21"
 toml = { version = "1.2.1", features = ["preserve_order"], optional = true }
-unicode-segmentation = "1.13.3"
+unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 vec_map = "0.8"
 wezterm-dynamic = { version = "0.2.1", default-features = false }
