@@ -40,7 +40,7 @@ rand_distr = "0.6"
 sapling-edenapi_types = { version = "0.1.0", path = "../../../scm/lib/edenapi/types" }
 sapling-types = { version = "0.1.0", path = "../../../scm/lib/types" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-serde_derive = "1.0.229"
+serde_derive = "1.0.230"
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 smallvec = { version = "1.16.5", features = ["const_generics", "impl_bincode", "serde", "specialization", "union", "write"] }
 sorted_vector_map = { version = "0.2.1", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

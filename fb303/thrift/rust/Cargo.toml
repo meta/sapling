@@ -23,7 +23,7 @@ fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 ref-cast = "1.0.27"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-serde_derive = "1.0.229"
+serde_derive = "1.0.230"
 thiserror = "2.0.21"
 thrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 
