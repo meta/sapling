@@ -14,6 +14,8 @@ import {computeContextMenuStyle, ContextMenus, useContextMenu} from '../ContextM
 
 const onClick1 = jest.fn();
 const onClick2 = jest.fn();
+const onDisabledItemClick = jest.fn();
+const onDisabledClick = jest.fn();
 const onOpen = jest.fn();
 const onDismiss = jest.fn();
 
@@ -22,6 +24,12 @@ function TestComponent() {
     () => [
       {label: 'Context item 1', onClick: onClick1},
       {label: 'Context item 2', onClick: onClick2},
+      {
+        label: 'Disabled item',
+        disabled: true,
+        onClick: onDisabledItemClick,
+        onDisabledClick,
+      },
     ],
     {onOpen, onDismiss},
   );
@@ -49,8 +57,17 @@ function rightClick(el: HTMLElement) {
 
 describe('Context Menu', () => {
   beforeEach(() => {
+    onClick1.mockClear();
+    onClick2.mockClear();
+    onDisabledItemClick.mockClear();
+    onDisabledClick.mockClear();
     onOpen.mockClear();
     onDismiss.mockClear();
+  });
+
+  afterEach(() => {
+    // A right-button pick leaves a window-level contextmenu swallower armed until the next press.
+    fireEvent.mouseDown(window);
   });
 
   it('shows context menu items on right click', () => {
@@ -116,11 +133,217 @@ describe('Context Menu', () => {
     expect(screen.queryByText('Context item 2')).not.toBeInTheDocument();
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  describe('right button on an item', () => {
+    function openMenu() {
+      render(<TestApp />);
+      act(() => {
+        const component = screen.getByTestId('test-component');
+        fireEvent.mouseDown(component, {button: 2});
+        rightClick(component);
+      });
+    }
+
+    it('picks the item when right-clicked inside the open menu', () => {
+      openMenu();
+
+      act(() => {
+        const item = screen.getByText('Context item 2');
+        fireEvent.mouseDown(item, {button: 2});
+        fireEvent.mouseUp(item, {button: 2});
+      });
+
+      expect(onClick2).toHaveBeenCalledTimes(1);
+      expect(onClick1).not.toHaveBeenCalled();
+      expect(screen.queryByText('Context item 2')).not.toBeInTheDocument();
+    });
+
+    it('picks the item when the opening right press is dragged onto it and released', () => {
+      openMenu();
+
+      act(() => {
+        fireEvent.mouseUp(screen.getByText('Context item 1'), {button: 2});
+      });
+
+      expect(onClick1).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Context item 1')).not.toBeInTheDocument();
+    });
+
+    it("doesn't pick the item when a left press is dragged onto it and released", () => {
+      openMenu();
+
+      act(() => {
+        fireEvent.mouseUp(screen.getByText('Context item 1'), {button: 0});
+      });
+
+      expect(onClick1).not.toHaveBeenCalled();
+      expect(screen.getByText('Context item 1')).toBeInTheDocument();
+    });
+
+    it('opens the menu again on the next right-click when no contextmenu follows the pick, as on macOS and Linux', () => {
+      openMenu();
+
+      act(() => {
+        const item = screen.getByText('Context item 2');
+        fireEvent.mouseDown(item, {button: 2});
+        fireEvent.mouseUp(item, {button: 2});
+      });
+      act(() => {
+        const component = screen.getByTestId('test-component');
+        fireEvent.mouseDown(component, {button: 2});
+        rightClick(component);
+      });
+
+      expect(screen.getByText('Context item 1')).toBeInTheDocument();
+    });
+
+    it("doesn't show the browser's menu", () => {
+      openMenu();
+
+      expect(fireEvent.contextMenu(screen.getByText('Context item 1'))).toBe(false);
+    });
+
+    it('swallows the contextmenu that Windows sends after a right-click pick, until the next press', () => {
+      openMenu();
+
+      act(() => {
+        const item = screen.getByText('Context item 2');
+        fireEvent.mouseDown(item, {button: 2});
+        fireEvent.mouseUp(item, {button: 2});
+      });
+      act(() => {
+        expect(fireEvent.contextMenu(screen.getByTestId('test-component'))).toBe(false);
+      });
+      expect(screen.queryByText('Context item 1')).not.toBeInTheDocument();
+
+      act(() => {
+        const component = screen.getByTestId('test-component');
+        fireEvent.mouseDown(component, {button: 2});
+        rightClick(component);
+      });
+      expect(screen.getByText('Context item 1')).toBeInTheDocument();
+    });
+
+    it('stops swallowing contextmenu at the next key press, so Shift+F10 still opens a menu', () => {
+      openMenu();
+
+      act(() => {
+        const item = screen.getByText('Context item 2');
+        fireEvent.mouseDown(item, {button: 2});
+        fireEvent.mouseUp(item, {button: 2});
+      });
+      act(() => {
+        const component = screen.getByTestId('test-component');
+        fireEvent.keyDown(component, {key: 'F10', shiftKey: true});
+        rightClick(component);
+      });
+      expect(screen.getByText('Context item 1')).toBeInTheDocument();
+    });
+
+    it('stops swallowing contextmenu at the next touch, so long-press still opens a menu', () => {
+      openMenu();
+
+      act(() => {
+        const item = screen.getByText('Context item 2');
+        fireEvent.mouseDown(item, {button: 2});
+        fireEvent.mouseUp(item, {button: 2});
+      });
+      act(() => {
+        const component = screen.getByTestId('test-component');
+        fireEvent.touchStart(component);
+        rightClick(component);
+      });
+      expect(screen.getByText('Context item 1')).toBeInTheDocument();
+    });
+
+    it("doesn't pick a disabled item or arm the window suppressor on right-click", () => {
+      openMenu();
+      const add = jest.spyOn(window, 'addEventListener');
+      try {
+        act(() => {
+          const item = screen.getByText('Disabled item');
+          fireEvent.mouseDown(item, {button: 2});
+          fireEvent.mouseUp(item, {button: 2});
+        });
+
+        expect(onDisabledClick).toHaveBeenCalledTimes(1);
+        expect(onDisabledItemClick).not.toHaveBeenCalled();
+        expect(onDismiss).not.toHaveBeenCalled();
+        expect(screen.getByText('Disabled item')).toBeInTheDocument();
+        expect(add).not.toHaveBeenCalled();
+      } finally {
+        add.mockRestore();
+      }
+    });
+
+    it('removes every window listener a right-click pick adds at the next press', () => {
+      openMenu();
+      const add = jest.spyOn(window, 'addEventListener');
+      const remove = jest.spyOn(window, 'removeEventListener');
+      try {
+        act(() => {
+          const item = screen.getByText('Context item 2');
+          fireEvent.mouseDown(item, {button: 2});
+          fireEvent.mouseUp(item, {button: 2});
+        });
+        act(() => {
+          fireEvent.mouseDown(screen.getByTestId('test-component'), {button: 2});
+        });
+
+        expect(add.mock.calls.map(([type]) => type)).toEqual([
+          'contextmenu',
+          'mousedown',
+          'keydown',
+          'touchstart',
+        ]);
+        for (const [type, listener] of add.mock.calls) {
+          expect(remove).toHaveBeenCalledWith(type, listener, true);
+        }
+      } finally {
+        add.mockRestore();
+        remove.mockRestore();
+      }
+    });
+
+    it('removes every window listener immediately when the swallowed contextmenu fires', () => {
+      openMenu();
+      const add = jest.spyOn(window, 'addEventListener');
+      const remove = jest.spyOn(window, 'removeEventListener');
+      try {
+        act(() => {
+          const item = screen.getByText('Context item 2');
+          fireEvent.mouseDown(item, {button: 2});
+          fireEvent.mouseUp(item, {button: 2});
+        });
+        act(() => {
+          expect(fireEvent.contextMenu(screen.getByTestId('test-component'))).toBe(false);
+        });
+
+        expect(add.mock.calls.map(([type]) => type)).toEqual([
+          'contextmenu',
+          'mousedown',
+          'keydown',
+          'touchstart',
+        ]);
+        for (const [type, listener] of add.mock.calls) {
+          expect(remove).toHaveBeenCalledWith(type, listener, true);
+        }
+      } finally {
+        add.mockRestore();
+        remove.mockRestore();
+      }
+    });
+  });
 });
 
 describe('computeContextMenuStyle', () => {
   const wideWindow = {innerWidth: 1400, innerHeight: 900};
   const narrowWindow = {innerWidth: 460, innerHeight: 900};
+
+  it('opens the menu 10px away from the click, so the release of that right-click lands outside it', () => {
+    expect(computeContextMenuStyle({x: 300, y: 449}, wideWindow, 1).position.top).toBe(459);
+    expect(computeContextMenuStyle({x: 300, y: 451}, wideWindow, 1).position.bottom).toBe(459);
+  });
 
   it('keeps the 500px width cap when the viewport has room', () => {
     const {position, leftOrRight} = computeContextMenuStyle({x: 800, y: 430}, wideWindow, 1);

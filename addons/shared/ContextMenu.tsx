@@ -142,6 +142,25 @@ export function computeContextMenuStyle(
   return {position, topOrBottom, leftOrRight};
 }
 
+// Windows fires contextmenu after mouseup, once the picked menu is gone; macOS and Linux fire it on mousedown.
+function suppressContextMenuUntilNextPress() {
+  const suppress = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+    stopSuppressing();
+  };
+  const stopSuppressing = () => {
+    window.removeEventListener('contextmenu', suppress, true);
+    window.removeEventListener('mousedown', stopSuppressing, true);
+    window.removeEventListener('keydown', stopSuppressing, true);
+    window.removeEventListener('touchstart', stopSuppressing, true);
+  };
+  window.addEventListener('contextmenu', suppress, true);
+  window.addEventListener('mousedown', stopSuppressing, true);
+  window.addEventListener('keydown', stopSuppressing, true);
+  window.addEventListener('touchstart', stopSuppressing, true);
+}
+
 export function ContextMenus() {
   const [state, setState] = useAtom(contextMenuState);
 
@@ -188,7 +207,11 @@ export function ContextMenus() {
       ref={ref}
       className={'context-menu-container'}
       data-testid="context-menu-container"
-      style={position}>
+      style={position}
+      onContextMenu={e => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}>
       {topOrBottom === 'top' ? (
         <div
           className={`context-menu-arrow context-menu-arrow-top context-menu-arrow-${leftOrRight}`}
@@ -295,6 +318,14 @@ function ContextMenuList({
               }}
               onClick={e => {
                 clickItem(item, e.nativeEvent);
+              }}
+              onMouseUp={e => {
+                if (e.button === 2) {
+                  if (item.disabled !== true) {
+                    suppressContextMenuUntilNextPress();
+                  }
+                  clickItem(item, e.nativeEvent);
+                }
               }}
               className={
                 item.disabled === true
