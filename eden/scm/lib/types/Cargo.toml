@@ -25,7 +25,7 @@ rand = { version = "0.10.3", optional = true }
 ref-cast = "1.0.27"
 sapling-util = { version = "0.2.0", path = "../util" }
 sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_bytes = "0.11"
 serde_derive = "1.0.229"
 sha1 = "0.11.0"

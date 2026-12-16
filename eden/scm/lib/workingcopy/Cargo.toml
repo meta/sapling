@@ -48,7 +48,7 @@ sapling-try-once-lock = { version = "0.1.0", path = "../util/try-once-lock" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 sapling-vfs = { version = "0.1.0", path = "../vfs" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 slex = { version = "0.1.0", path = "../slex" }
 thiserror = "2.0.21"

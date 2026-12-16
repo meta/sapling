@@ -20,7 +20,7 @@ fs-err = "3.3.2"
 sapling-identity = { version = "0.1.0", path = "../../identity" }
 sapling-types = { version = "0.1.0", path = "../../types" }
 sapling-util = { version = "0.2.0", path = "../../util" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 
 [dev-dependencies]
 sapling-repolock = { version = "0.1.0", path = "../../repolock" }

@@ -14,5 +14,5 @@ exclude = ["BUCK"]
 name = "pprint"
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_cbor = "0.11.2"

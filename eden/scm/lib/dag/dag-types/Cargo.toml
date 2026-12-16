@@ -17,7 +17,7 @@ name = "dag_types"
 [dependencies]
 quickcheck = { version = "1.1", optional = true }
 sapling-minibytes = { version = "0.2.0", path = "../../minibytes", default-features = false }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 
 [dev-dependencies]
 quickcheck = "1.1"

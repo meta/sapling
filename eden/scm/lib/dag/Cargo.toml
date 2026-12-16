@@ -32,7 +32,7 @@ sapling-minibytes = { version = "0.2.0", path = "../minibytes", default-features
 sapling-nonblocking = { version = "0.2.0", path = "../nonblocking" }
 sapling-renderdag = { version = "0.4.2", path = "../renderdag", optional = true }
 sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 tempfile = { version = "3.27.0", optional = true }
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

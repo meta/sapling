@@ -15,4 +15,4 @@ name = "submodule"
 
 [dependencies]
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }

@@ -28,6 +28,6 @@ sapling-minibytes = { version = "0.2.0", path = "../minibytes" }
 sapling-repo-minimal-info = { version = "0.1.0", path = "../repo/repo-minimal-info" }
 sapling-try-once-lock = { version = "0.1.0", path = "../util/try-once-lock" }
 sapling-types = { version = "0.1.0", path = "../types" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 slex-items = { version = "0.1.0", path = "../slex/items" }
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

@@ -66,7 +66,7 @@ sapling-edenapi_types = { version = "0.1.0", path = "../../../../scm/lib/edenapi
 sapling-revisionstore_types = { version = "0.1.0", path = "../../../../scm/lib/revisionstore/types" }
 sapling-types = { version = "0.1.0", path = "../../../../scm/lib/types" }
 scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_cbor = "0.11.2"
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 sha2 = "0.11.0"

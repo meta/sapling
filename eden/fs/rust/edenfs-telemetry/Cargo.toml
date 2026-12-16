@@ -9,4 +9,4 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }

@@ -10,4 +10,4 @@ cpython = { version = "0.7.2", features = ["python3-sys"], default-features = fa
 sapling-cpython-ext = { version = "0.1.0", path = "../../../../lib/cpython-ext" }
 sapling-storemodel = { version = "0.1.0", path = "../../../../lib/storemodel" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }

@@ -17,7 +17,7 @@ name = "hgtime"
 [dependencies]
 chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
 humantime = "2.4.0"
-serde = { version = "1.0.229", features = ["derive", "rc"], optional = true }
+serde = { version = "1.0.230", features = ["derive", "rc"], optional = true }
 
 [dev-dependencies]
 serde_cbor = "0.11.2"

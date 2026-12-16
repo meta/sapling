@@ -18,5 +18,5 @@ path = "src/main.rs"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 dunce = "1.0.5"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 which = "8.0.6"

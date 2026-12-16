@@ -22,7 +22,7 @@ python3-sys = "0.7.2"
 sapling-backtrace-ext = { version = "0.1.0", path = "../backtrace-ext" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 

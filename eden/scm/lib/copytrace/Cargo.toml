@@ -30,7 +30,7 @@ sapling-pathmatcher = { version = "0.1.0", path = "../pathmatcher" }
 sapling-storemodel = { version = "0.1.0", path = "../storemodel" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-xdiff = { version = "0.1.0", path = "../xdiff" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 

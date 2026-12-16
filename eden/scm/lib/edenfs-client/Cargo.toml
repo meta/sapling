@@ -28,7 +28,7 @@ sapling-identity = { version = "0.1.0", path = "../identity" }
 sapling-pathmatcher-types = { version = "0.1.0", path = "../pathmatcher/types" }
 sapling-thrift-types = { version = "0.1.0", path = "../thrift-types" }
 sapling-types = { version = "0.1.0", path = "../types" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 tokio-uds-compat = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 toml = { version = "1.2.1", features = ["preserve_order"] }
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

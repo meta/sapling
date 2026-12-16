@@ -24,7 +24,7 @@ rayon = "1.12.0"
 regex = "1.13.2"
 sapling-atomicfile = { version = "0.2.0", path = "../../../scm/lib/atomicfile" }
 sapling-thrift-types = { version = "0.1.0", path = "../../../scm/lib/thrift-types" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 shlex = "2.0.1"
 strum = { version = "0.28.0", features = ["derive"] }

@@ -44,7 +44,7 @@ sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 sapling-vfs = { version = "0.1.0", path = "../vfs" }
 sapling-workingcopy = { version = "0.1.0", path = "../workingcopy" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 slex = { version = "0.1.0", path = "../slex" }
 thiserror = "2.0.21"
 toml = { version = "1.2.1", features = ["preserve_order"], optional = true }

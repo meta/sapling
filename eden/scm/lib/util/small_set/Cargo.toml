@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "small_set"
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive", "rc"], optional = true }
+serde = { version = "1.0.230", features = ["derive", "rc"], optional = true }
 
 [dev-dependencies]
 quickcheck = "1.1"

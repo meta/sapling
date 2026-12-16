@@ -21,4 +21,4 @@ sapling-identity = { version = "0.1.0", path = "../../../identity" }
 sapling-minibytes = { version = "0.2.0", path = "../../../minibytes" }
 sapling-rcutil = { version = "0.1.0", path = "../../../config/rcutil" }
 sapling-util = { version = "0.2.0", path = "../../../util" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }

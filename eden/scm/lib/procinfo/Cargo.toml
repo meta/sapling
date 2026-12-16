@@ -15,7 +15,7 @@ name = "procinfo"
 
 [dependencies]
 libc = "0.2.191"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 tempfile = "3.27.0"

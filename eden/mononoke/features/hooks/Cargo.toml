@@ -52,7 +52,7 @@ restricted_paths = { version = "0.1.0", path = "../../repo_attributes/restricted
 restricted_paths_acl_file = { version = "0.1.0", path = "../../repo_attributes/restricted_paths_acl_file" }
 sapling-clientinfo = { version = "0.1.0", path = "../../../scm/lib/clientinfo" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_derive = "1.0.229"
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 serde_regex = "1.2.0"
