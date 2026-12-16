@@ -19,7 +19,7 @@
 #include <folly/futures/Promise.h>
 #include <folly/io/async/ScopedEventBaseThread.h>
 #include <folly/synchronization/Baton.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <filesystem>

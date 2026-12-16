@@ -20,8 +20,8 @@
 #include <folly/coro/GtestHelpers.h>
 #include <folly/coro/Invoke.h>
 #include <folly/coro/Task.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 

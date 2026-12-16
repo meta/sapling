@@ -21,7 +21,7 @@
 #include <fb303/ServiceData.h>
 #include <folly/ScopeGuard.h>
 #include <folly/io/IOBuf.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/common/utils/FaultInjector.h"

@@ -16,8 +16,8 @@
 #include <folly/Range.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/logging/testing/TestLogHandler.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/fs/inodes/EdenMount.h"

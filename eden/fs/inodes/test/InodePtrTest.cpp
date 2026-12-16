@@ -7,7 +7,7 @@
 
 #include "eden/fs/inodes/InodePtr.h"
 
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/fs/inodes/FileInode.h"

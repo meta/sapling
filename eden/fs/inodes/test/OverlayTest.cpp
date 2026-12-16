@@ -23,8 +23,8 @@
 #include <folly/logging/testing/TestLogHandler.h>
 #include <folly/synchronization/Baton.h>
 #include <folly/synchronization/LifoSem.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <thrift/lib/cpp2/protocol/CompactProtocol.h>
 #include <algorithm>

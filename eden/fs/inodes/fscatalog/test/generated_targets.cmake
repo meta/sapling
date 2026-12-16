@@ -26,9 +26,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
       Folly::folly_logging_logging
       Folly::folly_range
       Folly::folly_string
-      Folly::folly_test_test_utils
       Folly::folly_test_util
       Folly::folly_testing_test_util
+      Folly::folly_testing_test_utils
       Folly::folly_varint
       eden_fs_inodes
       eden_fs_inodes_fscatalog_fsinodecatalog

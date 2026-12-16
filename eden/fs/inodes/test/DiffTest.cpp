@@ -8,7 +8,7 @@
 #include <folly/ExceptionWrapper.h>
 #include <folly/coro/Task.h>
 #include <folly/logging/xlog.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 

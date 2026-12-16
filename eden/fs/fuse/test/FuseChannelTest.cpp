@@ -14,7 +14,7 @@
 #include <folly/Synchronized.h>
 #include <folly/executors/GlobalExecutor.h>
 #include <folly/logging/xlog.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #if EDEN_HAVE_FUSE_IO_URING
 #include <fcntl.h>

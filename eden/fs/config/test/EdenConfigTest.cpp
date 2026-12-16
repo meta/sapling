@@ -12,8 +12,8 @@
 #include <folly/ScopeGuard.h>
 #include <folly/logging/LoggerDB.h>
 #include <folly/logging/testing/TestLogHandler.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <chrono>
 #include <optional>

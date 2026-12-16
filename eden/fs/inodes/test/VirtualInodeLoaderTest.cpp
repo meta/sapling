@@ -7,8 +7,8 @@
 
 #include "eden/fs/inodes/VirtualInodeLoader.h"
 #include <folly/coro/GtestHelpers.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <optional>
 #include <string_view>

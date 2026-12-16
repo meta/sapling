@@ -7,8 +7,8 @@
 
 #include <folly/File.h>
 #include <folly/FileUtil.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/common/utils/FileUtils.h"

@@ -10,7 +10,7 @@
 #include <thread>
 
 #include <folly/chrono/Conv.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/common/utils/FaultInjector.h"

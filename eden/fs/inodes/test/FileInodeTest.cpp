@@ -14,7 +14,7 @@
 #include <folly/Range.h>
 #include <folly/ScopeGuard.h>
 #include <folly/coro/GtestHelpers.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <chrono>
 #include <thread>

@@ -17,7 +17,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
       Folly::folly_random
       Folly::folly_scope_guard
       Folly::folly_synchronized
-      Folly::folly_test_test_utils
+      Folly::folly_testing_test_utils
       eden_fs_config
       eden_fs_fuse
       eden_fs_telemetry_error_logger

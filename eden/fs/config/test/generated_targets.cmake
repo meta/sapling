@@ -26,9 +26,9 @@ eden_add_test(eden_fs_config_test
     Folly::folly_logging_logging
     Folly::folly_range
     Folly::folly_scope_guard
-    Folly::folly_test_test_utils
     Folly::folly_test_util
     Folly::folly_testing_test_util
+    Folly::folly_testing_test_utils
     eden_fs_config
     eden_fs_model_git_gitignore
     edencommon::edencommon_utils

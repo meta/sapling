@@ -8,7 +8,7 @@
 #include <folly/CancellationToken.h>
 #include <folly/executors/ManualExecutor.h>
 #include <folly/futures/Future.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/common/utils/FaultInjector.h"

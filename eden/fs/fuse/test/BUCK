@@ -40,7 +40,7 @@ cpp_unittest(
         "fbsource//xplat/folly:synchronized",
         "fbsource//xplat/folly/executors:global_executor",
         "fbsource//xplat/folly/logging:logging",
-        "fbsource//xplat/folly/test:test_utils",
+        "fbsource//xplat/folly/testing:test_utils",
         "//eden/common/utils:enum",
         "//eden/common/utils:process_info_cache",
         "//eden/fs/config:config",

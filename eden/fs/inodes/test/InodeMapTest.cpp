@@ -9,7 +9,7 @@
 
 #include <folly/Portability.h>
 #include <folly/String.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <thread>
 
