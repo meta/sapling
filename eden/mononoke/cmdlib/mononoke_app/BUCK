@@ -21,6 +21,7 @@ rust_library(
         []
         if rust_oss.is_oss_build()
         else [
+            "//common/rust/shed/stats/facebook:stats_facebook",
             "//eden/mononoke/metaconfig/facebook/repo_entity:metaconfig_repo_entity",
         ]
     ),
