@@ -15,6 +15,7 @@
  */
 
 use std::fmt::Debug;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use rustls::DigitallySignedStruct;
@@ -35,6 +36,7 @@ use rustls::server::ParsedCertificate;
 use x509_parser::asn1_rs::Oid;
 use x509_parser::asn1_rs::oid;
 use x509_parser::certificate::X509CertificateParser;
+use x509_parser::extensions::GeneralName;
 use x509_parser::nom::Parser;
 
 use crate::error::IdentityMismatch;
@@ -229,10 +231,12 @@ impl<I: Clone + Debug + PartialEq + Send + Sync + 'static> HandshakeRecorder
             .zip(leaf)
             .map(|(reader, leaf)| reader.peer_identities(leaf).unwrap_or_default());
         let subject = leaf.and_then(subject_of);
+        let names = leaf.map_or_default(names_of);
         slot.record(|seen| {
             seen.completed = true;
             seen.identities = identities;
             seen.subject = subject;
+            seen.names = names;
             seen.client_auth = client_auth;
             seen.alpn = alpn;
         });
@@ -259,6 +263,29 @@ fn subject_of(certificate: &CertificateDer<'_>) -> Option<String> {
         .collect::<Vec<_>>()
         .join(",");
     (!rendered.is_empty()).then_some(rendered)
+}
+
+fn names_of(certificate: &CertificateDer<'_>) -> Vec<String> {
+    let Ok((_, certificate)) = x509_parser::parse_x509_certificate(certificate.as_ref()) else {
+        return Vec::new();
+    };
+    let Ok(Some(names)) = certificate.subject_alternative_name() else {
+        return Vec::new();
+    };
+    names
+        .value
+        .general_names
+        .iter()
+        .filter_map(|name| match name {
+            GeneralName::DNSName(name) => Some((*name).to_owned()),
+            GeneralName::IPAddress(octets) => <[u8; 4]>::try_from(*octets)
+                .map(IpAddr::from)
+                .or_else(|_| <[u8; 16]>::try_from(*octets).map(IpAddr::from))
+                .ok()
+                .map(|address| address.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn mismatch(mismatch: IdentityMismatch) -> Error {

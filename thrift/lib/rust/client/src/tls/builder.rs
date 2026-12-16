@@ -21,8 +21,11 @@ use std::sync::Arc;
 use bon::Builder;
 use rustls::pki_types::ServerName;
 
+use crate::builder::Target;
 use crate::builder::Transport;
 use crate::error::ThriftError;
+#[cfg(feature = "http")]
+use crate::http::message::server_name as http_server_name;
 use crate::tls::CertificatePaths;
 use crate::tls::ClientCertificate;
 use crate::tls::HandshakeHandle;
@@ -63,9 +66,19 @@ pub struct Tls<I = Infallible> {
     /// must still present a valid cert.
     #[builder(default)]
     peer_identity: Check,
-    /// A DNS name or IP address the peer's certificate must carry. A channel
-    /// expects none unless a name is supplied.
+    /// A name the peer's certificate must carry. An HTTP channel expects its
+    /// `host` without the port, unless a name is supplied, and offers the name
+    /// it checks as SNI. A Rocket or Header channel expects none unless a name
+    /// is supplied. Usually this is a DNS name or IP address listed on the
+    /// peer's cert.
     expected_server_name: Option<ServerName<'static>>,
+    /// How a peer whose cert does not carry the expected server name is
+    /// handled. The default is to reject, but you can configure
+    /// [`Check::Observe`] to accept it anyways. An observing channel's
+    /// [`NativeChannel::handshake`](crate::NativeChannel::handshake) still
+    /// reports the names the certificate carries.
+    #[builder(default)]
+    server_name: Check,
     /// Reads the peer's identities in place of the reader the channel's
     /// [`ChannelDefaults`] supply.
     identity_reader: Option<Arc<dyn PeerIdentityReader<I>>>,
@@ -81,18 +94,36 @@ impl<I: Clone + Debug + PartialEq + Send + Sync + 'static> Tls<I> {
     pub(crate) fn config<D: ChannelDefaults<Identity = I>>(
         self,
         transport: &Transport,
+        target: &Target,
         observed: Option<HandshakeHandle<I>>,
     ) -> Result<TlsConfig, ThriftError> {
+        let name = match (self.server_name, target) {
+            (Check::Observe, _) => None,
+            (Check::Enforce, Target::Header | Target::Rocket) => self.expected_server_name,
+            #[cfg(feature = "http")]
+            (Check::Enforce, Target::Http { authority, .. }) => {
+                Some(match self.expected_server_name {
+                    Some(name) => name,
+                    None => http_server_name(authority)?,
+                })
+            }
+        };
+        let sni = match target {
+            Target::Header | Target::Rocket => None,
+            #[cfg(feature = "http")]
+            Target::Http { .. } => name.clone(),
+        };
         let settings = TlsSettings {
             paths: self.certificate_paths,
             client_certificate: self.client_certificate,
             observed,
             verification: PeerVerification {
                 expected: self.expected_identities,
-                name: self.expected_server_name,
+                name,
                 peer_identity: self.peer_identity,
                 reader: self.identity_reader.or_else(D::identity_reader),
             },
+            sni,
         };
         TlsConfig::new(settings, &D::tls(transport), transport)
     }

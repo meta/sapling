@@ -30,6 +30,9 @@ use http::StatusCode;
 use http::Uri;
 use http::header::CONTENT_TYPE;
 use http::header::USER_AGENT;
+use http::uri::Authority;
+use http::uri::Scheme;
+use rustls::pki_types::ServerName;
 
 use crate::error::CodingError;
 use crate::error::ThriftError;
@@ -38,12 +41,38 @@ use crate::error::TransportError;
 const THRIFT_CONTENT_TYPE: &str = "application/x-thrift";
 const PROTOCOL_HEADER: &str = "x-thrift-protocol";
 
-pub(crate) fn address(host: &str, url: &str, secure: bool) -> Result<Uri, ThriftError> {
-    let scheme = if secure { "https" } else { "http" };
-    format!("{scheme}://{host}{url}").parse().map_err(|error| {
-        ThriftError::Protocol(format!(
-            "an HTTP request to host {host:?} at url {url:?} is not addressable: {error}"
-        ))
+pub(crate) fn authority(host: &str) -> Result<Authority, CodingError> {
+    host.parse::<Authority>()
+        .map_err(|error| CodingError::HttpHost {
+            host: host.to_owned(),
+            error: Arc::new(error),
+        })
+}
+
+pub(crate) fn address(authority: &Authority, url: &str, secure: bool) -> Result<Uri, CodingError> {
+    Uri::builder()
+        .scheme(if secure { Scheme::HTTPS } else { Scheme::HTTP })
+        .authority(authority.clone())
+        .path_and_query(url)
+        .build()
+        .map_err(|error| CodingError::HttpUrl {
+            authority: authority.clone(),
+            url: url.to_owned(),
+            error: Arc::new(error),
+        })
+}
+
+/// `host` without its port, which a secure channel holds the server to and offers
+/// as SNI. C++ does neither (`bridge.cpp:529-534`).
+pub(crate) fn server_name(authority: &Authority) -> Result<ServerName<'static>, CodingError> {
+    let host = authority.host();
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|ip| ip.strip_suffix(']'))
+        .unwrap_or(host);
+    ServerName::try_from(bare.to_owned()).map_err(|error| CodingError::HttpServerName {
+        authority: authority.clone(),
+        error: Arc::new(error),
     })
 }
 
@@ -164,7 +193,7 @@ mod tests {
     }
 
     fn built(host: &str, url: &str, write_headers: &BTreeMap<String, String>) -> Request<()> {
-        let uri = address(host, url, true).expect("addressable");
+        let uri = address(&authority(host).expect("an authority"), url, true).expect("addressable");
         request(
             &uri,
             ProtocolID::CompactProtocol,
@@ -233,13 +262,18 @@ mod tests {
 
     #[test]
     fn a_host_that_is_not_addressable_is_refused_rather_than_sent() {
-        let error = address("not a host", "/", true).expect_err("a space is not an authority");
-        assert!(error.to_string().contains("not addressable"), "{error}");
+        let error = authority("not a host").expect_err("a space is not an authority");
+        assert!(matches!(error, CodingError::HttpHost { .. }), "{error}");
     }
 
     #[test]
     fn an_insecure_channel_says_so_in_the_scheme() {
-        let uri = address("example.facebook.com", "/thrift", false).expect("addressable");
+        let uri = address(
+            &authority("example.facebook.com").expect("an authority"),
+            "/thrift",
+            false,
+        )
+        .expect("addressable");
         assert_eq!(uri.scheme_str(), Some("http"));
     }
 

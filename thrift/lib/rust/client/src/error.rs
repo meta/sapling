@@ -25,7 +25,13 @@ use fbthrift::MessageType;
 use http::header::InvalidHeaderName;
 #[cfg(feature = "http")]
 use http::header::InvalidHeaderValue;
+#[cfg(feature = "http")]
+use http::uri::Authority;
+#[cfg(feature = "http")]
+use http::uri::InvalidUri;
 use rpc_metadata::CompressionAlgorithm;
+#[cfg(feature = "http")]
+use rustls::pki_types::InvalidDnsNameError;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -472,6 +478,28 @@ pub enum IdentityMismatch {
 #[derive(Clone, Debug, Error)]
 #[non_exhaustive]
 pub enum CodingError {
+    #[cfg(feature = "http")]
+    #[error("HTTP host {host:?} is not addressable")]
+    HttpHost {
+        host: String,
+        #[source]
+        error: Arc<InvalidUri>,
+    },
+    #[cfg(feature = "http")]
+    #[error("an HTTP request to host {authority:?} at url {url:?} is not addressable")]
+    HttpUrl {
+        authority: Authority,
+        url: String,
+        #[source]
+        error: Arc<http::Error>,
+    },
+    #[cfg(feature = "http")]
+    #[error("HTTP host {authority:?} names no server")]
+    HttpServerName {
+        authority: Authority,
+        #[source]
+        error: Arc<InvalidDnsNameError>,
+    },
     #[cfg(feature = "http")]
     #[error("header name {name:?} cannot be sent as an HTTP header")]
     HttpHeaderName {

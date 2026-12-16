@@ -104,6 +104,8 @@ pub struct HandshakeObservation<I = Infallible> {
     pub identities: Option<Vec<I>>,
     /// The peer certificate's subject, rendered `CN=...,O=...`.
     pub subject: Option<String>,
+    /// The DNS and IP names the peer's certificate carries.
+    pub names: Vec<String>,
     pub client_auth: ClientAuth,
     /// The protocol both ends settled on, which for rocket is `rs`.
     pub alpn: Option<Vec<u8>>,
@@ -115,6 +117,7 @@ impl<I> Default for HandshakeObservation<I> {
             completed: false,
             identities: None,
             subject: None,
+            names: Vec::new(),
             client_auth: ClientAuth::default(),
             alpn: None,
         }
@@ -350,6 +353,11 @@ impl<I: Clone> HandshakeHandle<I> {
     }
 
     #[must_use]
+    pub fn peer_names(&self) -> Option<Vec<String>> {
+        Some(self.observation()?.names)
+    }
+
+    #[must_use]
     pub fn client_auth(&self) -> ClientAuth {
         self.observation()
             .map_or(ClientAuth::Unobserved, |seen| seen.client_auth)
@@ -375,6 +383,7 @@ pub(crate) struct TlsConfig {
     client: Arc<ClientConfig>,
     certified: Option<Arc<CertifiedKey>>,
     observed: Option<Arc<dyn HandshakeRecorder>>,
+    sni: Option<ServerName<'static>>,
 }
 
 /// Hands over the client certificate and records that the server asked for it.
@@ -421,6 +430,7 @@ pub(crate) struct TlsSettings<I> {
     pub(crate) client_certificate: ClientCertificate,
     pub(crate) verification: PeerVerification<I>,
     pub(crate) observed: Option<HandshakeHandle<I>>,
+    pub(crate) sni: Option<ServerName<'static>>,
 }
 
 /// What a channel answers a server's `CertificateRequest` with.
@@ -453,6 +463,7 @@ impl TlsConfig {
             client_certificate,
             verification,
             observed,
+            sni,
         } = settings;
         let ca_path = resolve(&paths.ca_path, &defaults.ca);
         let cert_path = resolve(&paths.cert_path, &defaults.cert);
@@ -512,6 +523,7 @@ impl TlsConfig {
             client: Arc::new(client),
             certified,
             observed,
+            sni,
         })
     }
 
@@ -535,8 +547,9 @@ impl TlsConfig {
             }
             None => Arc::clone(&self.client),
         };
+        let sni = self.sni.clone().unwrap_or_else(|| server_name(endpoint));
         let stream = tokio_rustls::TlsConnector::from(client)
-            .connect(server_name(endpoint), socket)
+            .connect(sni, socket)
             .await
             .map_err(|error| handshake_failure(endpoint.to_string(), error))?;
 
@@ -825,6 +838,7 @@ mod resumption_tests {
                     reader: Some(Arc::new(SanUris)),
                 },
                 observed: (hold == Some(Hold::Observe)).then(|| observed.clone()),
+                sni: None,
             },
             &TlsDefaults::default(),
             &Transport::Rocket,

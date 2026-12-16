@@ -28,6 +28,8 @@ use fbthrift::BinaryProtocol;
 use fbthrift::ClientFactory;
 use fbthrift::CompactProtocol;
 use fbthrift::ProtocolID;
+#[cfg(feature = "http")]
+use http::uri::Authority;
 
 use crate::channel::ChannelInner;
 use crate::channel::NativeChannel;
@@ -44,6 +46,8 @@ use crate::http::connection::Connection as HttpConnection;
 use crate::http::connection::ConnectionConfig as HttpConnectionConfig;
 #[cfg(feature = "http")]
 use crate::http::message::address as http_address;
+#[cfg(feature = "http")]
+use crate::http::message::authority as http_authority;
 use crate::interface_kind::InterfaceKind;
 use crate::io::Endpoint;
 use crate::native_channel_builder::Empty;
@@ -89,6 +93,16 @@ pub enum Transport {
     #[cfg(feature = "http")]
     Http {
         host: String,
+        url: String,
+    },
+}
+
+pub(crate) enum Target {
+    Header,
+    Rocket,
+    #[cfg(feature = "http")]
+    Http {
+        authority: Authority,
         url: String,
     },
 }
@@ -171,9 +185,18 @@ impl NativeChannel {
         #[builder(default, setters(vis = ""))] _may_be_plaintext: (),
     ) -> Result<NativeChannel<D::Identity>, ThriftError> {
         let conn_timeout = nonzero(conn_timeout);
+        let target = match &transport {
+            Transport::Header => Target::Header,
+            Transport::Rocket => Target::Rocket,
+            #[cfg(feature = "http")]
+            Transport::Http { host, url } => Target::Http {
+                authority: http_authority(host)?,
+                url: url.clone(),
+            },
+        };
         let tls = match security {
             Security::Plaintext => None,
-            Security::Tls(tls) => Some(Arc::new(tls.config::<D>(&transport, observed)?)),
+            Security::Tls(tls) => Some(Arc::new(tls.config::<D>(&transport, &target, observed)?)),
         };
 
         let hostname = runtime::hostname();
@@ -191,8 +214,8 @@ impl NativeChannel {
             tls: tls.clone(),
         });
 
-        let peer = match transport {
-            Transport::Header => {
+        let peer = match target {
+            Target::Header => {
                 let config = Arc::new(HeaderConnectionConfig {
                     endpoint,
                     connect_timeout: conn_timeout,
@@ -212,13 +235,13 @@ impl NativeChannel {
                 )
             }
             #[cfg(feature = "http")]
-            Transport::Http { host, url } => {
+            Target::Http { authority, url } => {
                 let config = Arc::new(HttpConnectionConfig {
                     endpoint,
                     connect_timeout: conn_timeout,
                     tls: tls.clone(),
                     agent: CLIENT_AGENT.to_owned(),
-                    uri: http_address(&host, &url, tls.is_some())?,
+                    uri: http_address(&authority, &url, tls.is_some())?,
                 });
                 Peer::Http(
                     handles
@@ -227,7 +250,7 @@ impl NativeChannel {
                         .collect(),
                 )
             }
-            Transport::Rocket => Peer::Rocket(
+            Target::Rocket => Peer::Rocket(
                 handles
                     .iter()
                     .map(|handle| Connection::spawn(handle, Arc::clone(&rocket)))
