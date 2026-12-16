@@ -72,6 +72,7 @@ use super::GenerationReport;
 use super::LFS_RECONCILE_KILLSWITCH_KNOB;
 use super::ManagedRepos;
 use super::MononokeConfigUpdateReceiver;
+use super::MononokeReposManager;
 use super::ReconcileConfigSource;
 use super::ReconcileDriver;
 use super::ReconcileState;
@@ -2114,6 +2115,80 @@ async fn test_a_rebuild_that_times_out_installs_nothing() {
         Arc::ptr_eq(&repos.get_by_name("a").expect("a is still built"), &serving),
         "a rebuild that times out installs nothing"
     );
+}
+
+/// A manager over the fixture's repos, as servers reach it, for `add_repo`.
+/// Returns the fixture's store too, which must outlive the manager's configs.
+fn manager_of(fx: ReconcileFixture) -> (MononokeReposManager<ConfigOnlyRepo>, ConfigStore) {
+    let manager = MononokeReposManager {
+        repos: fx.repos,
+        configs: fx.driver.configs.clone(),
+        repo_factory: fx.driver.repo_factory.clone(),
+        redaction_disabled: false,
+        repo_names_in_tier: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+        reconcile_driver: Arc::new(fx.driver),
+        reconcile_loop_handle: None,
+        config_reload: None,
+    };
+    (manager, fx.store)
+}
+
+// ShardManager assigns a repo whose spec was disabled since it was listed.
+#[mononoke::fbinit_test]
+async fn test_a_failed_add_and_its_subscription(fb: FacebookInit) -> Result<()> {
+    let fx = ReconcileFixture::new(fb, true, &spec_json(1, "a", false), |inner| Arc::new(inner))?;
+    let configs = fx.driver.configs.clone();
+    let (manager, _store) = manager_of(fx);
+
+    assert!(
+        manager.add_repo("a").await.is_err(),
+        "a disabled repo is not added"
+    );
+    assert_eq!(manager.repos().iter_names().count(), 0);
+    // FIXME: the failed add keeps the spec subscription it took.
+    assert!(configs.live_repo_spec("a").is_some());
+    Ok(())
+}
+
+// ShardManager drops a repo, and assigns it here again after the drop removed
+// the repo but before it ended the repo's subscription.
+#[mononoke::fbinit_test]
+async fn test_a_remove_racing_an_add(fb: FacebookInit) -> Result<()> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    let configs = fx.driver.configs.clone();
+    let (manager, _store) = manager_of(fx);
+    manager.add_repo("a").await?;
+
+    // `remove_repo` in two halves, with the add in between.
+    manager.repos().remove("a");
+    manager.add_repo("a").await?;
+    manager.configs.remove_repo_config_handle("a");
+    // FIXME: the drop ends the subscription of the repo added again.
+    assert!(manager.repos().get_by_name("a").is_some());
+    assert!(configs.live_repo_spec("a").is_none());
+    Ok(())
+}
+
+// The repo is removed while its build runs, before the build's config read:
+// the removal ends the repo's subscription but not the build, which then reads
+// the config of a repo that is absent.
+#[mononoke::fbinit_test]
+async fn test_a_build_that_ends_with_its_repo_absent(fb: FacebookInit) -> Result<()> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    let loader = FactoryRepoLoader {
+        configs: fx.driver.configs.clone(),
+        repo_factory: fx.driver.repo_factory.clone(),
+        redaction_disabled: false,
+        build_permits: Arc::new(Semaphore::new(1)),
+    };
+
+    RepoLoader::<ConfigOnlyRepo>::load(&loader, "a".to_string()).await?;
+    assert!(!fx.repos.contains("a"));
+    // FIXME: the subscription the build took outlives it.
+    assert!(fx.driver.configs.live_repo_spec("a").is_some());
+    Ok(())
 }
 
 #[cfg(fbcode_build)]
