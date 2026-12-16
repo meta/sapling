@@ -332,18 +332,16 @@ class UnixProcUtils(ProcUtils):
             # printing output to the terminal and left it running for days.)
             return s.st_atime > max_idle_time
 
-        try:
-            for entry in (dev_path / "pts").iterdir():
-                if is_tty_busy(entry):
+        # macOS has no `/dev/pts`. Its terminals are `/dev/ttys*`. Read each
+        # directory alone, so that a missing directory does not skip the other.
+        for tty_dir, prefix in ((dev_path / "pts", ""), (dev_path, "tty")):
+            try:
+                entries = list(tty_dir.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name.startswith(prefix) and is_tty_busy(entry):
                     return False
-
-            for entry in dev_path.iterdir():
-                if not entry.name.startswith("tty"):
-                    continue
-                if is_tty_busy(entry):
-                    return False
-        except OSError:
-            pass
 
         return True
 
