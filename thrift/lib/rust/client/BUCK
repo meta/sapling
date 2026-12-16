@@ -1,4 +1,6 @@
+load("@fbcode_macros//build_defs:native_rules.bzl", "alias")
 load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
+load("@fbsource//tools/build_defs:fbsource_utils.bzl", "is_xplat")
 load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
 load("@fbsource//xplat/thrift:defs.bzl", "thrift_rust_library", "thrift_rust_unittest")
 
@@ -186,6 +188,14 @@ thrift_rust_unittest(
 
 # nativeclient reading peer identities from Meta certificates with
 # `//common/rust/identity:identity_x509`.
+#
+# The Meta flavours are built once, in xplat, and the fbcode names alias them,
+# as `fbthrift` does. Outside fbcode, `convert_xplat_deps` points generated
+# `-rust-nativeclients` crates at the xplat target, so a caller naming the
+# fbcode target then gets the same crate. Their deps are fbcode-only, so they
+# build fbcode-style (`use_fbcode_deps`) on fbcode's core `nativeclient`.
+# buildifier: disable=duplicated-name
+# buildifier: disable=no-effect
 thrift_rust_library(
     name = "fbnativeclient",
     srcs = glob(["facebook/src/**/*.rs"]),
@@ -195,8 +205,9 @@ thrift_rust_library(
     crate_root = "facebook/src/lib.rs",
     features = ["http"],
     named_deps = {
-        "nativeclient_core": ":nativeclient",
+        "nativeclient_core": "fbcode//thrift/lib/rust/client:nativeclient",
     },
+    use_fbcode_deps = True,
     deps = [
         "fbcode//access/lib/polyglot/mid_uri/rs:mid_uri",
         "fbcode//common/geico:geico",
@@ -205,12 +216,18 @@ thrift_rust_library(
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:rustls",
     ],
+) if is_xplat() else alias(
+    name = "fbnativeclient",
+    actual = "fbsource//xplat/thrift/lib/rust/client:fbnativeclient",
+    visibility = ["PUBLIC"],
 )
 
 # Named `thriftclient` so a caller moves from `bareclient:thriftclient`
 # to `nativeclient:thriftclient` with a simple dependency swap.
 # TODO(kehn): delete in a few days once split from :nativeclient to :fbnativeclient is recognized
 # @rust-guess-deps-ignore
+# buildifier: disable=duplicated-name
+# buildifier: disable=no-effect
 thrift_rust_library(
     name = "thriftclient",
     srcs = glob(["facebook/compat/src/**/*.rs"]),
@@ -218,6 +235,7 @@ thrift_rust_library(
     autocargo = {"ignore_rule": True},
     crate_root = "facebook/compat/src/lib.rs",
     features = ["http"],
+    use_fbcode_deps = True,
     deps = [
         "fbcode//common/rust/shed/fbinit:fbinit",
         "fbcode//configerator/structs/infrasec/if:acl-rust",
@@ -225,4 +243,8 @@ thrift_rust_library(
         ":fbnativeclient",
         "//thrift/lib/rust:fbthrift",
     ],
+) if is_xplat() else alias(
+    name = "thriftclient",
+    actual = "fbsource//xplat/thrift/lib/rust/client:thriftclient",
+    visibility = ["PUBLIC"],
 )
