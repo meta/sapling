@@ -10,7 +10,7 @@ eden_add_test(eden_fs_journal_test
     JournalTest.cpp
   DEPS
     ${LIBGMOCK_LIBRARIES}
-    Folly::folly_test_test_utils
+    Folly::folly_testing_test_utils
     eden_fs_journal
     eden_fs_model
     edencommon::edencommon_utils

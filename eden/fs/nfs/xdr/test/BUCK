@@ -12,7 +12,7 @@ cpp_unittest(
         "fbsource//xplat/folly/container:array",
         "fbsource//xplat/folly/io:iobuf",
         "fbsource//xplat/folly/memory:mallctl_helper",
-        "fbsource//xplat/folly/test:test_utils",
+        "fbsource//xplat/folly/testing:test_utils",
         "//eden/fs/nfs:nfsd_rpc",
         "//eden/fs/nfs/rpc:rpc",
         "//eden/fs/nfs/testharness:xdr_test_utils",

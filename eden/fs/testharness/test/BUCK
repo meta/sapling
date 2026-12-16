@@ -11,8 +11,8 @@ cpp_unittest(
         "fbsource//third-party/googletest:gtest",
         "fbsource//xplat/folly/executors:manual_executor",
         "fbsource//xplat/folly/io:iobuf",
-        "fbsource//xplat/folly/test:test_utils",
         "fbsource//xplat/folly/testing:test_util",
+        "fbsource//xplat/folly/testing:test_utils",
         "//eden/common/utils:path",
         "//eden/fs/model:testutil",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
@@ -69,7 +69,7 @@ cpp_unittest(
     network_access = network_access_utils.none(),
     deps = [
         "fbsource//third-party/googletest:gtest",
-        "fbsource//xplat/folly/test:test_utils",
+        "fbsource//xplat/folly/testing:test_utils",
         "//eden/fs/model:model",
         "//eden/fs/model:testutil",
         "//eden/fs/testharness:test_util",

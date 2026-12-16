@@ -247,7 +247,7 @@ eden_add_test(eden_fs_service_test_eden_server_test
     Folly::folly_io_async_async_socket
     Folly::folly_io_iobuf
     Folly::folly_scope_guard
-    Folly::folly_test_test_utils
+    Folly::folly_testing_test_utils
     eden_fs_config
     eden_fs_inodes
     eden_fs_model

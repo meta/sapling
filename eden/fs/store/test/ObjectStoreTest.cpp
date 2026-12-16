@@ -6,7 +6,7 @@
  */
 
 #include <folly/executors/GlobalExecutor.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 #include <re2/re2.h>
 

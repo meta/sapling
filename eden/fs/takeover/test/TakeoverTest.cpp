@@ -14,8 +14,8 @@
 #include <folly/futures/Promise.h>
 #include <folly/io/IOBufQueue.h>
 #include <folly/portability/GFlags.h>
-#include <folly/test/TestUtils.h>
 #include <folly/testing/TestUtil.h>
+#include <folly/testing/TestUtils.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <poll.h>

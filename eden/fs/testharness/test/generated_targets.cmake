@@ -12,8 +12,8 @@ eden_add_test(eden_fs_testharness_test_fake_backing_store_test
     ${LIBGMOCK_LIBRARIES}
     Folly::folly_executors_manual_executor
     Folly::folly_io_iobuf
-    Folly::folly_test_test_utils
     Folly::folly_testing_test_util
+    Folly::folly_testing_test_utils
     eden_fs_model_testutil
     eden_fs_testharness_fake_backing_store_and_tree_builder
     eden_fs_testharness_test_util
@@ -62,7 +62,7 @@ eden_add_test(eden_fs_testharness_test_test_util_test
     TestUtilTest.cpp
   DEPS
     ${LIBGMOCK_LIBRARIES}
-    Folly::folly_test_test_utils
+    Folly::folly_testing_test_utils
     eden_fs_model
     eden_fs_model_testutil
     eden_fs_testharness_test_util

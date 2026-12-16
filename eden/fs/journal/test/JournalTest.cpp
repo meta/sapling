@@ -9,7 +9,7 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h> // NOLINT(facebook-unused-include-check)
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <algorithm>

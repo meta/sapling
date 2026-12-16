@@ -22,7 +22,7 @@ cpp_unittest(
         "fbsource//third-party/fmt:fmt",
         "fbsource//third-party/googletest:gmock",
         "fbsource//third-party/googletest:gtest",
-        "fbsource//xplat/folly/test:test_utils",
+        "fbsource//xplat/folly/testing:test_utils",
         "//eden/common/utils:fault_injector",
         "//eden/fs/journal:journal",
         "//eden/fs/model:model",

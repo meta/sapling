@@ -18,8 +18,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
       Folly::folly_portability
       Folly::folly_portability_gflags
       Folly::folly_scope_guard
-      Folly::folly_test_test_utils
       Folly::folly_testing_test_util
+      Folly::folly_testing_test_utils
       eden_build_config
       eden_fs_takeover
       eden_takeover_thrift

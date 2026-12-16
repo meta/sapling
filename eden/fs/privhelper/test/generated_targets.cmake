@@ -31,8 +31,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
       Folly::folly_synchronization_baton
       Folly::folly_synchronization_saturating_semaphore
       Folly::folly_synchronized
-      Folly::folly_test_test_utils
       Folly::folly_testing_test_util
+      Folly::folly_testing_test_utils
       eden_fs_privhelper
       eden_fs_privhelper_conn
       eden_fs_privhelper_interface

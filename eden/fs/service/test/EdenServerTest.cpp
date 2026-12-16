@@ -32,7 +32,7 @@
 #include <folly/io/IOBufQueue.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/io/async/EventBase.h>
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <thrift/lib/cpp/transport/TTransportException.h>

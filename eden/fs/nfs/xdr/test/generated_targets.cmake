@@ -13,7 +13,7 @@ eden_add_test(eden_fs_nfs_xdr_test
     Folly::folly_container_array
     Folly::folly_io_iobuf
     Folly::folly_memory_mallctl_helper
-    Folly::folly_test_test_utils
+    Folly::folly_testing_test_utils
     eden_fs_nfs_nfsd_rpc
     eden_fs_nfs_rpc
     eden_fs_nfs_testharness_xdr_test_utils

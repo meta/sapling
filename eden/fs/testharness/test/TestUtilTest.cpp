@@ -7,7 +7,7 @@
 
 #include "eden/fs/testharness/TestUtil.h"
 
-#include <folly/test/TestUtils.h>
+#include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
 
 #include "eden/fs/model/ObjectId.h"
