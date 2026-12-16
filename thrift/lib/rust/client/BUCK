@@ -73,6 +73,18 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {
         "cargo_toml_config": {
+            "dependencies_override": {
+                "dependencies": {
+                    "rustls-native-certs": {
+                        "optional": True,
+                    },
+                },
+            },
+            "extra_buck_dependencies": {
+                "dependencies": [
+                    ("rustls-native-certs", "fbsource//third-party/rust:rustls-native-certs"),
+                ],
+            },
             "features": {
                 "aws-lc-rs": ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"],
                 "compression": [],
@@ -80,6 +92,7 @@ rust_library(
                 "http": ["dep:http"],
                 "lz4": ["compression"],
                 "ring": ["rustls/ring", "tokio-rustls/ring"],
+                "rustls-native-certs": ["dep:rustls-native-certs"],
                 "wasm": [],
                 "zlib": ["compression"],
                 "zstd": ["compression", "dep:zstd"],

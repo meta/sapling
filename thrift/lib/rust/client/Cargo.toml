@@ -27,6 +27,7 @@ lz4_flex = "0.14.2"
 rand = "0.10.3"
 rpc_metadata = { package = "fbthrift-bindings-rpc-metadata", path = "../bindings/generated/RpcMetadata" }
 rustls = { version = "0.23.48", features = ["ring"] }
+rustls-native-certs = { version = "0.8.3", optional = true }
 rustls-pemfile = "2.2.0"
 standard = { package = "fbthrift-bindings-standard", path = "../bindings/generated/standard" }
 thiserror = "2.0.21"
@@ -52,6 +53,7 @@ default = ["aws-lc-rs", "compression", "http", "lz4", "zlib", "zstd"]
 http = ["dep:http"]
 lz4 = ["compression"]
 ring = ["rustls/ring", "tokio-rustls/ring"]
+rustls-native-certs = ["dep:rustls-native-certs"]
 wasm = []
 zlib = ["compression"]
 zstd = ["compression", "dep:zstd"]
