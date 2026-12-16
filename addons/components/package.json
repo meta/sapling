@@ -16,7 +16,7 @@
     "jest": "29.7.0",
     "typescript": "7.0.2",
     "unplugin": "^2.3.11",
-    "vite": "^8.0.5",
+    "vite": "^8.1.7",
     "vite-tsconfig-paths": "^6.1.1"
   },
   "dependencies": {

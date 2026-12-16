@@ -25,7 +25,7 @@
     "flatted": ">=3.4.2",
     "handlebars": ">=4.7.9",
     "immutable": ">=4.3.8 <5.0.0",
-    "picomatch": ">=4.0.4",
+    "picomatch": ">=4.0.5",
     "rollup": ">=4.59.0",
     "tmp": ">=0.2.4",
     "yaml": ">=2.8.3",
