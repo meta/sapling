@@ -52,6 +52,7 @@ use crate::scan::InventoryRecord;
 use crate::scan::Sampled;
 use crate::scan::StoredForm;
 use crate::scan::partition_file;
+use crate::scope::Shard;
 use crate::state::Journal;
 use crate::state::StateDir;
 
@@ -139,6 +140,9 @@ pub struct ApplyContext<'a> {
     pub batch_size: NonZeroUsize,
     pub unlink: &'a UnlinkSettings,
     pub pack: &'a PackOptions,
+    /// The plan's shard, if it has one.  A shard sees only the aliases of a
+    /// pack that are in its own partitions, so it rewrites no pack.
+    pub shard: Option<Shard>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,6 +593,7 @@ pub(crate) mod tests {
                 batch_size,
                 unlink: &self.unlink,
                 pack: &self.pack,
+                shard: None,
             }
         }
     }

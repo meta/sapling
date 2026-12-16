@@ -208,6 +208,7 @@ impl<'a> Apply<'a> {
                         batch_size: self.args.apply.batch_size,
                         unlink,
                         pack: &self.args.pack,
+                        shard: self.partitions().shard(),
                     };
                     let result = apply_partition(&actx, &hex).await?;
                     phase.add("failed keys", result.outcome.counts.failed.len() as u64);

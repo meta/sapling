@@ -62,7 +62,9 @@ pub struct CommandArgs {
     partition_digits: u8,
 
     /// Cover only the partitions whose number modulo COUNT is INDEX, so
-    /// that COUNT runs, one per INDEX, share the stores
+    /// that COUNT runs, one per INDEX, share the stores.  A shard rewrites
+    /// no pack: it keeps the aliases of a pack that holds live entries, for
+    /// an unsharded plan to delete
     #[clap(long, value_name = "INDEX/COUNT")]
     shard: Option<Shard>,
 }

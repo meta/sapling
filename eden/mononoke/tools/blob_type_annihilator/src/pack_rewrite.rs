@@ -19,6 +19,13 @@
 //! are verified does it unlink the retired aliases, the owner last, so an
 //! interrupted task can always be resumed from the owner.  Replacement is
 //! atomic per alias, not across the pack.
+//!
+//! A shard sees only the retired aliases of a pack that are in its own
+//! partitions, so its task for a pack holds only those.  Unlinking them
+//! leaves the pack readable through every other alias, so a pack without
+//! survivors is unlinked shard by shard.  A shard rewrites no pack: a task
+//! that finds survivors stops with a conflict and keeps every alias, for an
+//! unsharded plan to rewrite.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -197,8 +204,8 @@ fn freeze_bucket(pack_key: &str) -> usize {
 
 /// Groups the packed aliases of one component and repo, whose cells are
 /// `cells`, into pack tasks, once every partition of those cells is
-/// inventoried.  Later calls return the frozen result.  A shard refuses
-/// packed aliases: a pack's other aliases can be in other shards.
+/// inventoried.  Later calls return the frozen result.  A shard's tasks
+/// hold only the aliases in its own partitions.
 pub async fn freeze(
     state: &StateDir,
     plan_digest: &str,
@@ -233,12 +240,6 @@ pub async fn freeze(
                 let StoredForm::Packed { pack_key } = record.form else {
                     continue;
                 };
-                if let Some(shard) = partitions.shard() {
-                    bail!(
-                        "{cell} partition {hex} holds packed key {}: shard {shard} cannot rewrite packs, whose aliases can be in other shards; apply this component with an unsharded plan",
-                        record.key
-                    );
-                }
                 let logical = record
                     .key
                     .strip_suffix(packblob::ENVELOPE_SUFFIX)
@@ -652,12 +653,19 @@ pub async fn execute_task(actx: &ApplyContext<'_>, task: &PackTask) -> Result<Ta
         }
         Stage::Fresh => match find_source(actx, task).await? {
             // No alias links to the pack any more: the retired aliases must
-            // go regardless of their values.
-            None => (0, None, true),
+            // go regardless of their values.  A shard holds only some of the
+            // aliases, and finds none once another run has rewritten or
+            // unlinked the pack, so it reports no missing pack.
+            None => (0, None, actx.shard.is_none()),
             Some(contents) => {
                 let survivors = live_survivors(actx, task, &contents).await?;
                 if survivors.is_empty() {
                     ready_to_unlink(&mut journal, 0, None).await?
+                } else if let Some(shard) = actx.shard {
+                    return Ok(TaskResult::Conflict(format!(
+                        "the pack holds {} surviving entries, and shard {shard} rewrites no pack, as other retired aliases of the pack can be in other shards; apply this component with an unsharded plan after the shards",
+                        survivors.len()
+                    )));
                 } else {
                     let rebuilt = rebuild(contents, survivors.clone(), level).await?;
                     let replacement = rebuilt.pack.pack_key(REPACK_PREFIX);
@@ -1462,12 +1470,14 @@ mod tests {
         Ok(())
     }
 
+    /// A pack in repo 1 holding only two retired entries, in partitions 0
+    /// and 1 of a one-digit plan.
     async fn pack_without_survivors(
         ctx: &CoreContext,
     ) -> Result<(Arc<Memblob>, PackBlob<Arc<Memblob>>, Vec<String>)> {
         let memblob = Arc::new(Memblob::default());
         let packblob = PackBlob::new(memblob.clone(), PackFormat::Raw);
-        let retired: Vec<String> = [0x06u8, 0x07]
+        let retired: Vec<String> = [0x06u8, 0x17]
             .iter()
             .map(|seed| format!("blame_v3.v2.historymf.file.blake2.{}", hash(*seed)))
             .collect();
@@ -1480,27 +1490,209 @@ mod tests {
     }
 
     #[mononoke::fbinit_test]
-    async fn a_shard_refuses_to_rewrite_packs(fb: FacebookInit) -> Result<()> {
+    async fn shards_split_a_pack_without_survivors(fb: FacebookInit) -> Result<()> {
         let ctx = CoreContext::test_mock(fb);
-        let (memblob, _, _) = pack_without_survivors(&ctx).await?;
+        let (memblob, packblob, retired) = pack_without_survivors(&ctx).await?;
         let store = ComponentStore::key_source(memblob);
-        let shard = |index| Partitions::new(1, Some(Shard::new(index, 2)?));
+        let (test, batch_size) = TestApply::new(10);
 
-        let holding = test_plan_with(shard(0)?);
-        let (_root, state) = test_state(&holding).await?;
-        let refused = freeze_all(&ctx, &state, &holding, &store).await;
-        assert!(
-            refused.is_err_and(|e| format!("{e:#}").contains("cannot rewrite packs")),
-            "both aliases are in partition 0, which shard 0/2 covers"
-        );
+        // Shard 0/2 holds the alias in partition 0, and shard 1/2 the one in
+        // partition 1.  Each unlinks only its own.
+        for (index, unlinked) in [(0, 1), (1, 2)] {
+            let shard = Shard::new(index, 2)?;
+            let plan = test_plan_with(Partitions::new(1, Some(shard))?);
+            let (_root, state) = test_state(&plan).await?;
+            assert_eq!(
+                freeze_all(&ctx, &state, &plan, &store).await?,
+                FreezeSummary {
+                    tasks: 1,
+                    packed_aliases: 1
+                },
+                "shard {shard} makes a task from its own alias"
+            );
+            let cell = scan::cells(&plan)
+                .find(|cell| cell.recipe.id == "blame_v3.v2")
+                .context("recipe")?;
+            let actx = ApplyContext {
+                shard: Some(shard),
+                ..test.context(&ctx, &state, &store, cell, batch_size)
+            };
+            let mut totals = TaskTotals::default();
+            for hex in plan.request.partitions().hexes() {
+                totals.add(&execute_owned_tasks(&actx, &hex).await?);
+            }
+            assert!(totals.is_finished(), "shard {shard}: {totals:?}");
+            assert_eq!(
+                (totals.complete, totals.rewritten, totals.retired_unlinked),
+                (1, 0, 1),
+                "shard {shard} unlinks its alias and writes no pack"
+            );
 
-        let other = test_plan_with(shard(1)?);
-        let (_other_root, state) = test_state(&other).await?;
+            let mut present = Vec::new();
+            for key in &retired {
+                present.push(
+                    packblob
+                        .get(&ctx, &format!("repo0001.{key}"))
+                        .await?
+                        .map(|value| value.into_bytes()),
+                );
+            }
+            let expected: Vec<_> = [bytes("one"), bytes("two")]
+                .into_iter()
+                .enumerate()
+                .map(|(n, value)| (n >= unlinked).then_some(value))
+                .collect();
+            assert_eq!(
+                present, expected,
+                "after shard {shard}, the other shard's alias still reads its value"
+            );
+        }
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn a_shard_keeps_a_pack_with_survivors(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        // Both retired aliases are in partition 0, which shard 0/2 covers.
+        let fixture = mixed_pack(&ctx).await?;
+        let shard = Shard::new(0, 2)?;
+        let plan = test_plan_with(Partitions::new(1, Some(shard))?);
+        let (_root, state) = test_state(&plan).await?;
+        let store = ComponentStore::key_source(fixture.memblob.clone());
+        frozen_task(&ctx, &state, &plan, &store).await?;
+        let (test, batch_size) = TestApply::new(10);
+        let actx = ApplyContext {
+            shard: Some(shard),
+            ..test.context(
+                &ctx,
+                &state,
+                &store,
+                test_cell(&plan, &RECIPES[0]),
+                batch_size,
+            )
+        };
+
+        for attempt in 0..2 {
+            let mut totals = TaskTotals::default();
+            for hex in plan.request.partitions().hexes() {
+                totals.add(&execute_owned_tasks(&actx, &hex).await?);
+            }
+            assert!(!totals.is_finished(), "attempt {attempt}: {totals:?}");
+            assert_eq!(totals.complete, 0);
+            assert_eq!(totals.conflicts.count, 1, "attempt {attempt}");
+            assert!(
+                totals.conflicts.examples[0].contains("rewrites no pack"),
+                "{totals:?}"
+            );
+        }
+        for retired in &fixture.retired {
+            assert!(
+                fixture
+                    .packblob
+                    .get(&ctx, &format!("repo0001.{retired}"))
+                    .await?
+                    .is_some(),
+                "retired alias {retired} is kept"
+            );
+        }
+        let survivor = alias_of(&actx, &fixture.survivor);
         assert_eq!(
-            freeze_all(&ctx, &state, &other, &store).await?.tasks,
-            0,
-            "shard 1/2 holds no packed alias"
+            linked_pack_keys(&actx, vec![survivor.clone()]).await?,
+            vec![(survivor, Some(fixture.pack_key.clone()))],
+            "the survivor still links to the original pack"
         );
+        let value = fixture
+            .packblob
+            .get(&ctx, &format!("repo0001.{}", fixture.survivor))
+            .await?
+            .context("survivor")?;
+        assert_eq!(value.into_bytes(), bytes("surviving unode"));
+
+        // An unsharded run rewrites the pack.  The shard, rerun, finds none
+        // of its aliases and completes; another run handling the pack is no
+        // missing pack.
+        let unsharded = test_plan(1);
+        let (_unsharded_root, unsharded_state) = test_state(&unsharded).await?;
+        let task = frozen_task(&ctx, &unsharded_state, &unsharded, &store).await?;
+        let TaskResult::Complete(outcome) = execute_task(
+            &test.context(
+                &ctx,
+                &unsharded_state,
+                &store,
+                test_cell(&unsharded, &RECIPES[0]),
+                batch_size,
+            ),
+            &task,
+        )
+        .await?
+        else {
+            bail!("the unsharded run should rewrite the pack");
+        };
+        assert!(outcome.replacement_pack_key.is_some());
+        let mut totals = TaskTotals::default();
+        for hex in plan.request.partitions().hexes() {
+            totals.add(&execute_owned_tasks(&actx, &hex).await?);
+        }
+        assert!(totals.is_finished(), "{totals:?}");
+        assert_eq!((totals.complete, totals.retired_already_absent), (1, 2));
+        assert!(totals.source_missing.is_empty(), "{totals:?}");
+        Ok(())
+    }
+
+    #[mononoke::fbinit_test]
+    async fn an_interrupted_shard_resumes_after_the_other_shard(fb: FacebookInit) -> Result<()> {
+        let ctx = CoreContext::test_mock(fb);
+        let (memblob, packblob, retired) = pack_without_survivors(&ctx).await?;
+        let store = ComponentStore::key_source(memblob);
+        let (test, batch_size) = TestApply::new(10);
+        let shards = [Shard::new(0, 2)?, Shard::new(1, 2)?];
+        let mut runs = Vec::new();
+        for shard in shards {
+            let plan = test_plan_with(Partitions::new(1, Some(shard))?);
+            let (root, state) = test_state(&plan).await?;
+            freeze_all(&ctx, &state, &plan, &store).await?;
+            runs.push((shard, plan, root, state));
+        }
+        let actxs: Vec<ApplyContext<'_>> = runs
+            .iter()
+            .map(|(shard, plan, _, state)| {
+                let cell = scan::cells(plan)
+                    .find(|cell| cell.recipe.id == "blame_v3.v2")
+                    .expect("recipe");
+                ApplyContext {
+                    shard: Some(*shard),
+                    ..test.context(&ctx, state, &store, cell, batch_size)
+                }
+            })
+            .collect();
+
+        // Shard 0/2 stops after journalling that its alias can be unlinked.
+        let first = &actxs[0];
+        let task = owned_tasks(&runs[0].3, &runs[0].1, first.cell)
+            .await?
+            .pop()
+            .context("one task")?;
+        let path = task_journal_path(&first.cell.component.id, first.cell.repo_id, &task.task_id);
+        ready_to_unlink(&mut runs[0].3.journal(&path), 0, None).await?;
+
+        // Shard 1/2 runs to the end, then shard 0/2 resumes.
+        for index in [1, 0] {
+            let (shard, plan, _, _) = &runs[index];
+            let mut totals = TaskTotals::default();
+            for hex in plan.request.partitions().hexes() {
+                totals.add(&execute_owned_tasks(&actxs[index], &hex).await?);
+            }
+            assert!(totals.is_finished(), "shard {shard}: {totals:?}");
+            assert_eq!((totals.complete, totals.retired_unlinked), (1, 1));
+        }
+        for key in &retired {
+            assert!(
+                packblob
+                    .get(&ctx, &format!("repo0001.{key}"))
+                    .await?
+                    .is_none()
+            );
+        }
         Ok(())
     }
 
