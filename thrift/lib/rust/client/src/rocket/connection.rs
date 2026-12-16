@@ -55,6 +55,7 @@ use crate::compress::ServerSupport;
 use crate::envelope;
 use crate::error::ChunkDeadline;
 use crate::error::CloseCause;
+use crate::error::CodingError;
 use crate::error::SocketOp;
 use crate::error::ThriftError;
 use crate::error::TransportError;
@@ -814,9 +815,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                         // it down too. One failed call says the same thing and
                         // costs nobody else.
                         let Some(seq) = self.stream.claim_fd_seq(fds.len()) else {
-                            let _ = request.reply.send(Err(ThriftError::other(anyhow::anyhow!(
-                                "file descriptors can only be passed over a unix socket"
-                            ))));
+                            let _ = request
+                                .reply
+                                .send(Err(CodingError::FdsNeedUnixSocket.into()));
                             return;
                         };
                         metadata.fdMetadata = Some(Box::new(FdMetadata {

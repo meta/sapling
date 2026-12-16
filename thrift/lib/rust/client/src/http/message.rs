@@ -15,6 +15,7 @@
  */
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,6 +31,7 @@ use http::Uri;
 use http::header::CONTENT_TYPE;
 use http::header::USER_AGENT;
 
+use crate::error::CodingError;
 use crate::error::ThriftError;
 use crate::error::TransportError;
 
@@ -64,18 +66,23 @@ fn encoded(name: &str, value: &str) -> (String, String) {
     (format!("encode_{name}"), value)
 }
 
-fn insert(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), ThriftError> {
-    let invalid = |what: &str| {
-        ThriftError::Protocol(format!("{what} {name:?} cannot be sent as an HTTP header"))
-    };
-    let (name, value) = if name.contains(':') {
+fn insert(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), CodingError> {
+    let (sent_name, sent_value) = if name.contains(':') {
         encoded(name, value)
     } else {
         (name.to_owned(), value.to_owned())
     };
     headers.insert(
-        HeaderName::try_from(name.as_str()).map_err(|_| invalid("header name"))?,
-        HeaderValue::try_from(value.as_str()).map_err(|_| invalid("the value of header"))?,
+        HeaderName::try_from(sent_name.as_str()).map_err(|error| CodingError::HttpHeaderName {
+            name: name.to_owned(),
+            error: Arc::new(error),
+        })?,
+        HeaderValue::try_from(sent_value.as_str()).map_err(|error| {
+            CodingError::HttpHeaderValue {
+                name: name.to_owned(),
+                error: Arc::new(error),
+            }
+        })?,
     );
     Ok(())
 }

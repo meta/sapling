@@ -38,6 +38,7 @@ use rpc_metadata::ZstdCompressionCodecConfig;
 #[cfg(feature = "zstd")]
 use rpc_metadata::ZstdCompressionLevelPreset;
 
+use crate::error::CodingError;
 use crate::error::ThriftError;
 
 /// How much CPU and memory to spend, named the way the wire enum is rather than
@@ -361,9 +362,7 @@ pub(crate) fn compress(
         CompressionAlgorithm::LZ4
         | CompressionAlgorithm::LZ4_LESS
         | CompressionAlgorithm::LZ4_MORE => Ok(lz4_encode(&payload)),
-        other => Err(ThriftError::Protocol(format!(
-            "cannot compress with {other:?}"
-        ))),
+        other => Err(CodingError::CannotCompress(other).into()),
     }
 }
 

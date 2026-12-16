@@ -36,6 +36,7 @@ use tokio::sync::oneshot;
 
 use crate::compress;
 use crate::error::CloseCause;
+use crate::error::CodingError;
 use crate::error::SocketOp;
 use crate::error::ThriftError;
 use crate::error::TransportError;
@@ -294,9 +295,7 @@ fn transform_request(request: &UnaryRequest) -> Result<(Vec<u32>, Bytes), Thrift
         return Ok((Vec::new(), request.payload.clone()));
     };
     let Some(transform) = metadata::algorithm_transform(algorithm) else {
-        return Err(ThriftError::other(anyhow::anyhow!(
-            "the header transport has no transform for {algorithm:?}"
-        )));
+        return Err(CodingError::NoHeaderTransform(algorithm).into());
     };
     Ok((
         vec![transform],

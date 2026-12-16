@@ -44,6 +44,8 @@ use rustls::sign::CertifiedKey;
 
 use crate::builder::Transport;
 use crate::error::CertificateError;
+#[cfg(not(feature = "rustls-native-certs"))]
+use crate::error::CodingError;
 use crate::error::IdentityMismatch;
 use crate::error::SecurityError;
 use crate::error::SocketError;
@@ -151,9 +153,7 @@ fn unnamed_root_store() -> Result<Arc<RootCertStore>, ThriftError> {
 
 #[cfg(not(feature = "rustls-native-certs"))]
 fn unnamed_root_store() -> Result<Arc<RootCertStore>, ThriftError> {
-    Err(ThriftError::other(anyhow::anyhow!(
-        "no CA bundle to verify the peer with: set `CertificatePaths::ca_path`"
-    )))
+    Err(CodingError::NoCaBundle.into())
 }
 
 #[cfg(not(any(feature = "aws-lc-rs", feature = "ring")))]

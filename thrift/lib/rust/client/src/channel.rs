@@ -46,6 +46,8 @@ use crate::compress::CompressionConfig;
 use crate::compress::Negotiated;
 use crate::envelope;
 use crate::error::CloseCause;
+use crate::error::CodingError;
+use crate::error::RocketCall;
 use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::header::connection::Connection as HeaderConnection;
@@ -304,10 +306,7 @@ impl ChannelInner {
     fn call_envelope(request: &Bytes) -> Result<crate::envelope::Envelope, ThriftError> {
         let parsed = envelope::parse(request)?;
         if parsed.message_type != MessageType::Call {
-            return Err(ThriftError::Protocol(format!(
-                "expected a T_CALL envelope, got {:?}",
-                parsed.message_type
-            )));
+            return Err(CodingError::NotACall(parsed.message_type).into());
         }
         Ok(parsed)
     }
@@ -470,10 +469,11 @@ impl ChannelInner {
         // TODO(kehn): making this a compile-time error would require changing
         // `fbthrift::Transport` and the generated clients
         if let Some(transport) = self.peer.lacking() {
-            return Err(ThriftError::other(anyhow::anyhow!(
-                "the {transport} transport cannot carry a stream; build the \
-                 channel with Transport::Rocket"
-            )));
+            return Err(CodingError::NeedsRocket {
+                transport,
+                call: RocketCall::Stream,
+            }
+            .into());
         }
         let parsed = Self::call_envelope(request)?;
         let options = self.with_defaults(options);
@@ -532,10 +532,11 @@ impl ChannelInner {
         // TODO(kehn): making this a compile-time error would require changing
         // `fbthrift::Transport` and the generated clients
         if let Some(transport) = self.peer.lacking() {
-            return Err(ThriftError::other(anyhow::anyhow!(
-                "the {transport} transport cannot carry a bidirectional stream; \
-                 build the channel with Transport::Rocket"
-            )));
+            return Err(CodingError::NeedsRocket {
+                transport,
+                call: RocketCall::BidirectionalStream,
+            }
+            .into());
         }
         let parsed = Self::call_envelope(request)?;
         let options = self.with_defaults(options);
@@ -593,10 +594,11 @@ impl ChannelInner {
         // TODO(kehn): making this a compile-time error would require changing
         // `fbthrift::Transport` and the generated clients
         if let Some(transport) = self.peer.lacking() {
-            return Err(ThriftError::other(anyhow::anyhow!(
-                "the {transport} transport cannot carry a sink; build the \
-                 channel with Transport::Rocket"
-            )));
+            return Err(CodingError::NeedsRocket {
+                transport,
+                call: RocketCall::Sink,
+            }
+            .into());
         }
         let parsed = Self::call_envelope(request)?;
         let options = self.with_defaults(options);
@@ -1155,15 +1157,16 @@ impl<I: 'static, K: ChannelKind<I> + 'static> Transport for NativeChannel<I, K> 
         // TODO(kehn): making this a compile-time error would require changing
         // `fbthrift::Transport` and the generated clients
         if let Some(transport) = self.inner.peer.lacking() {
-            return Err(ThriftError::other(anyhow::anyhow!(
-                "the {transport} transport cannot carry an interaction; build \
-                 the channel with Transport::Rocket"
-            ))
+            return Err(ThriftError::YourCode(CodingError::NeedsRocket {
+                transport,
+                call: RocketCall::Interaction,
+            })
             .into());
         }
         let name = name
             .to_str()
-            .map_err(|error| ThriftError::Protocol(format!("interaction name: {error}")))?;
+            .map_err(CodingError::InteractionName)
+            .map_err(ThriftError::YourCode)?;
         let connection = self.inner.pick().clone();
         Ok(NativeChannel {
             inner: Arc::new(ChannelInner {

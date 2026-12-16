@@ -32,6 +32,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
 use crate::channel::NativeChannel;
+use crate::error::CodingError;
 use crate::error::ThriftError;
 use crate::retry::RetryingChannel;
 
@@ -222,11 +223,7 @@ where
     /// the inner channel instead, and accept that it dies with its connection,
     /// which is what it does in C++ too.
     fn create_interaction(&self, _name: &'static CStr) -> Result<Self, anyhow::Error> {
-        Err(ThriftError::other(anyhow::anyhow!(
-            "an interaction cannot outlive a reconnect; create it on the channel \
-             the factory built, not on the ReconnectingChannel"
-        ))
-        .into())
+        Err(ThriftError::YourCode(CodingError::InteractionOnReconnect).into())
     }
 }
 

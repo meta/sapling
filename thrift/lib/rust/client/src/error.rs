@@ -16,9 +16,16 @@
 
 use std::fmt;
 use std::io;
+use std::str::Utf8Error;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fbthrift::MessageType;
+#[cfg(feature = "http")]
+use http::header::InvalidHeaderName;
+#[cfg(feature = "http")]
+use http::header::InvalidHeaderValue;
+use rpc_metadata::CompressionAlgorithm;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -48,6 +55,8 @@ pub enum ThriftError {
     Protocol(String),
     #[error("server error [{code}]: {message}")]
     Server { code: &'static str, message: String },
+    #[error(transparent)]
+    YourCode(#[from] CodingError),
     #[error(transparent)]
     Other(Arc<dyn std::error::Error + Send + Sync>),
 }
@@ -460,6 +469,70 @@ pub enum IdentityMismatch {
     NotValidForName(String),
 }
 
+#[derive(Clone, Debug, Error)]
+#[non_exhaustive]
+pub enum CodingError {
+    #[cfg(feature = "http")]
+    #[error("header name {name:?} cannot be sent as an HTTP header")]
+    HttpHeaderName {
+        name: String,
+        #[source]
+        error: Arc<InvalidHeaderName>,
+    },
+    #[cfg(feature = "http")]
+    #[error("the value of header {name:?} cannot be sent as an HTTP header")]
+    HttpHeaderValue {
+        name: String,
+        #[source]
+        error: Arc<InvalidHeaderValue>,
+    },
+    #[error("the request's headers are {len} bytes past the {max} a THeader frame can declare")]
+    HeaderBlockTooLarge { len: usize, max: usize },
+    #[error("the header transport has no transform for {0:?}")]
+    NoHeaderTransform(CompressionAlgorithm),
+    #[error("cannot compress with {0:?}")]
+    CannotCompress(CompressionAlgorithm),
+    #[error(
+        "the {transport} transport cannot carry {call}; build the channel with Transport::Rocket"
+    )]
+    NeedsRocket {
+        transport: &'static str,
+        call: RocketCall,
+    },
+    #[error(
+        "an interaction cannot outlive a reconnect; create it on the channel the factory built, \
+         not on the ReconnectingChannel"
+    )]
+    InteractionOnReconnect,
+    #[error("interaction name is not UTF-8")]
+    InteractionName(#[source] Utf8Error),
+    #[error("expected a T_CALL envelope, got {0:?}")]
+    NotACall(MessageType),
+    #[error("file descriptors can only be passed over a unix socket")]
+    FdsNeedUnixSocket,
+    #[error("no CA bundle to verify the peer with: set `CertificatePaths::ca_path`")]
+    NoCaBundle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RocketCall {
+    Stream,
+    BidirectionalStream,
+    Sink,
+    Interaction,
+}
+
+impl fmt::Display for RocketCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RocketCall::Stream => "a stream",
+            RocketCall::BidirectionalStream => "a bidirectional stream",
+            RocketCall::Sink => "a sink",
+            RocketCall::Interaction => "an interaction",
+        })
+    }
+}
+
 /// What a caller asks of a failure, the same way of a [`ThriftError`] as of
 /// the `anyhow::Error` a generated client hands back, without downcasting.
 pub trait ThriftErrorExt {
@@ -529,9 +602,10 @@ impl RetryableError for ThriftError {
         match self {
             ThriftError::Transport(error) => error.retry(),
             ThriftError::Security(error) => error.retry(),
-            ThriftError::Protocol(_) | ThriftError::Server { .. } | ThriftError::Other(_) => {
-                Retry::Never
-            }
+            ThriftError::Protocol(_)
+            | ThriftError::Server { .. }
+            | ThriftError::YourCode(_)
+            | ThriftError::Other(_) => Retry::Never,
         }
     }
 }

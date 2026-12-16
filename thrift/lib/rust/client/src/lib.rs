@@ -86,6 +86,7 @@ pub use crate::compress::CompressionLevel;
 pub use crate::error::CertificateError;
 pub use crate::error::ChunkDeadline;
 pub use crate::error::CloseCause;
+pub use crate::error::CodingError;
 #[cfg(feature = "http")]
 pub use crate::error::Http2Code;
 #[cfg(feature = "http")]
@@ -95,6 +96,7 @@ pub use crate::error::Http2Initiator;
 pub use crate::error::IdentityMismatch;
 pub use crate::error::Retry;
 pub use crate::error::RetryableError;
+pub use crate::error::RocketCall;
 pub use crate::error::SecurityError;
 pub use crate::error::SocketError;
 pub use crate::error::SocketOp;

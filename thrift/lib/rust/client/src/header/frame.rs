@@ -21,6 +21,7 @@ use bytes::Bytes;
 use bytes::BytesMut;
 use fbthrift::ProtocolID;
 
+use crate::error::CodingError;
 use crate::error::ProtocolError;
 use crate::error::ThriftError;
 use crate::wire::FrameQueue;
@@ -122,11 +123,11 @@ pub(crate) fn encode_request(
     content.put_bytes(0, padding);
 
     if content.len() > MAX_HEADER_BLOCK_LEN {
-        return Err(ThriftError::other(anyhow::anyhow!(
-            "the request's headers are {} bytes past the {MAX_HEADER_BLOCK_LEN} a \
-             THeader frame can declare",
-            content.len()
-        )));
+        return Err(CodingError::HeaderBlockTooLarge {
+            len: content.len(),
+            max: MAX_HEADER_BLOCK_LEN,
+        }
+        .into());
     }
 
     let frame_len = COMMON_HEADER_LEN + content.len() + request.payload.len();
@@ -493,7 +494,10 @@ mod tests {
         )
         .expect_err("the block cannot be declared");
         assert!(
-            error.to_string().contains("THeader frame can declare"),
+            matches!(
+                error,
+                ThriftError::YourCode(CodingError::HeaderBlockTooLarge { .. })
+            ),
             "{error}"
         );
         assert!(queue.is_empty(), "and nothing half-written is left behind");
