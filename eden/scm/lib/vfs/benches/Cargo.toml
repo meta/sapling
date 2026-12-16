@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ctor = "1.0.13"
+ctor = "1.0.14"
 sapling-dev-logger = { version = "0.1.0", path = "../../dev-logger" }
 sapling-minibench = { version = "0.1.0", path = "../../minibench" }
 sapling-types = { version = "0.1.0", path = "../../types" }

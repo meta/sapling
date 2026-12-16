@@ -42,7 +42,7 @@ thiserror = "2.0.21"
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
-ctor = "1.0.13"
+ctor = "1.0.14"
 quickcheck = "1.1"
 rand = "0.10.3"
 rand_chacha = "0.10"
