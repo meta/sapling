@@ -73,6 +73,7 @@ use mononoke_repos::RepoLoader;
 use repo_factory::RepoFactory;
 use repo_factory::RepoFactoryBuilder;
 use repos::RepoSpec;
+use scopeguard::ScopeGuard;
 use serde::Serialize;
 use serde_json::Value;
 use stats::prelude::*;
@@ -184,6 +185,14 @@ impl ManagedRepos {
     }
 }
 
+/// Ends the repo's config subscription if the repo is absent, atomically with
+/// adds and removals: never the subscription of a repo added again meanwhile.
+fn unsubscribe_if_absent<R>(repos: &MononokeRepos<R>, configs: &MononokeConfigs, repo_name: &str) {
+    let handle = repos.if_absent(repo_name, || configs.remove_repo_config_handle(repo_name));
+    // Dropped, which ends the subscription, once neither lock is held.
+    drop(handle);
+}
+
 /// Whether `service` defers building this repo until its first request.
 ///
 /// A deployment's service view says so in the repo's manifest entry, from the
@@ -210,8 +219,11 @@ fn lazy_for_service(
 
 /// Builds a repo with `RepoFactory` from its resolved config.
 ///
-/// Captures no manager on purpose: the collection holding this is itself held
-/// by the manager, so a reference back would be a cycle.
+/// Holds its collection only weakly, as the collection holds it. A build that
+/// ends, completed or dropped, with its repo absent from it ends the
+/// subscription its config read took: removing a repo does not stop its build,
+/// which can read the config, and subscribe, after the removal ended the
+/// subscription.
 ///
 /// Duplicates `add_repo` rather than sharing one body with it, because
 /// `add_repo` also needs the repo id from the resolved config and would have
@@ -220,14 +232,15 @@ fn lazy_for_service(
 /// `build_permits` caps concurrent builds from every caller (first requests,
 /// Multi-Repo Land): a ceiling against bursts, not a throttle. Only a build
 /// holds a permit and no build loads another repo, so it cannot deadlock.
-struct FactoryRepoLoader {
+struct FactoryRepoLoader<Repo> {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
     build_permits: Arc<Semaphore>,
+    repos: Weak<MononokeRepos<Repo>>,
 }
 
-impl<Repo> RepoLoader<Repo> for FactoryRepoLoader
+impl<Repo> RepoLoader<Repo> for FactoryRepoLoader<Repo>
 where
     Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
         + Send
@@ -239,7 +252,13 @@ where
         let repo_factory = self.repo_factory.clone();
         let redaction_disabled = self.redaction_disabled;
         let build_permits = self.build_permits.clone();
+        let repos = self.repos.clone();
         async move {
+            let _unsubscribe = scopeguard::guard((), |()| {
+                if let Some(repos) = repos.upgrade() {
+                    unsubscribe_if_absent(&repos, &configs, &repo_name);
+                }
+            });
             let _permit = build_permits.acquire_owned().await?;
             let start = Instant::now();
             let result: Result<Repo> = async {
@@ -346,12 +365,15 @@ impl<Repo> MononokeReposManager<Repo> {
         // Read once, so a change needs a restart; floored so 0 cannot block all builds.
         let build_concurrency =
             justknobs::get_as::<usize>(LAZY_REPO_BUILD_CONCURRENCY_KNOB, None).max(1);
-        let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
-            configs: configs.clone(),
-            repo_factory: repo_factory.clone(),
-            redaction_disabled,
-            build_permits: Arc::new(Semaphore::new(build_concurrency)),
-        })));
+        let repos = Arc::new_cyclic(|repos| {
+            MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
+                configs: configs.clone(),
+                repo_factory: repo_factory.clone(),
+                redaction_disabled,
+                build_permits: Arc::new(Semaphore::new(build_concurrency)),
+                repos: repos.clone(),
+            }))
+        });
         let repo_names_in_tier = Arc::new(ArcSwap::from_pointee(match configs.manifest() {
             Some(manifest) => repo_names_from_manifest(&manifest),
             // Static configs, which never change.
@@ -452,6 +474,11 @@ impl<Repo> MononokeReposManager<Repo> {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>,
     {
+        // A failed or cancelled add that leaves the repo absent ends the
+        // subscription it took.
+        let unsubscribe = scopeguard::guard((), |()| {
+            unsubscribe_if_absent(&self.repos, &self.configs, repo_name)
+        });
         // get_or_load_repo_config_and_source (called via
         // repo_config_and_source) subscribes the per-repo ConfigHandle
         // internally.
@@ -468,6 +495,7 @@ impl<Repo> MononokeReposManager<Repo> {
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
         STATS::add_repo_build_duration_ms.add_value(start.elapsed().as_millis() as i64);
         self.repos.add(repo_name, repo_id, repo);
+        ScopeGuard::into_inner(unsubscribe);
         self.repos
             .get_by_name(repo_name)
             .ok_or_else(|| anyhow!("Couldn't retrieve added repo {repo_name}"))
@@ -512,23 +540,26 @@ impl<Repo> MononokeReposManager<Repo> {
     where
         Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>,
     {
+        let unsubscribe = scopeguard::guard((), |()| {
+            unsubscribe_if_absent(&self.repos, &self.configs, repo_name)
+        });
         let (repo_config, _) = self
             .enabled_repo_config_and_source(repo_name)
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
         if lazy_for_service(self.manifest_lazy_loading(repo_name), &repo_config, service) {
-            return self
-                .add_lazy_repo(repo_name)
-                .inspect_err(|_| STATS::add_repo_failed.add_value(1));
+            self.add_lazy_repo(repo_name)
+                .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
+        } else {
+            self.add_repo(repo_name).await?;
         }
-
-        self.add_repo(repo_name).await?;
+        ScopeGuard::into_inner(unsubscribe);
         Ok(())
     }
 
     /// Remove a repo from the managed repo collection.
     pub fn remove_repo(&self, repo_name: &str) {
         self.repos.remove(repo_name);
-        self.configs.remove_repo_config_handle(repo_name);
+        unsubscribe_if_absent(&self.repos, &self.configs, repo_name);
     }
 
     /// The repo, built on this request if it joined the tier after startup.
@@ -919,7 +950,7 @@ where
 
     fn drop_repo(&self, name: &str) {
         self.repos.remove(name);
-        self.configs.remove_repo_config_handle(name);
+        unsubscribe_if_absent(&self.repos, &self.configs, name);
     }
 }
 

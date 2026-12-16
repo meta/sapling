@@ -864,3 +864,14 @@ fn test_a_shallow_build_finishing_after_a_request_registered_the_repo() {
     assert!(repos.add_if_absent("bar", 2, 300));
     assert_eq!(repos.get_by_name("bar").as_deref(), Some(&300));
 }
+
+#[mononoke::test]
+fn test_if_absent_runs_only_for_an_absent_repo() {
+    let repos: MononokeRepos<i32> = MononokeRepos::new();
+    repos.add_lazy_repo("foo", 1);
+
+    let mut ran = Vec::new();
+    repos.if_absent("foo", || ran.push("foo"));
+    repos.if_absent("bar", || ran.push("bar"));
+    assert_eq!(ran, vec!["bar"]);
+}

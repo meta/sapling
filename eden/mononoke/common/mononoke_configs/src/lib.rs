@@ -66,7 +66,7 @@ use tracing::warn;
 
 use crate::manifest_source::ManifestSource;
 pub use crate::receiver::ConfigUpdateReceiver;
-use crate::spec_provider::RepoSpecHandle;
+pub use crate::spec_provider::RepoSpecHandle;
 use crate::spec_provider::find_unlisted;
 use crate::watcher::ConfigSource;
 use crate::watcher::RepoHandleEvent;
@@ -565,23 +565,24 @@ impl MononokeConfigs {
 
     /// Ends the subscription of a repo the job no longer holds, unless the
     /// manifest sync subscribes it, so a later change such as re-enabling it is
-    /// seen.
+    /// seen. Returns the removed handle, whose drop ends the subscription, so a
+    /// caller holding a lock can drop it once it has released the lock.
     /// No-op if no handle is held.
-    pub fn remove_repo_config_handle(&self, repo_name: &str) {
+    pub fn remove_repo_config_handle(&self, repo_name: &str) -> Option<RepoSpecHandle> {
         if self.syncs_repo(repo_name) {
-            return;
+            return None;
         }
-        let had_handle = match self.repo_handles.write() {
-            Ok(mut handles) => handles.remove(repo_name).is_some(),
+        let handle = match self.repo_handles.write() {
+            Ok(mut handles) => handles.remove(repo_name),
             Err(e) => {
                 error!("repo_handles lock poisoned while removing {repo_name}: {e}");
-                false
+                None
             }
         };
         // Evict the cached config only with the handle, so a later get_or_load
         // re-parses from a fresh handle instead of serving stale config
         // (S685134); a static config has no handle and stays.
-        if had_handle {
+        if handle.is_some() {
             info!("Removed config handle for repo: {repo_name}");
             if self.repo_configs.load().repos.contains_key(repo_name) {
                 self.repo_configs.rcu(|current| {
@@ -591,6 +592,7 @@ impl MononokeConfigs {
                 });
             }
         }
+        handle
     }
 
     /// Whether the manifest sync keeps `repo_name` subscribed: it is in the

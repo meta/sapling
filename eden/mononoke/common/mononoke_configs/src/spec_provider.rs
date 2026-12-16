@@ -131,7 +131,7 @@ impl SpecSource {
 /// A subscription to one repo's `RepoSpec`, the config path it reads, and
 /// the source it was found in.
 #[derive(Clone)]
-pub(crate) struct RepoSpecHandle {
+pub struct RepoSpecHandle {
     pub(crate) config_path: String,
     pub(crate) handle: ConfigHandle<RepoSpec>,
     pub(crate) source: SpecSource,

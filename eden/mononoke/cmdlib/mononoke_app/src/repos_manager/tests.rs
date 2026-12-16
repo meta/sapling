@@ -95,6 +95,7 @@ use super::retain_live_cache_entries;
 use super::run_exclusive;
 use super::scheme_from_config_path;
 use super::tick_interval_secs;
+use super::unsubscribe_if_absent;
 use crate::debug_socket::ReloadError;
 
 #[mononoke::test]
@@ -1036,7 +1037,7 @@ struct ConfigOnlyRepo {
 /// The production first-request loader, holding the repo it built until
 /// released, so the slot stays Building.
 struct PausedLoader {
-    inner: FactoryRepoLoader,
+    inner: FactoryRepoLoader<ConfigOnlyRepo>,
     built: Arc<Notify>,
     release: Arc<Notify>,
 }
@@ -1084,7 +1085,7 @@ where
         fb: FacebookInit,
         deep: bool,
         spec: &str,
-        loader: impl FnOnce(FactoryRepoLoader) -> Arc<dyn RepoLoader<Repo>>,
+        loader: impl FnOnce(FactoryRepoLoader<Repo>) -> Arc<dyn RepoLoader<Repo>>,
     ) -> Result<Self> {
         let source = Arc::new(TestSource::new());
         source.insert_config(
@@ -1105,12 +1106,15 @@ where
             Arc::new(MononokeEnvironment::for_test(fb, &store)),
             configs.clone(),
         ));
-        let repos = Arc::new(MononokeRepos::new_lazy(loader(FactoryRepoLoader {
-            configs: configs.clone(),
-            repo_factory: repo_factory.clone(),
-            redaction_disabled: false,
-            build_permits: Arc::new(Semaphore::new(1)),
-        })));
+        let repos = Arc::new_cyclic(|repos| {
+            MononokeRepos::new_lazy(loader(FactoryRepoLoader {
+                configs: configs.clone(),
+                repo_factory: repo_factory.clone(),
+                redaction_disabled: false,
+                build_permits: Arc::new(Semaphore::new(1)),
+                repos: repos.clone(),
+            }))
+        });
         let driver = ReconcileDriver {
             configs,
             repo_factory,
@@ -1366,13 +1370,15 @@ async fn idle_lazy_repo_after_passes(
         Arc::new(MononokeEnvironment::for_test(fb, &store)),
         configs.clone(),
     ));
-    let loader = Arc::new(FactoryRepoLoader {
-        configs: configs.clone(),
-        repo_factory: repo_factory.clone(),
-        redaction_disabled: false,
-        build_permits: Arc::new(Semaphore::new(1)),
+    let repos = Arc::new_cyclic(|repos| {
+        MononokeRepos::<ConfigOnlyRepo>::new_lazy(Arc::new(FactoryRepoLoader {
+            configs: configs.clone(),
+            repo_factory: repo_factory.clone(),
+            redaction_disabled: false,
+            build_permits: Arc::new(Semaphore::new(1)),
+            repos: repos.clone(),
+        }))
     });
-    let repos = Arc::new(MononokeRepos::<ConfigOnlyRepo>::new_lazy(loader));
     let driver = ReconcileDriver {
         configs,
         repo_factory,
@@ -1778,12 +1784,15 @@ impl ReloadFixture {
             Arc::new(MononokeEnvironment::for_test(fb, &store)),
             configs.clone(),
         ));
-        let repos = Arc::new(MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
-            configs: configs.clone(),
-            repo_factory: repo_factory.clone(),
-            redaction_disabled: false,
-            build_permits: Arc::new(Semaphore::new(1)),
-        })));
+        let repos = Arc::new_cyclic(|repos| {
+            MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
+                configs: configs.clone(),
+                repo_factory: repo_factory.clone(),
+                redaction_disabled: false,
+                build_permits: Arc::new(Semaphore::new(1)),
+                repos: repos.clone(),
+            }))
+        });
         repos.add_lazy_repo("lazy", specs.len() as i32 + 1);
         let changes = Arc::new(AtomicU64::new(0));
         configs.register_for_update(Arc::new(ReconcileTrigger {
@@ -2145,8 +2154,10 @@ async fn test_a_failed_add_and_its_subscription(fb: FacebookInit) -> Result<()> 
         "a disabled repo is not added"
     );
     assert_eq!(manager.repos().iter_names().count(), 0);
-    // FIXME: the failed add keeps the spec subscription it took.
-    assert!(configs.live_repo_spec("a").is_some());
+    assert!(
+        configs.live_repo_spec("a").is_none(),
+        "the failed add ends the spec subscription it took"
+    );
     Ok(())
 }
 
@@ -2163,10 +2174,12 @@ async fn test_a_remove_racing_an_add(fb: FacebookInit) -> Result<()> {
     // `remove_repo` in two halves, with the add in between.
     manager.repos().remove("a");
     manager.add_repo("a").await?;
-    manager.configs.remove_repo_config_handle("a");
-    // FIXME: the drop ends the subscription of the repo added again.
+    unsubscribe_if_absent(manager.repos(), &manager.configs, "a");
     assert!(manager.repos().get_by_name("a").is_some());
-    assert!(configs.live_repo_spec("a").is_none());
+    assert!(
+        configs.live_repo_spec("a").is_some(),
+        "the repo added again keeps its subscription"
+    );
     Ok(())
 }
 
@@ -2182,12 +2195,15 @@ async fn test_a_build_that_ends_with_its_repo_absent(fb: FacebookInit) -> Result
         repo_factory: fx.driver.repo_factory.clone(),
         redaction_disabled: false,
         build_permits: Arc::new(Semaphore::new(1)),
+        repos: Arc::downgrade(&fx.repos),
     };
 
     RepoLoader::<ConfigOnlyRepo>::load(&loader, "a".to_string()).await?;
     assert!(!fx.repos.contains("a"));
-    // FIXME: the subscription the build took outlives it.
-    assert!(fx.driver.configs.live_repo_spec("a").is_some());
+    assert!(
+        fx.driver.configs.live_repo_spec("a").is_none(),
+        "the build ends the subscription it took"
+    );
     Ok(())
 }
 

@@ -312,6 +312,15 @@ impl<R> MononokeRepos<R> {
         }
     }
 
+    /// Runs `f` if the repo is absent, while no repo can be added or removed,
+    /// and returns what it returns, for the caller to drop once the collection
+    /// is unlocked. `f` must not call back into this collection: `update_lock`
+    /// is not re-entrant.
+    pub fn if_absent<T>(&self, repo_name: &str, f: impl FnOnce() -> T) -> Option<T> {
+        let _lock = self.update_lock.lock();
+        (!self.contains(repo_name)).then(f)
+    }
+
     /// Method responsible for bulk populating MononokeRepos from an
     /// input iterator of Repos. This method completely discards any previous
     /// repos that were part of MononokeRepos and uses the input to generate

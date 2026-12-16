@@ -35,6 +35,7 @@ rust_library(
             "fbsource//third-party/rust:hex",
             "fbsource//third-party/rust:itertools",
             "fbsource//third-party/rust:regex",
+            "fbsource//third-party/rust:scopeguard",
             "fbsource//third-party/rust:serde",
             "fbsource//third-party/rust:serde_json",
             "fbsource//third-party/rust:sha2",
