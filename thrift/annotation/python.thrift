@@ -62,9 +62,9 @@ struct Name {
 /// but subsequently serialization will write the original field value.
 /// To update a field, create a new struct with `obj(field=new_value)`.
 ///
-/// In mutable thrift-python types, in-place edits to an adapted field value
-/// can be lost when serializing. To persist an edit, assign the updated value
-/// directly to the field with `obj.field = new_value`.
+/// Mutable thrift-python serialization includes in-place edits to adapted field values.
+/// To persist edits to a value produced by a list element or map value adapter,
+/// assign the edited value back to the container.
 ///
 /// Example 1:
 ///
