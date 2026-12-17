@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -103,6 +104,7 @@ use mononoke_types::ChangesetId;
 use mononoke_types::DateTime;
 use mononoke_types::FileChange;
 use mononoke_types::Globalrev;
+use mononoke_types::MPath;
 use mononoke_types::SubtreeChange;
 use mononoke_types::hash::GitSha1;
 use mononoke_types::sha1_hash::Sha1;
@@ -111,6 +113,7 @@ use rate_limiting::RateLimitStatus;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
 use repo_blobstore::RepoBlobstoreRef;
+use restricted_paths::RestrictedPathsRef;
 use serde::Deserialize;
 use smallvec::SmallVec;
 use sorted_vector_map::SortedVectorMap;
@@ -775,6 +778,35 @@ impl SaplingRemoteApiHandler for FetchSnapshotHandler {
                 return Err(err.into());
             }
         };
+        // The response hands out upload tokens that download each changed
+        // file's content by content id, with no path left to check, so every
+        // changed path must pass the restricted-path check here. Checking
+        // through the bubble lets AclManifest derive for the snapshot.
+        let ctx = repo.ctx();
+        let restricted_paths = Arc::new(repo.repo().restricted_paths().for_bubble(bubble));
+        stream::iter(cs.file_changes.keys().cloned())
+            .map(move |path| {
+                let restricted_paths = restricted_paths.clone();
+                async move {
+                    restricted_paths::spawn_enforce_restricted_path_access(
+                        ctx,
+                        restricted_paths,
+                        &MPath::from(path),
+                        "fetch_snapshot",
+                        Some(cs_id),
+                    )
+                    .await
+                }
+            })
+            // Check every path, in order, before failing: each check logs its
+            // access, and the error names the first denied path.
+            .buffered(MAX_CONCURRENT_FETCHES_PER_REQUEST)
+            .fold(Ok(()), |checked, result| async move { checked.and(result) })
+            .await
+            .map_err(|e| {
+                MononokeError::from(e)
+                    .into_http_error(format!("Restricted-path check failed for snapshot {cs_id}"))
+            })?;
         let time = cs.author_date.timestamp_secs();
         let tz = cs.author_date.tz_offset_secs();
         let parents = cs.parents.clone();
