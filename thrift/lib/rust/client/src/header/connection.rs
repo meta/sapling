@@ -44,8 +44,8 @@ use crate::header::frame;
 use crate::header::metadata;
 use crate::header::upgrade;
 use crate::health::Health;
-use crate::io::Endpoint;
 use crate::io::FailedWrite;
+use crate::io::Remote;
 use crate::io::SendFds;
 use crate::response::ResponseHandle;
 use crate::rocket;
@@ -60,16 +60,14 @@ use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
 use crate::runtime::Spawner;
-use crate::tls::TlsConfig;
 use crate::tls::socket_error;
 use crate::wire::Writer;
 
 const READ_CHUNK: usize = 64 * 1024;
 
 pub(crate) struct ConnectionConfig {
-    pub(crate) endpoint: Endpoint,
+    pub(crate) remote: Remote,
     pub(crate) connect_timeout: Option<Duration>,
-    pub(crate) tls: Option<Arc<TlsConfig>>,
     pub(crate) client_metadata: String,
     pub(crate) rocket_upgrade: bool,
     pub(crate) rocket: Arc<RocketConfig>,
@@ -138,13 +136,7 @@ async fn drive(
         }
     };
 
-    let mut stream = match crate::io::connect(
-        &config.endpoint,
-        config.connect_timeout,
-        config.tls.as_deref(),
-    )
-    .await
-    {
+    let mut stream = match crate::io::connect(&config.remote, config.connect_timeout).await {
         Ok(stream) => stream,
         Err(error) => {
             return fail_everything(error, first, requests, health).await;

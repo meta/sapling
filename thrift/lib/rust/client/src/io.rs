@@ -18,7 +18,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-#[cfg(feature = "http")]
 use std::sync::Arc;
 #[cfg(feature = "http")]
 use std::sync::OnceLock;
@@ -453,12 +452,35 @@ impl AsyncWrite for Stream {
     }
 }
 
+/// Wraps the remote as either an endpoint in plaintext or as a TLS config which
+/// dials the endpoint it was built against.
+#[derive(Clone)]
+pub(crate) enum Remote {
+    Plaintext(Endpoint),
+    Tls(Arc<TlsConfig>),
+}
+
+impl Remote {
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        match self {
+            Remote::Plaintext(endpoint) => endpoint,
+            Remote::Tls(config) => config.endpoint(),
+        }
+    }
+}
+
 pub(crate) async fn connect(
-    endpoint: &Endpoint,
+    remote: &Remote,
     timeout: Option<Duration>,
-    tls: Option<&TlsConfig>,
 ) -> Result<Stream, ThriftError> {
-    let attempt = dial(endpoint, tls);
+    let endpoint = remote.endpoint();
+    let attempt = dial(
+        endpoint,
+        match remote {
+            Remote::Plaintext(_) => None,
+            Remote::Tls(config) => Some(config),
+        },
+    );
     match timeout {
         // The handshake is inside the timeout: a peer that completes the TCP
         // connect and then stalls has not connected.
@@ -485,9 +507,7 @@ async fn dial(endpoint: &Endpoint, tls: Option<&TlsConfig>) -> Result<Stream, Th
             let socket = TcpStream::connect(address).await.map_err(failed)?;
             socket.set_nodelay(true).map_err(failed)?;
             match tls {
-                Some(config) => Ok(Stream::Tls(Box::new(
-                    config.handshake(endpoint, socket).await?,
-                ))),
+                Some(config) => Ok(Stream::Tls(Box::new(config.handshake(socket).await?))),
                 None => Ok(Stream::Tcp(socket)),
             }
         }
@@ -495,9 +515,7 @@ async fn dial(endpoint: &Endpoint, tls: Option<&TlsConfig>) -> Result<Stream, Th
         Endpoint::Unix(path) => {
             let socket = FdSocket::new(UnixStream::connect(path).await.map_err(failed)?);
             match tls {
-                Some(config) => Ok(Stream::UnixTls(Box::new(
-                    config.handshake(endpoint, socket).await?,
-                ))),
+                Some(config) => Ok(Stream::UnixTls(Box::new(config.handshake(socket).await?))),
                 None => Ok(Stream::Unix(socket)),
             }
         }
@@ -513,9 +531,7 @@ async fn dial(endpoint: &Endpoint, tls: Option<&TlsConfig>) -> Result<Stream, Th
             .map_err(|error| failed(io::Error::other(error)))?
             .map_err(failed)?;
             match tls {
-                Some(config) => Ok(Stream::UnixTls(Box::new(
-                    config.handshake(endpoint, socket).await?,
-                ))),
+                Some(config) => Ok(Stream::UnixTls(Box::new(config.handshake(socket).await?))),
                 None => Ok(Stream::Unix(socket)),
             }
         }
@@ -523,9 +539,7 @@ async fn dial(endpoint: &Endpoint, tls: Option<&TlsConfig>) -> Result<Stream, Th
         Endpoint::Unix(path) => {
             let socket = TcpStream::connect_path(path).await.map_err(failed)?;
             match tls {
-                Some(config) => Ok(Stream::Tls(Box::new(
-                    config.handshake(endpoint, socket).await?,
-                ))),
+                Some(config) => Ok(Stream::Tls(Box::new(config.handshake(socket).await?))),
                 None => Ok(Stream::Tcp(socket)),
             }
         }

@@ -383,6 +383,7 @@ pub(crate) struct TlsConfig {
     client: Arc<ClientConfig>,
     certified: Option<Arc<CertifiedKey>>,
     observed: Option<Arc<dyn HandshakeRecorder>>,
+    endpoint: Endpoint,
     sni: Option<ServerName<'static>>,
 }
 
@@ -470,6 +471,7 @@ impl TlsConfig {
         let ca_path = resolve(&paths.ca_path, &defaults.ca);
         let cert_path = resolve(&paths.cert_path, &defaults.cert);
         let key_path = resolve(&paths.key_path, &defaults.key);
+        let endpoint = verification.endpoint.clone();
 
         let provider = crypto_provider();
         let observing = observed.is_some();
@@ -525,13 +527,17 @@ impl TlsConfig {
             client: Arc::new(client),
             certified,
             observed,
+            endpoint,
             sni,
         })
     }
 
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
     pub(crate) async fn handshake<Socket>(
         &self,
-        endpoint: &Endpoint,
         socket: Socket,
     ) -> Result<tokio_rustls::client::TlsStream<Socket>, ThriftError>
     where
@@ -549,11 +555,14 @@ impl TlsConfig {
             }
             None => Arc::clone(&self.client),
         };
-        let sni = self.sni.clone().unwrap_or_else(|| server_name(endpoint));
+        let sni = self
+            .sni
+            .clone()
+            .unwrap_or_else(|| server_name(&self.endpoint));
         let stream = tokio_rustls::TlsConnector::from(client)
             .connect(sni, socket)
             .await
-            .map_err(|error| handshake_failure(endpoint.to_string(), error))?;
+            .map_err(|error| handshake_failure(self.endpoint.to_string(), error))?;
 
         if let Some(slot) = &self.observed {
             let connection = stream.get_ref().1;
@@ -864,7 +873,7 @@ mod resumption_tests {
             let socket = TcpStream::connect(address)
                 .await
                 .expect("the server accepts");
-            let mut stream = config.handshake(&Endpoint::Inet(address), socket).await?;
+            let mut stream = config.handshake(socket).await?;
             stream
                 .read_exact(&mut [0; 1])
                 .await

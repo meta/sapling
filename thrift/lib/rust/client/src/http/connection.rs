@@ -35,19 +35,17 @@ use crate::error::TransportError;
 use crate::header::metadata;
 use crate::health::Health;
 use crate::http::message;
-use crate::io::Endpoint;
 use crate::io::Failure;
+use crate::io::Remote;
 use crate::io::Watched;
 use crate::response::ResponseHandle;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Spawner;
-use crate::tls::TlsConfig;
 
 pub(crate) struct ConnectionConfig {
-    pub(crate) endpoint: Endpoint,
+    pub(crate) remote: Remote,
     pub(crate) connect_timeout: Option<Duration>,
-    pub(crate) tls: Option<Arc<TlsConfig>>,
     pub(crate) agent: String,
     pub(crate) uri: Uri,
 }
@@ -115,13 +113,7 @@ async fn drive(
         return;
     };
 
-    let stream = match crate::io::connect(
-        &config.endpoint,
-        config.connect_timeout,
-        config.tls.as_deref(),
-    )
-    .await
-    {
+    let stream = match crate::io::connect(&config.remote, config.connect_timeout).await {
         Ok(stream) => stream,
         Err(error) => return fail_everything(error, first, requests, health).await,
     };
@@ -135,7 +127,7 @@ async fn drive(
                 ThriftError::Transport(match failure.kept() {
                     Some(cause) => TransportError::Closed(cause),
                     None => TransportError::ConnectFailed {
-                        peer: config.endpoint.to_string(),
+                        peer: config.remote.endpoint().to_string(),
                         error: Arc::new(if error.is_io() {
                             error.into_io().expect("is_io means into_io is Some")
                         } else {

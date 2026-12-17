@@ -76,7 +76,6 @@ use crate::rpc_options::RpcOptions;
 use crate::tls::ClientAuth;
 use crate::tls::HandshakeHandle;
 use crate::tls::HandshakeObservation;
-use crate::tls::TlsConfig;
 
 #[derive(Clone)]
 pub struct NativeChannel<I = Infallible, K: ChannelKind<I> = Plain> {
@@ -157,7 +156,6 @@ pub(crate) struct ChannelInner {
     pub(crate) persistent_headers: BTreeMap<String, String>,
     pub(crate) compression: Option<CompressionConfig>,
     pub(crate) defaults: RpcOptions,
-    pub(crate) tls: Option<Arc<TlsConfig>>,
     pub(crate) interaction: Option<Interaction>,
 }
 
@@ -1178,7 +1176,6 @@ impl<I: 'static, K: ChannelKind<I> + 'static> Transport for NativeChannel<I, K> 
                 persistent_headers: self.inner.persistent_headers.clone(),
                 compression: self.inner.compression.clone(),
                 defaults: self.inner.defaults.clone(),
-                tls: self.inner.tls.clone(),
                 interaction: Some(Interaction::new(name, connection)),
             }),
             observed: self.observed.clone(),

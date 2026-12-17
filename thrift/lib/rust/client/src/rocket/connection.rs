@@ -61,8 +61,8 @@ use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::fds::Fd;
 use crate::health::Health;
-use crate::io::Endpoint;
 use crate::io::FailedWrite;
+use crate::io::Remote;
 use crate::io::SendFds;
 use crate::response::FdHandle;
 use crate::response::ResponseHandle;
@@ -78,7 +78,6 @@ use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
 use crate::runtime::Spawner;
-use crate::tls::TlsConfig;
 use crate::tls::socket_error;
 use crate::wire::Writer;
 
@@ -101,13 +100,12 @@ const PROCESS_FIRST_RESPONSE_ERROR: &[u8] =
 const MISSING_INITIAL_RESPONSE: &str = "Received payload frame but missing initial response";
 
 pub(crate) struct ConnectionConfig {
-    pub(crate) endpoint: Endpoint,
+    pub(crate) remote: Remote,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) setup_payload: Bytes,
     pub(crate) metadata_mime: &'static str,
     pub(crate) metadata_binary: bool,
     pub(crate) unary_response_limit: Option<usize>,
-    pub(crate) tls: Option<Arc<TlsConfig>>,
 }
 
 pub(crate) enum RequestMetadata {
@@ -351,13 +349,7 @@ async fn drive(
         return;
     };
 
-    let stream = match crate::io::connect(
-        &config.endpoint,
-        config.connect_timeout,
-        config.tls.as_deref(),
-    )
-    .await
-    {
+    let stream = match crate::io::connect(&config.remote, config.connect_timeout).await {
         Ok(stream) => stream,
         Err(error) => {
             health.spend();
@@ -2449,13 +2441,14 @@ mod tests {
         let (socket, _peer) = tokio::io::duplex(64);
         let (_commands, command_rx) = mpsc::unbounded_channel();
         let config = Arc::new(ConnectionConfig {
-            endpoint: crate::io::Endpoint::Inet("127.0.0.1:1".parse().unwrap()),
+            remote: Remote::Plaintext(crate::io::Endpoint::Inet(
+                "127.0.0.1:1".parse().expect("an address"),
+            )),
             connect_timeout: None,
             setup_payload: Bytes::new(),
             metadata_mime: frame::METADATA_MIME_COMPACT,
             metadata_binary: false,
             unary_response_limit: Some(1024),
-            tls: None,
         });
         let mut driver = Driver::new(
             socket,

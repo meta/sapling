@@ -50,6 +50,7 @@ use crate::http::message::address as http_address;
 use crate::http::message::authority as http_authority;
 use crate::interface_kind::InterfaceKind;
 use crate::io::Endpoint;
+use crate::io::Remote;
 use crate::native_channel_builder::Empty;
 use crate::native_channel_builder::IsComplete;
 use crate::native_channel_builder::IsSet;
@@ -200,6 +201,10 @@ impl NativeChannel {
                 tls.config::<D>(&transport, &target, &endpoint, observed)?,
             )),
         };
+        let remote = match &tls {
+            Some(tls) => Remote::Tls(Arc::clone(tls)),
+            None => Remote::Plaintext(endpoint),
+        };
 
         let hostname = runtime::hostname();
         let pool_size = if channel_pool { POOL_SIZE } else { 1 };
@@ -207,21 +212,19 @@ impl NativeChannel {
 
         let setup = metadata::make_setup_metadata(interface_kind, CLIENT_AGENT, hostname.clone());
         let rocket = Arc::new(ConnectionConfig {
-            endpoint: endpoint.clone(),
+            remote: remote.clone(),
             connect_timeout: conn_timeout,
             setup_payload: metadata::encode_setup_payload(&setup, false),
             metadata_mime: frame::METADATA_MIME_COMPACT,
             metadata_binary: false,
             unary_response_limit: unary_response_limit.map(NonZeroUsize::get),
-            tls: tls.clone(),
         });
 
         let peer = match target {
             Target::Header => {
                 let config = Arc::new(HeaderConnectionConfig {
-                    endpoint,
+                    remote,
                     connect_timeout: conn_timeout,
-                    tls: tls.clone(),
                     client_metadata: header::metadata::encode_client_metadata(
                         CLIENT_AGENT,
                         hostname,
@@ -239,9 +242,8 @@ impl NativeChannel {
             #[cfg(feature = "http")]
             Target::Http { authority, url } => {
                 let config = Arc::new(HttpConnectionConfig {
-                    endpoint,
+                    remote,
                     connect_timeout: conn_timeout,
-                    tls: tls.clone(),
                     agent: CLIENT_AGENT.to_owned(),
                     uri: http_address(&authority, &url, tls.is_some())?,
                 });
@@ -269,7 +271,6 @@ impl NativeChannel {
             persistent_headers,
             compression,
             defaults: rpc_options,
-            tls,
             interaction: None,
         }))
     }
