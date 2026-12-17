@@ -2344,12 +2344,14 @@ class RemoveCmd(Subcmd):
         msg: str,
         exit_code: int = 1,
     ) -> int:
-        """Record a failed removal in telemetry, print it, and return the exit code.
+        """Record a failed removal in telemetry and in the error report, print
+        it, and return the exit code.
 
         `exit_code` is a column of the Hive copy of the telemetry table, so the
         DSU pipeline can tell a caller error (EX_NOINPUT) from a failed
         removal; `failure_kind` names the step for the Scuba table."""
         telemetry_sample.fail(msg.strip())
+        error_report.record(msg.strip())
         telemetry_sample.add_string("failure_kind", kind)
         telemetry_sample.add_int("exit_code", exit_code)
         print_stderr(msg)

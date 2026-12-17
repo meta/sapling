@@ -301,6 +301,37 @@ class CloneErrorReportTest(ErrorReportCallSiteTest):
         self.assertIn("mount failed", report)
 
 
+class RemoveErrorReportTest(ErrorReportCallSiteTest):
+    def test_failed_removal_is_recorded(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+        state_dir = root / ".eden"
+        state_dir.mkdir()
+        (state_dir / "config.json").write_text("{}")
+        checkout = root / "checkout"
+        checkout.mkdir()
+        instance = config_mod.EdenInstance(state_dir, root / "etc", root / "home")
+        instance._telemetry_logger = telemetry.TestTelemetryLogger()
+        args = main_mod.create_parser().parse_args(["rm", "-y", str(checkout)])
+        self.start_report()
+
+        with (
+            patch.object(main_mod, "get_eden_instance", return_value=instance),
+            patch.object(
+                main_mod.util, "get_eden_mount_name", side_effect=OSError("boom")
+            ),
+            patch.object(main_mod, "print_stderr"),
+        ):
+            exit_code = args.func(args)
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(
+            self.finish_report(exit_code),
+            f"error: cannot determine mount point for {checkout}: boom",
+        )
+
+
 class MainErrorReportTest(ErrorReportCallSiteTest):
     def test_main_records_unhandled_exception_and_reraises(self) -> None:
         with (
