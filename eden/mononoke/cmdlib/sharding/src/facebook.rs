@@ -153,6 +153,32 @@ impl RepoSetupProcess {
         }
     }
 
+    /// Initiate the setup once the given cleanup of the same repo has finished,
+    /// so the cleanup does not stop the repo once it is set up.
+    fn after_cleanup(
+        cleanup: RepoCleanupProcess,
+        fb: FacebookInit,
+        shard: smtypes::Shard,
+        setup_job: Arc<dyn RepoShardedProcess>,
+        runtime_handle: &Handle,
+    ) -> Self {
+        let repo_shard = cleanup.repo_shard.clone();
+        Self {
+            setup_handle: runtime_handle.spawn({
+                let repo_shard = repo_shard.clone();
+                async move {
+                    cleanup.close().await.with_context(|| {
+                        format!("Failed to finish cleanup of shard {repo_shard} to add it")
+                    })?;
+                    let _guard = ConcurrentSetupGuard::new(fb);
+                    setup_job.setup(&repo_shard).await
+                }
+            }),
+            shard,
+            repo_shard,
+        }
+    }
+
     /// Method that yields the RepoExecutionProcess generated on the completion
     /// of setup iff the setup has already completed. Serves as both: indication
     /// of completion and provider of resultant RepoExecutionProcess.
@@ -355,6 +381,27 @@ impl RepoCleanupProcess {
         }
     }
 
+    /// Create a cleanup process that lets the given setup finish and then
+    /// closes the execution it yields. A failed setup leaves nothing to close.
+    fn after_setup(setup: RepoSetupProcess, timeout_secs: u64, runtime_handle: &Handle) -> Self {
+        Self {
+            shard: setup.shard.clone(),
+            repo_shard: setup.repo_shard.clone(),
+            repo_cleanup_handle: runtime_handle.spawn({
+                let runtime_handle = runtime_handle.clone();
+                async move {
+                    match setup.execution_process(&runtime_handle).await {
+                        Ok(executor) => executor.close(timeout_secs).await,
+                        Err(e) => {
+                            error!("Setup failed while dropping shard. Error: {e:#}");
+                            Ok(())
+                        }
+                    }
+                }
+            }),
+        }
+    }
+
     /// Validate if the cleanup process is completed and if yes then
     /// terminate the process handle.
     fn try_close(&mut self, runtime_handle: &Handle) -> Result<Option<()>> {
@@ -472,52 +519,64 @@ impl ShardedProcessHandler {
         let mut guarded_repo_map = self.repo_map.write().await;
         {
             // Clean-up the repos that are no longer assigned to this Process.
-            stream::iter(
-                guarded_repo_map.extract_if(|old_repo, _| !new_repo_shards.contains_key(old_repo)),
-            )
-            .map(anyhow::Ok)
-            .try_for_each_concurrent(20, move |(old_repo_name, old_repo_process)| async move {
-                match old_repo_process {
+            let dropped: Vec<_> = guarded_repo_map
+                .extract_if(|old_repo, _| !new_repo_shards.contains_key(old_repo))
+                .collect();
+            let closes: Vec<_> = dropped
+                .into_iter()
+                .filter_map(|(old_repo_name, old_repo_process)| match old_repo_process {
                     // A repo that was being setup is no longer assigned to this replica.
-                    // Drop the setup process associated with the repo.
+                    // Hand it to a cleanup that lets the setup finish and stops the repo
+                    // it set up, as a drop does: aborting the setup would not stop the
+                    // build it started, which carries on in the repo's slot and leaves
+                    // the repo registered. The cleanup stays tracked, so waiting for the
+                    // build does not hold this lock and a later add or drop of the shard
+                    // finds it.
                     Setup(old_repo_setup_process) => {
-                        info!("Cancelling previous repo setup for shard {old_repo_name}");
-                        old_repo_setup_process.setup_handle.abort();
-                        match old_repo_setup_process.setup_handle.await {
-                            Err(e) if e.is_cancelled() => {
-                                info!("Previous repo setup for shard {old_repo_name} was cancelled");
-                            }
-                            result => {
-                                result.with_context(|| {
-                                    format!(
-                                        "Failed to cancel setup for shard {old_repo_name} due to Tokio JoinError"
-                                    )
-                                })?.with_context(|| {
-                                    format!("Error during cancelled setup for shard {old_repo_name}")
-                                })?;
-                            }
-                        };
+                        info!("Dropping shard {old_repo_name} once its setup finishes");
+                        let cleanup = RepoCleanupProcess::after_setup(
+                            old_repo_setup_process,
+                            self.timeout_secs,
+                            &self.runtime_handle,
+                        );
+                        guarded_repo_map.insert(old_repo_name, Cleanup(cleanup));
+                        None
+                    }
+                    // An unfinished cleanup may be waiting for a setup: keep tracking it
+                    // rather than wait for it here.
+                    Cleanup(old_repo_cleanup_process)
+                        if !old_repo_cleanup_process.repo_cleanup_handle.is_finished() =>
+                    {
+                        guarded_repo_map.insert(old_repo_name, Cleanup(old_repo_cleanup_process));
+                        None
                     }
                     // A repo that was being executed for target process is no longer assigned
                     // to this replica. Terminate the execution.
                     // NOTE: The termination happens without cleanup process since the
                     // termination is not time-bounded and can be awaited.
                     Execution(old_repo_execution_process) => {
-                        old_repo_execution_process
-                            .close(self.timeout_secs)
-                            .await?;
+                        Some(old_repo_execution_process.close(self.timeout_secs).boxed())
                     }
                     // A repo that was being cleaned up post execution is no longer assigned
-                    // to this replice. Finish the cleanup.
-                    Cleanup(old_repo_cleanup_process) => {
-                        old_repo_cleanup_process.close().await.with_context(|| {
-                            format!("Failed to execute cleanup for shard {old_repo_name}")
-                        })?;
-                    }
-                }
-                Ok(())
-            })
-            .await?;
+                    // to this replica and its cleanup has finished.
+                    Cleanup(old_repo_cleanup_process) => Some(
+                        async move {
+                            old_repo_cleanup_process.close().await.with_context(|| {
+                                format!("Failed to execute cleanup for shard {old_repo_name}")
+                            })
+                        }
+                        .boxed(),
+                    ),
+                })
+                .collect();
+            // Run every close before returning the first error: a close left
+            // unfinished would leave its shard neither stopped nor tracked.
+            stream::iter(closes)
+                .buffer_unordered(20)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .collect::<Result<()>>()?;
             // Count of the actual number of shards setup
             let mut shard_setup_count = 0;
             // Assign new repos to this Process based on the incoming Shards.
@@ -542,25 +601,54 @@ impl ShardedProcessHandler {
                     guarded_repo_map.insert(new_repo, RepoProcess::Execution(execution_process));
                     shard_setup_count += 1;
                 }
-                if !guarded_repo_map.contains_key(&new_repo) {
-                    let setup_process = RepoSetupProcess::new(
-                        self.fb,
-                        new_shard,
-                        new_repo.clone(),
-                        Arc::clone(&self.setup_job),
-                        &self.runtime_handle,
-                    );
-                    let setup = async move {
-                        let execution_process = setup_process
-                            .execution_process(&self.runtime_handle)
-                            .await?;
-                        anyhow::Ok((new_repo, execution_process))
-                    };
-                    setups.push(setup.boxed());
-                } else {
+                match guarded_repo_map.remove(&new_repo) {
                     // If the repo was already present in the map, then it means it was either being setup
                     // or already executing. Either case, it counts as a successful setup.
-                    shard_setup_count += 1;
+                    Some(repo_process @ (Setup(_) | Execution(_))) => {
+                        guarded_repo_map.insert(new_repo, repo_process);
+                        shard_setup_count += 1;
+                    }
+                    // An unfinished cleanup may be waiting for a setup: set the repo up again
+                    // once the cleanup finishes, tracked as a repo being set up rather than
+                    // waited for here.
+                    Some(Cleanup(repo_cleanup_process))
+                        if !repo_cleanup_process.repo_cleanup_handle.is_finished() =>
+                    {
+                        let setup_process = RepoSetupProcess::after_cleanup(
+                            repo_cleanup_process,
+                            self.fb,
+                            new_shard,
+                            Arc::clone(&self.setup_job),
+                            &self.runtime_handle,
+                        );
+                        guarded_repo_map.insert(new_repo, Setup(setup_process));
+                        shard_setup_count += 1;
+                    }
+                    // The repo is absent, or was dropped and its cleanup has finished. As
+                    // `on_add_shard` does, close the cleanup before setting the repo up again.
+                    previous_repo_process => {
+                        let setup = async move {
+                            if let Some(Cleanup(repo_cleanup_process)) = previous_repo_process {
+                                repo_cleanup_process.close().await.with_context(|| {
+                                    format!(
+                                        "Failed to finish cleanup of shard {new_repo} to add it"
+                                    )
+                                })?;
+                            }
+                            let setup_process = RepoSetupProcess::new(
+                                self.fb,
+                                new_shard,
+                                new_repo.clone(),
+                                Arc::clone(&self.setup_job),
+                                &self.runtime_handle,
+                            );
+                            let execution_process = setup_process
+                                .execution_process(&self.runtime_handle)
+                                .await?;
+                            anyhow::Ok((new_repo, execution_process))
+                        };
+                        setups.push(setup.boxed());
+                    }
                 }
             }
             while let Some(setup_result) = setups.next().await {
