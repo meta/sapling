@@ -183,8 +183,7 @@ impl PathAuditor {
     }
 }
 
-/// Checks that shortnames (e.g. `SL~1`) are not a component on Windows and that files don't end in
-/// a dot (e.g. `sigh....`)
+/// Rejects reserved short names, colons, and trailing dots or spaces on Windows.
 fn valid_windows_component(component: &str, fs_features: FsFeatures) -> bool {
     if !fs_features.contains(FsFeatures::WINDOWS_NAMES) {
         return true;
@@ -196,7 +195,7 @@ fn valid_windows_component(component: &str, fs_features: FsFeatures) -> bool {
             return false;
         }
     }
-    !component.ends_with('.')
+    !component.contains(':') && !component.ends_with(['.', ' '])
 }
 
 /// Makes sure that the path does not contain any of the following components:
@@ -205,8 +204,8 @@ fn valid_windows_component(component: &str, fs_features: FsFeatures) -> bool {
 /// - `..`, double dot, unix parent directory
 /// - `.sl` or `.hg`,
 ///
-/// It also checks that no trailing dots are part of the component and checks that shortnames
-/// on Windows are valid.
+/// It also checks on Windows that components do not contain `:` (drive letters or NTFS alternate
+/// data streams), do not end in a dot or space, and are not reserved shortnames.
 pub fn audit_invalid_components(path: &str, fs_features: FsFeatures) -> Result<(), AuditError> {
     let separators: &[char] = if fs_features.contains(FsFeatures::BACKSLASH_SEP) {
         &['/', '\\'][..]
@@ -462,6 +461,33 @@ mod tests {
         // Without WINDOWS_NAMES, trailing dots are fine
         assert!(audit_invalid_components("file...", FsFeatures::empty()).is_ok());
         assert!(audit_invalid_components("dir./foo", FsFeatures::empty()).is_ok());
+    }
+
+    #[test]
+    fn test_windows_trailing_spaces() {
+        for path in [".sl ", "dir /foo"] {
+            assert!(
+                audit_invalid_components(path, FsFeatures::WINDOWS_NAMES).is_err(),
+                "{path:?}"
+            );
+            assert!(
+                audit_invalid_components(path, FsFeatures::empty()).is_ok(),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_windows_colons() {
+        let wn = FsFeatures::WINDOWS_NAMES;
+
+        // An NTFS alternate data stream names the directory itself.
+        assert!(audit_invalid_components(".sl::$INDEX_ALLOCATION", wn).is_err());
+        // A drive prefix starts a path of its own.
+        assert!(audit_invalid_components("C:/evil", wn).is_err());
+
+        // Without WINDOWS_NAMES, a colon is an ordinary character
+        assert!(audit_invalid_components("foo:bar", FsFeatures::empty()).is_ok());
     }
 
     #[test]

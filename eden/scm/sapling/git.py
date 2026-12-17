@@ -21,7 +21,7 @@ from typing import Optional, Tuple
 import bindings
 from sapling import tracing
 
-from . import bookmarks as bookmod, error, identity, progress, rcutil, util
+from . import bookmarks as bookmod, error, identity, pathutil, progress, rcutil, util
 from .i18n import _, _n
 from .node import bin, hex, nullid
 
@@ -154,6 +154,15 @@ def clone(ui, url, destpath=None, update=True, pullnames=None, submodule=None):
             basename = os.path.basename(os.path.dirname(url))
         elif basename.endswith(".git"):
             basename = basename[:-4]
+        # The url picks this name, so it can be ".sl", "..", or another name
+        # that would make the current directory look like a repository.
+        try:
+            pathutil.pathauditor(os.getcwd())(basename)
+        except error.Abort as exc:
+            raise error.Abort(
+                _("invalid default clone destination: %s") % exc,
+                hint=_("specify an explicit destination directory"),
+            ) from exc
         destpath = os.path.realpath(basename)
 
     destpath = ui.expandpath(destpath)
@@ -1141,20 +1150,17 @@ class Submodule:
         from . import hg
 
         ui = self.parentrepo.ui
+        self.parentrepo.wvfs.audit(self.path)
+        # The path auditor only checks parent components for symlinks, not the
+        # final path itself.
+        if self.parentrepo.wvfs.islink(self.path):
+            raise error.Abort(_("submodule path '%s' is a symlink") % self.path)
         repopath = self.parentrepo.wvfs.join(self.path)
         ident = identity.sniffdir(repopath)
         if ident:
             ui.debug(" initializing submodule workingcopy at %s\n" % repopath)
             repo = setup_repository(self.parentrepo.baseui, repopath, submodule=self)
         else:
-            # Audit the submodule path before any filesystem operations to prevent
-            # symlink traversal attacks (e.g., a symlink in the working copy could
-            # redirect makedirs into .sl/, overwriting internal config).
-            self.parentrepo.wvfs.audit(self.path)
-            # The path auditor only checks parent components for symlinks, not the
-            # final path itself. Explicitly reject if the submodule path is a symlink.
-            if self.parentrepo.wvfs.islink(self.path):
-                raise error.Abort(_("submodule path '%s' is a symlink") % self.path)
             if self.parentrepo.wvfs.isfile(self.path):
                 ui.debug(" unlinking conflicted submodule file at %s\n" % self.path)
                 self.parentrepo.wvfs.unlink(self.path)
