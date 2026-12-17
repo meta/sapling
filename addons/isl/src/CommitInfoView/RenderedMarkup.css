@@ -24,6 +24,11 @@
   --quote-fg: #8c98b8;
 }
 
+/* Phabricator's markup wraps its blocks in two <div>s. */
+.commit-info-view .rendered-markup > div > div > :not(:last-child) {
+  margin-bottom: calc(2 * var(--pad));
+}
+
 .rendered-markup > p {
   margin: 0;
 }
