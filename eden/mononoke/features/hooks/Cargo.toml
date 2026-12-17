@@ -34,7 +34,7 @@ hook_manager = { version = "0.1.0", path = "../../repo_attributes/hook_manager/h
 http = "1.6.0"
 http-body-util = "0.1.5"
 hyper-tls = "0.6"
-hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "server-auto", "service", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "http2", "server-auto", "service", "tokio"] }
 ipnetwork = { version = "0.21.1", features = ["serde"] }
 itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }

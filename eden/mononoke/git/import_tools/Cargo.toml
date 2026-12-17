@@ -37,7 +37,7 @@ http = "1.6.0"
 http-body-util = "0.1.5"
 hyper-openssl = { version = "0.10.3", features = ["client-legacy", "tokio"] }
 hyper-proxy2 = { version = "0.1", features = ["rustls"], default-features = false }
-hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "server-auto", "service", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "http2", "server-auto", "service", "tokio"] }
 import_common = { version = "0.1.0", path = "../../features/import_common" }
 lfs_protocol = { version = "0.1.0", path = "../../common/lfs_protocol" }
 linked-hash-map = { version = "0.5", features = ["serde_impl"] }
