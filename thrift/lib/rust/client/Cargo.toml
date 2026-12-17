@@ -36,7 +36,7 @@ tokio-rustls = { version = "0.26.6", features = ["logging", "ring", "tls12"], de
 tokio-util = { version = "0.7.20", features = ["full"] }
 type_rep = { package = "fbthrift-bindings-type-rep", path = "../bindings/generated/type_rep" }
 x509-parser = "0.18.1"
-xxhash-rust = { version = "0.8.19", features = ["xxh3", "xxh64"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64"] }
 zstd = { version = "0.14.5", features = ["experimental", "zstdmt"], optional = true }
 
 [dev-dependencies]
