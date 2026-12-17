@@ -134,4 +134,5 @@ pub use crate::tls::builder::TlsBuilder;
 pub use crate::tls::builder::tls_builder;
 pub use crate::tls::identity::ChannelDefaults;
 pub use crate::tls::identity::CoreDefaults;
+pub use crate::tls::identity::PeerContext;
 pub use crate::tls::identity::PeerIdentityReader;

@@ -34,6 +34,8 @@ use rpc_metadata::CompressionAlgorithm;
 use rustls::pki_types::InvalidDnsNameError;
 use thiserror::Error;
 
+use crate::io::Endpoint;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum ProtocolError {
     #[error("frame truncated")]
@@ -315,13 +317,22 @@ pub enum SecurityError {
         #[source]
         source: Arc<dyn std::error::Error + Send + Sync>,
     },
+    /// The TLS handshake failed even though we got the peer's certificate
     #[error("TLS handshake with {peer} failed: {error}")]
     Tls { peer: String, error: TlsError },
-    /// The peer's certificate verified but didn't match the expected identity
-    #[error("TLS handshake with {peer} failed: {mismatch}")]
+    /// The peer's certificate was valid but did not match the expected identity
+    #[error("TLS peer identity {peer} did not match: {mismatch}")]
     PeerIdentity {
         peer: String,
         mismatch: IdentityMismatch,
+    },
+    /// The peer's identity failed additional verification in
+    /// [`verify_peer`](crate::PeerIdentityReader::verify_peer)
+    #[error("TLS peer verification with {endpoint} failed: {source}")]
+    PeerVerification {
+        endpoint: Endpoint,
+        #[source]
+        source: Arc<dyn std::error::Error + Send + Sync>,
     },
 }
 
@@ -661,7 +672,9 @@ impl RetryableError for TransportError {
 impl RetryableError for SecurityError {
     fn retry(&self) -> Retry {
         match self {
-            SecurityError::Tls { .. } | SecurityError::PeerIdentity { .. } => Retry::Immediately,
+            SecurityError::Tls { .. }
+            | SecurityError::PeerIdentity { .. }
+            | SecurityError::PeerVerification { .. } => Retry::Immediately,
             SecurityError::NoCredentials { .. } => Retry::Never,
         }
     }

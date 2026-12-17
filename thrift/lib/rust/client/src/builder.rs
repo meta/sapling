@@ -196,7 +196,9 @@ impl NativeChannel {
         };
         let tls = match security {
             Security::Plaintext => None,
-            Security::Tls(tls) => Some(Arc::new(tls.config::<D>(&transport, &target, observed)?)),
+            Security::Tls(tls) => Some(Arc::new(
+                tls.config::<D>(&transport, &target, &endpoint, observed)?,
+            )),
         };
 
         let hostname = runtime::hostname();

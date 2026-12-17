@@ -423,6 +423,8 @@ pub(crate) struct PeerVerification<I> {
     pub(crate) name: Option<ServerName<'static>>,
     pub(crate) peer_identity: Check,
     pub(crate) reader: Option<Arc<dyn PeerIdentityReader<I>>>,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) transport: Transport,
 }
 
 pub(crate) struct TlsSettings<I> {
@@ -593,6 +595,11 @@ fn handshake_failure(peer: String, error: std::io::Error) -> SecurityError {
             error: TlsError::Io(Arc::new(error)),
         };
     };
+    if let rustls::Error::Other(other) = tls
+        && let Some(refused) = other.0.downcast_ref::<SecurityError>()
+    {
+        return refused.clone();
+    }
     match peer_mismatch(tls) {
         Some(mismatch) => SecurityError::PeerIdentity { peer, mismatch },
         None => SecurityError::Tls {
@@ -836,6 +843,8 @@ mod resumption_tests {
                         .then(|| ServerName::try_from(format!("{PINNED}.test")).expect("a name")),
                     peer_identity: Check::Enforce,
                     reader: Some(Arc::new(SanUris)),
+                    endpoint: Endpoint::Inet(SocketAddr::from(([127, 0, 0, 1], 0))),
+                    transport: Transport::Rocket,
                 },
                 observed: (hold == Some(Hold::Observe)).then(|| observed.clone()),
                 sni: None,

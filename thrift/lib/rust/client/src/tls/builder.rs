@@ -26,6 +26,7 @@ use crate::builder::Transport;
 use crate::error::ThriftError;
 #[cfg(feature = "http")]
 use crate::http::message::server_name as http_server_name;
+use crate::io::Endpoint;
 use crate::tls::CertificatePaths;
 use crate::tls::ClientCertificate;
 use crate::tls::HandshakeHandle;
@@ -95,6 +96,7 @@ impl<I: Clone + Debug + PartialEq + Send + Sync + 'static> Tls<I> {
         self,
         transport: &Transport,
         target: &Target,
+        endpoint: &Endpoint,
         observed: Option<HandshakeHandle<I>>,
     ) -> Result<TlsConfig, ThriftError> {
         let name = match (self.server_name, target) {
@@ -122,6 +124,8 @@ impl<I: Clone + Debug + PartialEq + Send + Sync + 'static> Tls<I> {
                 name,
                 peer_identity: self.peer_identity,
                 reader: self.identity_reader.or_else(D::identity_reader),
+                endpoint: endpoint.clone(),
+                transport: transport.clone(),
             },
             sni,
         };

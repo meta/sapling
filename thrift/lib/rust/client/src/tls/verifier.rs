@@ -39,12 +39,16 @@ use x509_parser::certificate::X509CertificateParser;
 use x509_parser::extensions::GeneralName;
 use x509_parser::nom::Parser;
 
+use crate::builder::Transport;
 use crate::error::IdentityMismatch;
+use crate::error::SecurityError;
+use crate::io::Endpoint;
 use crate::tls::ClientAuth;
 use crate::tls::HandshakeHandle;
 use crate::tls::HandshakeRecorder;
 use crate::tls::PeerVerification;
 use crate::tls::builder::Check;
+use crate::tls::identity::PeerContext;
 use crate::tls::identity::PeerIdentityReader;
 
 /// Accepts a peer on the strength of the ACL identities its certificate
@@ -57,6 +61,8 @@ pub(crate) struct IdentityVerifier<I> {
     name: Option<ServerName<'static>>,
     peer_identity: Check,
     reader: Option<Arc<dyn PeerIdentityReader<I>>>,
+    endpoint: Endpoint,
+    transport: Transport,
     observed: Option<HandshakeHandle<I>>,
 }
 
@@ -74,6 +80,8 @@ impl<I: PartialEq> IdentityVerifier<I> {
             name: verification.name,
             peer_identity: verification.peer_identity,
             reader: verification.reader,
+            endpoint: verification.endpoint,
+            transport: verification.transport,
             observed,
         }
     }
@@ -124,24 +132,41 @@ impl<I: Clone + Debug + PartialEq + Send + Sync + 'static> ServerCertVerifier
             verify_server_name(&certificate, name)?;
         }
 
-        if !self.pinning() {
-            return Ok(ServerCertVerified::assertion());
+        if self.pinning() {
+            let presented = self
+                .reader
+                .as_ref()
+                .map(|reader| reader.peer_identities(end_entity))
+                .transpose()
+                .map_err(|error| mismatch(IdentityMismatch::NamesNobody(error.to_string())))?;
+
+            if !self.accepts(presented.as_deref().unwrap_or_default()) {
+                return Err(mismatch(IdentityMismatch::NotExpected {
+                    presented: self.reader.as_ref().zip(presented.as_ref()).map_or_default(
+                        |(reader, presented)| {
+                            presented.iter().map(|id| reader.describe(id)).collect()
+                        },
+                    ),
+                    expected: self.expected.len(),
+                }));
+            }
         }
 
-        let presented = self
-            .reader
-            .as_ref()
-            .map(|reader| reader.peer_identities(end_entity))
-            .transpose()
-            .map_err(|error| mismatch(IdentityMismatch::NamesNobody(error.to_string())))?;
-
-        if !self.accepts(presented.as_deref().unwrap_or_default()) {
-            return Err(mismatch(IdentityMismatch::NotExpected {
-                presented: self.reader.as_ref().zip(presented.as_ref()).map_or_default(
-                    |(reader, presented)| presented.iter().map(|id| reader.describe(id)).collect(),
-                ),
-                expected: self.expected.len(),
-            }));
+        if let Some(reader) = &self.reader {
+            reader
+                .verify_peer(&PeerContext {
+                    leaf: end_entity,
+                    endpoint: &self.endpoint,
+                    transport: &self.transport,
+                    expected_identities: &self.expected,
+                    peer_identity: self.peer_identity,
+                })
+                .map_err(|source| {
+                    Error::Other(OtherError(Arc::new(SecurityError::PeerVerification {
+                        endpoint: self.endpoint.clone(),
+                        source: Arc::from(source),
+                    })))
+                })?;
         }
 
         Ok(ServerCertVerified::assertion())
@@ -306,6 +331,8 @@ mod tests {
                 peer_identity: Check::Enforce,
                 name: None,
                 reader: None,
+                endpoint: Endpoint::Inet(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+                transport: Transport::Rocket,
             },
             None,
         );
@@ -356,6 +383,8 @@ mod certificate_name_tests {
                 peer_identity: Check::Observe,
                 name: None,
                 reader: None,
+                endpoint: Endpoint::Inet(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+                transport: Transport::Rocket,
             },
             Some(observed.clone()),
         );
@@ -392,6 +421,8 @@ mod certificate_name_tests {
                     peer_identity: Check::Observe,
                     name: name.map(|s| ServerName::try_from(s.to_owned()).unwrap()),
                     reader: None,
+                    endpoint: Endpoint::Inet(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+                    transport: Transport::Rocket,
                 },
                 None,
             );
