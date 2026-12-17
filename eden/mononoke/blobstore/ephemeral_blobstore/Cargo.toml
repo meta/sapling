@@ -16,7 +16,7 @@ blobstore = { version = "0.1.0", path = ".." }
 blobstore_expiry = { version = "0.1.0", path = "../blobstore_expiry" }
 bonsai_globalrev_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_globalrev_mapping" }
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }
-chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
+chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
 commit_graph = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph" }
 commit_graph_types = { version = "0.1.0", path = "../../repo_attributes/commit_graph/commit_graph_types" }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }

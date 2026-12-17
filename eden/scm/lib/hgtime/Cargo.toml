@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "hgtime"
 
 [dependencies]
-chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
+chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
 humantime = "2.4.0"
 serde = { version = "1.0.230", features = ["derive", "rc"], optional = true }
 

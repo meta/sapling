@@ -19,7 +19,7 @@ bookmarks_movement = { version = "0.1.0", path = "../../../repo_attributes/bookm
 borrowed = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 bytes = { version = "1.12.2", features = ["serde"] }
 cats = { version = "0.1.0", path = "../../../common/cats" }
-chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
+chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 commit_cloud_helpers = { version = "0.1.0", path = "../../../features/commit_cloud/helpers" }
 commit_cloud_types = { version = "0.1.0", path = "../../../features/commit_cloud/types" }

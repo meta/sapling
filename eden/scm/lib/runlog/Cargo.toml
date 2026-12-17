@@ -15,7 +15,7 @@ name = "runlog"
 
 [dependencies]
 anyhow = "1.0.105"
-chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
+chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 rand = "0.10.3"
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }

@@ -33,7 +33,7 @@ bundle_uri = { version = "0.1.0", path = "../git/bundle_uri" }
 bytes = { version = "1.12.2", features = ["serde"] }
 changeset_info = { version = "0.1.0", path = "../derived_data/changeset_info" }
 changesets_creation = { version = "0.1.0", path = "../features/changesets_creation" }
-chrono = { version = "0.4.45", features = ["clock", "serde", "std"], default-features = false }
+chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 commit_cloud = { version = "0.1.0", path = "../features/commit_cloud" }
 commit_cloud_types = { version = "0.1.0", path = "../features/commit_cloud/types" }
