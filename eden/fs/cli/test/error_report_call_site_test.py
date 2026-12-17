@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from eden.fs.cli import config as config_mod, error_report, main as main_mod, telemetry
 from eden.fs.cli.error_report import ERROR_REPORT_ENV
+from eden.fs.service.eden.thrift_types import EdenError
 
 
 class ErrorReportCallSiteTest(unittest.TestCase):
@@ -223,6 +224,81 @@ class RestartErrorReportTest(ErrorReportCallSiteTest):
             self.finish_report(exit_code),
             "edenfs daemon is not healthy (status STOPPED) and --force was not given",
         )
+
+
+class CloneErrorReportTest(ErrorReportCallSiteTest):
+    def setUp(self) -> None:
+        super().setUp()
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.dest: Path = Path(temp_dir.name) / "checkout"
+        self.instance = MagicMock()
+        self.instance.get_config_int.return_value = 0
+        self.instance.get_config_bool.return_value = False
+        self.instance.get_config_value.return_value = "fuse"
+        self.instance.check_health.return_value = MagicMock(
+            is_starting=MagicMock(return_value=False),
+            is_healthy=MagicMock(return_value=True),
+        )
+        self.path_problem: tuple[
+            Optional[config_mod.CheckoutPathProblemType], Optional[MagicMock]
+        ] = (None, None)
+
+    def run_clone(self) -> tuple[int, str]:
+        """Run `eden clone repo <dest>` and return its exit code and report."""
+        args = main_mod.create_parser().parse_args(["clone", "repo", str(self.dest)])
+        repo = MagicMock()
+        repo.get_commit_hash.return_value = "1" * 40
+        repo_config = MagicMock(scm_type="hg")
+        self.start_report()
+        with (
+            patch.object(main_mod, "get_eden_instance", return_value=self.instance),
+            patch.object(main_mod, "EdenInstance", return_value=self.instance),
+            patch.object(
+                config_mod,
+                "detect_checkout_path_problem",
+                return_value=self.path_problem,
+            ),
+            patch.object(config_mod, "get_repo_info", return_value=(repo, repo_config)),
+            patch.object(main_mod, "print_stderr"),
+        ):
+            exit_code = args.func(args)
+        return exit_code, self.finish_report(exit_code)
+
+    def test_failed_check_is_recorded_without_its_prefix(self) -> None:
+        self.dest.mkdir()
+        (self.dest / "file").write_text("")
+
+        exit_code, report = self.run_clone()
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(report, f"destination path {self.dest} is not empty")
+
+    def test_only_the_first_line_of_a_long_error_is_recorded(self) -> None:
+        existing = MagicMock(path=Path("/data/users/test/fbsource"))
+        self.path_problem = (
+            config_mod.CheckoutPathProblemType.NESTED_CHECKOUT,
+            existing,
+        )
+
+        exit_code, report = self.run_clone()
+
+        self.assertEqual(exit_code, 1)
+        resolved_dest = os.path.realpath(self.dest)
+        self.assertEqual(
+            report,
+            f"destination path {resolved_dest} is within an existing checkout "
+            "/data/users/test/fbsource.",
+        )
+
+    def test_eden_error_from_the_daemon_is_recorded(self) -> None:
+        self.instance.clone.side_effect = EdenError(message="mount failed")
+
+        exit_code, report = self.run_clone()
+
+        self.assertEqual(exit_code, 1)
+        self.assertTrue(report.startswith("EdenError: Failed to clone: "), report)
+        self.assertIn("mount failed", report)
 
 
 class MainErrorReportTest(ErrorReportCallSiteTest):
