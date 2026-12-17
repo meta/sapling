@@ -21,7 +21,7 @@ prefixblob = { version = "0.1.0", path = "../prefixblob" }
 redaction_set = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/redaction" }
 reloader = { version = "0.1.0", path = "../../common/reloader" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
-sha2 = "0.11.0"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
