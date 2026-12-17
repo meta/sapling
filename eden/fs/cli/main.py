@@ -1775,6 +1775,7 @@ class MountCmd(Subcmd):
                     return exitcode
             except (EdenError, EdenNotRunningError) as ex:
                 print_stderr("error: {}", ex)
+                error_report.record(f"failed to mount {path}: {ex}", ex)
                 return 1
 
         if args.mount_all:
@@ -1801,6 +1802,7 @@ class MountCmd(Subcmd):
                     print(
                         f"Failed to mount {path}:\n{ex}\nPlease run 'eden doctor' to fix it"
                     )
+                    error_report.record(f"failed to mount {path}: {ex}", ex)
                     exitcode = 1
         return exitcode
 

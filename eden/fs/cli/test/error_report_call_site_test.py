@@ -332,6 +332,47 @@ class RemoveErrorReportTest(ErrorReportCallSiteTest):
         )
 
 
+class MountErrorReportTest(ErrorReportCallSiteTest):
+    def test_mount_error_from_the_daemon_is_recorded(self) -> None:
+        instance = MagicMock()
+        instance.mount.side_effect = EdenError(message="mount failed")
+        args = main_mod.create_parser().parse_args(["mount", "/data/users/test/repo"])
+        self.start_report()
+
+        with (
+            patch.object(main_mod, "get_eden_instance", return_value=instance),
+            patch.object(main_mod, "print_stderr"),
+        ):
+            exit_code = args.func(args)
+
+        self.assertEqual(exit_code, 1)
+        report = self.finish_report(exit_code)
+        self.assertTrue(
+            report.startswith("EdenError: failed to mount /data/users/test/repo: "),
+            report,
+        )
+        self.assertIn("mount failed", report)
+
+    def test_already_mounted_checkout_is_recorded(self) -> None:
+        instance = MagicMock()
+        client = instance.get_thrift_client.return_value.__enter__.return_value
+        client.mount.side_effect = EdenError(message="already mounted")
+        path = Path("/data/users/test/repo").resolve(strict=False)
+        self.start_report()
+
+        with (
+            patch.object(config_mod, "EdenCheckout"),
+            patch.object(config_mod, "_make_mount_point_dir"),
+            patch.object(config_mod, "print_stderr"),
+        ):
+            exit_code = config_mod.EdenInstance.mount(instance, path, False)
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(
+            self.finish_report(exit_code), f"{path} is already mounted by EdenFS"
+        )
+
+
 class MainErrorReportTest(ErrorReportCallSiteTest):
     def test_main_records_unhandled_exception_and_reraises(self) -> None:
         with (

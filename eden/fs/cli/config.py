@@ -56,7 +56,7 @@ from eden.thrift.client import EdenNotRunningError
 from filelock import BaseFileLock, FileLock
 from thrift.python.exceptions import TransportError
 
-from . import configinterpolator, configutil, telemetry, util, version
+from . import configinterpolator, configutil, error_report, telemetry, util, version
 
 if sys.platform == "win32":
     from .file_handler_tools import WinFileHandlerReleaser
@@ -1094,6 +1094,7 @@ Do you want to run `eden mount %s` instead?"""
                 print_stderr(
                     f"ERROR: Mount point in use! {path} is already mounted by EdenFS."
                 )
+                error_report.record(f"{path} is already mounted by EdenFS")
                 return 1
             raise
 
