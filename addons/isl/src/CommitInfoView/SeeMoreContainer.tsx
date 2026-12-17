@@ -9,7 +9,7 @@ import type {ReactNode} from 'react';
 
 import {Button} from 'isl-components/Button';
 import {Icon} from 'isl-components/Icon';
-import {useLayoutEffect, useRef, useState} from 'react';
+import {useCallback, useLayoutEffect, useRef, useState} from 'react';
 import {T} from '../i18n';
 
 import './SeeMoreContainer.css';
@@ -26,19 +26,31 @@ export function SeeMoreContainer({
   className?: string;
 }) {
   const ref = useRef<null | HTMLDivElement>(null);
-  const [shouldShowExpandButton, setShouldShowExpandbutton] = useState(false);
+  const contentRef = useRef<null | HTMLDivElement>(null);
+  const [shouldShowExpandButton, setShouldShowExpandButton] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
 
-  useLayoutEffect(() => {
+  const updateShouldShowExpandButton = useCallback(() => {
     const element = ref.current;
-    if (element != null && element.scrollHeight > maxHeight) {
-      shouldShowExpandButton === false && setShouldShowExpandbutton(true);
-    } else {
-      shouldShowExpandButton === true && setShouldShowExpandbutton(false);
+    setShouldShowExpandButton(element != null && element.scrollHeight > maxHeight);
+  }, [maxHeight]);
+
+  useLayoutEffect(() => {
+    // Measure before paint whenever new children arrive, e.g. when another commit is selected.
+    updateShouldShowExpandButton();
+  }, [children, updateShouldShowExpandButton]);
+
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (content == null) {
+      return;
     }
-    // Weird: we pass children to trick it to rerun this effect when the selected commit changes
-    // We could also do this by passing a new key to <SeeMoreContainer> in the caller
-  }, [ref, shouldShowExpandButton, children, maxHeight]);
+    // Children can also change height without a re-render here,
+    // e.g. when rendered markup arrives or an image inside it loads.
+    const observer = new ResizeObserver(updateShouldShowExpandButton);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [updateShouldShowExpandButton]);
 
   return (
     <div className={'see-more-container ' + (className ?? '')}>
@@ -46,7 +58,7 @@ export function SeeMoreContainer({
         className={`see-more-container-${isExpanded ? 'expanded' : 'collapsed'}`}
         ref={ref}
         style={{maxHeight: isExpanded ? undefined : maxHeight}}>
-        {children}
+        <div ref={contentRef}>{children}</div>
       </div>
       {shouldShowExpandButton ? (
         <div className={`see-${isExpanded ? 'less' : 'more'}-button`}>
