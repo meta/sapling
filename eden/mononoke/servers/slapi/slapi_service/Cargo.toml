@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 artillery_http_ext = { version = "0.1.0", path = "../../../common/rust/artillery_http_ext" }
-async-compression = { version = "0.4.52", features = ["brotli", "bzip2", "deflate", "futures-io", "gzip", "tokio", "zlib", "zstd", "zstdmt"] }
+async-compression = { version = "0.4.54", features = ["brotli", "bzip2", "deflate", "futures-io", "gzip", "tokio", "zlib", "zstd", "zstdmt"] }
 async-stream = "0.3"
 async-trait = "0.1.92"
 base64 = { version = "0.23.1", features = ["alloc"] }
