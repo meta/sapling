@@ -15,4 +15,4 @@ name = "grepomanifest"
 
 [dependencies]
 anyhow = "1.0.105"
-roxmltree = "0.21.2"
+roxmltree = "0.21.3"
