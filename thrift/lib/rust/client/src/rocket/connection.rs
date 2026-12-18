@@ -690,6 +690,7 @@ struct StreamState {
     chunk_timeout: Option<Duration>,
     first_chunk_timeout: Option<Duration>,
     first_chunk_seen: bool,
+    credits: i64,
 }
 
 impl StreamState {
@@ -920,6 +921,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                             chunk_timeout: request.chunk_timeout,
                             first_chunk_timeout: request.first_chunk_timeout,
                             first_chunk_seen: false,
+                            credits: i64::from(request.chunk_buffer_size.max(0)),
                         }),
                     },
                 );
@@ -1131,8 +1133,23 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             Outcome::Bidi(state) => &mut state.replenish,
             _ => return,
         };
-        if let Some(credits) = replenish.consumed(bytes) {
-            frame::encode_request_n(self.write.queue(), StreamId(stream), credits);
+        let Some(credits) = replenish.consumed(bytes) else {
+            return;
+        };
+        frame::encode_request_n(self.write.queue(), StreamId(stream), credits);
+        let Outcome::Stream(state) = &mut request.outcome else {
+            return;
+        };
+        // C++ starts the chunk timer again only when the server had no credit
+        // left (`RocketStreamServerCallbackWithChunkTimeout.cpp:37-44`)
+        let dry = state.credits == 0;
+        state.credits += i64::from(credits);
+        if dry {
+            let timeout = state.next_deadline();
+            let deadline = self.arm(stream, timeout);
+            if let Some(request) = self.in_flight.get_mut(&stream) {
+                request.deadline = deadline;
+            }
         }
     }
 
@@ -1879,6 +1896,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     .take()
                     .expect("the receiver leaves with the initial response, once");
                 let no_buffer = state.replenish.unbuffered();
+                if no_buffer {
+                    state.credits += 1;
+                }
                 let initial = decode_response(metadata_bytes, binary)
                     .map(|response| build_reply(&request, &response, assembled));
                 let rejected = matches!(initial, Ok(Initial::Rejected(_)));
@@ -1919,6 +1939,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 debug_assert!(is_chunk);
                 if flags.has_next() {
                     state.first_chunk_seen = true;
+                    state.credits -= 1;
                     let chunk = decode_chunk_metadata(metadata_bytes, binary).map(|response| {
                         chunk_of(
                             &response,
@@ -1945,9 +1966,11 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         if !keep_open {
             return;
         }
+        // C++ runs the chunk timer only while the server holds credit
+        // (`RocketStreamServerCallbackWithChunkTimeout.cpp:46-65`)
         let deadline = match &request.outcome {
-            Outcome::Stream(state) => state.next_deadline(),
-            Outcome::Unary(_) | Outcome::Sink(_) | Outcome::Bidi(_) => None,
+            Outcome::Stream(state) if state.credits > 0 => state.next_deadline(),
+            Outcome::Stream(_) | Outcome::Unary(_) | Outcome::Sink(_) | Outcome::Bidi(_) => None,
         };
         request.deadline = self.arm(stream, deadline);
         self.in_flight.insert(stream, request);
