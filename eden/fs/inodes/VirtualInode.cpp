@@ -560,6 +560,11 @@ bool shouldRequestStatForEntry(EntryAttributeFlags entryAttributes) {
   return entryAttributes.containsAnyOf(ENTRY_ATTRIBUTES_FROM_STAT);
 }
 
+// Attributes a non-file entry never has; populateInvalidNonFileAttributes
+// answers them with an error.
+constexpr auto kInvalidNonFileAttributes =
+    ENTRY_ATTRIBUTE_SHA1 | ENTRY_ATTRIBUTE_SIZE | ENTRY_ATTRIBUTE_BLAKE3;
+
 void populateInvalidNonFileAttributes(
     EntryAttributes& attributes,
     EntryAttributeFlags requestedAttributes,
@@ -816,6 +821,28 @@ std::optional<EntryAttributes> tryGetEntryAttributesForNonFileSync(
   return attributes;
 }
 } // namespace
+
+std::optional<EntryAttributes> tryGetChildTreeAttributesWithoutFetch(
+    const ObjectId& treeId,
+    EntryAttributeFlags requestedAttributes,
+    RelativePathPiece path) {
+  constexpr auto kFromParentEntry = ENTRY_ATTRIBUTE_SOURCE_CONTROL_TYPE |
+      ENTRY_ATTRIBUTE_OBJECT_ID | kInvalidNonFileAttributes;
+  if (!kFromParentEntry.containsAllOf(requestedAttributes)) {
+    return std::nullopt;
+  }
+  EntryAttributes attributes;
+  if (requestedAttributes.contains(ENTRY_ATTRIBUTE_SOURCE_CONTROL_TYPE)) {
+    attributes.type =
+        folly::Try<std::optional<TreeEntryType>>{TreeEntryType::TREE};
+  }
+  if (requestedAttributes.contains(ENTRY_ATTRIBUTE_OBJECT_ID)) {
+    attributes.objectId = folly::Try<std::optional<ObjectId>>{treeId};
+  }
+  populateInvalidNonFileAttributes(
+      attributes, requestedAttributes, EISDIR, path, TreeEntryType::TREE, {});
+  return attributes;
+}
 
 namespace {
 void populateBlobAuxAttributes(
@@ -1356,6 +1383,10 @@ VirtualInode::co_getChildrenAttributes(
             objectStore,
             lastCheckoutTime,
             fetchContext.copy()));
+      } else if (
+          auto attributes = tryGetChildTreeAttributesWithoutFetch(
+              treeEntry.getObjectId(), requestedAttributes, subPath)) {
+        tasks.emplace_back(folly::coro::makeTask(std::move(*attributes)));
       } else {
         tasks.emplace_back(coFetchTreeEntryAttributes(
             treeEntry.getObjectId(),

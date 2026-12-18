@@ -560,6 +560,7 @@ eden_add_test(eden_fs_inodes_test_virtual_inode
     eden_fs_store_context
     eden_fs_testharness_fake_backing_store_and_tree_builder
     eden_fs_testharness_inode_unloader
+    eden_fs_testharness_stored_object
     eden_fs_testharness_test_checks
     eden_fs_testharness_test_mount
     eden_service_thrift_cpp

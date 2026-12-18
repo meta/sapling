@@ -31,6 +31,7 @@
 #include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/InodeUnloader.h"
+#include "eden/fs/testharness/StoredObject.h"
 #include "eden/fs/testharness/TestChecks.h"
 #include "eden/fs/testharness/TestMount.h"
 
@@ -1598,6 +1599,54 @@ CO_TEST(VirtualInodeTest, co_getChildrenAttributesPropagatesPerChildErrors) {
     }
   }
   EXPECT_TRUE(sawSibling);
+}
+
+// A child directory's type and object id come from its parent's entry, so
+// listing them must not wait for the child's tree.
+TEST(VirtualInodeTest, getChildrenAttributesDoesNotFetchChildTrees) {
+  TestFileDatabase files;
+  FakeTreeBuilder builder;
+  files.build(builder);
+  auto mount = TestMount{builder, false};
+  builder.setReady("root_dirB");
+  auto edenMount = mount.getEdenMount();
+  auto expectedId = builder.getStoredTree("root_dirB/child1_dirB1"_relpath)
+                        ->get()
+                        .getObjectId();
+
+  auto checkListing = [&](VirtualInode virtualInode) {
+    auto future =
+        // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
+        folly::coro::co_invoke(
+            [&]() -> folly::coro::Task<std::vector<
+                      std::pair<PathComponent, folly::Try<EntryAttributes>>>> {
+              co_return co_await virtualInode.co_getChildrenAttributes(
+                  ENTRY_ATTRIBUTE_SOURCE_CONTROL_TYPE |
+                      ENTRY_ATTRIBUTE_OBJECT_ID,
+                  RelativePath{"root_dirB"},
+                  edenMount->getObjectStore(),
+                  edenMount->getLastCheckoutTime().toTimespec(),
+                  ObjectFetchContext::getNullContext());
+            })
+            .semi()
+            .via(mount.getServerExecutor().get());
+    mount.drainServerExecutor();
+    ASSERT_TRUE(future.isReady());
+    bool sawDir = false;
+    for (auto& [name, attributes] : std::move(future).get(0ms)) {
+      if (name == "child1_dirB1"_pc) {
+        sawDir = true;
+        EXPECT_EQ(attributes.value().type.value().value(), TreeEntryType::TREE);
+        EXPECT_EQ(attributes.value().objectId.value().value(), expectedId);
+      }
+    }
+    EXPECT_TRUE(sawDir);
+  };
+
+  // Unloaded parent directory, then loaded with unloaded children.
+  checkListing(mount.getVirtualInode("root_dirB"));
+  mount.getTreeInode("root_dirB");
+  checkListing(mount.getVirtualInode("root_dirB"));
 }
 
 TEST(VirtualInodeTest, verifyTreeWithSHA1) {

@@ -1239,6 +1239,12 @@ TreeInode::co_getChildrenAttributes(
             objectStore,
             lastCheckoutTime,
             context.copy()));
+      } else if (
+          auto attributes = dirFetch.has_value()
+              ? tryGetChildTreeAttributesWithoutFetch(
+                    dirFetch->treeId, requestedAttributes, subPath)
+              : std::nullopt) {
+        tasks.emplace_back(folly::coro::makeTask(std::move(*attributes)));
       } else if (dirFetch.has_value()) {
         tasks.emplace_back(coFetchTreeEntryAttributes(
             dirFetch->treeId,

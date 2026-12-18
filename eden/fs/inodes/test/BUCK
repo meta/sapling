@@ -677,6 +677,7 @@ cpp_unittest(
         "//eden/fs/store:context",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
         "//eden/fs/testharness:inode_unloader",
+        "//eden/fs/testharness:stored_object",
         "//eden/fs/testharness:test_checks",
         "//eden/fs/testharness:test_mount",
     ],

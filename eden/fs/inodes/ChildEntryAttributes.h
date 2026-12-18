@@ -54,6 +54,16 @@ folly::coro::Task<EntryAttributes> coFetchEntryAttributesFromVI(
     ObjectFetchContextPtr ctx);
 
 /**
+ * The attributes of a child directory that its parent's entry already holds:
+ * its type and object id, and the errors for attributes a directory never has.
+ * std::nullopt if the request needs the child's tree.
+ */
+std::optional<EntryAttributes> tryGetChildTreeAttributesWithoutFetch(
+    const ObjectId& treeId,
+    EntryAttributeFlags requestedAttributes,
+    RelativePathPiece path);
+
+/**
  * Fetch a child tree from the object store and then fetch its
  * EntryAttributes.
  */
