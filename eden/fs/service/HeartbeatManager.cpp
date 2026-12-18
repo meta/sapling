@@ -26,6 +26,7 @@
 
 #include "eden/common/utils/FileUtils.h"
 #include "eden/common/utils/SpawnedProcess.h"
+#include "eden/common/utils/UserInfo.h"
 #include "eden/fs/telemetry/EdenFsEventsLogger.h"
 #include "eden/fs/telemetry/LogEvent.h"
 
@@ -51,6 +52,18 @@ time_t getBootTimeSysctl() {
   return boottime.tv_sec;
 }
 #elif defined(__linux__)
+constexpr std::string_view kSystemdLingerDir = "/var/lib/systemd/linger";
+
+std::optional<bool> currentUserHasSystemdLinger() {
+  try {
+    return hasSystemdLinger(
+        canonicalPath(kSystemdLingerDir), UserInfo::lookup().getUsername());
+  } catch (const std::exception& ex) {
+    XLOGF(WARN, "Failed to check systemd linger: {}", ex.what());
+    return std::nullopt;
+  }
+}
+
 time_t getBootTimeProcStat() {
   std::ifstream procStat("/proc/stat");
   if (!procStat.is_open()) {
@@ -71,6 +84,30 @@ time_t getBootTimeProcStat() {
 #endif
 
 } // namespace
+
+#ifdef __linux__
+std::optional<bool> hasSystemdLinger(
+    AbsolutePathPiece lingerDir,
+    std::string_view username) {
+  if (username.empty()) {
+    return std::nullopt;
+  }
+  auto lingerFile = (lingerDir + PathComponentPiece{username}).asString();
+  std::error_code ec;
+  auto exists = std::filesystem::exists(lingerFile, ec);
+  if (ec) {
+    // exists() returns false when the stat fails, not only when the file is
+    // missing. Report unknown rather than no linger.
+    XLOGF(
+        WARN,
+        "Failed to check systemd linger file {}: {}",
+        lingerFile,
+        ec.message());
+    return std::nullopt;
+  }
+  return exists;
+}
+#endif
 
 HeartbeatManager::HeartbeatManager(
     const EdenStateDir& edenDir,
@@ -168,10 +205,14 @@ bool HeartbeatManager::checkForPreviousHeartbeat(
         // exists
         daemon_exit_signal = readDaemonExitSignal();
 
+        std::optional<bool> hasLinger = std::nullopt;
 #ifdef __APPLE__
         time_t bootTime = getBootTimeSysctl();
 #elif defined(__linux__)
         time_t bootTime = getBootTimeProcStat();
+        // Checked now, at the next start: a SIGKILLed daemon runs no code at
+        // its exit. See SilentDaemonExit::has_linger.
+        hasLinger = currentUserHasSystemdLinger();
 #else
         time_t bootTime = 0;
 #endif
@@ -189,6 +230,7 @@ bool HeartbeatManager::checkForPreviousHeartbeat(
                                                           latestDaemonHeartbeat,
                                                           daemon_exit_signal,
                                                           bootTime,
+                                                          hasLinger,
                                                           logMemoryPressure](
                                                              auto&&) {
           std::optional<bool> maybeMemoryPressure = std::nullopt;
@@ -227,7 +269,8 @@ bool HeartbeatManager::checkForPreviousHeartbeat(
                   static_cast<uint64_t>(bootTime),
                   maybeMemoryPressure,
                   systemLogCheckErrorStr,
-                  downtime});
+                  downtime,
+                  hasLinger});
         });
         folly::futures::detachOn(threadPool, std::move(future));
         // Remove any existing daemon exit signal file to clean up

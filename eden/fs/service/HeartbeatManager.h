@@ -20,6 +20,18 @@ namespace facebook::eden {
 
 class EdenFsEventsLogger;
 
+#ifdef __linux__
+/**
+ * Whether `lingerDir` (systemd's /var/lib/systemd/linger) has a file for
+ * `username`. Without one, logind stops the user's systemd manager, and the
+ * EdenFS daemon in it, 10 s after the user's last session ends. Return nullopt
+ * when `username` is empty or the file cannot be checked.
+ */
+std::optional<bool> hasSystemdLinger(
+    AbsolutePathPiece lingerDir,
+    std::string_view username);
+#endif
+
 /**
  * Manages heartbeat files for Eden daemon processes.
  *

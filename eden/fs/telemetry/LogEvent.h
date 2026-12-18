@@ -961,6 +961,10 @@ struct SilentDaemonExit : public EdenFSEvent {
   std::optional<bool> is_memory_pressure_kill = std::nullopt;
   std::string system_log_check_error_str;
   std::optional<uint64_t> daemon_downtime_s = std::nullopt;
+  // Whether the user had systemd linger when the next daemon started and found
+  // this exit, not when the previous daemon died. The two match unless linger
+  // changed in between, for example on a freshly provisioned host.
+  std::optional<bool> has_linger = std::nullopt;
 
   SilentDaemonExit(
       uint64_t last_daemon_heartbeat,
@@ -968,13 +972,15 @@ struct SilentDaemonExit : public EdenFSEvent {
       uint64_t system_boot_timestamp = 0,
       std::optional<bool> is_memory_pressure_kill = std::nullopt,
       std::string system_log_check_error_str = "",
-      std::optional<uint64_t> daemon_downtime_s = std::nullopt)
+      std::optional<uint64_t> daemon_downtime_s = std::nullopt,
+      std::optional<bool> has_linger = std::nullopt)
       : last_daemon_heartbeat(last_daemon_heartbeat),
         daemon_exit_signal(daemon_exit_signal),
         system_boot_timestamp(system_boot_timestamp),
         is_memory_pressure_kill(is_memory_pressure_kill),
         system_log_check_error_str(std::move(system_log_check_error_str)),
-        daemon_downtime_s(daemon_downtime_s) {}
+        daemon_downtime_s(daemon_downtime_s),
+        has_linger(has_linger) {}
 
   void populate(DynamicEvent& event) const override {
     event.addInt("last_daemon_heartbeat", last_daemon_heartbeat);
@@ -988,6 +994,9 @@ struct SilentDaemonExit : public EdenFSEvent {
     }
     if (daemon_downtime_s.has_value()) {
       event.addInt("daemon_downtime_s", daemon_downtime_s.value());
+    }
+    if (has_linger.has_value()) {
+      event.addBool("has_linger", has_linger.value());
     }
   }
 
