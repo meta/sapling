@@ -708,7 +708,7 @@ impl StreamState {
         if self.first_chunk_seen {
             self.chunk_timeout
         } else {
-            self.first_chunk_timeout.or(self.chunk_timeout)
+            self.first_chunk_timeout
         }
     }
 
@@ -919,7 +919,12 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                                 request.memory_buffer,
                             ),
                             chunk_timeout: request.chunk_timeout,
-                            first_chunk_timeout: request.first_chunk_timeout,
+                            // C++ takes the chunk timeout for a first chunk with
+                            // none of its own, before it compares the two
+                            // (`RocketStreamServerCallbackWithChunkTimeout.h:46-49`)
+                            first_chunk_timeout: request
+                                .first_chunk_timeout
+                                .or(request.chunk_timeout),
                             first_chunk_seen: false,
                             credits: i64::from(request.chunk_buffer_size.max(0)),
                         }),
