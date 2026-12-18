@@ -2599,9 +2599,8 @@ async fn test_a_failed_startup() {
         format!("{err:#}").contains("Failed to initialize repo 'a'"),
         "{err:#}"
     );
-    // FIXME: the failed startup leaves the other build running.
-    loader.release.notify_one();
-    loader.finished.notified().await;
+    // The failed startup stops the other build.
+    loader.dropped.notified().await;
 }
 
 #[cfg(fbcode_build)]

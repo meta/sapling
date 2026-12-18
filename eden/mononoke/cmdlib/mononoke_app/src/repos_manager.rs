@@ -80,6 +80,7 @@ use stats::prelude::*;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
@@ -726,7 +727,8 @@ impl<Repo> MononokeReposManager<Repo> {
 
 /// Builds the repos a manager starts with, with `loader`. Resolves every config
 /// first, so one that does not resolve fails the startup before any build, then
-/// builds `REPOS_MANAGER_CONCURRENCY` at a time.
+/// builds `REPOS_MANAGER_CONCURRENCY` at a time. A build that fails stops the
+/// builds still running.
 async fn build_startup_repos<Repo>(
     configs: &MononokeConfigs,
     repo_names: impl IntoIterator<Item = String>,
@@ -750,7 +752,7 @@ where
         .map(|(repo_id, repo_name)| {
             let build = loader.load(repo_name.clone());
             let completed = completed.clone();
-            mononoke::spawn_task(async move {
+            AbortOnDropHandle::new(mononoke::spawn_task(async move {
                 #[cfg(fbcode_build)]
                 let start = Instant::now();
                 info!("Initializing repo: {}", &repo_name);
@@ -769,7 +771,7 @@ where
                 });
 
                 anyhow::Ok((repo_id, repo_name, repo))
-            })
+            }))
         })
         .buffer_unordered(REPOS_MANAGER_CONCURRENCY)
         .map(|r| anyhow::Ok(r??))
