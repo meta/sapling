@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
@@ -68,6 +69,7 @@ use repos::TierRepoEntry;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
+use super::BuildOrigin;
 use super::FactoryRepoLoader;
 use super::GenerationReport;
 use super::LFS_RECONCILE_KILLSWITCH_KNOB;
@@ -1113,6 +1115,7 @@ where
                 repo_factory: repo_factory.clone(),
                 redaction_disabled: false,
                 build_permits: Arc::new(Semaphore::new(1)),
+                origin: BuildOrigin::FirstRequest,
                 repos: repos.clone(),
             }))
         });
@@ -1377,6 +1380,7 @@ async fn idle_lazy_repo_after_passes(
             repo_factory: repo_factory.clone(),
             redaction_disabled: false,
             build_permits: Arc::new(Semaphore::new(1)),
+            origin: BuildOrigin::FirstRequest,
             repos: repos.clone(),
         }))
     });
@@ -1791,6 +1795,7 @@ impl ReloadFixture {
                 repo_factory: repo_factory.clone(),
                 redaction_disabled: false,
                 build_permits: Arc::new(Semaphore::new(1)),
+                origin: BuildOrigin::FirstRequest,
                 repos: repos.clone(),
             }))
         });
@@ -2127,20 +2132,53 @@ async fn test_a_rebuild_that_times_out_installs_nothing() {
     );
 }
 
-/// A manager over the fixture's repos, as servers reach it, for `add_repo`.
-/// Returns the fixture's store too, which must outlive the manager's configs.
-fn manager_of(fx: ReconcileFixture) -> (MononokeReposManager<ConfigOnlyRepo>, ConfigStore) {
+/// A manager over the fixture's repos, as servers reach it, for `add_repo`,
+/// with one assignment build permit. Returns the fixture's store too, which
+/// must outlive the manager's configs, and its config source.
+fn manager_of(
+    fx: ReconcileFixture,
+) -> (
+    MononokeReposManager<ConfigOnlyRepo>,
+    ConfigStore,
+    Arc<TestSource>,
+) {
+    let assigned = Arc::downgrade(&fx.repos);
     let manager = MononokeReposManager {
         repos: fx.repos,
         configs: fx.driver.configs.clone(),
         repo_factory: fx.driver.repo_factory.clone(),
         redaction_disabled: false,
+        assignment_loader: Arc::new(FactoryRepoLoader {
+            configs: fx.driver.configs.clone(),
+            repo_factory: fx.driver.repo_factory.clone(),
+            redaction_disabled: false,
+            build_permits: Arc::new(Semaphore::new(1)),
+            origin: BuildOrigin::Assignment,
+            repos: assigned,
+        }),
         repo_names_in_tier: Arc::new(ArcSwap::from_pointee(HashMap::new())),
         reconcile_driver: Arc::new(fx.driver),
         reconcile_loop_handle: None,
         config_reload: None,
     };
-    (manager, fx.store)
+    (manager, fx.store, fx.source)
+}
+
+/// Fails the test rather than hanging it if `future` never finishes.
+async fn bounded<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(60), future)
+        .await
+        .expect("timed out")
+}
+
+/// Lets spawned tasks run until `reached` holds: the point a test waits for.
+async fn wait_until(reached: impl Fn() -> bool) {
+    bounded(async {
+        while !reached() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
 }
 
 // ShardManager assigns a repo whose spec was disabled since it was listed.
@@ -2149,7 +2187,7 @@ async fn test_a_failed_add_and_its_subscription(fb: FacebookInit) -> Result<()> 
     let fx: ReconcileFixture =
         ReconcileFixture::new(fb, true, &spec_json(1, "a", false), |inner| Arc::new(inner))?;
     let configs = fx.driver.configs.clone();
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
 
     assert!(
         manager.add_repo("a").await.is_err(),
@@ -2170,7 +2208,7 @@ async fn test_a_remove_racing_an_add(fb: FacebookInit) -> Result<()> {
     let fx: ReconcileFixture =
         ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
     let configs = fx.driver.configs.clone();
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
     manager.add_repo("a").await?;
 
     // `remove_repo` in two halves, with the add in between.
@@ -2197,6 +2235,7 @@ async fn test_a_build_that_ends_with_its_repo_absent(fb: FacebookInit) -> Result
         repo_factory: fx.driver.repo_factory.clone(),
         redaction_disabled: false,
         build_permits: Arc::new(Semaphore::new(1)),
+        origin: BuildOrigin::FirstRequest,
         repos: Arc::downgrade(&fx.repos),
     };
 
@@ -2223,7 +2262,7 @@ async fn test_add_repo_during_a_first_request_build(fb: FacebookInit) -> Result<
             release: release.clone(),
         })
     })?;
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
     let manager = Arc::new(manager);
     let repos = manager.repos().clone();
 
@@ -2233,23 +2272,20 @@ async fn test_add_repo_during_a_first_request_build(fb: FacebookInit) -> Result<
         mononoke::spawn_task(async move { repos.get("a").await })
     };
     built.notified().await;
-    // FIXME: `add_repo` builds the repo outside its slot instead of joining the
-    // build in flight, so it finishes while that build is still paused...
-    let added = manager.add_repo("a").await?;
+    let add = {
+        let manager = manager.clone();
+        mononoke::spawn_task(async move { manager.add_repo("a").await })
+    };
     release.notify_one();
-    // ...and installs its own copy over the slot: the first request gets the
-    // copy its own build made, which the task no longer serves.
+
     let first = first_request
         .await??
-        .expect("the first request gets its build");
+        .expect("the first request gets the repo");
+    let added = add.await??;
     assert!(
-        !Arc::ptr_eq(&first, &added),
-        "the add and the request built a copy each"
+        Arc::ptr_eq(&first, &added),
+        "add_repo shares the build in flight"
     );
-    assert!(Arc::ptr_eq(
-        &added,
-        &repos.get_by_name("a").expect("the add's copy is served")
-    ));
     Ok(())
 }
 
@@ -2257,14 +2293,13 @@ async fn test_add_repo_during_a_first_request_build(fb: FacebookInit) -> Result<
 async fn test_add_repo_of_a_built_repo(fb: FacebookInit) -> Result<()> {
     let fx: ReconcileFixture =
         ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
 
     let first = manager.add_repo("a").await?;
     let second = manager.add_repo("a").await?;
-    // FIXME: `add_repo` builds a repo that is already built again.
     assert!(
-        !Arc::ptr_eq(&first, &second),
-        "add_repo builds a built repo again"
+        Arc::ptr_eq(&first, &second),
+        "add_repo returns a built repo rather than building it again"
     );
     Ok(())
 }
@@ -2275,7 +2310,7 @@ async fn test_add_repo_of_a_built_repo(fb: FacebookInit) -> Result<()> {
 async fn test_add_repo_keeps_a_lazy_repo_built(fb: FacebookInit) -> Result<()> {
     let fx: ReconcileFixture =
         ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
     let repos = manager.repos().clone();
 
     repos.add_lazy_repo("a", 1);
@@ -2296,14 +2331,13 @@ async fn test_add_repo_keeps_a_lazy_repo_built(fb: FacebookInit) -> Result<()> {
 async fn test_concurrent_add_repo_of_one_repo(fb: FacebookInit) -> Result<()> {
     let fx: ReconcileFixture =
         ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
 
     let (first, second) =
         futures::future::try_join(manager.add_repo("a"), manager.add_repo("a")).await?;
-    // FIXME: each add builds its own copy of the repo.
     assert!(
-        !Arc::ptr_eq(&first, &second),
-        "concurrent adds build the repo twice"
+        Arc::ptr_eq(&first, &second),
+        "concurrent adds share one build"
     );
     Ok(())
 }
@@ -2316,15 +2350,157 @@ async fn test_add_repo_when_every_build_permit_is_taken(fb: FacebookInit) -> Res
         build_permits = Some(inner.build_permits.clone());
         Arc::new(inner)
     })?;
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
+    let manager = Arc::new(manager);
+    let taken = (
+        build_permits
+            .expect("the fixture built a loader")
+            .acquire_owned()
+            .await?,
+        manager
+            .assignment_loader
+            .build_permits
+            .clone()
+            .acquire_owned()
+            .await?,
+    );
+
+    let add = {
+        let manager = manager.clone();
+        mononoke::spawn_task(async move { manager.add_repo("a").await })
+    };
+    // The add registers the repo, and its build waits for a permit.
+    wait_until(|| manager.repos().contains("a")).await;
+    assert!(
+        manager.repos().get_by_name("a").is_none(),
+        "the build waits for an assignment permit"
+    );
+
+    drop(taken);
+    add.await??;
+    assert!(manager.repos().get_by_name("a").is_some());
+    Ok(())
+}
+
+// A burst of first requests holds every first-request permit.
+#[mononoke::fbinit_test]
+async fn test_add_repo_does_not_wait_for_first_request_permits(fb: FacebookInit) -> Result<()> {
+    let mut build_permits = None;
+    let fx = ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| {
+        build_permits = Some(inner.build_permits.clone());
+        Arc::new(inner)
+    })?;
+    let (manager, _store, _source) = manager_of(fx);
     let _taken = build_permits
         .expect("the fixture built a loader")
         .acquire_owned()
         .await?;
 
-    // FIXME: `add_repo` builds without a build permit, so nothing bounds how
-    // many assignment builds run at once.
     manager.add_repo("a").await?;
+    Ok(())
+}
+
+// A burst of ShardManager assignments holds every assignment permit.
+#[mononoke::fbinit_test]
+async fn test_a_first_request_does_not_wait_for_assignment_permits(fb: FacebookInit) -> Result<()> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    let (manager, _store, _source) = manager_of(fx);
+    let _taken = manager
+        .assignment_loader
+        .build_permits
+        .clone()
+        .acquire_owned()
+        .await?;
+
+    manager.repos().add_lazy_repo("a", 1);
+    assert!(manager.repos().get("a").await?.is_some());
+    Ok(())
+}
+
+// A Git server request gives up on its rescue while the add's build waits for
+// a permit.
+#[mononoke::fbinit_test]
+async fn test_a_cancelled_add_repo(fb: FacebookInit) -> Result<()> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    let configs = fx.driver.configs.clone();
+    let (manager, _store, _source) = manager_of(fx);
+    let manager = Arc::new(manager);
+    let permits = manager.assignment_loader.build_permits.clone();
+    let taken = permits.clone().acquire_owned().await?;
+    let add = {
+        let manager = manager.clone();
+        mononoke::spawn_task(async move { manager.add_repo("a").await })
+    };
+    wait_until(|| manager.repos().contains("a")).await;
+    assert_eq!(manager.repos().iter_names().collect::<Vec<_>>(), vec!["a"]);
+
+    add.abort();
+    assert!(bounded(add).await.is_err_and(|e| e.is_cancelled()));
+    assert_eq!(
+        manager.repos().iter_names().collect::<Vec<_>>(),
+        vec!["a"],
+        "the cancelled add leaves the repo registered"
+    );
+    assert!(
+        configs.live_repo_spec("a").is_some(),
+        "the cancelled add keeps the subscription it took"
+    );
+    drop(taken);
+    // Its build carries on once a permit is free.
+    wait_until(|| manager.repos().get_by_name("a").is_some()).await;
+    Ok(())
+}
+
+// The repo is disabled while its assignment build waits for a permit.
+#[mononoke::fbinit_test]
+async fn test_add_repo_whose_build_fails(fb: FacebookInit) -> Result<()> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    let configs = fx.driver.configs.clone();
+    let (manager, store, source) = manager_of(fx);
+    let manager = Arc::new(manager);
+    let permits = manager.assignment_loader.build_permits.clone();
+    let taken = permits.clone().acquire_owned().await?;
+    #[cfg(fbcode_build)]
+    let failures = add_repo_failures(fb).await;
+    let add = {
+        let manager = manager.clone();
+        mononoke::spawn_task(async move { manager.add_repo("a").await })
+    };
+    wait_until(|| manager.repos().contains("a")).await;
+
+    let mut manifest: TierManifest =
+        serde_json::from_str(&manifest_with_a_at(&git_path("a"), true)?)?;
+    manifest.repos[0].enabled = Some(false);
+    source.insert_config(
+        MANIFEST_PATH,
+        &serde_json::to_string(&manifest)?,
+        ModificationTime::UnixTimestamp(1),
+    );
+    source.insert_to_refresh(MANIFEST_PATH.to_string());
+    store.force_update_configs();
+    drop(taken);
+
+    let Err(err) = bounded(add).await? else {
+        panic!("the build of a disabled repo fails");
+    };
+    assert!(format!("{err:#}").contains("Repo a is disabled"), "{err:#}");
+    assert_eq!(
+        manager.repos().iter_names().collect::<Vec<_>>(),
+        vec!["a"],
+        "the failed add leaves the repo registered"
+    );
+    assert!(manager.repos().get_by_name("a").is_none(), "but not built");
+    assert!(configs.live_repo_spec("a").is_some());
+    assert_eq!(permits.available_permits(), 1);
+    #[cfg(fbcode_build)]
+    assert_eq!(
+        add_repo_failures(fb).await - failures,
+        1,
+        "a failed add counts once"
+    );
     Ok(())
 }
 
@@ -2348,7 +2524,7 @@ async fn add_repo_failures(fb: FacebookInit) -> i64 {
 async fn test_a_failed_add_repo(fb: FacebookInit) -> Result<()> {
     let fx: ReconcileFixture =
         ReconcileFixture::new(fb, true, &spec_json(1, "a", false), |inner| Arc::new(inner))?;
-    let (manager, _store) = manager_of(fx);
+    let (manager, _store, _source) = manager_of(fx);
     #[cfg(fbcode_build)]
     let failures = add_repo_failures(fb).await;
 

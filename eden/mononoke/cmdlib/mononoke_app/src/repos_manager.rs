@@ -95,8 +95,11 @@ const REPOS_MANAGER_CONCURRENCY: usize = 30;
 define_stats! {
     prefix = "mononoke.app";
     completion_duration_secs: timeseries(Average, Sum, Count),
-    // Repo load failures (config load or facet build) at assignment, via
-    // add_repo or add_repo_for_service.
+    // Failed calls of add_repo or add_repo_for_service, one per call: a config
+    // that does not load, or a build that fails, whether the call started the
+    // build, joined it, or was served a failure held from it, or a repo removed
+    // while it built. Through the Git server's rescue, the same failure also
+    // counts in its repo_added_on_demand_failed.
     add_repo_failed: timeseries(Sum, Count),
     // The same failures for a repo registered unbuilt, when FactoryRepoLoader
     // builds it on its first request. Counted at most once per build attempt,
@@ -154,6 +157,8 @@ pub struct MononokeReposManager<Repo> {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
+    // Builds the repos `add_repo` adds, through their slots.
+    assignment_loader: Arc<FactoryRepoLoader<Repo>>,
     // Every repo of the manifest (name -> default identity scheme). Shared
     // with Mononoke<R> (read by list_repos) and with
     // MononokeConfigUpdateReceiver (which rebuilds it on each config update).
@@ -217,7 +222,18 @@ fn lazy_for_service(
     }
 }
 
-/// Builds a repo with `RepoFactory` from its resolved config.
+/// Where a loader's builds come from, which decides what it records about
+/// each build.
+#[derive(Clone, Copy)]
+enum BuildOrigin {
+    /// A repo registered unbuilt, built on its first request.
+    FirstRequest,
+    /// A repo `add_repo` adds as it is assigned.
+    Assignment,
+}
+
+/// Builds a repo with `RepoFactory` from its resolved config, for one
+/// [`BuildOrigin`].
 ///
 /// Holds its collection only weakly, as the collection holds it. A build that
 /// ends, completed or dropped, with its repo absent from it ends the
@@ -225,19 +241,21 @@ fn lazy_for_service(
 /// which can read the config, and subscribe, after the removal ended the
 /// subscription.
 ///
-/// Duplicates `add_repo` rather than sharing one body with it, because
-/// `add_repo` also needs the repo id from the resolved config and would have
-/// to resolve it a second time on every eager deep-shard load.
-///
-/// `build_permits` caps concurrent builds from every caller (first requests,
-/// Multi-Repo Land): a ceiling against bursts, not a throttle. Only a build
-/// holds a permit and no build loads another repo, so it cannot deadlock.
+/// `build_permits` caps the builds this loader runs at once (for first
+/// requests and Multi-Repo Land, or for assignments, which include the Git
+/// server's rescue and gitimport): a ceiling against bursts, not a throttle.
+/// Each origin has its own, but only for the builds its callers start: a caller
+/// that finds a build in flight joins it, whichever origin started it, so a first
+/// request for a repo whose assignment build waits for a permit waits for that
+/// build. Only a build holds a permit and no build loads another repo, so it
+/// cannot deadlock.
 struct FactoryRepoLoader<Repo> {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
     build_permits: Arc<Semaphore>,
     repos: Weak<MononokeRepos<Repo>>,
+    origin: BuildOrigin,
 }
 
 impl<Repo> RepoLoader<Repo> for FactoryRepoLoader<Repo>
@@ -253,6 +271,7 @@ where
         let redaction_disabled = self.redaction_disabled;
         let build_permits = self.build_permits.clone();
         let repos = self.repos.clone();
+        let origin = self.origin;
         async move {
             let _unsubscribe = scopeguard::guard((), |()| {
                 if let Some(repos) = repos.upgrade() {
@@ -283,23 +302,36 @@ where
             .await;
             let elapsed = start.elapsed();
 
-            let mut scuba = repo_factory.env.scuba_sample_builder.clone();
-            scuba
-                .add("repo", repo_name.as_str())
-                .add("repo_build_duration_ms", elapsed.as_millis() as i64);
-            match &result {
-                Ok(_) => {
-                    STATS::lazy_repo_build_duration_ms.add_value(elapsed.as_millis() as i64);
-                    info!(
-                        "Built repo on first request: {} in {:?}",
-                        repo_name, elapsed
-                    );
-                    scuba.log_with_msg("Lazy repo built", None);
+            // Once per build attempt this loader runs, timed from its permit.
+            match origin {
+                BuildOrigin::FirstRequest => {
+                    let mut scuba = repo_factory.env.scuba_sample_builder.clone();
+                    scuba
+                        .add("repo", repo_name.as_str())
+                        .add("repo_build_duration_ms", elapsed.as_millis() as i64);
+                    match &result {
+                        Ok(_) => {
+                            STATS::lazy_repo_build_duration_ms
+                                .add_value(elapsed.as_millis() as i64);
+                            info!(
+                                "Built repo on first request: {} in {:?}",
+                                repo_name, elapsed
+                            );
+                            scuba.log_with_msg("Lazy repo built", None);
+                        }
+                        Err(e) => {
+                            STATS::lazy_repo_build_failed.add_value(1);
+                            scuba.log_with_msg("Lazy repo build failed", format!("{e:#}"));
+                        }
+                    }
                 }
-                Err(e) => {
-                    STATS::lazy_repo_build_failed.add_value(1);
-                    scuba.log_with_msg("Lazy repo build failed", format!("{e:#}"));
-                }
+                // `add_repo` counts its failures itself: one per failed call.
+                BuildOrigin::Assignment => match &result {
+                    Ok(_) => {
+                        STATS::add_repo_build_duration_ms.add_value(elapsed.as_millis() as i64);
+                    }
+                    Err(e) => warn!("Assigned repo {} did not build: {:#}", repo_name, e),
+                },
             }
             result
         }
@@ -365,15 +397,18 @@ impl<Repo> MononokeReposManager<Repo> {
         // Read once, so a change needs a restart; floored so 0 cannot block all builds.
         let build_concurrency =
             justknobs::get_as::<usize>(LAZY_REPO_BUILD_CONCURRENCY_KNOB, None).max(1);
+        let loader = |origin, repos| FactoryRepoLoader {
+            configs: configs.clone(),
+            repo_factory: repo_factory.clone(),
+            redaction_disabled,
+            build_permits: Arc::new(Semaphore::new(build_concurrency)),
+            origin,
+            repos,
+        };
         let repos = Arc::new_cyclic(|repos| {
-            MononokeRepos::new_lazy(Arc::new(FactoryRepoLoader {
-                configs: configs.clone(),
-                repo_factory: repo_factory.clone(),
-                redaction_disabled,
-                build_permits: Arc::new(Semaphore::new(build_concurrency)),
-                repos: repos.clone(),
-            }))
+            MononokeRepos::new_lazy(Arc::new(loader(BuildOrigin::FirstRequest, repos.clone())))
         });
+        let assignment_loader = Arc::new(loader(BuildOrigin::Assignment, Arc::downgrade(&repos)));
         let repo_names_in_tier = Arc::new(ArcSwap::from_pointee(match configs.manifest() {
             Some(manifest) => repo_names_from_manifest(&manifest),
             // Static configs, which never change.
@@ -397,6 +432,7 @@ impl<Repo> MononokeReposManager<Repo> {
             configs,
             repo_factory,
             redaction_disabled,
+            assignment_loader,
             repo_names_in_tier: repo_names_in_tier.clone(),
             reconcile_driver,
             reconcile_loop_handle: None,
@@ -469,10 +505,14 @@ impl<Repo> MononokeReposManager<Repo> {
         Ok((repo_config, source))
     }
 
-    /// Construct and add a new repo to the managed repo collection.
+    /// Add a repo to the managed repo collection, building it through its
+    /// slot unless it is built already, and keep it built.
     pub async fn add_repo(&self, repo_name: &str) -> Result<Arc<Repo>>
     where
-        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>,
+        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
+            + Send
+            + Sync
+            + 'static,
     {
         // A failed or cancelled add that leaves the repo absent ends the
         // subscription it took.
@@ -485,20 +525,34 @@ impl<Repo> MononokeReposManager<Repo> {
         let (repo_config, source) = self
             .enabled_repo_config_and_source(repo_name)
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
-        let repo_id = repo_config.repoid.id();
-        let common_config = self.configs.repo_configs().common.clone();
-        let start = Instant::now();
+        if !justknobs::eval("scm/mononoke:enable_add_repo_through_slot", None, None) {
+            let repo_id = repo_config.repoid.id();
+            let common_config = self.configs.repo_configs().common.clone();
+            let start = Instant::now();
+            let repo = self
+                .repo_factory
+                .build(repo_name.to_string(), repo_config, common_config, source)
+                .await
+                .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
+            STATS::add_repo_build_duration_ms.add_value(start.elapsed().as_millis() as i64);
+            self.repos.add(repo_name, repo_id, repo);
+            ScopeGuard::into_inner(unsubscribe);
+            return self
+                .repos
+                .get_by_name(repo_name)
+                .ok_or_else(|| anyhow!("Couldn't retrieve added repo {repo_name}"));
+        }
         let repo = self
-            .repo_factory
-            .build(repo_name.to_string(), repo_config, common_config, source)
+            .repos
+            .add_eager_repo(
+                repo_name,
+                repo_config.repoid.id(),
+                self.assignment_loader.clone(),
+            )
             .await
             .inspect_err(|_| STATS::add_repo_failed.add_value(1))?;
-        STATS::add_repo_build_duration_ms.add_value(start.elapsed().as_millis() as i64);
-        self.repos.add(repo_name, repo_id, repo);
         ScopeGuard::into_inner(unsubscribe);
-        self.repos
-            .get_by_name(repo_name)
-            .ok_or_else(|| anyhow!("Couldn't retrieve added repo {repo_name}"))
+        Ok(repo)
     }
 
     /// Register a repo as assigned to this service without building it.
@@ -538,7 +592,10 @@ impl<Repo> MononokeReposManager<Repo> {
         service: Option<ShardedService>,
     ) -> Result<()>
     where
-        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>,
+        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
+            + Send
+            + Sync
+            + 'static,
     {
         let unsubscribe = scopeguard::guard((), |()| {
             unsubscribe_if_absent(&self.repos, &self.configs, repo_name)
