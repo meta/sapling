@@ -66,6 +66,7 @@ use repos::RawRedactionConfig;
 use repos::RawStorageConfig;
 use repos::TierManifest;
 use repos::TierRepoEntry;
+use scopeguard::ScopeGuard;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
@@ -84,6 +85,7 @@ use super::ReloadPass;
 use super::RepoReport;
 use super::SharedInputs;
 use super::SplayState;
+use super::build_startup_repos;
 use super::build_within;
 use super::get_or_load_repo_in;
 use super::lazy_for_service;
@@ -2553,6 +2555,53 @@ async fn test_a_failed_add_repo(fb: FacebookInit) -> Result<()> {
         "a failed add counts once"
     );
     Ok(())
+}
+
+/// Fails `a`'s build at once, and holds `b`'s until released, telling the test
+/// whether it finished or was dropped unfinished.
+#[derive(Default)]
+struct StartupLoader {
+    release: Arc<Notify>,
+    finished: Arc<Notify>,
+    dropped: Arc<Notify>,
+}
+
+impl RepoLoader<i32> for StartupLoader {
+    fn load(&self, repo_name: String) -> BoxFuture<'static, Result<i32>> {
+        if repo_name == "a" {
+            return async { anyhow::bail!("Repo a does not build") }.boxed();
+        }
+        let dropped = self.dropped.clone();
+        let unfinished = scopeguard::guard((), move |()| dropped.notify_one());
+        let (release, finished) = (self.release.clone(), self.finished.clone());
+        async move {
+            release.notified().await;
+            ScopeGuard::into_inner(unfinished);
+            finished.notify_one();
+            Ok(2)
+        }
+        .boxed()
+    }
+}
+
+// One repo fails to build as the manager starts, while another still builds.
+#[mononoke::test]
+async fn test_a_failed_startup() {
+    let (_repos, _loader, configs, _store) =
+        on_demand_fixture(&["a", "b"], &[("a", true), ("b", true)]);
+    let loader = StartupLoader::default();
+
+    let names = ["a".to_string(), "b".to_string()];
+    let Err(err) = build_startup_repos(&configs, names, &loader).await else {
+        panic!("a startup with a repo that does not build fails");
+    };
+    assert!(
+        format!("{err:#}").contains("Failed to initialize repo 'a'"),
+        "{err:#}"
+    );
+    // FIXME: the failed startup leaves the other build running.
+    loader.release.notify_one();
+    loader.finished.notified().await;
 }
 
 #[cfg(fbcode_build)]
