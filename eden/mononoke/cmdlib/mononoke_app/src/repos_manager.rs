@@ -155,7 +155,6 @@ define_stats! {
 pub struct MononokeReposManager<Repo> {
     repos: Arc<MononokeRepos<Repo>>,
     configs: Arc<MononokeConfigs>,
-    repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
     // Builds the repos `add_repo` adds, through their slots.
     assignment_loader: Arc<FactoryRepoLoader<Repo>>,
@@ -230,6 +229,8 @@ enum BuildOrigin {
     FirstRequest,
     /// A repo `add_repo` adds as it is assigned.
     Assignment,
+    /// A repo the manager builds as it starts.
+    Startup,
 }
 
 /// Builds a repo with `RepoFactory` from its resolved config, for one
@@ -241,19 +242,21 @@ enum BuildOrigin {
 /// which can read the config, and subscribe, after the removal ended the
 /// subscription.
 ///
-/// `build_permits` caps the builds this loader runs at once (for first
+/// `build_permits` caps the builds this loader runs at once, for first
 /// requests and Multi-Repo Land, or for assignments, which include the Git
-/// server's rescue and gitimport): a ceiling against bursts, not a throttle.
-/// Each origin has its own, but only for the builds its callers start: a caller
-/// that finds a build in flight joins it, whichever origin started it, so a first
-/// request for a repo whose assignment build waits for a permit waits for that
-/// build. Only a build holds a permit and no build loads another repo, so it
-/// cannot deadlock.
+/// server's rescue and gitimport: a ceiling against bursts, not a throttle.
+/// Startup takes none, as `build_startup_repos` runs
+/// `REPOS_MANAGER_CONCURRENCY` builds at a time. The first two origins each have
+/// their own, but only for the builds their callers start: a caller that finds
+/// a build in flight joins it, whichever origin started it, so a first request
+/// for a repo whose assignment build waits for a permit waits for that build.
+/// Only a build holds a permit and no build loads another repo, so it cannot
+/// deadlock.
 struct FactoryRepoLoader<Repo> {
     configs: Arc<MononokeConfigs>,
     repo_factory: Arc<RepoFactory>,
     redaction_disabled: bool,
-    build_permits: Arc<Semaphore>,
+    build_permits: Option<Arc<Semaphore>>,
     repos: Weak<MononokeRepos<Repo>>,
     origin: BuildOrigin,
 }
@@ -278,19 +281,28 @@ where
                     unsubscribe_if_absent(&repos, &configs, &repo_name);
                 }
             });
-            let _permit = build_permits.acquire_owned().await?;
+            let _permit = match build_permits {
+                Some(build_permits) => Some(build_permits.acquire_owned().await?),
+                None => None,
+            };
             let start = Instant::now();
             let result: Result<Repo> = async {
+                // Startup builds the repos it was opened for, as it always did,
+                // disabled or not.
+                let allow_disabled_repos = matches!(origin, BuildOrigin::Startup);
                 // A repo can be disabled after its placeholder was registered.
                 ensure!(
-                    !configs.is_disabled(&repo_name),
+                    allow_disabled_repos || !configs.is_disabled(&repo_name),
                     "Repo {repo_name} is disabled"
                 );
                 // get_or_load_repo_config_and_source subscribes the per-repo
                 // ConfigHandle internally.
                 let (mut repo_config, source) =
                     configs.get_or_load_repo_config_and_source(&repo_name)?;
-                ensure!(repo_config.enabled, "Repo {repo_name} is disabled");
+                ensure!(
+                    allow_disabled_repos || repo_config.enabled,
+                    "Repo {repo_name} is disabled"
+                );
                 if redaction_disabled {
                     repo_config.redaction = Redaction::Disabled;
                 }
@@ -332,6 +344,8 @@ where
                     }
                     Err(e) => warn!("Assigned repo {} did not build: {:#}", repo_name, e),
                 },
+                // `build_startup_repos` records startup builds itself.
+                BuildOrigin::Startup => {}
             }
             result
         }
@@ -397,18 +411,31 @@ impl<Repo> MononokeReposManager<Repo> {
         // Read once, so a change needs a restart; floored so 0 cannot block all builds.
         let build_concurrency =
             justknobs::get_as::<usize>(LAZY_REPO_BUILD_CONCURRENCY_KNOB, None).max(1);
-        let loader = |origin, repos| FactoryRepoLoader {
+        let loader = |origin, build_permits, repos| FactoryRepoLoader {
             configs: configs.clone(),
             repo_factory: repo_factory.clone(),
             redaction_disabled,
-            build_permits: Arc::new(Semaphore::new(build_concurrency)),
+            build_permits,
             origin,
             repos,
         };
         let repos = Arc::new_cyclic(|repos| {
-            MononokeRepos::new_lazy(Arc::new(loader(BuildOrigin::FirstRequest, repos.clone())))
+            MononokeRepos::new_lazy(Arc::new(loader(
+                BuildOrigin::FirstRequest,
+                Some(Arc::new(Semaphore::new(build_concurrency))),
+                repos.clone(),
+            )))
         });
-        let assignment_loader = Arc::new(loader(BuildOrigin::Assignment, Arc::downgrade(&repos)));
+        let assignment_loader = Arc::new(loader(
+            BuildOrigin::Assignment,
+            Some(Arc::new(Semaphore::new(build_concurrency))),
+            Arc::downgrade(&repos),
+        ));
+        // Bounded by `REPOS_MANAGER_CONCURRENCY` rather than by the knob, so a
+        // knob set below it does not slow every restart. No collection: its
+        // builds are added only once they all succeed, so a build ending with
+        // its repo absent must keep the subscription it took.
+        let startup_loader = loader(BuildOrigin::Startup, None, Weak::new());
         let repo_names_in_tier = Arc::new(ArcSwap::from_pointee(match configs.manifest() {
             Some(manifest) => repo_names_from_manifest(&manifest),
             // Static configs, which never change.
@@ -416,7 +443,7 @@ impl<Repo> MononokeReposManager<Repo> {
         }));
         let reconcile_driver = Arc::new(ReconcileDriver {
             configs: configs.clone(),
-            repo_factory: repo_factory.clone(),
+            repo_factory,
             repos: repos.clone(),
             redaction_disabled,
             reconcile_state: Arc::new(ArcSwap::from_pointee(ReconcileState::default())),
@@ -430,7 +457,6 @@ impl<Repo> MononokeReposManager<Repo> {
         let mut mgr = MononokeReposManager {
             repos,
             configs,
-            repo_factory,
             redaction_disabled,
             assignment_loader,
             repo_names_in_tier: repo_names_in_tier.clone(),
@@ -438,7 +464,7 @@ impl<Repo> MononokeReposManager<Repo> {
             reconcile_loop_handle: None,
             config_reload: None,
         };
-        mgr.populate_repos(repo_names).await?;
+        mgr.populate_repos(repo_names, &startup_loader).await?;
         let update_receiver = Arc::new(MononokeConfigUpdateReceiver::new(
             repo_names_in_tier,
             Arc::downgrade(&mgr.configs),
@@ -530,6 +556,7 @@ impl<Repo> MononokeReposManager<Repo> {
             let common_config = self.configs.repo_configs().common.clone();
             let start = Instant::now();
             let repo = self
+                .assignment_loader
                 .repo_factory
                 .build(repo_name.to_string(), repo_config, common_config, source)
                 .await
@@ -674,67 +701,80 @@ impl<Repo> MononokeReposManager<Repo> {
         Ok(())
     }
 
-    async fn populate_repos<Names>(&self, repo_names: Names) -> Result<()>
+    async fn populate_repos<Names>(
+        &self,
+        repo_names: Names,
+        startup_loader: &dyn RepoLoader<Repo>,
+    ) -> Result<()>
     where
         Names: IntoIterator<Item = String>,
-        Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
-            + Send
-            + Sync
-            + 'static,
+        Repo: Send + Sync + 'static,
     {
         let (lazy_names, eager_names): (Vec<_>, Vec<_>) = repo_names
             .into_iter()
             .unique()
             .partition(|repo_name| self.manifest_lazy_loading(repo_name) == Some(true));
-        let repo_configs = eager_names
-            .into_iter()
-            .map(|repo_name| {
-                self.repo_config_and_source(&repo_name)
-                    .map(|(repo_config, source)| (repo_name, repo_config, source))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let total = repo_configs.len();
-        let completed = Arc::new(AtomicUsize::new(0));
-        let repos_input = stream::iter(repo_configs)
-            .map(|(repo_name, repo_config, source)| {
-                let repo_factory = self.repo_factory.clone();
-                let name = repo_name.clone();
-                let common_config = self.configs.repo_configs().common.clone();
-                let repo_id = repo_config.repoid.id();
-                let completed = completed.clone();
-                mononoke::spawn_task(async move {
-                    #[cfg(fbcode_build)]
-                    let start = Instant::now();
-                    info!("Initializing repo: {}", &repo_name);
-                    let repo = repo_factory
-                        .build(name, repo_config, common_config, source)
-                        .await
-                        .with_context(|| format!("Failed to initialize repo '{repo_name}'"))?;
-                    let n = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    info!("Initialized repo: {} ({}/{})", &repo_name, n, total);
-                    #[cfg(fbcode_build)]
-                    let instrument = Instrument_MononokeAppStats::new();
-                    #[cfg(fbcode_build)]
-                    instrument.observe(MononokeAppStats {
-                        repo_name: Some(repo_name.to_string()),
-                        initialization_time_millisecs: Some(start.elapsed().as_millis() as f64),
-                        ..Default::default()
-                    });
-
-                    anyhow::Ok((repo_id, repo_name, repo))
-                })
-            })
-            .buffer_unordered(REPOS_MANAGER_CONCURRENCY)
-            .map(|r| anyhow::Ok(r??))
-            .try_collect::<Vec<_>>()
-            .await?;
-        self.repos.populate(repos_input);
+        self.repos
+            .populate(build_startup_repos(&self.configs, eager_names, startup_loader).await?);
         // `populate` replaces the collection, so lazy repos join after it.
         for repo_name in &lazy_names {
             self.add_lazy_repo(repo_name)?;
         }
         Ok(())
     }
+}
+
+/// Builds the repos a manager starts with, with `loader`. Resolves every config
+/// first, so one that does not resolve fails the startup before any build, then
+/// builds `REPOS_MANAGER_CONCURRENCY` at a time.
+async fn build_startup_repos<Repo>(
+    configs: &MononokeConfigs,
+    repo_names: impl IntoIterator<Item = String>,
+    loader: &dyn RepoLoader<Repo>,
+) -> Result<Vec<(i32, String, Repo)>>
+where
+    Repo: Send + 'static,
+{
+    let repo_ids = repo_names
+        .into_iter()
+        .unique()
+        .map(|repo_name| {
+            // Subscribes the per-repo ConfigHandle internally.
+            let (repo_config, _) = configs.get_or_load_repo_config_and_source(&repo_name)?;
+            anyhow::Ok((repo_config.repoid.id(), repo_name))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let total = repo_ids.len();
+    let completed = Arc::new(AtomicUsize::new(0));
+    stream::iter(repo_ids)
+        .map(|(repo_id, repo_name)| {
+            let build = loader.load(repo_name.clone());
+            let completed = completed.clone();
+            mononoke::spawn_task(async move {
+                #[cfg(fbcode_build)]
+                let start = Instant::now();
+                info!("Initializing repo: {}", &repo_name);
+                let repo = build
+                    .await
+                    .with_context(|| format!("Failed to initialize repo '{repo_name}'"))?;
+                let n = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                info!("Initialized repo: {} ({}/{})", &repo_name, n, total);
+                #[cfg(fbcode_build)]
+                let instrument = Instrument_MononokeAppStats::new();
+                #[cfg(fbcode_build)]
+                instrument.observe(MononokeAppStats {
+                    repo_name: Some(repo_name.to_string()),
+                    initialization_time_millisecs: Some(start.elapsed().as_millis() as f64),
+                    ..Default::default()
+                });
+
+                anyhow::Ok((repo_id, repo_name, repo))
+            })
+        })
+        .buffer_unordered(REPOS_MANAGER_CONCURRENCY)
+        .map(|r| anyhow::Ok(r??))
+        .try_collect()
+        .await
 }
 
 /// Memoize a per-name hash of an `Arc<T>`. Returns the cached hash only when the

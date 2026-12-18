@@ -1114,7 +1114,7 @@ where
                 configs: configs.clone(),
                 repo_factory: repo_factory.clone(),
                 redaction_disabled: false,
-                build_permits: Arc::new(Semaphore::new(1)),
+                build_permits: Some(Arc::new(Semaphore::new(1))),
                 origin: BuildOrigin::FirstRequest,
                 repos: repos.clone(),
             }))
@@ -1379,7 +1379,7 @@ async fn idle_lazy_repo_after_passes(
             configs: configs.clone(),
             repo_factory: repo_factory.clone(),
             redaction_disabled: false,
-            build_permits: Arc::new(Semaphore::new(1)),
+            build_permits: Some(Arc::new(Semaphore::new(1))),
             origin: BuildOrigin::FirstRequest,
             repos: repos.clone(),
         }))
@@ -1794,7 +1794,7 @@ impl ReloadFixture {
                 configs: configs.clone(),
                 repo_factory: repo_factory.clone(),
                 redaction_disabled: false,
-                build_permits: Arc::new(Semaphore::new(1)),
+                build_permits: Some(Arc::new(Semaphore::new(1))),
                 origin: BuildOrigin::FirstRequest,
                 repos: repos.clone(),
             }))
@@ -2146,13 +2146,12 @@ fn manager_of(
     let manager = MononokeReposManager {
         repos: fx.repos,
         configs: fx.driver.configs.clone(),
-        repo_factory: fx.driver.repo_factory.clone(),
         redaction_disabled: false,
         assignment_loader: Arc::new(FactoryRepoLoader {
             configs: fx.driver.configs.clone(),
             repo_factory: fx.driver.repo_factory.clone(),
             redaction_disabled: false,
-            build_permits: Arc::new(Semaphore::new(1)),
+            build_permits: Some(Arc::new(Semaphore::new(1))),
             origin: BuildOrigin::Assignment,
             repos: assigned,
         }),
@@ -2234,7 +2233,7 @@ async fn test_a_build_that_ends_with_its_repo_absent(fb: FacebookInit) -> Result
         configs: fx.driver.configs.clone(),
         repo_factory: fx.driver.repo_factory.clone(),
         redaction_disabled: false,
-        build_permits: Arc::new(Semaphore::new(1)),
+        build_permits: Some(Arc::new(Semaphore::new(1))),
         origin: BuildOrigin::FirstRequest,
         repos: Arc::downgrade(&fx.repos),
     };
@@ -2347,7 +2346,7 @@ async fn test_concurrent_add_repo_of_one_repo(fb: FacebookInit) -> Result<()> {
 async fn test_add_repo_when_every_build_permit_is_taken(fb: FacebookInit) -> Result<()> {
     let mut build_permits = None;
     let fx = ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| {
-        build_permits = Some(inner.build_permits.clone());
+        build_permits = inner.build_permits.clone();
         Arc::new(inner)
     })?;
     let (manager, _store, _source) = manager_of(fx);
@@ -2361,6 +2360,7 @@ async fn test_add_repo_when_every_build_permit_is_taken(fb: FacebookInit) -> Res
             .assignment_loader
             .build_permits
             .clone()
+            .expect("assignments take permits")
             .acquire_owned()
             .await?,
     );
@@ -2387,7 +2387,7 @@ async fn test_add_repo_when_every_build_permit_is_taken(fb: FacebookInit) -> Res
 async fn test_add_repo_does_not_wait_for_first_request_permits(fb: FacebookInit) -> Result<()> {
     let mut build_permits = None;
     let fx = ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| {
-        build_permits = Some(inner.build_permits.clone());
+        build_permits = inner.build_permits.clone();
         Arc::new(inner)
     })?;
     let (manager, _store, _source) = manager_of(fx);
@@ -2410,6 +2410,7 @@ async fn test_a_first_request_does_not_wait_for_assignment_permits(fb: FacebookI
         .assignment_loader
         .build_permits
         .clone()
+        .expect("assignments take permits")
         .acquire_owned()
         .await?;
 
@@ -2427,7 +2428,11 @@ async fn test_a_cancelled_add_repo(fb: FacebookInit) -> Result<()> {
     let configs = fx.driver.configs.clone();
     let (manager, _store, _source) = manager_of(fx);
     let manager = Arc::new(manager);
-    let permits = manager.assignment_loader.build_permits.clone();
+    let permits = manager
+        .assignment_loader
+        .build_permits
+        .clone()
+        .expect("assignments take permits");
     let taken = permits.clone().acquire_owned().await?;
     let add = {
         let manager = manager.clone();
@@ -2461,7 +2466,11 @@ async fn test_add_repo_whose_build_fails(fb: FacebookInit) -> Result<()> {
     let configs = fx.driver.configs.clone();
     let (manager, store, source) = manager_of(fx);
     let manager = Arc::new(manager);
-    let permits = manager.assignment_loader.build_permits.clone();
+    let permits = manager
+        .assignment_loader
+        .build_permits
+        .clone()
+        .expect("assignments take permits");
     let taken = permits.clone().acquire_owned().await?;
     #[cfg(fbcode_build)]
     let failures = add_repo_failures(fb).await;
