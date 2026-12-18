@@ -88,6 +88,8 @@ pub use crate::error::ChunkDeadline;
 pub use crate::error::CloseCause;
 pub use crate::error::CodingError;
 #[cfg(feature = "http")]
+pub use crate::error::CorruptedStream;
+#[cfg(feature = "http")]
 pub use crate::error::Http2Code;
 #[cfg(feature = "http")]
 pub use crate::error::Http2Error;

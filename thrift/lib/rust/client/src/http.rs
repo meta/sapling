@@ -17,8 +17,10 @@
 //! The HTTP transport: one HTTP/2 POST per request, carrying a whole thrift
 //! envelope as its body.
 //!
-//! No streams, sinks, interactions or compression: `HTTPClientChannel` carries
-//! none of them, despite HTTP/2 being able to.
+//! No sinks, interactions or compression: `HTTPClientChannel` carries none of
+//! them, despite HTTP/2 being able to.
 
 pub(crate) mod connection;
+pub(crate) mod framing;
 pub(crate) mod message;
+pub(crate) mod stream;

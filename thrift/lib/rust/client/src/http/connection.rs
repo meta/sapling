@@ -20,9 +20,14 @@ use std::time::Duration;
 use bytes::Bytes;
 use bytes::BytesMut;
 use fbthrift::ProtocolID;
+use h2::SendStream;
 use h2::client::ResponseFuture;
 use h2::client::SendRequest;
+use http::HeaderName;
+use http::HeaderValue;
+use http::Request;
 use http::Uri;
+use rpc_metadata::RpcKind;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
@@ -34,7 +39,10 @@ use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::header::metadata;
 use crate::health::Health;
+use crate::http::framing;
 use crate::http::message;
+use crate::http::stream;
+use crate::http::stream::StreamOpened;
 use crate::io::Failure;
 use crate::io::Remote;
 use crate::io::Watched;
@@ -42,6 +50,9 @@ use crate::response::ResponseHandle;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Spawner;
+
+/// mirrors `kConnectionWindow`
+const CONNECTION_WINDOW: u32 = 10 << 20;
 
 pub(crate) struct ConnectionConfig {
     pub(crate) remote: Remote,
@@ -65,9 +76,23 @@ impl UnaryRequest {
     }
 }
 
+pub(crate) struct StreamRequest {
+    pub(crate) payload: Bytes,
+    pub(crate) protocol: ProtocolID,
+    pub(crate) options: RpcOptions,
+    pub(crate) default_timeout: Option<Duration>,
+    pub(crate) observe: Option<ResponseHandle>,
+    pub(crate) open: oneshot::Sender<Result<StreamOpened, ThriftError>>,
+}
+
+pub(crate) enum Command {
+    Unary(UnaryRequest),
+    Stream(StreamRequest),
+}
+
 #[derive(Clone)]
 pub(crate) struct Connection {
-    requests: mpsc::UnboundedSender<UnaryRequest>,
+    requests: mpsc::UnboundedSender<Command>,
     health: Health,
 }
 
@@ -79,9 +104,9 @@ impl Connection {
         Connection { requests, health }
     }
 
-    pub(crate) fn send(&self, request: UnaryRequest) -> Result<(), ThriftError> {
+    pub(crate) fn send(&self, command: Command) -> Result<(), ThriftError> {
         self.requests
-            .send(request)
+            .send(command)
             .map_err(|_| ThriftError::Transport(TransportError::Closed(CloseCause::TaskExited)))
     }
 
@@ -90,22 +115,33 @@ impl Connection {
     }
 }
 
+fn fail_command(command: Command, error: ThriftError) {
+    match command {
+        Command::Unary(request) => {
+            let _ = request.reply.send(Err(error));
+        }
+        Command::Stream(request) => {
+            let _ = request.open.send(Err(error));
+        }
+    }
+}
+
 async fn fail_everything(
     error: ThriftError,
-    first: UnaryRequest,
-    mut requests: mpsc::UnboundedReceiver<UnaryRequest>,
+    first: Command,
+    mut requests: mpsc::UnboundedReceiver<Command>,
     health: Health,
 ) {
     health.spend();
-    let _ = first.reply.send(Err(error.clone()));
-    while let Some(request) = requests.recv().await {
-        let _ = request.reply.send(Err(error.clone()));
+    fail_command(first, error.clone());
+    while let Some(command) = requests.recv().await {
+        fail_command(command, error.clone());
     }
 }
 
 async fn drive(
     config: Arc<ConnectionConfig>,
-    mut requests: mpsc::UnboundedReceiver<UnaryRequest>,
+    mut requests: mpsc::UnboundedReceiver<Command>,
     health: Health,
 ) {
     let Some(first) = requests.recv().await else {
@@ -120,7 +156,11 @@ async fn drive(
 
     let failure = Failure::default();
     let stream = Watched::new(stream, failure.clone());
-    let (sender, connection) = match h2::client::handshake(stream).await {
+    let (sender, connection) = match h2::client::Builder::new()
+        .initial_connection_window_size(CONNECTION_WINDOW)
+        .handshake(stream)
+        .await
+    {
         Ok(pair) => pair,
         Err(error) => {
             return fail_everything(
@@ -175,6 +215,32 @@ fn dispatch(
     sender: &mut SendRequest<Bytes>,
     config: &Arc<ConnectionConfig>,
     failure: &Failure,
+    command: Command,
+) {
+    match command {
+        Command::Unary(request) => dispatch_unary(sender, config, failure, request),
+        Command::Stream(request) => dispatch_stream(sender, config, failure, request),
+    }
+}
+
+fn send(
+    sender: &mut SendRequest<Bytes>,
+    failure: &Failure,
+    request: Request<()>,
+    payload: Bytes,
+) -> Result<(ResponseFuture, SendStream<Bytes>), ThriftError> {
+    let (response, mut body) = sender
+        .send_request(request, false)
+        .map_err(|error| failed(&error, failure))?;
+    body.send_data(payload, true)
+        .map_err(|error| failed(&error, failure))?;
+    Ok((response, body))
+}
+
+fn dispatch_unary(
+    sender: &mut SendRequest<Bytes>,
+    config: &Arc<ConnectionConfig>,
+    failure: &Failure,
     request: UnaryRequest,
 ) {
     let waited = request.timeout();
@@ -193,14 +259,8 @@ fn dispatch(
         &config.agent,
         &metadata::request_headers(&options),
     )
-    .and_then(|built| {
-        let (response, mut body) = sender
-            .send_request(built, false)
-            .map_err(|error| failed(&error, failure))?;
-        body.send_data(payload, true)
-            .map_err(|error| failed(&error, failure))?;
-        Ok(response)
-    });
+    .and_then(|built| send(sender, failure, built, payload))
+    .map(|(response, _)| response);
 
     let response = match built {
         Ok(response) => response,
@@ -223,6 +283,54 @@ fn dispatch(
         };
         let _ = reply.send(answer);
     });
+}
+
+fn dispatch_stream(
+    sender: &mut SendRequest<Bytes>,
+    config: &Arc<ConnectionConfig>,
+    failure: &Failure,
+    request: StreamRequest,
+) {
+    let StreamRequest {
+        payload,
+        protocol,
+        options,
+        default_timeout,
+        observe,
+        open,
+    } = request;
+
+    let sent = message::request(
+        &config.uri,
+        protocol,
+        &config.agent,
+        &metadata::request_headers(&options),
+    )
+    .and_then(|mut built| {
+        built.headers_mut().insert(
+            HeaderName::from_static(framing::RPCKIND_HEADER),
+            HeaderValue::from(RpcKind::SINGLE_REQUEST_STREAMING_RESPONSE.0),
+        );
+        send(sender, failure, built, payload)
+    });
+
+    match sent {
+        Ok((response, body)) => {
+            runtime::spawn(stream::receive(stream::Call {
+                response,
+                body,
+                failure: failure.clone(),
+                protocol,
+                timeout: options.timeout.or(default_timeout),
+                options,
+                observe,
+                open,
+            }));
+        }
+        Err(error) => {
+            let _ = open.send(Err(error));
+        }
+    }
 }
 
 async fn exchange(
@@ -253,7 +361,7 @@ async fn exchange(
     Ok(answer)
 }
 
-fn failed(error: &h2::Error, failure: &Failure) -> ThriftError {
+pub(crate) fn failed(error: &h2::Error, failure: &Failure) -> ThriftError {
     ThriftError::Transport(match failure.kept() {
         Some(cause) if error.is_io() => TransportError::Closed(cause),
         _ => TransportError::Http2(http2_error(error)),

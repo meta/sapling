@@ -100,6 +100,14 @@ pub enum TransportError {
     #[cfg(feature = "http")]
     #[error("HTTP response error status, {status}, {reason}")]
     HttpErrorStatus { status: u16, reason: &'static str },
+    /// mirrors `TTransportException::CORRUPTED_DATA`
+    #[cfg(feature = "http")]
+    #[error("{0}")]
+    CorruptedStream(CorruptedStream),
+    /// mirrors `HTTPStreamCallback.cpp:117-123`
+    #[cfg(feature = "http")]
+    #[error("Stream response ended before the stream did")]
+    StreamEndedEarly,
     /// Verbatim `TTransportException(TIMED_OUT)::what()` mirroring C++. The
     /// duration is left out to keep the string byte-identical. Note that C++
     /// prints it twice because `folly::exception_wrapper::what()` prepends the
@@ -280,6 +288,29 @@ impl fmt::Display for Http2Code {
             Http2Code::InadequateSecurity => "security properties do not meet minimum requirements",
             Http2Code::Http11Required => "endpoint requires HTTP/1.1",
             Http2Code::Unknown(_) => "unknown reason",
+        })
+    }
+}
+
+#[cfg(feature = "http")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CorruptedStream {
+    EmptyFrame,
+    NoFirstResponse,
+    UnexpectedFrame,
+    UnknownFrame,
+}
+
+/// mirrors `HTTPStreamFraming.cpp:96-97` and `HTTPStreamCallback.cpp:186,196,320`
+#[cfg(feature = "http")]
+impl fmt::Display for CorruptedStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            CorruptedStream::EmptyFrame => "Empty stream frame",
+            CorruptedStream::NoFirstResponse => "Stream response without a first response",
+            CorruptedStream::UnexpectedFrame => "Unexpected stream frame",
+            CorruptedStream::UnknownFrame => "Unknown stream frame",
         })
     }
 }
@@ -661,7 +692,9 @@ impl RetryableError for TransportError {
             #[cfg(feature = "http")]
             TransportError::Http2(_)
             | TransportError::EmptyHttpResponse { .. }
-            | TransportError::HttpErrorStatus { .. } => Retry::Immediately,
+            | TransportError::HttpErrorStatus { .. }
+            | TransportError::CorruptedStream(_)
+            | TransportError::StreamEndedEarly => Retry::Immediately,
             TransportError::ConnectTimeout { after, .. } => {
                 Retry::MaybeTransient(Transience::ConnectTimeout(*after))
             }

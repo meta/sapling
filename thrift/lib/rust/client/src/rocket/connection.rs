@@ -149,7 +149,7 @@ pub(crate) enum StreamChunk {
 }
 
 impl StreamChunk {
-    fn application(protocol: ProtocolID, exception: &ApplicationException) -> Self {
+    pub(crate) fn application(protocol: ProtocolID, exception: &ApplicationException) -> Self {
         StreamChunk::ApplicationEx(envelope::encode_application_exception(protocol, exception))
     }
 }
@@ -413,11 +413,7 @@ struct BidiState {
     chunks_receiver: Option<mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>>,
     credits: mpsc::UnboundedSender<u32>,
     credits_receiver: Option<mpsc::UnboundedReceiver<u32>>,
-    chunk_buffer_size: i32,
-    replenish_threshold: i32,
-    credit: i32,
-    payload_bytes: usize,
-    memory: Option<MemoryCredits>,
+    replenish: Replenish,
     sink_open: bool,
     compression: Option<Negotiated>,
 }
@@ -634,15 +630,63 @@ impl MemoryCredits {
     }
 }
 
+pub(crate) struct Replenish {
+    chunk_buffer_size: i32,
+    threshold: i32,
+    credit: i32,
+    payload_bytes: usize,
+    memory: Option<MemoryCredits>,
+}
+
+impl Replenish {
+    pub(crate) fn new(
+        chunk_buffer_size: i32,
+        replenish_threshold: i32,
+        memory_buffer: Option<MemoryBuffer>,
+    ) -> Self {
+        Replenish {
+            chunk_buffer_size,
+            threshold: replenish_threshold,
+            credit: chunk_buffer_size,
+            payload_bytes: 0,
+            memory: memory_buffer.map(|buffer| MemoryCredits::new(buffer, chunk_buffer_size)),
+        }
+    }
+
+    pub(crate) fn unbuffered(&self) -> bool {
+        self.chunk_buffer_size == 0
+    }
+
+    pub(crate) fn arrived(&mut self, chunk: &Result<StreamChunk, ThriftError>) {
+        if let Some(memory) = &mut self.memory {
+            memory.arrived(chunk_bytes(chunk));
+        }
+    }
+
+    pub(crate) fn consumed(&mut self, bytes: usize) -> Option<u32> {
+        if let Some(memory) = &mut self.memory {
+            return memory.consumed(bytes);
+        }
+        self.credit -= 1;
+        self.payload_bytes += bytes;
+        let below_threshold = self.credit <= self.chunk_buffer_size - self.threshold;
+        if below_threshold || self.payload_bytes >= REQUEST_CREDIT_PAYLOAD_SIZE {
+            let replenish = self.chunk_buffer_size - self.credit;
+            self.credit = self.chunk_buffer_size;
+            self.payload_bytes = 0;
+            if replenish > 0 {
+                return Some(replenish as u32);
+            }
+        }
+        None
+    }
+}
+
 struct StreamState {
     open: Option<oneshot::Sender<Result<StreamOpened, ThriftError>>>,
     chunks: mpsc::UnboundedSender<Result<StreamChunk, ThriftError>>,
     receiver: Option<mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>>,
-    chunk_buffer_size: i32,
-    replenish_threshold: i32,
-    credit: i32,
-    payload_bytes: usize,
-    memory: Option<MemoryCredits>,
+    replenish: Replenish,
     chunk_timeout: Option<Duration>,
     first_chunk_timeout: Option<Duration>,
     first_chunk_seen: bool,
@@ -868,13 +912,11 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                             open: Some(request.open),
                             chunks,
                             receiver: Some(receiver),
-                            chunk_buffer_size: request.chunk_buffer_size,
-                            replenish_threshold: request.replenish_threshold,
-                            credit: request.chunk_buffer_size,
-                            payload_bytes: 0,
-                            memory: request.memory_buffer.map(|buffer| {
-                                MemoryCredits::new(buffer, request.chunk_buffer_size)
-                            }),
+                            replenish: Replenish::new(
+                                request.chunk_buffer_size,
+                                request.replenish_threshold,
+                                request.memory_buffer,
+                            ),
                             chunk_timeout: request.chunk_timeout,
                             first_chunk_timeout: request.first_chunk_timeout,
                             first_chunk_seen: false,
@@ -945,13 +987,11 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                             chunks_receiver: Some(chunks_receiver),
                             credits,
                             credits_receiver: Some(credits_receiver),
-                            chunk_buffer_size: request.chunk_buffer_size,
-                            replenish_threshold: request.replenish_threshold,
-                            credit: request.chunk_buffer_size,
-                            payload_bytes: 0,
-                            memory: request.memory_buffer.map(|buffer| {
-                                MemoryCredits::new(buffer, request.chunk_buffer_size)
-                            }),
+                            replenish: Replenish::new(
+                                request.chunk_buffer_size,
+                                request.replenish_threshold,
+                                request.memory_buffer,
+                            ),
                             sink_open: true,
                             compression: request.compression,
                         }),
@@ -1086,39 +1126,13 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         let Some(request) = self.in_flight.get_mut(&stream) else {
             return;
         };
-        let (credit, payload_bytes, buffer_size, threshold, memory) = match &mut request.outcome {
-            Outcome::Stream(state) => (
-                &mut state.credit,
-                &mut state.payload_bytes,
-                state.chunk_buffer_size,
-                state.replenish_threshold,
-                &mut state.memory,
-            ),
-            Outcome::Bidi(state) => (
-                &mut state.credit,
-                &mut state.payload_bytes,
-                state.chunk_buffer_size,
-                state.replenish_threshold,
-                &mut state.memory,
-            ),
+        let replenish = match &mut request.outcome {
+            Outcome::Stream(state) => &mut state.replenish,
+            Outcome::Bidi(state) => &mut state.replenish,
             _ => return,
         };
-        if let Some(memory) = memory {
-            if let Some(credits) = memory.consumed(bytes) {
-                frame::encode_request_n(self.write.queue(), StreamId(stream), credits);
-            }
-            return;
-        }
-        *credit -= 1;
-        *payload_bytes += bytes;
-        let below_threshold = *credit <= buffer_size - threshold;
-        if below_threshold || *payload_bytes >= REQUEST_CREDIT_PAYLOAD_SIZE {
-            let replenish = buffer_size - *credit;
-            *credit = buffer_size;
-            *payload_bytes = 0;
-            if replenish > 0 {
-                frame::encode_request_n(self.write.queue(), StreamId(stream), replenish as u32);
-            }
+        if let Some(credits) = replenish.consumed(bytes) {
+            frame::encode_request_n(self.write.queue(), StreamId(stream), credits);
         }
     }
 
@@ -1633,7 +1647,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     if state.finished() {
                         return;
                     }
-                } else if state.chunk_buffer_size == 0 {
+                } else if state.replenish.unbuffered() {
                     frame::encode_request_n(self.write.queue(), StreamId(stream), 1);
                 }
             }
@@ -1646,14 +1660,17 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             return;
         };
         if flags.has_next() {
-            let chunk = decode_chunk_metadata(metadata_bytes, binary)
-                .map(|response| chunk_of(&response, assembled, protocol));
+            let chunk = decode_chunk_metadata(metadata_bytes, binary).map(|response| {
+                chunk_of(
+                    &response,
+                    assembled.buffer.freeze().slice(assembled.offset..),
+                    protocol,
+                )
+            });
             // Any exception ends the receiving half, as it does on a plain
             // stream, and a payload with COMPLETE is its last.
             let ends = !matches!(chunk, Ok(StreamChunk::Reply(_))) || flags.has_complete();
-            if let Some(memory) = &mut state.memory {
-                memory.arrived(chunk_bytes(&chunk));
-            }
+            state.replenish.arrived(&chunk);
             if let Some(chunks) = &state.chunks {
                 let _ = chunks.send(chunk);
             }
@@ -1861,7 +1878,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     .receiver
                     .take()
                     .expect("the receiver leaves with the initial response, once");
-                let no_buffer = state.chunk_buffer_size == 0;
+                let no_buffer = state.replenish.unbuffered();
                 let initial = decode_response(metadata_bytes, binary)
                     .map(|response| build_reply(&request, &response, assembled));
                 let rejected = matches!(initial, Ok(Initial::Rejected(_)));
@@ -1902,12 +1919,15 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 debug_assert!(is_chunk);
                 if flags.has_next() {
                     state.first_chunk_seen = true;
-                    let chunk = decode_chunk_metadata(metadata_bytes, binary)
-                        .map(|response| chunk_of(&response, assembled, protocol));
+                    let chunk = decode_chunk_metadata(metadata_bytes, binary).map(|response| {
+                        chunk_of(
+                            &response,
+                            assembled.buffer.freeze().slice(assembled.offset..),
+                            protocol,
+                        )
+                    });
                     let ends = !matches!(chunk, Ok(StreamChunk::Reply(_)));
-                    if let Some(memory) = &mut state.memory {
-                        memory.arrived(chunk_bytes(&chunk));
-                    }
+                    state.replenish.arrived(&chunk);
                     let _ = state.chunks.send(chunk);
                     !ends && !flags.has_complete()
                 } else {
@@ -2249,9 +2269,9 @@ fn chunk_bytes(chunk: &Result<StreamChunk, ThriftError>) -> usize {
     }
 }
 
-fn chunk_of(
+pub(crate) fn chunk_of(
     response: &StreamPayloadMetadata,
-    payload: Assembled,
+    payload: Bytes,
     protocol: ProtocolID,
 ) -> StreamChunk {
     let compression = response
@@ -2260,19 +2280,16 @@ fn chunk_of(
     // C++ checks a chunk's checksum while unpacking it, as it does a first
     // response's, and a mismatch ends the stream (`RocketClient.cpp:620-625`).
     if let (None, Some(sent)) = (compression, &response.checksum)
-        && let Some(exception) = checksum::verify(sent, &payload.buffer[payload.offset..])
+        && let Some(exception) = checksum::verify(sent, &payload)
     {
         return StreamChunk::application(protocol, &exception);
     }
-    let body = |chunk: fn(Bytes) -> StreamChunk| {
-        let raw = payload.buffer.freeze().slice(payload.offset..);
-        match compression {
-            Some(algorithm) => compress::decompress(algorithm, raw).map_or_else(
-                |exception| StreamChunk::application(protocol, &exception),
-                chunk,
-            ),
-            None => chunk(raw),
-        }
+    let body = |chunk: fn(Bytes) -> StreamChunk| match compression {
+        Some(algorithm) => compress::decompress(algorithm, payload).map_or_else(
+            |exception| StreamChunk::application(protocol, &exception),
+            chunk,
+        ),
+        None => chunk(payload),
     };
     match metadata::classify_stream(response) {
         metadata::StreamClassified::Reply => body(StreamChunk::Reply),
