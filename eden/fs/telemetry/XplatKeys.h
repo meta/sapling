@@ -173,6 +173,7 @@ inline constexpr std::string_view kIsMemoryPressureKill =
 inline constexpr std::string_view kSystemLogCheckError =
     "system_log_check_error";
 inline constexpr std::string_view kDaemonDowntimeS = "daemon_downtime_s";
+inline constexpr std::string_view kHasLinger = "has_linger";
 
 // --- AccidentalUnmountRecovery ---
 inline constexpr std::string_view kRemountError = "remount_error";
