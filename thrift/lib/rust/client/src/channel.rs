@@ -61,8 +61,6 @@ use crate::http::connection::StreamRequest as HttpStreamRequest;
 #[cfg(feature = "http")]
 use crate::http::connection::UnaryRequest as HttpRequest;
 #[cfg(feature = "http")]
-use crate::http::stream::Control as HttpControl;
-#[cfg(feature = "http")]
 use crate::http::stream::StreamOpened as HttpStreamOpened;
 use crate::interaction::Interaction;
 use crate::rocket::connection::BidiOpened;
@@ -74,13 +72,15 @@ use crate::rocket::connection::RequestMetadata;
 use crate::rocket::connection::SinkFinal;
 use crate::rocket::connection::SinkOpened;
 use crate::rocket::connection::SinkRequest;
-use crate::rocket::connection::StreamChunk;
 use crate::rocket::connection::StreamOpened;
 use crate::rocket::connection::StreamRequest;
 use crate::rocket::connection::UnaryRequest;
 use crate::rocket::metadata;
 use crate::rocket::metadata::RequestSpec;
 use crate::rpc_options::RpcOptions;
+use crate::stream::ChunkStream;
+use crate::stream::Replenish;
+use crate::stream::StreamControl;
 use crate::tls::ClientAuth;
 use crate::tls::HandshakeHandle;
 use crate::tls::HandshakeObservation;
@@ -309,6 +309,15 @@ impl ChannelInner {
         options
     }
 
+    fn replenish(&self, options: &RpcOptions) -> Replenish {
+        let options = options.clone().or(&self.defaults);
+        Replenish::new(
+            options.chunk_buffer_size(),
+            options.replenish_threshold(),
+            options.memory_buffer(),
+        )
+    }
+
     fn call_envelope(request: &Bytes) -> Result<crate::envelope::Envelope, ThriftError> {
         let parsed = envelope::parse(request)?;
         if parsed.message_type != MessageType::Call {
@@ -528,8 +537,6 @@ impl ChannelInner {
                 chunk_timeout: options.chunk_timeout,
                 first_chunk_timeout: options.first_chunk_timeout,
                 chunk_buffer_size: options.chunk_buffer_size(),
-                replenish_threshold: options.replenish_threshold(),
-                memory_buffer: options.memory_buffer(),
                 observe: options.response.clone(),
                 open,
             }))?;
@@ -590,8 +597,6 @@ impl ChannelInner {
                 protocol: self.protocol,
                 first_response_timeout: options.timeout.or(self.recv_timeout),
                 chunk_buffer_size: options.chunk_buffer_size(),
-                replenish_threshold: options.replenish_threshold(),
-                memory_buffer: options.memory_buffer(),
                 compression: compression.clone(),
                 observe: options.response.clone(),
                 open,
@@ -949,7 +954,11 @@ enum StreamOpening {
 }
 
 impl StreamOpening {
-    async fn opened(self, channel: Arc<ChannelInner>) -> Result<(Bytes, ChunkStream), ThriftError> {
+    async fn opened(
+        self,
+        channel: Arc<ChannelInner>,
+        replenish: Replenish,
+    ) -> Result<(Bytes, ChunkStream), ThriftError> {
         let (initial, chunks, control) = match self {
             StreamOpening::Rocket(opening) => {
                 let (connection, opened) = opening.opened().await?;
@@ -976,120 +985,8 @@ impl StreamOpening {
         };
         Ok((
             initial,
-            ChunkStream {
-                chunks,
-                control,
-                live: true,
-                taken: None,
-                _channel: channel,
-            },
+            ChunkStream::new(chunks, control, replenish, channel),
         ))
-    }
-}
-
-enum StreamControl {
-    Rocket {
-        connection: Connection,
-        stream_id: u32,
-    },
-    #[cfg(feature = "http")]
-    Http(mpsc::UnboundedSender<HttpControl>),
-}
-
-impl StreamControl {
-    fn consumed(&self, bytes: usize) {
-        match self {
-            StreamControl::Rocket {
-                connection,
-                stream_id,
-            } => {
-                let _ = connection.send(Command::Consumed {
-                    stream: *stream_id,
-                    bytes,
-                });
-            }
-            #[cfg(feature = "http")]
-            StreamControl::Http(control) => {
-                let _ = control.send(HttpControl::Consumed(bytes));
-            }
-        }
-    }
-
-    fn cancel(&self) {
-        match self {
-            StreamControl::Rocket {
-                connection,
-                stream_id,
-            } => {
-                let _ = connection.send(Command::Cancel(*stream_id));
-            }
-            #[cfg(feature = "http")]
-            StreamControl::Http(control) => {
-                let _ = control.send(HttpControl::Cancel);
-            }
-        }
-    }
-}
-
-// See C++ `ClientBufferedStream.h:243-249`
-struct ChunkStream {
-    chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
-    control: StreamControl,
-    live: bool,
-    taken: Option<usize>,
-    _channel: Arc<ChannelInner>,
-}
-
-impl futures::Stream for ChunkStream {
-    type Item = anyhow::Result<ClientStreamElement<Cursor<Bytes>>>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        // C++ counts a chunk as consumed and asks for more credit only
-        // after the caller asks for the next one. `updateCredits()` runs after
-        // the `co_yield` (`ClientBufferedStream.h:362-364`).
-        if let Some(bytes) = self.taken.take() {
-            self.control.consumed(bytes);
-        }
-        let next = std::task::ready!(self.chunks.poll_recv(cx));
-        let Some(next) = next else {
-            self.live = false;
-            return std::task::Poll::Ready(None);
-        };
-        let (element, bytes) = match next {
-            Ok(StreamChunk::Reply(payload)) => {
-                let bytes = payload.len();
-                (ClientStreamElement::Reply(Cursor::new(payload)), bytes)
-            }
-            Ok(StreamChunk::DeclaredEx(payload)) => {
-                let bytes = payload.len();
-                (ClientStreamElement::DeclaredEx(Cursor::new(payload)), bytes)
-            }
-            Ok(StreamChunk::ApplicationEx(payload)) => {
-                self.live = false;
-                return std::task::Poll::Ready(Some(Ok(ClientStreamElement::ApplicationEx(
-                    Cursor::new(payload),
-                ))));
-            }
-            Err(error) => {
-                self.live = false;
-                return std::task::Poll::Ready(Some(Err(error.into())));
-            }
-        };
-        self.taken = Some(bytes);
-        std::task::Poll::Ready(Some(Ok(element)))
-    }
-}
-
-impl Drop for ChunkStream {
-    fn drop(&mut self) {
-        if self.live {
-            // A stream the caller walked away from is canceled, see
-            // `RocketClient.cpp:1373-1388`
-            self.control.cancel();
-        }
     }
 }
 
@@ -1140,10 +1037,11 @@ impl<I: 'static, K: ChannelKind<I> + 'static> Transport for NativeChannel<I, K> 
         )>,
     > {
         let inner = Arc::clone(&self.inner);
+        let replenish = inner.replenish(&rpc_options);
         let prepared = inner.stream(&request, rpc_options);
         async move {
             // Any interaction has to outlive the stream
-            let (initial, chunks) = prepared?.opened(inner).await?;
+            let (initial, chunks) = prepared?.opened(inner, replenish).await?;
             Ok((
                 Cursor::new(initial),
                 Box::pin(chunks) as BoxStream<'static, _>,
@@ -1209,22 +1107,22 @@ impl<I: 'static, K: ChannelKind<I> + 'static> Transport for NativeChannel<I, K> 
     ) -> BoxFuture<'static, anyhow::Result<BidiReply<Self>>> {
         let inner = Arc::clone(&self.inner);
         let protocol = inner.protocol;
+        let replenish = inner.replenish(&rpc_options);
         let prepared = inner.bidi(&request, rpc_options).map(Opening::from);
         async move {
             let (connection, opened) = prepared?.opened().await?;
             let initial = Cursor::new(opened.initial);
             let stream_id = opened.stream_id;
             let credits = opened.credits;
-            let chunks = ChunkStream {
-                chunks: opened.chunks,
-                control: StreamControl::Rocket {
+            let chunks = ChunkStream::new(
+                opened.chunks,
+                StreamControl::Rocket {
                     connection: connection.clone(),
                     stream_id,
                 },
-                live: true,
-                taken: None,
-                _channel: Arc::clone(&inner),
-            };
+                replenish,
+                Arc::clone(&inner),
+            );
             // C++'s sending half is a `ClientSinkBridge` too (`ClientBiDiBridge.h:187`)
             let unused = UnusedSink {
                 connection: Some(connection),

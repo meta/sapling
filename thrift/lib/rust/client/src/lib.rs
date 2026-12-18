@@ -57,6 +57,7 @@ mod retry;
 mod rocket;
 mod rpc_options;
 mod runtime;
+mod stream;
 mod tls;
 mod wire;
 

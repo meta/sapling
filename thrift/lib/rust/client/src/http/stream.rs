@@ -32,7 +32,6 @@ use rpc_metadata::StreamPayloadMetadata;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use crate::error::ChunkDeadline;
 use crate::error::CorruptedStream;
 use crate::error::ThriftError;
 use crate::error::TransportError;
@@ -43,15 +42,15 @@ use crate::http::framing::FrameType;
 use crate::http::message;
 use crate::io::Failure;
 use crate::response::ResponseHandle;
-use crate::rocket::connection::Replenish;
-use crate::rocket::connection::StreamChunk;
-use crate::rocket::connection::chunk_of;
 use crate::rocket::metadata;
 use crate::rocket::metadata::StreamClassified;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
+use crate::stream::ChunkClock;
+use crate::stream::StreamChunk;
+use crate::stream::chunk_of;
 
 /// mirrors `kResponseEndTimeout`
 const RESPONSE_END_TIMEOUT: Duration = Duration::from_secs(1);
@@ -64,7 +63,7 @@ pub(crate) struct StreamOpened {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Control {
-    Consumed(usize),
+    RequestN(u32),
     Cancel,
 }
 
@@ -131,11 +130,7 @@ struct Receiver {
     pending: VecDeque<Frame>,
     chunks: Option<mpsc::UnboundedSender<Result<StreamChunk, ThriftError>>>,
     control: Option<mpsc::UnboundedReceiver<Control>>,
-    credits: i64,
-    replenish: Replenish,
-    chunk_timeout: Option<Duration>,
-    first_chunk_timeout: Option<Duration>,
-    next: ChunkDeadline,
+    clock: ChunkClock,
     timer: Pin<Box<Sleep>>,
     armed: Option<Timer>,
 }
@@ -170,15 +165,11 @@ pub(crate) async fn receive(call: Call) {
         pending: VecDeque::new(),
         chunks: Some(chunks),
         control: Some(control),
-        credits: i64::from(options.chunk_buffer_size().max(0)),
-        replenish: Replenish::new(
+        clock: ChunkClock::new(
             options.chunk_buffer_size(),
-            options.replenish_threshold(),
-            options.memory_buffer(),
+            options.chunk_timeout,
+            options.first_chunk_timeout,
         ),
-        chunk_timeout: options.chunk_timeout,
-        first_chunk_timeout: options.first_chunk_timeout.or(options.chunk_timeout),
-        next: ChunkDeadline::FirstChunk,
         timer: Box::pin(runtime::sleep(Duration::ZERO)),
         armed: None,
     };
@@ -338,11 +329,9 @@ impl Receiver {
 
     fn on_control(&mut self, control: Option<Control>) {
         match control {
-            Some(Control::Consumed(bytes)) => {
-                if let Some(credits) = self.replenish.consumed(bytes) {
-                    self.credits += i64::from(credits);
-                    self.deliver();
-                }
+            Some(Control::RequestN(credits)) => {
+                self.clock.granted(credits);
+                self.deliver();
             }
             Some(Control::Cancel) => self.cancel(),
             None => {
@@ -415,12 +404,6 @@ impl Receiver {
             self.end(Ending::Reset);
             return false;
         }
-        // A stream with no buffer takes its one chunk as it opens, as Rocket
-        // does; C++ asks for it once the caller reads
-        // (`ClientBufferedStream.h:256-259`).
-        if self.replenish.unbuffered() {
-            self.credits += 1;
-        }
         self.update_chunk_timeout(Progress::Other);
         true
     }
@@ -443,7 +426,7 @@ impl Receiver {
             && self
                 .pending
                 .front()
-                .is_some_and(|frame| frame.kind != FrameType::Payload || self.credits > 0)
+                .is_some_and(|frame| frame.kind != FrameType::Payload || self.clock.has_credit())
         {
             if let Some(frame) = self.pending.pop_front() {
                 self.dispatch(frame);
@@ -458,10 +441,8 @@ impl Receiver {
             FrameType::Payload => match framing::decode_payload(frame.body) {
                 Ok((metadata, payload)) => {
                     let chunk = Ok(chunk_of(&unverified(metadata), payload, self.protocol));
-                    self.credits -= 1;
-                    self.next = ChunkDeadline::Chunk;
+                    self.clock.item();
                     self.update_chunk_timeout(Progress::Item);
-                    self.replenish.arrived(&chunk);
                     self.send(chunk);
                 }
                 Err(error) => self.fail(error, Ending::Reset),
@@ -512,18 +493,11 @@ impl Receiver {
         }
     }
 
-    fn chunk_deadline(&self) -> Option<Duration> {
-        match self.next {
-            ChunkDeadline::FirstChunk => self.first_chunk_timeout,
-            ChunkDeadline::Chunk => self.chunk_timeout,
-        }
-    }
-
     /// `updateChunkTimeout`
     fn update_chunk_timeout(&mut self, progress: Progress) {
         let open = matches!(self.phase, Phase::Streaming | Phase::Closing);
-        match self.chunk_deadline() {
-            Some(timeout) if open && self.credits > 0 => {
+        match self.clock.armed() {
+            Some(timeout) if open => {
                 if progress == Progress::Item || self.armed != Some(Timer::Chunk) {
                     self.arm(Timer::Chunk, timeout);
                 }
@@ -538,18 +512,7 @@ impl Receiver {
 
     /// `onChunkTimeout`
     fn on_chunk_timeout(&mut self) {
-        let deadline = if self.next == ChunkDeadline::FirstChunk
-            && self.first_chunk_timeout != self.chunk_timeout
-        {
-            ChunkDeadline::FirstChunk
-        } else {
-            ChunkDeadline::Chunk
-        };
-        let after = self.chunk_deadline().unwrap_or_default();
-        self.fail(
-            ThriftError::Transport(TransportError::StreamTimeout { deadline, after }),
-            Ending::Reset,
-        );
+        self.fail(ThriftError::Transport(self.clock.expired()), Ending::Reset);
     }
 
     /// `fail`
