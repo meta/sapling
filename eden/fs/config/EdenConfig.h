@@ -2299,6 +2299,12 @@ class EdenConfig : private ConfigSettingManager {
 
   // [cas]
 
+  /** Allow an embedded CAS client when local CASd is unavailable. */
+  ConfigSetting<bool> casUseEmbeddedFallback{
+      "cas:use-embedded-fallback",
+      true,
+      this};
+
   /**
    * Thread count for Eden's remote CAS fetch pool and each embedded CAS
    * download, large-download and upload pool. Cache lookups stay on the
