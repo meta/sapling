@@ -7,6 +7,7 @@
 
 #include "eden/fs/store/TreeCache.h"
 
+#include <folly/logging/xlog.h>
 #include <chrono>
 
 #include "eden/fs/config/EdenConfig.h"
@@ -74,6 +75,21 @@ TreeCache::TreeCache(std::shared_ptr<ReloadableConfig> config, EdenStatsPtr stat
               return shards > 0 ? shards : 1;
             }()},
         config_{config} {
+  const auto budget = config->getEdenConfig()->inMemoryTreeCacheSize.getValue();
+  const auto slice = budget / getShardCount();
+  if (slice < kTreeCacheLargestTreeBytes) {
+    XLOGF(
+        WARN,
+        "treecache:cache-size {} split across treecache:shards {} leaves {} "
+        "bytes per shard, less than the {} bytes the largest tree fbsource "
+        "admits needs: every insert into such a tree's shard evicts the rest "
+        "of the shard down to its floor, and the tree itself once it leaves "
+        "the floor",
+        budget,
+        getShardCount(),
+        slice,
+        kTreeCacheLargestTreeBytes);
+  }
   registerStats();
 }
 

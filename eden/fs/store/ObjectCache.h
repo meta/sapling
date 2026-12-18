@@ -269,6 +269,10 @@ class ObjectCache : public std::enable_shared_from_this<
    */
   size_t getObjectCount() const;
 
+  size_t getShardCount() const {
+    return shards_.size();
+  }
+
   /**
    * Return information about the current size of the cache and the total number
    * of hits and misses.

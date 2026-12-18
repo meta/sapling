@@ -65,6 +65,24 @@ constexpr RelativePathPiece kStateDirDynamicConfigPath{
  * this class. ConfigurationSettings require a key to identify the setting
  * in configuration files. For example, "core:edenDirectory".
  */
+/**
+ * The tree cache's byte budget is split evenly across its shards. A tree
+ * larger than its shard's slice cannot stay cached: while it is among the few
+ * entries the shard keeps as its floor, every insert into that shard evicts
+ * everything else, and once pushed out of the floor it is re-fetched on the
+ * next lookup. The defaults keep a slice that holds the largest tree fbsource
+ * admits: pushes may not grow a directory past 100,000 entries, and one
+ * already over that may grow to 125,000; at about 171 bytes per entry as
+ * measured on a 79,868-entry directory, budgeted here at 200.
+ */
+constexpr size_t kTreeCacheLargestTreeBytes = 125'000 * 200;
+constexpr size_t kTreeCacheDefaultBytes = 128 * 1024 * 1024;
+constexpr uint64_t kTreeCacheDefaultShards = 4;
+static_assert(
+    kTreeCacheDefaultBytes / kTreeCacheDefaultShards >=
+        kTreeCacheLargestTreeBytes,
+    "a tree at fbsource's directory-size limit must fit one tree cache shard");
+
 class EdenConfig : private ConfigSettingManager {
  public:
   using SourceVector = std::vector<std::shared_ptr<ConfigSource>>;
@@ -2353,13 +2371,15 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
-   * Number of bytes worth of data to keep in memory. The budget must exceed
-   * the largest tree by a comfortable margin, or a repeated walk of a working
-   * set just larger than the budget misses on every lookup.
+   * Number of bytes worth of trees to keep in memory, for the whole daemon
+   * (all mounts share one tree cache), split evenly across treecache:shards.
+   * Each shard's slice must exceed the largest tree by a comfortable margin,
+   * or a repeated walk of a working set just larger than the slice misses on
+   * every lookup.
    */
   ConfigSetting<size_t> inMemoryTreeCacheSize{
       "treecache:cache-size",
-      128 * 1024 * 1024,
+      kTreeCacheDefaultBytes,
       this};
 
   /**
@@ -2373,10 +2393,17 @@ class EdenConfig : private ConfigSettingManager {
 
   /**
    * Number of shards for the tree cache. Higher number means lower lock
-   * contention, but the byte budget and minimum-items floor are split per
-   * shard, so a tree larger than its shard's slice cannot stay cached.
+   * contention, but the byte budget (cache-size, for the whole daemon) and the
+   * minimum-items floor are split evenly across shards. Each shard's slice
+   * must comfortably exceed the largest tree, about 171 bytes per directory
+   * entry with fbsource admitting up to 125,000 entries per directory, or
+   * every insert into that tree's shard evicts the rest of the shard down to
+   * its floor, and the tree itself once it leaves the floor.
    */
-  ConfigSetting<uint64_t> treeCacheShards{"treecache:shards", 1, this};
+  ConfigSetting<uint64_t> treeCacheShards{
+      "treecache:shards",
+      kTreeCacheDefaultShards,
+      this};
 
   /**
    * Whether glob and prefetch requests bypass the in-memory tree cache and

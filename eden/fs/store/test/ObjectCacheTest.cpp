@@ -88,6 +88,52 @@ const auto object11 = std::make_shared<CacheObject>(id11, 11);
  * simple non-interest-handle test cases
  */
 
+// Shards split the byte budget. These pin down how a shard treats an object
+// against its slice of that budget.
+namespace {
+using SimpleCache =
+    ObjectCache<CacheObject, ObjectCacheFlavor::Simple, FakeStats>;
+
+ObjectId objectIdInShard(size_t shards, size_t shard, size_t sequence) {
+  for (size_t n = sequence * shards;; ++n) {
+    char hex[41];
+    snprintf(hex, sizeof(hex), "%040zx", n);
+    auto id = ObjectId::fromHex(hex);
+    if (id.getHashCode() % shards == shard) {
+      return id;
+    }
+  }
+}
+} // namespace
+
+TEST(ObjectCache, objectLargerThanShardSliceIsEvictedByTheNextInsert) {
+  // Two shards of a 20-byte budget: a 10-byte slice and a one-entry floor.
+  auto cache = SimpleCache::create(20, 2, makeRefPtr<EdenStats>(), 2);
+  auto big = std::make_shared<CacheObject>(objectIdInShard(2, 0, 1), 15);
+  cache->insertSimple(big->getObjectId(), big);
+  EXPECT_TRUE(cache->contains(big->getObjectId()));
+
+  // A hit makes it the most recently used; the next insert into its shard
+  // still evicts it, because the shard cannot get under its slice otherwise.
+  EXPECT_EQ(big, cache->getSimple(big->getObjectId()));
+  auto small = std::make_shared<CacheObject>(objectIdInShard(2, 0, 2), 1);
+  cache->insertSimple(small->getObjectId(), small);
+  EXPECT_FALSE(cache->contains(big->getObjectId()));
+  EXPECT_TRUE(cache->contains(small->getObjectId()));
+}
+
+TEST(ObjectCache, objectWithinShardSliceSurvivesInsertsWhileUsed) {
+  auto cache = SimpleCache::create(20, 2, makeRefPtr<EdenStats>(), 2);
+  auto big = std::make_shared<CacheObject>(objectIdInShard(2, 0, 1), 6);
+  cache->insertSimple(big->getObjectId(), big);
+  for (size_t i = 2; i < 40; ++i) {
+    EXPECT_EQ(big, cache->getSimple(big->getObjectId()));
+    auto small = std::make_shared<CacheObject>(objectIdInShard(2, 0, i), 1);
+    cache->insertSimple(small->getObjectId(), small);
+    EXPECT_TRUE(cache->contains(big->getObjectId())) << i;
+  }
+}
+
 TEST(ObjectCache, testSimpleInsert) {
   auto cache =
       ObjectCache<CacheObject, ObjectCacheFlavor::Simple, FakeStats>::create(
