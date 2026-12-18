@@ -19,6 +19,7 @@ from typing import Dict, Iterator, List, Optional, Tuple, Union
 
 if sys.platform != "win32":
     import fcntl
+    import pwd
 
 from eden.fs.cli.util import (
     EdensparseMigrationStep,
@@ -803,6 +804,30 @@ _SYSTEMCTL_START_RETRIES = 2
 _SYSTEMCTL_RECONNECT_TIMEOUT_SECONDS = 30.0
 _SYSTEMCTL_RECONNECT_INTERVAL_SECONDS = 1.0
 
+# logind keeps a user's systemd manager, and the EdenFS unit in it, running
+# after the user's last session ends only when this directory holds a file
+# named after the user.
+_SYSTEMD_LINGER_DIR = Path("/var/lib/systemd/linger")
+
+
+def _user_has_linger() -> Optional[bool]:
+    """Whether logind keeps this user's systemd manager running when the user
+    has no session. Return None when the user name cannot be found or the
+    linger file cannot be checked."""
+    try:
+        username = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return None
+    try:
+        (_SYSTEMD_LINGER_DIR / username).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        # Path.exists() on Python 3.12 raises on this error, which would fail
+        # the start after systemctl already ran.
+        return None
+    return True
+
 
 def _run_systemctl(
     command: List[str], env: Dict[str, str]
@@ -904,6 +929,9 @@ def _systemctl_start_or_reload(
     if action == "start":
         # The number of new starts after a closed D-Bus connection.
         sample_kwargs["retry"] = retries
+    has_linger = _user_has_linger()
+    if has_linger is not None:
+        sample_kwargs["has_linger"] = has_linger
     if result.stderr:
         sample_kwargs["error"] = result.stderr
     if rc != 0:

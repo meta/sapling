@@ -521,6 +521,44 @@ class EdenFSSystemdEnvironmentTest(unittest.TestCase):
         self.assertEqual(sleep.call_count, 30)
         self.assertEqual(instance.log_sample.call_args.kwargs["retry"], 1)
 
+    def test_systemctl_sample_records_whether_the_user_has_linger(self) -> None:
+        canceled = MagicMock(returncode=1, stderr="Job for edenfs@test canceled.\n")
+        user = daemon.pwd.getpwuid(os.getuid()).pw_name
+
+        for has_linger in (True, False):
+            with self.subTest(has_linger=has_linger):
+                with tempfile.TemporaryDirectory() as linger_dir:
+                    if has_linger:
+                        (Path(linger_dir) / user).touch()
+                    with patch.object(daemon, "_SYSTEMD_LINGER_DIR", Path(linger_dir)):
+                        _, _, _, instance = self._systemctl_start_or_reload([canceled])
+
+                self.assertIs(
+                    instance.log_sample.call_args.kwargs["has_linger"], has_linger
+                )
+
+    def test_systemctl_sample_omits_linger_when_the_check_fails(self) -> None:
+        started = MagicMock(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            # A symlink to itself makes the stat fail with ELOOP, which is not
+            # a missing file.
+            loop = Path(temp_dir) / "linger"
+            loop.symlink_to(loop)
+            with patch.object(daemon, "_SYSTEMD_LINGER_DIR", loop):
+                rc, _, _, instance = self._systemctl_start_or_reload([started])
+
+        self.assertEqual(rc, 0)
+        self.assertNotIn("has_linger", instance.log_sample.call_args.kwargs)
+
+    def test_systemctl_sample_omits_linger_for_an_unknown_user(self) -> None:
+        started = MagicMock(returncode=0, stderr="")
+
+        with patch.object(daemon.pwd, "getpwuid", side_effect=KeyError("uid")):
+            _, _, _, instance = self._systemctl_start_or_reload([started])
+
+        self.assertNotIn("has_linger", instance.log_sample.call_args.kwargs)
+
     def _systemctl_start_or_reload(
         self,
         results: List[MagicMock],
