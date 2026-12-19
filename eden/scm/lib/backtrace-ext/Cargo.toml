@@ -15,7 +15,7 @@ exclude = ["BUCK"]
 name = "backtrace_ext"
 
 [dependencies]
-backtrace = "0.3"
+backtrace = "0.3.77"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = ["everything", "std"] }

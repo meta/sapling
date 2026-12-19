@@ -8,5 +8,5 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
-backtrace = "0.3"
+backtrace = "0.3.77"
 cxx = "1.0.194"

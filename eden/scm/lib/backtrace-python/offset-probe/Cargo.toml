@@ -19,7 +19,7 @@ name = "offset_codegen"
 path = "src/bin/offset-codegen.rs"
 
 [dependencies]
-backtrace = "0.3"
+backtrace = "0.3.77"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
 libc = "0.2.191"
 sapling-evalframe-sys = { version = "0.1.0", path = "../evalframe-sys" }
