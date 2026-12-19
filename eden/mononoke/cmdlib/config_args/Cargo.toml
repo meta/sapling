@@ -15,7 +15,7 @@ fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rus
 metaconfig_parser = { version = "0.1.0", path = "../../metaconfig/parser" }
 mononoke_configs = { version = "0.1.0", path = "../../common/mononoke_configs" }
 repos = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/repos" }
-tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
 
 [dev-dependencies]
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }

@@ -18,5 +18,5 @@ arc-swap = { version = "1.9.4", features = ["weak"] }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 paste = "1.0.14"
 thread_local = "1.1.10"
-tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }

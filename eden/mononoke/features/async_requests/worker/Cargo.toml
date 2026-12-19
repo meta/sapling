@@ -26,7 +26,7 @@ mononoke_api = { version = "0.1.0", path = "../../../mononoke_api" }
 mononoke_app = { version = "0.1.0", path = "../../../cmdlib/mononoke_app" }
 requests_table = { version = "0.1.0", path = "../requests_table" }
 sharding_ext = { version = "0.1.0", path = "../../../cmdlib/sharding_ext" }
-tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 worker_lib = { version = "0.1.0", path = "../worker_lib" }
 
