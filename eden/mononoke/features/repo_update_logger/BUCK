@@ -58,6 +58,7 @@ rust_library(
             "//eden/mononoke/common/logger_ext:logger_ext",
             "//eden/mononoke/common/permission_checker:permission_checker",
             "//eden/mononoke/common/rust/artillery_http_ext:artillery_http_ext",
+            "//eden/mononoke/common/rust/justknobs_ext:justknobs",
             "//eden/mononoke/metaconfig:metaconfig_types",
             "//eden/mononoke/mononoke_types:mononoke_types",
             "//eden/mononoke/repo_attributes/bonsai_git_mapping:bonsai_git_mapping",
@@ -76,7 +77,6 @@ rust_library(
             else [
                 "//common/rust/shed/futures_retry:futures_retry",
                 "//eden/mononoke/common/mononoke_macros:mononoke_macros",
-                "//eden/mononoke/common/rust/justknobs_ext:justknobs",
             ]
         )
     ),

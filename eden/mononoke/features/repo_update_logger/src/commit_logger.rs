@@ -6,6 +6,7 @@
  */
 
 use std::collections::BTreeSet;
+use std::fmt::Write;
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
 
@@ -382,6 +383,85 @@ impl Loggable for PlainCommitInfo {
     }
 }
 
+/// `commit.dirs.<changeset id>` = `<dir>|<dir>…`, one annotation per new public commit:
+/// each distinct directory of its changed paths once, sorted, with an empty name for files at
+/// the root. A commit is skipped, without stopping the call, when it changed no files, its
+/// paths were cut at the logging cap, a directory holds '|', or its value would pass one
+/// annotation value. Each logging call writes its commits in order until the next key plus
+/// value would pass the call's budget (`scm/artillery:commit_dirs_bytes_max`, at most
+/// `COMMIT_DIRS_BYTES_CEILING`), leaving out that commit and every later one in the call. A
+/// later call has a fresh budget, so it can write a commit an earlier call left out; logging a
+/// commit again rewrites only its own key.
+const CHANGED_DIRS_KEY: &str = "commit.dirs";
+
+const COMMIT_DIRS_BYTES_CEILING: usize = 65_536;
+
+fn annotate_changed_dirs(
+    ctx: &CoreContext,
+    repo_name: &str,
+    bookmark: Option<(&BookmarkKey, BookmarkKind)>,
+    commit_infos: &[CommitInfo],
+) {
+    if changed_dirs_enabled(repo_name, bookmark) {
+        artillery_http_ext::annotate_keyed(
+            ctx.fb,
+            CHANGED_DIRS_KEY,
+            commit_dirs(commit_infos),
+            budget_within_ceiling(justknobs::get_as(
+                "scm/artillery:commit_dirs_bytes_max",
+                None,
+            )),
+        );
+    }
+}
+
+/// A negative budget writes nothing, and none exceeds `COMMIT_DIRS_BYTES_CEILING`.
+fn budget_within_ceiling(knob: i64) -> usize {
+    usize::try_from(knob).map_or(0, |budget| budget.min(COMMIT_DIRS_BYTES_CEILING))
+}
+
+fn changed_dirs_enabled(repo_name: &str, bookmark: Option<(&BookmarkKey, BookmarkKind)>) -> bool {
+    bookmark.is_some_and(|(_, kind)| kind.is_public())
+        && artillery_http_ext::current_trace_id().is_some()
+        && justknobs::eval("scm/artillery:log_commit_dirs", None, Some(repo_name))
+}
+
+fn commit_dirs(commit_infos: &[CommitInfo]) -> impl Iterator<Item = (String, String)> + '_ {
+    commit_infos.iter().filter_map(|info| {
+        let dirs = changed_dirs(&info.changed_files_info)?;
+        Some((info.changeset_id.to_string(), dirs))
+    })
+}
+
+/// Stops as soon as a directory holds '|' or the value can no longer fit.
+fn changed_dirs(files: &ChangedFilesInfo) -> Option<String> {
+    if files.changed_paths.is_empty()
+        || files.changed_paths.len() as u64 != files.changed_files_count
+    {
+        return None;
+    }
+    let mut dirs = BTreeSet::new();
+    let mut joined_len = 0;
+    let mut path_text = String::new();
+    for path in &files.changed_paths {
+        path_text.clear();
+        write!(path_text, "{path}").ok()?;
+        let dir = path_text.rsplit_once('/').map_or("", |(dir, _)| dir);
+        if dirs.contains(dir) {
+            continue;
+        }
+        if dir.contains('|') {
+            return None;
+        }
+        joined_len += dir.len() + usize::from(!dirs.is_empty());
+        if !artillery_http_ext::annotation_value_fits(joined_len) {
+            return None;
+        }
+        dirs.insert(dir.to_owned());
+    }
+    Some(dirs.into_iter().collect::<Vec<_>>().join("|"))
+}
+
 pub async fn log_new_commits(
     ctx: &CoreContext,
     repo: &(impl RepoIdentityRef + BonsaiGlobalrevMappingRef + CommitGraphRef + RepoConfigRef),
@@ -400,6 +480,7 @@ pub async fn log_new_commits(
     }
 
     annotate_external_ids(ctx, repo.repo_identity().name(), bookmark, &commit_infos);
+    annotate_changed_dirs(ctx, repo.repo_identity().name(), bookmark, &commit_infos);
 
     let received_timestamp = Utc::now();
 
@@ -639,9 +720,11 @@ mod test {
 
     #[cfg(fbcode_build)]
     mod originating_trace {
+        use std::collections::BTreeMap;
         use std::collections::HashMap;
         use std::io::Read;
         use std::io::Write;
+        use std::ops::Range;
         use std::os::unix::net::UnixStream;
 
         use context::SessionContainer;
@@ -857,6 +940,104 @@ mod test {
             )
             .await
         }
+
+        #[mononoke::fbinit_test]
+        async fn every_commit_survives_two_logging_calls_in_one_request(
+            fb: FacebookInit,
+        ) -> Result<()> {
+            const KNOB: &str = "scm/artillery:log_commit_dirs";
+            ffi::use_local_trace_sink();
+            let fixture = Fixture::new(fb).await?;
+            let knobs = JustKnobsInMemory::new(HashMap::from([
+                (KNOB.to_owned(), KnobVal::Bool(false)),
+                (
+                    "scm/artillery:log_land_trace_id".to_owned(),
+                    KnobVal::Bool(true),
+                ),
+            ]))
+            .with_switch(
+                KNOB,
+                fixture.repo.repo_identity().name(),
+                KnobVal::Bool(true),
+            );
+            with_just_knobs_async(
+                knobs,
+                Box::pin(async move {
+                    let (ctx, repo) = (&fixture.ctx, &fixture.repo);
+                    let mut parent = fixture.commit.changeset_id;
+                    let mut commits = Vec::new();
+                    for i in 0..8 {
+                        parent = CreateCommitContext::new(ctx, repo, vec![parent])
+                            .add_file(format!("dir{i}/sub{i}/file.rs").as_str(), "x")
+                            .commit()
+                            .await?;
+                        commits.push(CommitInfo::new(
+                            &parent.load(ctx, &repo.repo_blobstore).await?,
+                            None,
+                        ));
+                    }
+                    let key = BookmarkKey::new("trunk")?;
+                    let bookmark = Some((&key, BookmarkKind::Publishing));
+                    // Logs the call ranges in one fresh trace and returns its `commit.dirs.*`
+                    // annotations by key. The capture drops Artillery's custom-property prefix.
+                    let logged = |budget: Option<i64>, calls: Vec<Range<usize>>| {
+                        let knobs = JustKnobsInMemory::new(
+                            [
+                                Some((KNOB.to_owned(), KnobVal::Bool(true))),
+                                Some(("scm/artillery:log_land_trace_id".to_owned(), KnobVal::Bool(true))),
+                                budget.map(|bytes| ("scm/artillery:commit_dirs_bytes_max".to_owned(), KnobVal::Int(bytes))),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                        );
+                        let commits = &commits;
+                        with_just_knobs_async(
+                            knobs,
+                            Box::pin(async move {
+                                let trace = ffi::fresh_trace();
+                                let trace_id = artillery_http_ext::current_trace_id()
+                                    .expect("fresh trace is active");
+                                for range in calls {
+                                    log_new_commits(ctx, repo, bookmark, commits[range].to_vec()).await;
+                                }
+                                drop(trace);
+                                ffi::custom_annotations(&trace_id, "commit.dirs.")
+                                    .into_iter()
+                                    .map(|annotation| (annotation.key, annotation.value))
+                                    .collect::<BTreeMap<_, _>>()
+                            }),
+                        )
+                    };
+                    let keyed = |range: Range<usize>| -> BTreeMap<String, String> {
+                        range
+                            .map(|i| (format!("commit.dirs.{}", commits[i].changeset_id), format!("dir{i}/sub{i}")))
+                            .collect()
+                    };
+
+                    assert_eq!(
+                        logged(None, vec![0..3, 2..8]).await,
+                        keyed(0..8),
+                        "every commit of both calls survives, once, under its own key"
+                    );
+
+                    let entry = "commit.dirs.".len() + 64 + "dir0/sub0".len();
+                    assert_eq!(
+                        logged(Some(3 * entry as i64), vec![0..5, 2..8]).await,
+                        keyed(0..5),
+                        "each call writes at most its byte budget, in logging order; the second call's first three rewrite their own keys"
+                    );
+                    assert_eq!(
+                        logged(Some(-1), vec![0..4, 4..8]).await,
+                        BTreeMap::new(),
+                        "a negative budget writes nothing and does not panic"
+                    );
+                    assert_eq!(logged(Some(0), vec![0..4, 4..8]).await, BTreeMap::new(), "a zero budget writes nothing");
+                    Ok(())
+                }),
+            )
+            .await
+        }
     }
 
     #[mononoke::fbinit_test]
@@ -878,6 +1059,171 @@ mod test {
             PlainCommitInfo::new(&ctx, &repo, Utc::now(), None, commit_info).await?;
         assert_eq!(plain_commit_info.author, author);
 
+        Ok(())
+    }
+
+    fn changed_files(count: u64, paths: &[&str]) -> ChangedFilesInfo {
+        ChangedFilesInfo {
+            changed_files_count: count,
+            changed_files_size: 0,
+            changed_paths: paths
+                .iter()
+                .map(|p| NonRootMPath::new(p).expect("valid path"))
+                .collect(),
+        }
+    }
+
+    #[mononoke::test]
+    fn changed_dirs_from_changed_files() {
+        let dirs = |count, paths: &[&str]| changed_dirs(&changed_files(count, paths));
+        assert_eq!(
+            dirs(
+                4,
+                &["fbcode/a/x.rs", "fbcode/a/y.rs", "fbcode/b/z.rs", "README"]
+            ),
+            Some("|fbcode/a|fbcode/b".to_owned()),
+            "sorted, each directory once, and an empty name for a file at the root"
+        );
+        assert_eq!(
+            dirs(2, &["README", "LICENSE"]),
+            Some(String::new()),
+            "root-only is an empty name, unlike a commit with no annotation"
+        );
+        assert_eq!(
+            dirs(1, &["a:b,c/d/x.rs"]),
+            Some("a:b,c/d".to_owned()),
+            "':' and ',' are kept"
+        );
+        assert_eq!(
+            dirs(1, &["café/ü/x.rs"]),
+            Some("café/ü".to_owned()),
+            "non-ASCII is kept"
+        );
+        assert_eq!(
+            dirs(2, &["a|b/x.rs", "c/y.rs"]),
+            None,
+            "'|' separates directories"
+        );
+        assert_eq!(
+            dirs(12_000, &["fbcode/a/x.rs"]),
+            None,
+            "paths cut at the logging cap give no directories"
+        );
+        assert_eq!(
+            dirs(0, &[]),
+            None,
+            "no changed files gives no directories, so '' only ever means files at the root"
+        );
+
+        let dir = |tail: usize| {
+            format!(
+                "{}/{}/{}",
+                "a".repeat(250),
+                "b".repeat(250),
+                "c".repeat(tail)
+            )
+        };
+        let (kept, dropped) = (dir(10), dir(11));
+        assert_eq!(kept.len(), 512);
+        assert_eq!(
+            dirs(1, &[format!("{kept}/x.rs").as_str()]),
+            Some(kept.clone()),
+            "a 512-byte value is kept"
+        );
+        assert_eq!(
+            dirs(1, &[format!("{dropped}/x.rs").as_str()]),
+            None,
+            "a 513-byte value stops"
+        );
+    }
+
+    #[mononoke::test]
+    fn budgets_stay_within_the_ceiling() {
+        assert_eq!(
+            budget_within_ceiling(-1),
+            0,
+            "a negative budget writes nothing"
+        );
+        assert_eq!(budget_within_ceiling(0), 0);
+        assert_eq!(budget_within_ceiling(8_192), 8_192);
+        assert_eq!(
+            budget_within_ceiling(i64::MAX),
+            COMMIT_DIRS_BYTES_CEILING,
+            "a huge budget stops at the ceiling"
+        );
+    }
+
+    #[mononoke::test]
+    fn commit_dirs_from_commit_infos() {
+        let commit = |n: u8, files: ChangedFilesInfo| CommitInfo {
+            changeset_id: ChangesetId::from_bytes([n; 32]).expect("32 bytes is a changeset id"),
+            changeset_author: "author".to_owned(),
+            bubble_id: None,
+            diff_id: None,
+            changed_files_info: files,
+            external_id: None,
+        };
+        let commits = vec![
+            commit(1, changed_files(2, &["fbcode/a/x.rs", "xplat/y.js"])),
+            commit(2, changed_files(0, &[])),
+            commit(3, changed_files(1, &["README"])),
+        ];
+        assert_eq!(
+            commit_dirs(&commits).collect::<Vec<_>>(),
+            vec![
+                (
+                    commits[0].changeset_id.to_string(),
+                    "fbcode/a|xplat".to_owned()
+                ),
+                (commits[2].changeset_id.to_string(), String::new()),
+            ],
+            "in logging order; a commit with no changed files has no entry"
+        );
+    }
+
+    #[cfg(fbcode_build)]
+    #[mononoke::test]
+    fn changed_dirs_are_enabled_only_for_traced_public_moves_with_the_switch_on() -> Result<()> {
+        use std::collections::HashMap;
+
+        use justknobs::test_helpers::JustKnobsInMemory;
+        use justknobs::test_helpers::KnobVal;
+        use justknobs::test_helpers::with_just_knobs;
+        use test_trace::ffi;
+
+        const KNOB: &str = "scm/artillery:log_commit_dirs";
+        let master = BookmarkKey::new("master")?;
+        let public = Some((&master, BookmarkKind::Publishing));
+        let enabled = |on, repo: &str, bookmark| {
+            let knobs =
+                JustKnobsInMemory::new(HashMap::from([(KNOB.to_owned(), KnobVal::Bool(false))]))
+                    .with_switch(KNOB, "fbsource", KnobVal::Bool(on));
+            with_just_knobs(knobs, || changed_dirs_enabled(repo, bookmark))
+        };
+
+        assert!(!enabled(true, "fbsource", public), "untraced");
+
+        ffi::use_local_trace_sink();
+        let _trace = ffi::fresh_trace();
+        assert!(!enabled(false, "fbsource", public), "switch off");
+        assert!(
+            !enabled(true, "www", public),
+            "another repository falls to the false default"
+        );
+        assert!(!enabled(true, "fbsource", None), "no bookmark move");
+        assert!(
+            !enabled(true, "fbsource", Some((&master, BookmarkKind::Scratch))),
+            "scratch"
+        );
+        assert!(
+            enabled(
+                true,
+                "fbsource",
+                Some((&master, BookmarkKind::PullDefaultPublishing))
+            ),
+            "a pull-default publishing move is public"
+        );
+        assert!(enabled(true, "fbsource", public));
         Ok(())
     }
 }

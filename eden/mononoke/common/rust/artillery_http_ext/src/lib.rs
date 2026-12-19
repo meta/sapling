@@ -76,6 +76,42 @@ pub fn annotate_packed(fb: FacebookInit, key: &str, entries: &[(String, String)]
     annotate_request_block(fb, &packed_annotations(key, entries));
 }
 
+/// Writes each `(id, value)` as its own annotation, `key.<id>` = `value`, in order. A value
+/// longer than one annotation value is skipped and the call goes on. The budget counts each
+/// written key, as formatted, plus its value: the call stops at the first entry that would
+/// pass it, after pulling that one entry and no more. Writing an id again replaces only its
+/// own key, so ids written by other calls stay.
+pub fn annotate_keyed(
+    fb: FacebookInit,
+    key: &str,
+    entries: impl IntoIterator<Item = (String, String)>,
+    budget: usize,
+) {
+    annotate_request_block(fb, &keyed_annotations(key, entries, budget));
+}
+
+/// Whether a value of `len` bytes fits one annotation value.
+pub fn annotation_value_fits(len: usize) -> bool {
+    len <= ANNOTATION_VALUE_LIMIT
+}
+
+fn keyed_annotations(
+    key: &str,
+    entries: impl IntoIterator<Item = (String, String)>,
+    budget: usize,
+) -> Vec<(String, String)> {
+    let mut used = 0;
+    entries
+        .into_iter()
+        .filter(|(_, value)| annotation_value_fits(value.len()))
+        .map(|(id, value)| (format!("{key}.{id}"), value))
+        .take_while(|(key, value)| {
+            used += key.len() + value.len();
+            used <= budget
+        })
+        .collect()
+}
+
 fn packed_annotations(key: &str, entries: &[(String, String)]) -> Vec<(String, String)> {
     entries
         .iter()
@@ -344,6 +380,40 @@ mod tests {
             unpacked(&annotations),
             hundred,
             "every commit appears once, whole, in landed order"
+        );
+    }
+
+    #[mononoke::test]
+    fn each_id_is_its_own_key_within_the_budget() {
+        let entry = "k.".len() + 64 + 40;
+        let oversize = ("o".repeat(64), "v".repeat(513));
+        let mut pulled = 0;
+        let annotations = keyed_annotations(
+            "k",
+            std::iter::once(oversize)
+                .chain(commits(10))
+                .inspect(|_| pulled += 1),
+            3 * entry,
+        );
+        assert_eq!(
+            annotations,
+            commits(3)
+                .into_iter()
+                .map(|(id, value)| (format!("k.{id}"), value))
+                .collect::<Vec<_>>(),
+            "one key per id, in order, within the budget; a value past 512 bytes is left out"
+        );
+        assert_eq!(
+            pulled, 5,
+            "one entry is pulled past those that fit, and no more"
+        );
+        assert!(annotation_value_fits(512));
+        assert!(!annotation_value_fits(513));
+
+        assert_eq!(
+            keyed_annotations("k", commits(10), 3 * entry - 1).len(),
+            2,
+            "a budget one byte short of three entries keeps two"
         );
     }
 
