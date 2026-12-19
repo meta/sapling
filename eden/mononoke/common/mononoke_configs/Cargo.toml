@@ -23,7 +23,7 @@ regex = "1.13.2"
 repos = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/repos" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 proptest = "1.12.0"

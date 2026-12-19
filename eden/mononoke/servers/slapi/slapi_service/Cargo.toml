@@ -80,7 +80,7 @@ time_ext = { version = "0.1.0", git = "https://github.com/facebookexperimental/r
 time_window_counter = { version = "0.1.0", path = "../../../common/time_window_counter" }
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
 tokio-util = { version = "0.7.20", features = ["full"] }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 vec1 = { version = "1.12.1", features = ["serde"] }
 
 [dev-dependencies]

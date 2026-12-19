@@ -13,7 +13,7 @@ edenfs-error = { version = "0.1.0", path = "../edenfs-error" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 stack-config = { version = "0.1.0", path = "../stack-config" }
 toml = { version = "1.2.1", features = ["preserve_order"] }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "procutil"
 
 [dependencies]
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"

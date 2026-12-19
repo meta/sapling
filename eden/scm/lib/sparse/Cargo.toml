@@ -23,7 +23,7 @@ sapling-rewrite-macros = { version = "0.2.0", path = "../util/rewrite-macros" }
 sapling-types = { version = "0.1.0", path = "../types" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"], optional = true }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }

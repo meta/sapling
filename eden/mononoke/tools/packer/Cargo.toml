@@ -24,7 +24,7 @@ rand = "0.10.3"
 regex = "1.13.2"
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }

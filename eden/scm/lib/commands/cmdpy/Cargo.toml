@@ -27,7 +27,7 @@ sapling-context = { version = "0.1.0", path = "../../context" }
 sapling-cpython-ext = { version = "0.1.0", path = "../../cpython-ext" }
 sapling-factory = { version = "0.1.0", path = "../../util/factory" }
 sapling-hook = { version = "0.1.0", path = "../../hook" }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [build-dependencies]
 sapling-python-sysconfig = { version = "0.1.0", path = "../../util/python-sysconfig" }

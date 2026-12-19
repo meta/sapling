@@ -97,7 +97,7 @@ sapling-tracing-sampler = { version = "0.1.0", path = "../tracing-sampler" }
 sapling-version = { version = "0.1.0", path = "../version" }
 sapling-worktree-registry = { version = "0.1.0", path = "../worktree" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 zstd = { version = "0.14.5", features = ["experimental", "zstdmt"] }
 

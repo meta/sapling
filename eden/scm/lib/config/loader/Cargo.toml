@@ -49,7 +49,7 @@ sapling-version = { version = "0.1.0", path = "../../version" }
 serde = { version = "1.0.230", features = ["derive", "rc"], optional = true }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"], optional = true }
 serde_urlencoded = { version = "0.7", optional = true }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 url = "2.5.8"
 
 [dev-dependencies]

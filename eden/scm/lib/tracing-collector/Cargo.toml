@@ -20,7 +20,7 @@ parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde
 sapling-ascii-tree = { version = "0.1.0", path = "../util/ascii-tree" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

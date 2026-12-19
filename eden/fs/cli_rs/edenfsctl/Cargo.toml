@@ -17,7 +17,7 @@ libc = "0.2.191"
 sapling-http-client = { version = "0.1.0", path = "../../../scm/lib/http-client" }
 sapling-testutil = { version = "0.1.0", path = "../../../scm/lib/util/testutil" }
 tempfile = "3.27.0"
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [dev-dependencies]

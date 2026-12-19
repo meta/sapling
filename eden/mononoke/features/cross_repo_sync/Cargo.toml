@@ -68,7 +68,7 @@ tests_utils = { version = "0.1.0", path = "../../tests/utils" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
 topo_sort = { version = "0.1.0", path = "../../common/topo_sort" }
-tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 changesets_creation = { version = "0.1.0", path = "../changesets_creation" }
