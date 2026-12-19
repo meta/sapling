@@ -17,7 +17,7 @@ name = "tracing_sampler"
 sapling-sampling = { version = "0.1.0", path = "../sampling" }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 tracing-serde = "0.2.0"
-tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
+tracing-subscriber = { version = "0.3.24", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

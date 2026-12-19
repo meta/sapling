@@ -16,4 +16,4 @@ name = "tracing_reload"
 [dependencies]
 anyhow = "1.0.105"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
-tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
+tracing-subscriber = { version = "0.3.24", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }

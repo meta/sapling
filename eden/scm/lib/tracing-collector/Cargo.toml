@@ -21,7 +21,7 @@ sapling-ascii-tree = { version = "0.1.0", path = "../util/ascii-tree" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
-tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
+tracing-subscriber = { version = "0.3.24", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = ["everything", "std"] }

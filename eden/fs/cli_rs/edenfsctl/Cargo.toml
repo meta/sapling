@@ -18,7 +18,7 @@ sapling-http-client = { version = "0.1.0", path = "../../../scm/lib/http-client"
 sapling-testutil = { version = "0.1.0", path = "../../../scm/lib/util/testutil" }
 tempfile = "3.27.0"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
-tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
+tracing-subscriber = { version = "0.3.24", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [dev-dependencies]
 base64 = { version = "0.23.1", features = ["alloc"] }
