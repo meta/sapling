@@ -16,7 +16,7 @@ blobstore = { version = "0.1.0", path = "../../blobstore" }
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }
 bytes = { version = "1.12.2", features = ["serde"] }
-bytesize = "2.7.0"
+bytesize = "2.9.0"
 changeset_info = { version = "0.1.0", path = "../../derived_data/changeset_info" }
 clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

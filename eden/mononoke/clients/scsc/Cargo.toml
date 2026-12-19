@@ -15,7 +15,7 @@ async-trait = "0.1.92"
 auto_impl = "1.4.0"
 base_app = { version = "0.1.0", path = "../../cmdlib/base_app" }
 bounded_traversal = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-bytesize = "2.7.0"
+bytesize = "2.9.0"
 chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
 clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 cloned = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
