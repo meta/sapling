@@ -5,6 +5,7 @@
 
 include(FindPkgConfig)
 include(FBFetchFromManifest)
+fb_fetch_as_of_head()
 
 set(CMAKE_THREAD_PREFER_PTHREAD ON)
 set(THREADS_PREFER_PTHREAD_FLAG ON)

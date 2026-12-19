@@ -69,8 +69,11 @@ Node and Yarn for the ISL web UI.
 
 EdenFS builds on Linux with CMake 3.28 or newer, Ninja, Rust and GCC 14 or
 newer. The build fetches folly, fbthrift and the rest of EdenFS's C++
-dependencies when they aren't installed. On Ubuntu 24.04, install the
-libraries it doesn't fetch with:
+dependencies when they aren't installed. CMake fetches Meta libraries as of
+the Sapling commit time. Source archives use the shipped pins where available.
+Pass `-DFB_FETCH_AS_OF=OFF` to use those pins in a checkout too.
+
+On Ubuntu 24.04, install the remaining libraries with `apt-get`.
 
 ```
 sudo apt-get install -y libclang-dev libcurl4-openssl-dev libevent-dev libgflags-dev libre2-dev libsodium-dev libssl-dev libxxhash-dev libzstd-dev ninja-build pkg-config zlib1g-dev
