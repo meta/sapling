@@ -38,7 +38,7 @@ mononoke_api = { version = "0.1.0", path = "../../../../mononoke_api" }
 mononoke_app = { version = "0.1.0", path = "../../../../cmdlib/mononoke_app" }
 mononoke_macros = { version = "0.1.0", path = "../../../../common/mononoke_macros" }
 ods_counters = { version = "0.1.0", path = "../../../../common/ods_counters" }
-openssl = "0.10.80"
+openssl = "0.10.83"
 percent-encoding = "2.1"
 permission_checker = { version = "0.1.0", path = "../../../../common/permission_checker" }
 pin-project = "1.2.0"

@@ -38,7 +38,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 metadata = { version = "0.1.0", path = "../metadata" }
 mime = "0.3.18"
 mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }
-openssl = "0.10.80"
+openssl = "0.10.83"
 percent-encoding = "2.1"
 permission_checker = { version = "0.1.0", path = "../permission_checker" }
 pin-project = "1.2.0"

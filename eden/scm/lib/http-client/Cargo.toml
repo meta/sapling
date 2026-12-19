@@ -25,7 +25,7 @@ futures = { version = "0.3.34", features = ["async-await", "std"], default-featu
 http = "1.6.0"
 lru-cache = "0.1.2"
 maplit = "1.0"
-openssl = "0.10.80"
+openssl = "0.10.83"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 paste = "1.0.14"
 pin-project = "1.2.0"

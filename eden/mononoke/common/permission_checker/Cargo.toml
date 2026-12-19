@@ -18,7 +18,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 hex = { version = "0.4.3", features = ["alloc"] }
 itertools = "0.16.0"
 maplit = "1.0"
-openssl = "0.10.80"
+openssl = "0.10.83"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 sha2 = "0.11.3"

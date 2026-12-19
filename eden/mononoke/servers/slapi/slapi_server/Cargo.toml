@@ -22,7 +22,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 metaconfig_types = { version = "0.1.0", path = "../../../metaconfig/types" }
 mononoke_api = { version = "0.1.0", path = "../../../mononoke_api" }
 mononoke_app = { version = "0.1.0", path = "../../../cmdlib/mononoke_app" }
-openssl = "0.10.80"
+openssl = "0.10.83"
 pushrebase_client = { version = "0.1.0", path = "../../../features/pushrebase/pushrebase_client" }
 repo_identity = { version = "0.1.0", path = "../../../repo_attributes/repo_identity" }
 repo_listener = { version = "0.1.0", path = "repo_listener" }
