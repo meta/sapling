@@ -61,6 +61,19 @@ FuseDispatcher::Attr attrForInodeWithCorruptOverlay(
       inode.getStatForCorruptOverlay(), kBrokenInodeCacheSeconds};
 }
 
+// Take the kernel's reference only if the timeout hasn't won. Call this last:
+// once the handler claims the reply, shutdown and takeover wait for it to
+// finish, including any lock waits while dropping local inode pointers.
+fuse_entry_out entryWithFsReference(
+    InodeBase& inode,
+    ObjectFetchContext& context,
+    fuse_entry_out entry) {
+  if (context.claimFsReply(inode.getNodeId().get())) {
+    inode.incFsRefcount();
+  }
+  return entry;
+}
+
 bool isRestrictedTreeStat(const struct stat& st) {
   return S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0;
 }
@@ -276,12 +289,15 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::lookup(
             inode->markGcRef();
             return makeImmediateFutureWith(
                        [&]() { return inode->stat(context); })
-                .thenTry([this, inode](folly::Try<struct stat> maybeStat) {
+                .thenTry([this, inode, context = context.copy()](
+                             folly::Try<struct stat> maybeStat) {
                   if (maybeStat.hasValue()) {
-                    inode->incFsRefcount();
                     const auto& st = maybeStat.value();
-                    return computeEntryParam(
-                        FuseDispatcher::Attr{st, computeTtlForStat(st)});
+                    return entryWithFsReference(
+                        *inode,
+                        *context,
+                        computeEntryParam(
+                            FuseDispatcher::Attr{st, computeTtlForStat(st)}));
                   } else {
                     // The most common case for stat() failing is if this file
                     // is materialized but the data for it in the overlay is
@@ -303,9 +319,11 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::lookup(
                         inode->getNodeId(),
                         inode->getLogPath(),
                         maybeStat.exception().what());
-                    inode->incFsRefcount();
-                    return computeEntryParam(
-                        attrForInodeWithCorruptOverlay(*inode));
+                    return entryWithFsReference(
+                        *inode,
+                        *context,
+                        computeEntryParam(
+                            attrForInodeWithCorruptOverlay(*inode)));
                   }
                 });
           });
@@ -420,9 +438,7 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::create(
         auto child = inode->mknod(childName, mode, 0, InvalidationRequired::No);
         FuseDispatcher::Attr attr{
             child->statNewlyCreated(*context), computeTtl()};
-        // The kernel holds a reference only once the reply reaches it.
-        child->incFsRefcount();
-        return computeEntryParam(attr);
+        return entryWithFsReference(*child, *context, computeEntryParam(attr));
       });
 }
 
@@ -579,9 +595,7 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::mknod(
             inode->mknod(childName, mode, rdev, InvalidationRequired::No);
         FuseDispatcher::Attr attr{
             child->statNewlyCreated(*context), computeTtl()};
-        // The kernel holds a reference only once the reply reaches it.
-        child->incFsRefcount();
-        return computeEntryParam(attr);
+        return entryWithFsReference(*child, *context, computeEntryParam(attr));
       });
 }
 
@@ -598,9 +612,7 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::mkdir(
         auto child = inode->mkdir(childName, mode, InvalidationRequired::No);
         FuseDispatcher::Attr attr{
             child->statNewlyCreated(*context), computeTtl()};
-        // The kernel holds a reference only once the reply reaches it.
-        child->incFsRefcount();
-        return computeEntryParam(attr);
+        return entryWithFsReference(*child, *context, computeEntryParam(attr));
       });
 }
 
@@ -642,9 +654,8 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::symlink(
             inode->symlink(childName, linkContents, InvalidationRequired::No);
         FuseDispatcher::Attr attr{
             symlinkInode->statNewlyCreated(*context), computeTtl()};
-        // The kernel holds a reference only once the reply reaches it.
-        symlinkInode->incFsRefcount();
-        return computeEntryParam(attr);
+        return entryWithFsReference(
+            *symlinkInode, *context, computeEntryParam(attr));
       });
 }
 

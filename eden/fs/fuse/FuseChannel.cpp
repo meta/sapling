@@ -893,14 +893,13 @@ void FuseChannel::replyError(
 void FuseChannel::sendReply(
     const FuseTransport& source,
     const fuse_in_header& request,
-    folly::fbvector<iovec>&& vec) const {
+    const fuse_entry_out& entry,
+    const fuse_open_out& open) const {
   fuse_out_header out{};
   out.unique = request.unique;
-  out.error = 0;
-
-  vec.insert(vec.begin(), make_iovec(out));
-
-  sendRawReply(source, vec.data(), vec.size());
+  std::array<iovec, 3> iov{
+      make_iovec(out), make_iovec(entry), make_iovec(open)};
+  sendRawReply(source, iov.data(), iov.size());
 }
 
 void FuseChannel::sendReply(
@@ -1618,6 +1617,72 @@ void FuseChannel::recordRequestFinish(
   if (traceBus_->hasSubscription()) {
     traceBus_->publish(FuseTraceEvent::finish(requestId, header, result));
   }
+}
+
+void FuseChannel::replyIfClaimedButUnsent(
+    FuseRequestContext& request) noexcept {
+  auto inode = request.unsentClaimedReply();
+  if (!inode) {
+    return;
+  }
+  XLOGF(
+      ERR, "FUSE handler failed after claiming its reply for inode {}", *inode);
+  try {
+    // The kernel never learns the inode, so it will not forget the reference
+    // the handler took for the reply; drop it here.
+    dispatcher_->forget(InodeNumber{*inode}, 1);
+  } catch (...) {
+    XLOGF(
+        ERR,
+        "failed to release FUSE reference for inode {}: {}",
+        *inode,
+        folly::exceptionStr(std::current_exception()));
+  }
+  try {
+    request.replyError(EIO);
+  } catch (...) {
+    XLOGF(
+        DBG3,
+        "failed to reply to FUSE request: {}",
+        folly::exceptionStr(std::current_exception()));
+  }
+}
+
+void FuseChannel::completeRequest(
+    std::shared_ptr<FuseRequestContext> request,
+    uint64_t requestId,
+    const fuse_in_header& header,
+    const folly::Try<folly::Unit>& outcome) {
+  // Initializing thread-local stats can allocate. Accounting must never
+  // prevent the owner from replying and draining the request.
+  try {
+    const auto* handler = lookupFuseHandlerEntry(header.opcode);
+    auto counter = outcome.hasException() ? handler->countFailure
+                                          : handler->countSuccessful;
+    if (counter) {
+      getStats()->increment(counter);
+    }
+  } catch (...) {
+    XLOG(DBG3, "failed to count FUSE request outcome");
+  }
+  if (outcome.hasException()) {
+    try {
+      request->handleError(outcome.exception(), notifier_.get());
+    } catch (...) {
+      XLOGF(
+          DBG3,
+          "failed to handle FUSE error: {}",
+          folly::exceptionStr(std::current_exception()));
+    }
+  }
+  replyIfClaimedButUnsent(*request);
+
+  // Keep the permit through finishRequest(), which can delete the channel.
+  // The losing continuation may retain the request long after the reply.
+  auto permit = request->takeDeferredPermit();
+  auto result = request->getResult();
+  request.reset();
+  finishRequest(requestId, header, result);
 }
 
 void FuseChannel::finishRequest(
@@ -2400,10 +2465,7 @@ void FuseChannel::dispatchRequest(
         const auto now = std::chrono::steady_clock::now();
         recordRequestStart(requestId, header, now);
 
-        // Acquire a RequestPermit before executing the FUSE request. This
-        // function will block if there are too many inflight requests. This
-        // needs to be captured in the ensure block to ensure the permit is
-        // only destroyed after the request has finished
+        // Block until there is capacity and hold the permit until completion.
         auto requestPermit = acquireFsRequestPermit();
 
         // This is a shared_ptr because, due to timeouts, the internal request
@@ -2478,50 +2540,37 @@ void FuseChannel::dispatchRequest(
           // through the folly::Future chain the deferred path needs for its
           // executor hop and timeout. The request permit is released when it
           // goes out of scope below, after the request has finished.
-          try {
-            request->handleResult(
-                std::move(fut).getTry(),
-                notifier_.get(),
-                stats,
-                handlerEntry->countSuccessful,
-                handlerEntry->countFailure);
-          } catch (...) {
-            // Replying failed, typically because the kernel already dropped
-            // an interrupted request. handleResult counted the failure
-            // before it replied; the request must still be accounted for
-            // below so the session can drain.
-            XLOGF(
-                DBG3,
-                "failed to reply to FUSE request: {}",
-                folly::exceptionStr(std::current_exception()));
-          }
-          finishRequest(requestId, headerCopy, request->getResult());
+          completeRequest(
+              std::move(request),
+              requestId,
+              headerCopy,
+              std::move(fut).getTry());
         } else {
           incrementDispatchCounter(
               &FuseStats::dispatchDeferred, handlerEntry->dispatchDeferred);
-          request
-              ->catchErrors(
-                  std::move(fut)
-                      .semi()
-                      .via(threadPool_.get())
-                      .ensure([request] {})
-                      .within(requestTimeout_),
-                  notifier_.get(),
-                  stats.copy(),
-                  handlerEntry->countSuccessful,
-                  handlerEntry->countFailure)
-              .ensure([this,
-                       request,
-                       requestId,
-                       headerCopy,
-                       requestPermit = std::move(requestPermit)]() mutable {
-                // finishRequest() deletes this channel when it completes the
-                // last request of a destroyed session, and the request's
-                // RequestContext records into the channel's ProcessAccessLog
-                // when it is destroyed, so it has to go first.
-                auto result = request->getResult();
-                request.reset();
-                finishRequest(requestId, headerCopy, result);
+          request->setDeferredPermit(std::move(requestPermit));
+          // The handler's actual outcome can arrive after within() timed out.
+          // Only the reply owner may touch the channel: completing the last
+          // request can delete it before the other continuation runs.
+          std::move(fut)
+              .semi()
+              .via(threadPool_.get())
+              .thenTry([this, request, requestId, headerCopy](
+                           folly::Try<folly::Unit>&& outcome) mutable {
+                if (request->handlerClaimedReply()) {
+                  completeRequest(
+                      std::move(request), requestId, headerCopy, outcome);
+                }
+                return folly::makeFuture(std::move(outcome));
+              })
+              .within(requestTimeout_)
+              .thenTryInline([this, request, requestId, headerCopy](
+                                 folly::Try<folly::Unit>&& outcome) mutable {
+                if (!request->handlerClaimedReply() &&
+                    request->claimErrorReply()) {
+                  completeRequest(
+                      std::move(request), requestId, headerCopy, outcome);
+                }
               });
         }
         break;
@@ -3144,19 +3193,9 @@ ImmediateFuture<folly::Unit> FuseChannel::fuseCreate(
           create->flags,
           request.getObjectFetchContext())
       .thenValue([&request](fuse_entry_out entry) {
-        fuse_open_out out = {};
-        out.open_flags |= FOPEN_KEEP_CACHE;
-
-        XLOGF(DBG7, "CREATE fh={} flags={}", out.fh, out.open_flags);
-
-        folly::fbvector<iovec> vec;
-
-        // 3 to avoid realloc when sendReply prepends a header to the iovec
-        vec.reserve(3);
-        vec.push_back(make_iovec(entry));
-        vec.push_back(make_iovec(out));
-
-        request.sendReplyWithInode(entry.nodeid, std::move(vec));
+        fuse_open_out out{};
+        out.open_flags = FOPEN_KEEP_CACHE;
+        request.sendReplyWithInode(entry.nodeid, entry, out);
       });
 }
 

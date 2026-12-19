@@ -351,6 +351,22 @@ class ObjectFetchContext : public RefCounted {
   virtual void setParentDirEntryCounts(DirEntryCounts /* counts */) {}
 
   /**
+   * Claims the reply of the filesystem request this context belongs to. A
+   * handler calls it immediately before taking a filesystem reference on
+   * `inode`, which its reply returns to the client. Returns false if the
+   * request was already answered without that reply, such as after a timeout:
+   * the client never learns the inode, so no reference may be taken. Returns
+   * true again once claimed.
+   *
+   * Claim as late as possible. Once claimed, the timeout can no longer finish
+   * the request. Do not start more asynchronous work or filesystem I/O before
+   * sending the reply.
+   */
+  virtual bool claimFsReply(uint64_t /* inode */) {
+    return true;
+  }
+
+  /**
    * Return a no-op fetch context suitable when no tracking is desired.
    */
   static ObjectFetchContextPtr getNullContext();

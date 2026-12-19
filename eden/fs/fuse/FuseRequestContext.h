@@ -9,6 +9,7 @@
 
 #include <folly/futures/Future.h>
 #include <atomic>
+#include <memory>
 #include <utility>
 
 #include "eden/common/os/ProcessId.h"
@@ -17,11 +18,17 @@
 #include "eden/fs/inodes/RequestContext.h"
 #include "eden/fs/store/ImportPriority.h"
 #include "eden/fs/store/ObjectFetchContext.h"
-#include "eden/fs/telemetry/EdenStats.h"
 #include "eden/fs/utils/FsChannelTypes.h"
+#include "eden/fs/utils/RequestPermitVendor.h"
 
 namespace facebook::eden {
 
+/**
+ * Also records which side answers the FUSE request: its handler, or the
+ * channel with an error when the handler failed or timed out. This lives here
+ * because the dispatcher sees only this context, and a handler that outlives
+ * its timeout still holds it.
+ */
 class FuseObjectFetchContext : public FsObjectFetchContext {
  public:
   FuseObjectFetchContext(ProcessId pid, uint32_t opcode)
@@ -35,9 +42,35 @@ class FuseObjectFetchContext : public FsObjectFetchContext {
     return fuseOpcodeName(opcode_);
   }
 
+  /**
+   * Claims the reply for the request handler. Once claimed, the channel can no
+   * longer answer the request with an error, such as after a timeout. Returns
+   * false if it already did.
+   */
+  bool claimReply();
+
+  // claimReply(), recording the inode the handler then takes a reference on.
+  bool claimFsReply(uint64_t inode) override;
+
+  // The inode of claimFsReply(). Read it only on the handler's side.
+  std::optional<uint64_t> referencedInode() const {
+    return referencedInode_;
+  }
+
+  /** Claims the reply for a channel error; false if the handler claimed it. */
+  bool claimErrorReply();
+
+  bool handlerClaimedReply() const {
+    return replyState_.load(std::memory_order_acquire) == ReplyState::Handler;
+  }
+
  private:
+  enum class ReplyState : uint8_t { Unclaimed, Handler, Error };
+
   ProcessId pid_;
   uint32_t opcode_;
+  std::atomic<ReplyState> replyState_{ReplyState::Unclaimed};
+  std::optional<uint64_t> referencedInode_;
 };
 
 /**
@@ -76,69 +109,22 @@ class FuseRequestContext : public RequestContext {
    */
   const fuse_in_header& getReq() const;
 
-  /**
-   * Count the outcome of a request and reply with the appropriate error if
-   * it failed.
-   */
-  void handleResult(
-      folly::Try<folly::Unit>&& try_,
-      Notifier* FOLLY_NULLABLE notifier,
-      const EdenStatsPtr& stats,
-      StatsGroupBase::Counter FuseStats::* countSuccessful,
-      StatsGroupBase::Counter FuseStats::* countFailure) {
-    if (try_.hasException()) {
-      if (stats && countFailure) {
-        stats->increment(countFailure);
-      }
-      if (auto* futureTimeoutErr =
-              try_.tryGetExceptionObject<folly::FutureTimeout>()) {
-        timeoutErrorHandler(*futureTimeoutErr, notifier);
-      } else if (
-          auto* systemErr = try_.tryGetExceptionObject<std::system_error>()) {
-        systemErrorHandler(*systemErr, notifier);
-      } else if (auto* ex = try_.tryGetExceptionObject<std::exception>()) {
-        genericErrorHandler(*ex, notifier);
-      } else {
-        genericErrorHandler(
-            std::runtime_error{"unknown exception type"}, notifier);
-      }
-    } else {
-      if (stats && countSuccessful) {
-        stats->increment(countSuccessful);
-      }
-    }
+  bool claimErrorReply() {
+    return fuseFetchContext().claimErrorReply();
   }
 
-  /**
-   * Append error handling clauses to a future chain. These clauses result in
-   * reporting a fuse request error back to the kernel.
-   */
-  folly::Future<folly::Unit> catchErrors(
-      folly::Future<folly::Unit>&& fut,
-      Notifier* FOLLY_NULLABLE notifier,
-      EdenStatsPtr stats,
-      StatsGroupBase::Counter FuseStats::* countSuccessful,
-      StatsGroupBase::Counter FuseStats::* countFailure) {
-    return std::move(fut).thenTryInline(
-        [this,
-         notifier,
-         stats = std::move(stats),
-         countSuccessful,
-         countFailure](folly::Try<folly::Unit>&& try_) {
-          handleResult(
-              std::move(try_), notifier, stats, countSuccessful, countFailure);
-        });
+  // Only the reply owner can safely log via the channel.
+  void handleError(
+      const folly::exception_wrapper& error,
+      Notifier* FOLLY_NULLABLE notifier);
+
+  void setDeferredPermit(std::unique_ptr<RequestPermit> permit) {
+    deferredPermit_ = std::move(permit);
   }
 
-  void systemErrorHandler(
-      const std::system_error& err,
-      Notifier* FOLLY_NULLABLE notifier);
-  void genericErrorHandler(
-      const std::exception& err,
-      Notifier* FOLLY_NULLABLE notifier);
-  void timeoutErrorHandler(
-      const folly::FutureTimeout& err,
-      Notifier* FOLLY_NULLABLE notifier);
+  std::unique_ptr<RequestPermit> takeDeferredPermit() {
+    return std::move(deferredPermit_);
+  }
 
   template <typename... T>
   void sendReply(T&&... payload) {
@@ -151,10 +137,10 @@ class FuseRequestContext : public RequestContext {
    * the returned inode. The returned inode value will be logged to make trace
    * logs more useful.
    */
-  template <typename T>
-  void sendReplyWithInode(uint64_t nodeid, T&& reply) {
+  template <typename... T>
+  void sendReplyWithInode(uint64_t nodeid, T&&... payload) {
     channel_->sendReply(
-        source_, stealReqWithResult(nodeid), std::forward<T>(reply));
+        source_, stealReqWithResult(nodeid), std::forward<T>(payload)...);
   }
 
   // Reply with a negative errno value or 0 for success
@@ -163,15 +149,44 @@ class FuseRequestContext : public RequestContext {
   // Complete the request without a FUSE reply payload.
   void replyNone();
 
+  /**
+   * Whichever side sends the reply finishes a deferred request: the handler's
+   * future if this is true, otherwise the reply chain, which sends the
+   * channel's error replies. So a reply the handler claimed before its timeout
+   * fired goes out before the session can complete, and a timeout reply
+   * finishes the request without waiting for a handler that may be stuck.
+   */
+  bool handlerClaimedReply() const {
+    return fuseFetchContext().handlerClaimedReply();
+  }
+
+  /**
+   * Once the handler's future has completed: the inode of a reply the handler
+   * claimed, and took a reference for, but failed before trying to send.
+   */
+  std::optional<uint64_t> unsentClaimedReply() const {
+    return result_.has_value() ? std::nullopt
+                               : fuseFetchContext().referencedInode();
+  }
+
  private:
-  // Returns the header and sets result_ to indicate
-  // that the request has been released.
+  // Claims the reply for the handler, records its result, and returns the
+  // header. Throws if the channel already answered the request.
   fuse_in_header stealReqWithResult(int64_t result);
 
+  FuseObjectFetchContext& fuseFetchContext() const {
+    return static_cast<FuseObjectFetchContext&>(getFsObjectFetchContext());
+  }
+
+  // A losing continuation can retain the request indefinitely. Only the
+  // winning continuation takes this permit, before finishing the request.
+  std::unique_ptr<RequestPermit> deferredPermit_;
   FuseChannel* channel_;
   const FuseTransport& source_;
   const fuse_in_header fuseHeader_;
 
+  // Written only by the side that claimed the reply, which also finishes the
+  // request.
   std::optional<int64_t> result_;
 };
 

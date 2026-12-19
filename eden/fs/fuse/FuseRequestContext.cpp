@@ -49,8 +49,34 @@ FuseRequestContext::FuseRequestContext(
       source_(source),
       fuseHeader_(fuseHeader) {}
 
+bool FuseObjectFetchContext::claimReply() {
+  // A positive lookup claims twice, before it takes the reference and again
+  // when it replies; the load spares the second claim a locked instruction.
+  auto state = replyState_.load(std::memory_order_acquire);
+  if (state == ReplyState::Unclaimed &&
+      replyState_.compare_exchange_strong(
+          state, ReplyState::Handler, std::memory_order_acq_rel)) {
+    return true;
+  }
+  return state == ReplyState::Handler;
+}
+
+bool FuseObjectFetchContext::claimFsReply(uint64_t inode) {
+  if (!claimReply()) {
+    return false;
+  }
+  referencedInode_ = inode;
+  return true;
+}
+
+bool FuseObjectFetchContext::claimErrorReply() {
+  auto state = ReplyState::Unclaimed;
+  return replyState_.compare_exchange_strong(
+      state, ReplyState::Error, std::memory_order_acq_rel);
+}
+
 fuse_in_header FuseRequestContext::stealReqWithResult(int64_t result) {
-  if (result_.has_value()) {
+  if (!fuseFetchContext().claimReply() || result_.has_value()) {
     throw std::runtime_error("req_ has been released");
   }
   result_ = result;
@@ -64,51 +90,46 @@ const fuse_in_header& FuseRequestContext::getReq() const {
   return fuseHeader_;
 }
 
-void FuseRequestContext::systemErrorHandler(
-    const std::system_error& err,
+void FuseRequestContext::handleError(
+    const folly::exception_wrapper& error,
     Notifier* FOLLY_NULLABLE notifier) {
+  const auto* err = error.get_exception<std::exception>();
+  if (!err) {
+    return handleError(std::runtime_error{"unknown exception type"}, notifier);
+  }
   int errnum = EIO;
-  if (isErrnoError(err)) {
-    errnum = err.code().value();
-  }
-  XLOG(DBG5, folly::exceptionStr(err));
-  if (shouldLogFuseError(errnum)) {
-    channel_->getErrorLogger().log(
-        EdenErrorInfo::fuse(
-            ErrorArg::fromExceptionWithoutTrace(err),
-            fuseHeader_.nodeid,
-            channel_->getMountPath())
-            .withErrorCode(errnum));
-  }
-  replyError(errnum);
-  if (notifier) {
-    notifier->showNetworkNotification(err);
-  }
-}
-
-void FuseRequestContext::genericErrorHandler(
-    const std::exception& err,
-    Notifier* FOLLY_NULLABLE notifier) {
-  XLOG(DBG5, folly::exceptionStr(err));
-  channel_->getErrorLogger().log(
-      EdenErrorInfo::fuse(
-          ErrorArg::fromExceptionWithoutTrace(err),
+  if (error.is_compatible_with<folly::FutureTimeout>()) {
+    errnum = ETIMEDOUT;
+    XLOGF_EVERY_MS(
+        WARN, 1000, "FUSE request timed out: {}", folly::exceptionStr(*err));
+  } else {
+    XLOG(DBG5, folly::exceptionStr(*err));
+    const auto* systemErr = error.get_exception<std::system_error>();
+    if (systemErr && isErrnoError(*systemErr)) {
+      errnum = systemErr->code().value();
+    }
+    if (shouldLogFuseError(errnum)) {
+      auto info = EdenErrorInfo::fuse(
+          ErrorArg::fromExceptionWithoutTrace(*err),
           fuseHeader_.nodeid,
-          channel_->getMountPath()));
-  replyError(EIO);
-  if (notifier) {
-    notifier->showNetworkNotification(err);
+          channel_->getMountPath());
+      if (systemErr) {
+        info.withErrorCode(errnum);
+      }
+      channel_->getErrorLogger().log(std::move(info));
+    }
   }
-}
 
-void FuseRequestContext::timeoutErrorHandler(
-    const folly::FutureTimeout& err,
-    Notifier* FOLLY_NULLABLE notifier) {
-  XLOGF_EVERY_MS(
-      WARN, 1000, "FUSE request timed out: {}", folly::exceptionStr(err));
-  replyError(ETIMEDOUT);
+  // Never retry a transport write. The channel handles a claimed inode
+  // separately if the handler failed before trying to send it.
+  if (handlerClaimedReply()) {
+    return;
+  }
+  XCHECK(errnum >= 0) << "errno values are positive";
+  result_ = -errnum;
+  channel_->replyError(source_, fuseHeader_, errnum);
   if (notifier) {
-    notifier->showNetworkNotification(err);
+    notifier->showNetworkNotification(*err);
   }
 }
 

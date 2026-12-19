@@ -13,6 +13,7 @@
 #include <folly/ScopeGuard.h>
 #include <folly/Synchronized.h>
 #include <folly/executors/GlobalExecutor.h>
+#include <folly/executors/ManualExecutor.h>
 #include <folly/logging/xlog.h>
 #include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
@@ -57,6 +58,9 @@ folly::Logger straceLogger{"eden.strace"};
 // to pass even when the system is under fairly heavy CPU load.
 constexpr auto kTimeout = 1s;
 constexpr size_t kTraceBusCapacity = 25000;
+// The inode whose reply ForgetRecordingDispatcher claims, with
+// claimLookupReplies.
+constexpr uint64_t kClaimedInode = 9;
 
 fuse_entry_out genRandomLookupResponse(uint64_t nodeid) {
   fuse_entry_out response{};
@@ -97,6 +101,21 @@ class ForgetRecordingDispatcher : public TestDispatcher {
   std::vector<Forget> getForgets() const {
     return *forgets_.rlock();
   }
+
+  ImmediateFuture<fuse_entry_out> lookup(
+      uint64_t requestID,
+      InodeNumber parent,
+      PathComponentPiece name,
+      const ObjectFetchContextPtr& context) override {
+    if (claimLookupReplies) {
+      EXPECT_TRUE(context->claimFsReply(kClaimedInode));
+    }
+    return TestDispatcher::lookup(requestID, parent, name, context);
+  }
+
+  // Claims each lookup's reply as it arrives, before its timeout can fire, as
+  // FuseDispatcherImpl does right before it replies with an inode.
+  bool claimLookupReplies{false};
 
  private:
   folly::Synchronized<std::vector<Forget>> forgets_;
@@ -182,7 +201,7 @@ class FuseChannelTest : public ::testing::TestWithParam<bool> {
         nullptr,
         fuse_.start(),
         mountPath_,
-        folly::getUnsafeMutableGlobalCPUExecutor(),
+        executor_,
         numThreads,
         std::move(testDispatcher),
         &straceLogger,
@@ -190,11 +209,11 @@ class FuseChannelTest : public ::testing::TestWithParam<bool> {
         /*edenFsEventsLogger=*/nullptr,
         /*errorLogger=*/
         errorLoggerOverride_ ? *errorLoggerOverride_ : noopErrorLogger_,
-        std::chrono::seconds(60),
+        requestTimeout_,
         /*notifications=*/nullptr,
         /*requireUtf8Path=*/true,
         /*maximumBackgroundRequests=*/12,
-        /*maximumInFlightRequests=*/1000,
+        maximumInFlightRequests_,
         /*highFuseRequestsLogInterval=*/std::chrono::minutes{10},
         /*longRunningFSRequestThreshold=*/std::chrono::minutes{5},
         /*useWriteBackCache=*/false,
@@ -298,6 +317,10 @@ class FuseChannelTest : public ::testing::TestWithParam<bool> {
       std::make_shared<ReloadableConfig>(edenConfig_);
   ErrorLogger capturingErrorLogger_{reloadableConfig_, &xplatLogger_};
   ErrorLogger* errorLoggerOverride_ = nullptr;
+  std::shared_ptr<folly::Executor> executor_ =
+      folly::getUnsafeMutableGlobalCPUExecutor();
+  folly::Duration requestTimeout_{std::chrono::seconds(60)};
+  size_t maximumInFlightRequests_{1000};
   ForgetRecordingDispatcher* dispatcher_{};
   AbsolutePath mountPath_{canonicalPath("/fake/mount/path")};
 };
@@ -445,6 +468,87 @@ TEST_P(FuseChannelTest, unmountAfterTakeoverStop) {
   EXPECT_EQ(FuseChannel::StopReason::UNMOUNTED, fuseStopData->reason);
   EXPECT_FALSE(fuseStopData->fuseDevice);
   EXPECT_TRUE(fuseStopData->isUnmounted());
+}
+
+TEST_P(FuseChannelTest, takeoverWaitsForReplyClaimedBeforeTimeout) {
+  // Deferred request work runs only when the test drives this executor.
+  auto executor = std::make_shared<folly::ManualExecutor>();
+  executor_ = executor;
+  requestTimeout_ = 10ms;
+  maximumInFlightRequests_ = 1;
+  auto channel = createChannel();
+  dispatcher_->claimLookupReplies = true;
+  auto completeFuture = performInit(channel.get());
+  auto lookupId = fuse_.sendLookup(FUSE_ROOT_ID, "claimed");
+  auto lookup = dispatcher_->waitForLookup(lookupId, kTimeout);
+  channel->takeoverStop();
+
+  // Only the timeout can queue work while the lookup is blocked. It must
+  // neither release the permit nor hand off the device to the new session.
+  EXPECT_FALSE(channel->tryAcquireFsRequestPermit());
+  const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+  while (!executor->drain()) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+    std::this_thread::yield();
+  }
+  EXPECT_TRUE(channel->hasPendingRequests());
+  EXPECT_FALSE(channel->tryAcquireFsRequestPermit());
+  EXPECT_FALSE(completeFuture.isReady());
+
+  lookup.promise.setValue(genRandomLookupResponse(kClaimedInode));
+  executor->drain();
+  auto response = fuse_.recvResponse();
+  EXPECT_EQ(lookupId, response.header.unique);
+  EXPECT_EQ(0, response.header.error);
+  auto stopData = std::move(completeFuture).get(kTimeout);
+  EXPECT_TRUE(channel->tryAcquireFsRequestPermit());
+  EXPECT_EQ(
+      FuseChannel::StopReason::TAKEOVER,
+      dynamic_cast<FuseChannel::StopData&>(*stopData).reason);
+}
+
+TEST_P(FuseChannelTest, timeoutReleasesPermitWhileHandlerIsStuck) {
+  maximumInFlightRequests_ = 1;
+  requestTimeout_ = 10ms;
+  auto channel = createChannel();
+  auto complete = performInit(channel.get());
+  auto id = fuse_.sendLookup(FUSE_ROOT_ID, "slow");
+  auto lookup = dispatcher_->waitForLookup(id, kTimeout);
+  auto response = fuse_.recvResponse();
+  EXPECT_EQ(id, response.header.unique);
+  EXPECT_EQ(-ETIMEDOUT, response.header.error);
+
+  // Dispatching the next lookup must not depend on releasing the first one.
+  auto nextId = fuse_.sendLookup(FUSE_ROOT_ID, "next");
+  auto next = dispatcher_->waitForLookup(nextId, kTimeout);
+  next.promise.setValue(genRandomLookupResponse(10));
+  EXPECT_EQ(nextId, fuse_.recvResponse().header.unique);
+  lookup.promise.setValue(genRandomLookupResponse(9));
+}
+
+TEST_P(FuseChannelTest, handlerThatFailsAfterClaimingRepliesEio) {
+  edenConfig_->enableErrorLogging.setValue(true, ConfigSourceType::UserConfig);
+  errorLoggerOverride_ = &capturingErrorLogger_;
+  auto channel = createChannel();
+  dispatcher_->claimLookupReplies = true;
+  auto completeFuture = performInit(channel.get());
+  auto lookupId = fuse_.sendLookup(FUSE_ROOT_ID, "claimed");
+  auto lookup = dispatcher_->waitForLookup(lookupId, kTimeout);
+
+  // The handler claimed the reply, and took a reference for it, but fails
+  // before trying to send it.
+  lookup.promise.setException(std::runtime_error("failed after claiming"));
+  auto response = fuse_.recvResponse();
+  EXPECT_EQ(lookupId, response.header.unique);
+  EXPECT_EQ(-EIO, response.header.error);
+  const std::vector<ForgetRecordingDispatcher::Forget> forgets{
+      {kClaimedInode, 1}};
+  EXPECT_EQ(forgets, dispatcher_->getForgets());
+  ASSERT_EQ(1u, xplatLogger_.events().size());
+  const auto& fields = xplatLogger_.events().front().event.getStringMap();
+  EXPECT_NE(
+      std::string::npos,
+      fields.at("error_message").find("failed after claiming"));
 }
 
 TEST_P(FuseChannelTest, stopTimeIsWhenTheUnmountArrived) {

@@ -39,6 +39,7 @@ cpp_unittest(
         "fbsource//xplat/folly:scope_guard",
         "fbsource//xplat/folly:synchronized",
         "fbsource//xplat/folly/executors:global_executor",
+        "fbsource//xplat/folly/executors:manual_executor",
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/testing:test_utils",
         "//eden/common/utils:enum",

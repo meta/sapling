@@ -56,6 +56,7 @@ eden_add_library(eden_fs_fuse
     eden_fs_utils_fs_channel_types
     eden_fs_utils_invalidation_queue
     eden_fs_utils_process_access_log
+    eden_fs_utils_request_permit_vendor
     edencommon::edencommon_os
     edencommon::edencommon_telemetry
     edencommon::edencommon_utils

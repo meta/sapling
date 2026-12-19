@@ -614,19 +614,13 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
     sendReply(source, request, folly::ByteRange{bytes});
   }
 
-  /**
-   * Sends a reply to a kernel request, consisting of multiple parts.
-   * The `vec` parameter holds an array of payload components and is moved
-   * in to this method which then prepends a fuse_out_header and passes
-   * control along to sendRawReply().
-   *
-   * throws system_error if the write fails.  Writes can fail if the
-   * data we send to the kernel is invalid.
-   */
+  // FUSE_CREATE has two fixed-size payloads, so we can assemble the reply
+  // without allocating after the handler claims it.
   void sendReply(
       const FuseTransport& source,
       const fuse_in_header& request,
-      folly::fbvector<iovec>&& vec) const;
+      const fuse_entry_out& entry,
+      const fuse_open_out& open) const;
 
   /**
    * Sends a reply to a kernel request potentially consisting of multiple
@@ -994,6 +988,16 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
       uint64_t requestId,
       const fuse_in_header& header,
       const std::optional<int64_t>& result);
+  // Called on the handler's side once its future has completed. A handler that
+  // claimed the reply but failed before trying to send it still owes the
+  // kernel an answer: release the reference it took and reply EIO.
+  void replyIfClaimedButUnsent(FuseRequestContext& request) noexcept;
+  // Only the reply owner may record the outcome and release the permit.
+  void completeRequest(
+      std::shared_ptr<FuseRequestContext> request,
+      uint64_t requestId,
+      const fuse_in_header& header,
+      const folly::Try<folly::Unit>& outcome);
   void stopInvalidationThread();
   void sendInvalidation(InvalidationEntry& entry);
   void sendInvalidateInode(InodeNumber ino, int64_t off, int64_t len);

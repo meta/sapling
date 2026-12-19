@@ -170,6 +170,35 @@ TEST(FuseTest, restrictedTreeLookupUsesAclTtl) {
   closeFuseAndWait(testMount, *fuse);
 }
 
+TEST(FuseTest, createReturnsEntryAndOpenResult) {
+  TestMount testMount{FakeTreeBuilder{}};
+  auto fuse = make_shared<FakeFuse>();
+  testMount.startFuseAndWait(fuse);
+
+  struct {
+    fuse_create_in create;
+    char name[4];
+  } arg{{}, "new"};
+  arg.create.mode = S_IFREG | 0644;
+  auto id = fuse->sendRequest(FUSE_CREATE, FUSE_ROOT_ID, arg);
+  auto response = recvResponseAndDrain(testMount, fuse);
+  EXPECT_EQ(id, response.header.unique);
+  ASSERT_EQ(0, response.header.error);
+  ASSERT_EQ(
+      sizeof(fuse_entry_out) + sizeof(fuse_open_out), response.body.size());
+
+  fuse_entry_out entry{};
+  fuse_open_out open{};
+  std::memcpy(&entry, response.body.data(), sizeof(entry));
+  std::memcpy(&open, response.body.data() + sizeof(entry), sizeof(open));
+  auto inode = testMount.getInode("new");
+  EXPECT_EQ(inode->getNodeId().get(), entry.nodeid);
+  EXPECT_EQ(1u, inode->debugGetFsRefcount());
+  EXPECT_EQ(0u, open.fh);
+  EXPECT_EQ(FOPEN_KEEP_CACHE, open.open_flags);
+  closeFuseAndWait(testMount, *fuse);
+}
+
 TEST(FuseTest, lookupTakesOneFsReference) {
   FakeTreeBuilder builder;
   builder.setFile("dir/file.txt", "contents");
@@ -185,7 +214,7 @@ TEST(FuseTest, lookupTakesOneFsReference) {
   closeFuseAndWait(testMount, *fuse);
 }
 
-TEST(FuseTest, timedOutLookupKeepsFsReference) {
+TEST(FuseTest, timedOutLookupTakesNoFsReference) {
   FakeTreeBuilder builder;
   builder.setFile("dir/file.txt", "contents");
   TestMount testMount{builder, /*startReady=*/false};
@@ -200,9 +229,9 @@ TEST(FuseTest, timedOutLookupKeepsFsReference) {
   // The lookup handler finishes now, after its request timed out.
   EXPECT_GT(testMount.drainServerExecutor(), 0u);
 
-  // The kernel was told ETIMEDOUT and will never send a FORGET, so this
-  // reference is never released.
-  EXPECT_EQ(1u, testMount.getTreeInode("dir")->debugGetFsRefcount());
+  // The kernel was told ETIMEDOUT and never learns this inode, so the late
+  // lookup takes no reference.
+  EXPECT_EQ(0u, testMount.getTreeInode("dir")->debugGetFsRefcount());
   closeFuseAndWait(testMount, *fuse);
 }
 
