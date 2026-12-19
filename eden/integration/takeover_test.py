@@ -6,11 +6,13 @@
 
 # pyre-unsafe
 
+import errno
 import os
 import signal
 import subprocess
 import sys
 import threading
+import unittest
 import warnings
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -633,3 +635,40 @@ class TakeoverRocksDBStressTest(TakeoverTestCase):
 
         load_test_directory_inode_from_local_store_asynchronously()
         self.eden.graceful_restart()
+
+
+# The lookup fault point is in FuseDispatcherImpl, so this needs a FUSE mount.
+@testcase.eden_repo_test(run_on_nfs=False, run_io_uring=False)
+@unittest.skipIf(sys.platform != "linux", "exercised on Linux FUSE mounts")
+class TakeoverTimedOutRequestTest(TakeoverTestCase):
+    enable_fault_injection: bool = True
+
+    def populate_repo(self) -> None:
+        self.repo.write_file("file", "contents")
+        self.repo.commit("Initial commit.")
+
+    def edenfs_extra_config(self) -> Optional[Dict[str, List[str]]]:
+        configs = super().edenfs_extra_config() or {}
+        configs.setdefault("fuse", []).append('request-timeout = "3s"')
+        # Fail fast if the old daemon cannot hand over its mount.
+        configs.setdefault("core", []).append('takeover-receive-timeout = "30s"')
+        return configs
+
+    def test_takeover_with_timed_out_request_still_running(self) -> None:
+        # The lookup blocks before it loads any inode and is never unblocked:
+        # the old daemon must hand over its mount with the handler still running.
+        with self.get_thrift_client() as client:
+            client.injectFault(
+                FaultDefinition(
+                    keyClass="FuseDispatcherImpl::lookup",
+                    keyValueRegex="stuck",
+                    block=True,
+                )
+            )
+        with self.assertRaises(OSError) as context:
+            os.stat(os.path.join(self.mount, "stuck"))
+        self.assertEqual(errno.ETIMEDOUT, context.exception.errno)
+
+        self.eden.graceful_restart(timeout=60)
+
+        self.assertEqual("contents", (self.mount_path / "file").read_text())

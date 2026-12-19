@@ -237,6 +237,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
       Folly::folly_io_async_scoped_event_base_thread
       Folly::folly_logging_logging
       Folly::folly_testing_test_utils
+      eden_fs_inodes
       eden_fs_testharness_fake_backing_store_and_tree_builder
       eden_fs_testharness_fake_fuse
       eden_fs_testharness_test_mount

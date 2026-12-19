@@ -300,6 +300,7 @@ cpp_unittest(
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/testing:test_utils",
         "//eden/common/utils:utils",
+        "//eden/fs/inodes:inodes",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
         "//eden/fs/testharness:fake_fuse",
         "//eden/fs/testharness:test_mount",
