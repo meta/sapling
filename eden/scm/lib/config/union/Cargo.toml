@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "unionconfig"
 
 [dependencies]
-indexmap = "2.14.2"
+indexmap = "2.15.0"
 sapling-configmodel = { version = "0.2.0", path = "../model" }
 
 [dev-dependencies]

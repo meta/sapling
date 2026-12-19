@@ -17,5 +17,5 @@ doctest = false
 proc-macro = true
 
 [dependencies]
-indexmap = "2.14.2"
+indexmap = "2.15.0"
 sapling-hgrc-parser = { version = "0.1.0", path = "../../hgrc-parser" }

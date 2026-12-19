@@ -28,7 +28,7 @@ anyhow = "1.0.105"
 codegen_includer_proc_macro = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 fbthrift = { version = "0.0.1", path = "../../.." }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-indexmap = { version = "2.14.2", features = ["arbitrary", "rayon", "serde"] }
+indexmap = { version = "2.15.0", features = ["arbitrary", "rayon", "serde"] }
 ref-cast = "1.0.27"
 smallvec = { version = "1.16.5", features = ["const_generics", "impl_bincode", "serde", "specialization", "union", "write"] }
 thiserror = "2.0.21"

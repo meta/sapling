@@ -22,7 +22,7 @@ bitflags = { version = "2.13.2", features = ["serde", "std"], default-features =
 byteorder = "1.5.1"
 fail = { version = "0.5.1", features = ["failpoints"], optional = true }
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
-indexmap = "2.14.2"
+indexmap = "2.15.0"
 rand = "0.10.3"
 sapling-dag-types = { version = "0.2.0", path = "dag-types", default-features = false }
 sapling-drawdag = { version = "0.2.0", path = "../drawdag" }
