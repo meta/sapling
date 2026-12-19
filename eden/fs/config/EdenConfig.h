@@ -2327,11 +2327,26 @@ class EdenConfig : private ConfigSettingManager {
    * Thread count for Eden's remote CAS fetch pool and each embedded CAS
    * download, large-download and upload pool. Cache lookups stay on the
    * calling thread.
+   *
+   * Fetch/RPC defaults were benchmarked on devvm19646: 96 logical CPUs,
+   * about 236 GiB usable RAM.
+   * https://www.internalfb.com/intern/paste/P2677973671/
+   * More benchmarks are needed per host/environment.
    */
   ConfigSetting<uint32_t> casFetchExecutorThreads{
       "cas:fetch-executor-threads",
-      4,
+      16,
       this};
+
+  /**
+   * Number of bare Thrift connections to the local CASd client.
+   *
+   * Fetch/RPC defaults were benchmarked on devvm19646: 96 logical CPUs,
+   * about 236 GiB usable RAM.
+   * https://www.internalfb.com/intern/paste/P2677973671/
+   * More benchmarks are needed per host/environment.
+   */
+  ConfigSetting<uint32_t> casdConnections{"cas:casd-connections", 4, this};
 
   // [blobcache]
 
