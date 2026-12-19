@@ -586,7 +586,8 @@ folly::Future<CheckoutResult> TestMount::checkout(
               snapshotId,
               fetchContext = fetchContext.copy(),
               caller = thriftMethodCaller.str(),
-              checkoutMode]() mutable -> folly::coro::Task<CheckoutResult> {
+              checkoutMode]() mutable
+                 -> folly::coro::movable_task<CheckoutResult> {
                co_return co_await mount->co_checkout(
                    std::move(rootInode),
                    snapshotId,

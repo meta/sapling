@@ -1643,9 +1643,11 @@ ImmediateFuture<folly::Unit> PrjfsChannel::waitForPendingWrites() {
   // EdenMount::waitForPendingWrites is fully migrated to coroutines.
   // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
   return ImmediateFuture{
-      folly::coro::co_invoke([this]() -> folly::coro::Task<folly::Unit> {
-        co_return co_await co_waitForPendingWrites();
-      }).semi()};
+      folly::coro::co_invoke(
+          [this]() -> folly::coro::movable_task<folly::Unit> {
+            co_return co_await co_waitForPendingWrites();
+          })
+          .semi()};
 }
 
 folly::coro::now_task<folly::Unit> PrjfsChannel::co_waitForPendingWrites() {

@@ -196,7 +196,7 @@ class EdenServiceHandler
 
   void listMounts(std::vector<MountInfo>& results) override;
 
-  folly::coro::Task<std::unique_ptr<std::vector<CheckoutConflict>>>
+  folly::coro::movable_task<std::unique_ptr<std::vector<CheckoutConflict>>>
   co_checkOutRevision(
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::string> hash,
@@ -232,7 +232,8 @@ class EdenServiceHandler
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::string> repoPath) override;
 
-  folly::coro::Task<std::unique_ptr<std::vector<SHA1Result>>> co_getSHA1(
+  folly::coro::movable_task<std::unique_ptr<std::vector<SHA1Result>>>
+  co_getSHA1(
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::vector<std::string>> paths,
       std::unique_ptr<SyncBehavior> sync) override;
@@ -242,7 +243,8 @@ class EdenServiceHandler
       std::unique_ptr<std::vector<std::string>> paths,
       std::unique_ptr<SyncBehavior> sync);
 
-  folly::coro::Task<std::unique_ptr<std::vector<Blake3Result>>> co_getBlake3(
+  folly::coro::movable_task<std::unique_ptr<std::vector<Blake3Result>>>
+  co_getBlake3(
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::vector<std::string>> paths,
       std::unique_ptr<SyncBehavior> sync) override;
@@ -253,7 +255,7 @@ class EdenServiceHandler
       std::unique_ptr<std::vector<std::string>> paths,
       std::unique_ptr<SyncBehavior> sync);
 
-  folly::coro::Task<std::unique_ptr<std::vector<DigestHashResult>>>
+  folly::coro::movable_task<std::unique_ptr<std::vector<DigestHashResult>>>
   co_getDigestHash(
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::vector<std::string>> paths,
@@ -291,7 +293,8 @@ class EdenServiceHandler
       DebugGetRawJournalResponse& out,
       std::unique_ptr<DebugGetRawJournalParams> params) override;
 
-  folly::coro::Task<std::unique_ptr<std::vector<EntryInformationOrError>>>
+  folly::coro::movable_task<
+      std::unique_ptr<std::vector<EntryInformationOrError>>>
   co_getEntryInformation(
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::vector<std::string>> paths,
@@ -303,7 +306,8 @@ class EdenServiceHandler
       std::unique_ptr<std::vector<std::string>> paths,
       std::unique_ptr<SyncBehavior> sync);
 
-  folly::coro::Task<std::unique_ptr<std::vector<FileInformationOrError>>>
+  folly::coro::movable_task<
+      std::unique_ptr<std::vector<FileInformationOrError>>>
   co_getFileInformation(
       std::unique_ptr<std::string> mountPoint,
       std::unique_ptr<std::vector<std::string>> paths,
@@ -315,7 +319,7 @@ class EdenServiceHandler
       std::unique_ptr<std::vector<std::string>> paths,
       std::unique_ptr<SyncBehavior> sync);
 
-  folly::coro::Task<std::unique_ptr<GetAttributesFromFilesResultV2>>
+  folly::coro::movable_task<std::unique_ptr<GetAttributesFromFilesResultV2>>
   co_getAttributesFromFilesV2(
       std::unique_ptr<GetAttributesFromFilesParams> params) override;
 
@@ -323,7 +327,7 @@ class EdenServiceHandler
   getAttributesFromFilesV2Impl(
       std::unique_ptr<GetAttributesFromFilesParams> params);
 
-  folly::coro::Task<std::unique_ptr<ReaddirResult>> co_readdir(
+  folly::coro::movable_task<std::unique_ptr<ReaddirResult>> co_readdir(
       std::unique_ptr<ReaddirParams> params) override;
 
   folly::SemiFuture<std::unique_ptr<Glob>> semifuture_globFiles(
@@ -332,7 +336,7 @@ class EdenServiceHandler
   folly::coro::now_task<std::unique_ptr<Glob>> co_globFilesImpl(
       std::unique_ptr<GlobParams> params);
 
-  folly::coro::Task<std::unique_ptr<PrefetchResult>> co_prefetchFilesV2(
+  folly::coro::movable_task<std::unique_ptr<PrefetchResult>> co_prefetchFilesV2(
       std::unique_ptr<PrefetchParams> params) override;
 
   folly::coro::now_task<std::unique_ptr<PrefetchResult>> prefetchFilesV2Impl(
@@ -365,7 +369,8 @@ class EdenServiceHandler
       std::unique_ptr<::facebook::eden::TraceTaskEventsRequest> request)
       override;
 
-  folly::coro::Task<std::unique_ptr<GetScmStatusResult>> co_getScmStatusV2(
+  folly::coro::movable_task<std::unique_ptr<GetScmStatusResult>>
+  co_getScmStatusV2(
       apache::thrift::RequestParams params,
       std::unique_ptr<GetScmStatusParams> scmParams) override;
 
@@ -393,7 +398,7 @@ class EdenServiceHandler
   folly::SemiFuture<std::unique_ptr<DebugGetScmBlobResponse>> debugGetBlobImpl(
       std::unique_ptr<DebugGetScmBlobRequest> request);
 
-  folly::coro::Task<std::unique_ptr<DebugGetScmBlobResponse>>
+  folly::coro::movable_task<std::unique_ptr<DebugGetScmBlobResponse>>
   co_debugGetBlobImpl(
       apache::thrift::Cpp2RequestContext* requestContext,
       std::unique_ptr<DebugGetScmBlobRequest> request);
@@ -589,17 +594,19 @@ class EdenServiceHandler
       ListRedirectionsResponse& response,
       std::unique_ptr<ListRedirectionsRequest> request) override;
 
-  folly::coro::Task<std::unique_ptr<GetFileContentResponse>> co_getFileContent(
+  folly::coro::movable_task<std::unique_ptr<GetFileContentResponse>>
+  co_getFileContent(
       apache::thrift::RequestParams params,
       std::unique_ptr<GetFileContentRequest> request) override;
 
-  folly::coro::Task<std::unique_ptr<::facebook::eden::CancelRequestsResponse>>
+  folly::coro::movable_task<
+      std::unique_ptr<::facebook::eden::CancelRequestsResponse>>
   co_cancelRequests(
       apache::thrift::RequestParams params,
       std::unique_ptr<::facebook::eden::CancelRequestsParams> p_params)
       override;
 
-  folly::coro::Task<
+  folly::coro::movable_task<
       std::unique_ptr<::facebook::eden::GetActiveRequestsResponse>>
   co_getActiveRequests(apache::thrift::RequestParams params) override;
 

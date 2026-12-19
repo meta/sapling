@@ -39,7 +39,7 @@ class SaplingImportRequestQueue {
   ImmediateFuture<BlobPtr> enqueueBlob(
       std::shared_ptr<SaplingImportRequest> request);
 
-  folly::coro::Task<BlobPtr> co_enqueueBlob(
+  folly::coro::movable_task<BlobPtr> co_enqueueBlob(
       std::shared_ptr<SaplingImportRequest> request);
 
   /**
@@ -62,7 +62,7 @@ class SaplingImportRequestQueue {
   ImmediateFuture<BlobMetadataPtr> enqueueBlobAux(
       std::shared_ptr<SaplingImportRequest> request);
 
-  folly::coro::Task<BlobMetadataPtr> co_enqueueBlobAux(
+  folly::coro::movable_task<BlobMetadataPtr> co_enqueueBlobAux(
       std::shared_ptr<SaplingImportRequest> request);
 
   /**
@@ -122,7 +122,7 @@ class SaplingImportRequestQueue {
    * Puts an item into the queue.
    */
   template <typename T, typename ImportType>
-  folly::coro::Task<std::shared_ptr<const T>> co_enqueue(
+  folly::coro::movable_task<std::shared_ptr<const T>> co_enqueue(
       std::shared_ptr<SaplingImportRequest> request);
 
   SaplingImportRequestQueue(SaplingImportRequestQueue&&) = delete;

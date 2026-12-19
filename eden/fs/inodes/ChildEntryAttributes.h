@@ -33,9 +33,9 @@ class ObjectStore;
  * co_getChildrenAttributes fanout path where callers store child work in a
  * vector and await it with collectAllTryRange().
  *
- * They intentionally return folly::coro::Task, rather than now_task, so the
- * call sites can add them to that vector directly without a co_invoke wrapper
- * per child.
+ * They intentionally return folly::coro::movable_task, rather than now_task, so
+ * the call sites can add them to that vector directly without a co_invoke
+ * wrapper per child.
  *
  * Task is unsafe with borrowed coroutine state. Keep every async input owned
  * by value; do not add reference parameters or captures here.
@@ -44,7 +44,7 @@ class ObjectStore;
 /**
  * Fetch EntryAttributes for an already-built VirtualInode.
  */
-folly::coro::Task<EntryAttributes> coFetchEntryAttributesFromVI(
+folly::coro::movable_task<EntryAttributes> coFetchEntryAttributesFromVI(
     VirtualInode v,
     std::optional<bool> ancestorUnderAcl,
     EntryAttributeFlags reqAttrs,
@@ -67,7 +67,7 @@ std::optional<EntryAttributes> tryGetChildTreeAttributesWithoutFetch(
  * Fetch a child tree from the object store and then fetch its
  * EntryAttributes.
  */
-folly::coro::Task<EntryAttributes> coFetchTreeEntryAttributes(
+folly::coro::movable_task<EntryAttributes> coFetchTreeEntryAttributes(
     ObjectId oid,
     mode_t mode,
     std::optional<bool> hasACL,
@@ -81,7 +81,7 @@ folly::coro::Task<EntryAttributes> coFetchTreeEntryAttributes(
 /**
  * Await a pending inode load and then fetch its EntryAttributes.
  */
-folly::coro::Task<EntryAttributes> coFetchLoadedInodeEntryAttributes(
+folly::coro::movable_task<EntryAttributes> coFetchLoadedInodeEntryAttributes(
     folly::SemiFuture<InodePtr> loadFut,
     std::optional<bool> ancestorUnderAcl,
     EntryAttributeFlags reqAttrs,

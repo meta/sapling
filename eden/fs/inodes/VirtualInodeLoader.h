@@ -59,7 +59,7 @@ class VirtualInodeLoader {
 
     auto isTree = inodeTry.hasValue() ? inodeTry->isDirectory() : false;
 
-    std::vector<folly::coro::Task<void>> childTasks;
+    std::vector<folly::coro::movable_task<void>> childTasks;
     childTasks.reserve(children_.size());
     for (auto& [childName, childLoader] : children_) {
       childTasks.push_back(
@@ -71,7 +71,7 @@ class VirtualInodeLoader {
                isTree,
                store,
                fetchContext =
-                   fetchContext.copy()]() -> folly::coro::Task<void> {
+                   fetchContext.copy()]() -> folly::coro::movable_task<void> {
                 if (inodeTry.hasException()) {
                   co_await loader->co_loaded(
                       inodeTry, childPath, store, fetchContext);
@@ -195,7 +195,7 @@ co_applyToVirtualInode(
       fetchContext);
 
   // Apply func to each resolved inode in parallel.
-  std::vector<folly::coro::Task<folly::Try<Result>>> tasks;
+  std::vector<folly::coro::movable_task<folly::Try<Result>>> tasks;
   tasks.reserve(entries.size());
   for (auto& entry : entries) {
     tasks.push_back(
@@ -204,7 +204,7 @@ co_applyToVirtualInode(
              node = entry.node,
              path = std::move(entry.path),
              error = std::move(entry.error)]() mutable
-                -> folly::coro::Task<folly::Try<Result>> {
+                -> folly::coro::movable_task<folly::Try<Result>> {
               if (error) {
                 co_return folly::Try<Result>(std::move(error));
               }

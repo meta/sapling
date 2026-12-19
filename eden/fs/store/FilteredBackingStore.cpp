@@ -253,8 +253,8 @@ FilteredBackingStore::filterImpl(
   return ImmediateFuture{
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
-          [this](auto&&... args)
-              -> folly::coro::Task<std::unique_ptr<PathMap<TreeEntry>>> {
+          [this](auto&&... args) -> folly::coro::movable_task<
+                                     std::unique_ptr<PathMap<TreeEntry>>> {
             co_return co_await co_filterImpl(
                 std::forward<decltype(args)>(args)...);
           },
@@ -279,7 +279,8 @@ FilteredBackingStore::co_filterImpl(
   //
   // collectAllRange matches the futures path's collectAllSafe — all checks
   // run concurrently and any failure aborts the entire request.
-  std::vector<folly::coro::Task<std::pair<RelativePath, FilterCoverage>>>
+  std::vector<
+      folly::coro::movable_task<std::pair<RelativePath, FilterCoverage>>>
       filterTasks;
   for (const auto& [path, entry] : *unfilteredTree) {
     auto relPath = RelativePath{treePath + path};
@@ -288,7 +289,7 @@ FilteredBackingStore::co_filterImpl(
       filterTasks.emplace_back(
           folly::coro::co_invoke(
               [](Filter* filter, RelativePath rp, std::string fid)
-                  -> folly::coro::Task<
+                  -> folly::coro::movable_task<
                       std::pair<RelativePath, FilterCoverage>> {
                 auto coverage =
                     co_await filter->co_getFilterCoverageForPath(rp, fid);
@@ -300,7 +301,7 @@ FilteredBackingStore::co_filterImpl(
     } else if (treeType == FilteredObjectIdType::OBJECT_TYPE_UNFILTERED_TREE) {
       filterTasks.emplace_back(
           folly::coro::co_invoke(
-              [](RelativePath rp) -> folly::coro::Task<
+              [](RelativePath rp) -> folly::coro::movable_task<
                                       std::pair<RelativePath, FilterCoverage>> {
                 co_return std::pair(
                     std::move(rp), FilterCoverage::RECURSIVELY_UNFILTERED);
@@ -518,7 +519,8 @@ folly::SemiFuture<BackingStore::GetBlobResult> FilteredBackingStore::getBlob(
   return backingStore_->getBlob(filteredId.object(), context);
 }
 
-folly::coro::Task<BackingStore::GetBlobResult> FilteredBackingStore::co_getBlob(
+folly::coro::movable_task<BackingStore::GetBlobResult>
+FilteredBackingStore::co_getBlob(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   if (isSlOid(id)) {

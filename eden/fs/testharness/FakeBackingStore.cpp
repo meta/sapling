@@ -237,7 +237,8 @@ folly::coro::now_task<BackingStore::GetTreeResult> FakeBackingStore::co_getTree(
       std::move(tree), ObjectFetchContext::Origin::FromNetworkFetch};
 }
 
-folly::coro::Task<BackingStore::GetBlobResult> FakeBackingStore::co_getBlob(
+folly::coro::movable_task<BackingStore::GetBlobResult>
+FakeBackingStore::co_getBlob(
     const ObjectId& id,
     const ObjectFetchContextPtr& /*context*/) {
   folly::SemiFuture<BlobPtr> future = folly::SemiFuture<BlobPtr>::makeEmpty();

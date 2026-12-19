@@ -67,7 +67,7 @@ TEST(ThriftGlobPrefetchTest, releasesLocksBeforeResumingOnAnotherThread) {
   PrefetchParams params;
   params.returnPrefetchedFiles() = true;
   ThriftGlobImpl globber{params};
-  auto runGlob = [&]() -> folly::coro::Task<std::unique_ptr<Glob>> {
+  auto runGlob = [&]() -> folly::coro::movable_task<std::unique_ptr<Glob>> {
     co_return co_await globber.glob(
         mount.getEdenMount(),
         serverState,

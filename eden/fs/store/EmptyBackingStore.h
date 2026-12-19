@@ -62,7 +62,7 @@ class EmptyBackingStore final : public BijectiveBackingStore {
   folly::SemiFuture<GetBlobResult> getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
-  folly::coro::Task<GetBlobResult> co_getBlob(
+  folly::coro::movable_task<GetBlobResult> co_getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
   folly::coro::now_task<GetBlobMetadataResult> co_getBlobMetadata(

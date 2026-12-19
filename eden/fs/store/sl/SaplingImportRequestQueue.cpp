@@ -27,7 +27,7 @@ ImmediateFuture<BlobPtr> SaplingImportRequestQueue::enqueueBlob(
   return enqueue<Blob, SaplingImportRequest::BlobImport>(std::move(request));
 }
 
-folly::coro::Task<BlobPtr> SaplingImportRequestQueue::co_enqueueBlob(
+folly::coro::movable_task<BlobPtr> SaplingImportRequestQueue::co_enqueueBlob(
     std::shared_ptr<SaplingImportRequest> request) {
   co_return co_await co_enqueue<Blob, SaplingImportRequest::BlobImport>(
       std::move(request));
@@ -50,7 +50,8 @@ ImmediateFuture<BlobMetadataPtr> SaplingImportRequestQueue::enqueueBlobAux(
       std::move(request));
 }
 
-folly::coro::Task<BlobMetadataPtr> SaplingImportRequestQueue::co_enqueueBlobAux(
+folly::coro::movable_task<BlobMetadataPtr>
+SaplingImportRequestQueue::co_enqueueBlobAux(
     std::shared_ptr<SaplingImportRequest> request) {
   co_return co_await co_enqueue<
       BlobMetadata,
@@ -119,7 +120,7 @@ ImmediateFuture<std::shared_ptr<const T>> SaplingImportRequestQueue::enqueue(
 }
 
 template <typename T, typename ImportType>
-folly::coro::Task<std::shared_ptr<const T>>
+folly::coro::movable_task<std::shared_ptr<const T>>
 SaplingImportRequestQueue::co_enqueue(
     std::shared_ptr<SaplingImportRequest> request) {
   auto state = state_.lock();

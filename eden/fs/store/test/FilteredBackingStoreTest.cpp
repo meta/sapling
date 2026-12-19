@@ -524,18 +524,19 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, getRootTree) {
   // Test 1: a successful root tree fetch — trigger commit, then dir, in order.
   {
     auto getTask = folly::coro::co_invoke(
-        [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+        [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
           co_return co_await filteredStore_->co_getRootTree(
               filteredRoot1, ObjectFetchContext::getNullContext());
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      // Yield to let getTask suspend on commit1's promise.
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit1->trigger();
-      // Yield to let getTask suspend on dir1's promise.
-      co_await folly::coro::co_reschedule_on_current_executor;
-      dir1->trigger();
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          // Yield to let getTask suspend on commit1's promise.
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit1->trigger();
+          // Yield to let getTask suspend on dir1's promise.
+          co_await folly::coro::co_reschedule_on_current_executor;
+          dir1->trigger();
+        });
     auto [result, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     EXPECT_EQ(dir1FOID.oid(), result.treeId);
@@ -544,16 +545,17 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, getRootTree) {
   // Test 2: a commit-level error propagates.
   {
     auto getTask = folly::coro::co_invoke(
-        [&]()
-            -> folly::coro::Task<folly::Try<BackingStore::GetRootTreeResult>> {
+        [&]() -> folly::coro::movable_task<
+                  folly::Try<BackingStore::GetRootTreeResult>> {
           co_return co_await folly::coro::co_awaitTry(
               filteredStore_->co_getRootTree(
                   filteredRoot1, ObjectFetchContext::getNullContext()));
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit1->triggerError(std::runtime_error("bad luck"));
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit1->triggerError(std::runtime_error("bad luck"));
+        });
     auto [result, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     EXPECT_TRUE(result.template hasException<std::runtime_error>());
@@ -565,18 +567,19 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, getRootTree) {
   // Test 3: a directory-level error propagates after the commit succeeds.
   {
     auto getTask = folly::coro::co_invoke(
-        [&]()
-            -> folly::coro::Task<folly::Try<BackingStore::GetRootTreeResult>> {
+        [&]() -> folly::coro::movable_task<
+                  folly::Try<BackingStore::GetRootTreeResult>> {
           co_return co_await folly::coro::co_awaitTry(
               filteredStore_->co_getRootTree(
                   filteredRoot1, ObjectFetchContext::getNullContext()));
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit1->trigger();
-      co_await folly::coro::co_reschedule_on_current_executor;
-      dir1->triggerError(std::runtime_error("PC Load Letter"));
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit1->trigger();
+          co_await folly::coro::co_reschedule_on_current_executor;
+          dir1->triggerError(std::runtime_error("PC Load Letter"));
+        });
     auto [result, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     EXPECT_TRUE(result.template hasException<std::runtime_error>());
@@ -589,16 +592,17 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, getRootTree) {
   // tree-not-found error.
   {
     auto getTask = folly::coro::co_invoke(
-        [&]()
-            -> folly::coro::Task<folly::Try<BackingStore::GetRootTreeResult>> {
+        [&]() -> folly::coro::movable_task<
+                  folly::Try<BackingStore::GetRootTreeResult>> {
           co_return co_await folly::coro::co_awaitTry(
               filteredStore_->co_getRootTree(
                   filteredRoot2, ObjectFetchContext::getNullContext()));
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit2->trigger();
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit2->trigger();
+        });
     auto [result, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     EXPECT_TRUE(result.template hasException<std::domain_error>());
@@ -647,21 +651,22 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, testCompareBlobObjectsById) {
   auto* commit2 = wrappedStore_->putCommit(RootId{"2"}, fooDirExtendedTree);
 
   // Fetch root tree for commit1, triggering its dependencies concurrently.
-  auto fooDirRes =
-      co_await [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+  auto fooDirRes = co_await
+      [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
     auto getTask = folly::coro::co_invoke(
-        [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+        [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
           co_return co_await filteredStore_->co_getRootTree(
               RootId{FilteredBackingStore::createFilteredRootId(
                   "1", kTestFilter2)},
               ObjectFetchContext::getNullContext());
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit1->trigger();
-      co_await folly::coro::co_reschedule_on_current_executor;
-      rootDirTree->trigger();
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit1->trigger();
+          co_await folly::coro::co_reschedule_on_current_executor;
+          rootDirTree->trigger();
+        });
     auto [r, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     co_return std::move(r);
@@ -696,21 +701,22 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, testCompareBlobObjectsById) {
       ObjectComparison::Identical);
 
   // Fetch root tree for commit2, triggering its dependencies concurrently.
-  auto fooDirExtRes =
-      co_await [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+  auto fooDirExtRes = co_await
+      [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
     auto getTask = folly::coro::co_invoke(
-        [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+        [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
           co_return co_await filteredStore_->co_getRootTree(
               RootId{FilteredBackingStore::createFilteredRootId(
                   "2", kTestFilter3)},
               ObjectFetchContext::getNullContext());
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit2->trigger();
-      co_await folly::coro::co_reschedule_on_current_executor;
-      fooDirExtendedTree->trigger();
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit2->trigger();
+          co_await folly::coro::co_reschedule_on_current_executor;
+          fooDirExtendedTree->trigger();
+        });
     auto [r, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     co_return std::move(r);
@@ -814,29 +820,30 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, testCompareTreeObjectsById) {
   // Fetch both filter variants of commit1's root tree concurrently with a
   // single trigger pair (commit1, then rootDirTree) that fulfills both.
   auto [rootDirRes1, rootDirRes1V1] =
-      co_await [&]() -> folly::coro::Task<std::pair<
+      co_await [&]() -> folly::coro::movable_task<std::pair<
                          BackingStore::GetRootTreeResult,
                          BackingStore::GetRootTreeResult>> {
     auto getTask1 = folly::coro::co_invoke(
-        [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+        [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
           co_return co_await filteredStore_->co_getRootTree(
               RootId{FilteredBackingStore::createFilteredRootId(
                   "1", kTestFilter4Legacy)},
               ObjectFetchContext::getNullContext());
         });
     auto getTask1V1 = folly::coro::co_invoke(
-        [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+        [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
           co_return co_await filteredStore_->co_getRootTree(
               RootId{FilteredBackingStore::createFilteredRootId(
                   "1", kTestFilter4V1)},
               ObjectFetchContext::getNullContext());
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit1->trigger();
-      co_await folly::coro::co_reschedule_on_current_executor;
-      rootDirTree->trigger();
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit1->trigger();
+          co_await folly::coro::co_reschedule_on_current_executor;
+          rootDirTree->trigger();
+        });
     auto [r1, r1V1, _] = co_await folly::coro::collectAll(
         std::move(getTask1), std::move(getTask1V1), std::move(triggerTask));
     co_return std::make_pair(std::move(r1), std::move(r1V1));
@@ -864,21 +871,22 @@ CO_TEST_F(FakeSubstringFilteredBackingStoreTest, testCompareTreeObjectsById) {
   auto grandchildOID1V1 = grandchildEntry1V1.getObjectId();
 
   // Fetch the root tree for commit2 concurrently with its triggers.
-  auto rootDirCommit2Res =
-      co_await [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+  auto rootDirCommit2Res = co_await
+      [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
     auto getTask = folly::coro::co_invoke(
-        [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+        [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
           co_return co_await filteredStore_->co_getRootTree(
               RootId{FilteredBackingStore::createFilteredRootId(
                   "2", kTestFilter5)},
               ObjectFetchContext::getNullContext());
         });
-    auto triggerTask = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-      co_await folly::coro::co_reschedule_on_current_executor;
-      commit2->trigger();
-      co_await folly::coro::co_reschedule_on_current_executor;
-      modifiedRootDirTree->trigger();
-    });
+    auto triggerTask =
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
+          co_await folly::coro::co_reschedule_on_current_executor;
+          commit2->trigger();
+          co_await folly::coro::co_reschedule_on_current_executor;
+          modifiedRootDirTree->trigger();
+        });
     auto [r, _] = co_await folly::coro::collectAll(
         std::move(getTask), std::move(triggerTask));
     co_return std::move(r);

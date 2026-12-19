@@ -177,7 +177,7 @@ void setPathAclLookupError(
   }
 }
 
-folly::coro::Task<std::vector<folly::Try<EntryAttributes>>>
+folly::coro::movable_task<std::vector<folly::Try<EntryAttributes>>>
 co_fetchPathAclLookupsForAttributes(
     std::shared_ptr<ObjectStore> objectStore,
     RootId checkedOutRootId,
@@ -1121,7 +1121,7 @@ void EdenServiceHandler::listMounts(std::vector<MountInfo>& results) {
   }
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<CheckoutConflict>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<CheckoutConflict>>>
 EdenServiceHandler::co_checkOutRevision(
     std::unique_ptr<std::string> mountPoint,
     std::unique_ptr<std::string> hash,
@@ -1296,7 +1296,8 @@ ImmediateFuture<folly::Unit> waitForPendingWrites(
   return ImmediateFuture{
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
-          [](auto&& mountPtr, auto&& sync) -> folly::coro::Task<folly::Unit> {
+          [](auto&& mountPtr,
+             auto&& sync) -> folly::coro::movable_task<folly::Unit> {
             co_await co_waitForPendingWrites(*mountPtr, sync);
             co_return folly::unit;
           },
@@ -1364,7 +1365,7 @@ EdenServiceHandler::getBlake3Impl(
   co_return out;
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<Blake3Result>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<Blake3Result>>>
 EdenServiceHandler::co_getBlake3(
     std::unique_ptr<std::string> mountPoint,
     std::unique_ptr<std::vector<std::string>> paths,
@@ -1421,7 +1422,7 @@ EdenServiceHandler::getDigestHashImpl(
   co_return out;
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<DigestHashResult>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<DigestHashResult>>>
 EdenServiceHandler::co_getDigestHash(
     std::unique_ptr<std::string> mountPoint,
     std::unique_ptr<std::vector<std::string>> paths,
@@ -1470,7 +1471,7 @@ EdenServiceHandler::getSHA1Impl(
   co_return out;
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<SHA1Result>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<SHA1Result>>>
 EdenServiceHandler::co_getSHA1(
     std::unique_ptr<string> mountPoint,
     std::unique_ptr<vector<string>> paths,
@@ -3643,7 +3644,7 @@ EdenServiceHandler::getEntryInformationImpl(
   co_return out;
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<EntryInformationOrError>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<EntryInformationOrError>>>
 EdenServiceHandler::co_getEntryInformation(
     std::unique_ptr<std::string> mountPoint,
     std::unique_ptr<std::vector<std::string>> paths,
@@ -3652,7 +3653,7 @@ EdenServiceHandler::co_getEntryInformation(
       std::move(mountPoint), std::move(paths), std::move(sync));
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<FileInformationOrError>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<FileInformationOrError>>>
 EdenServiceHandler::co_getFileInformation(
     std::unique_ptr<std::string> mountPoint,
     std::unique_ptr<std::vector<std::string>> paths,
@@ -3974,7 +3975,7 @@ folly::coro::now_task<DirListAttributeDataOrError> co_getAllEntryAttributes(
 
 } // namespace
 
-folly::coro::Task<std::unique_ptr<ReaddirResult>>
+folly::coro::movable_task<std::unique_ptr<ReaddirResult>>
 EdenServiceHandler::co_readdir(std::unique_ptr<ReaddirParams> params) {
   auto mountHandle = lookupMount(params->mountPoint());
   auto paths = *params->directoryPaths();
@@ -3993,7 +3994,7 @@ EdenServiceHandler::co_readdir(std::unique_ptr<ReaddirParams> params) {
 
   co_await co_waitForPendingWrites(mountHandle.getEdenMount(), *params->sync());
 
-  std::vector<folly::coro::Task<DirListAttributeDataOrError>> tasks;
+  std::vector<folly::coro::movable_task<DirListAttributeDataOrError>> tasks;
   tasks.reserve(paths.size());
   for (auto& path : paths) {
     tasks.emplace_back(
@@ -4003,7 +4004,7 @@ EdenServiceHandler::co_readdir(std::unique_ptr<ReaddirParams> params) {
                EdenMountHandle handle,
                std::string p,
                ObjectFetchContextPtr ctx)
-                -> folly::coro::Task<DirListAttributeDataOrError> {
+                -> folly::coro::movable_task<DirListAttributeDataOrError> {
               co_return co_await co_getAllEntryAttributes(
                   reqAttrs, handle.getEdenMount(), std::move(p), ctx);
             },
@@ -4038,7 +4039,7 @@ EdenServiceHandler::co_getEntryAttributes(
     localReqBitmask |= ENTRY_ATTRIBUTE_UNDER_ACL;
   }
 
-  std::vector<folly::coro::Task<EntryAttributes>> tasks;
+  std::vector<folly::coro::movable_task<EntryAttributes>> tasks;
   tasks.reserve(paths.size());
   for (const auto& path : paths) {
     tasks.emplace_back(
@@ -4050,7 +4051,7 @@ EdenServiceHandler::co_getEntryAttributes(
                 AttributesRequestScope reqScope,
                 std::string pathStr,
                 ObjectFetchContextPtr fetchContext)
-                -> folly::coro::Task<EntryAttributes> {
+                -> folly::coro::movable_task<EntryAttributes> {
               co_return co_await self->co_getEntryAttributesForPath(
                   *mountPtr,
                   reqBitmask,
@@ -4142,7 +4143,7 @@ EdenServiceHandler::co_getEntryAttributesForPath(
       fetchContext);
 }
 
-folly::coro::Task<std::unique_ptr<GetAttributesFromFilesResultV2>>
+folly::coro::movable_task<std::unique_ptr<GetAttributesFromFilesResultV2>>
 EdenServiceHandler::co_getAttributesFromFilesV2(
     std::unique_ptr<GetAttributesFromFilesParams> params) {
   co_return co_await getAttributesFromFilesV2Impl(std::move(params));
@@ -4449,7 +4450,7 @@ EdenServiceHandler::semifuture_globFiles(std::unique_ptr<GlobParams> params) {
   // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
   auto task = folly::coro::co_invoke(
       [self = shared_from_this()](std::unique_ptr<GlobParams> p)
-          -> folly::coro::Task<std::unique_ptr<Glob>> {
+          -> folly::coro::movable_task<std::unique_ptr<Glob>> {
         co_return co_await self->co_globFilesImpl(std::move(p));
       },
       std::move(params));
@@ -4788,7 +4789,7 @@ EdenServiceHandler::prefetchFilesV2Impl(
   co_return result;
 }
 
-folly::coro::Task<std::unique_ptr<PrefetchResult>>
+folly::coro::movable_task<std::unique_ptr<PrefetchResult>>
 EdenServiceHandler::co_prefetchFilesV2(std::unique_ptr<PrefetchParams> params) {
   auto isBackground = *params->background();
 
@@ -4808,7 +4809,7 @@ EdenServiceHandler::co_prefetchFilesV2(std::unique_ptr<PrefetchParams> params) {
   // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
   auto task = folly::coro::co_invoke(
       [self = shared_from_this()](std::unique_ptr<PrefetchParams> p)
-          -> folly::coro::Task<std::unique_ptr<PrefetchResult>> {
+          -> folly::coro::movable_task<std::unique_ptr<PrefetchResult>> {
         co_return co_await self->prefetchFilesV2Impl(std::move(p));
       },
       std::move(params));
@@ -4883,7 +4884,7 @@ EdenServiceHandler::semifuture_changeOwnership(
 #endif // !_WIN32
 }
 
-folly::coro::Task<std::unique_ptr<GetScmStatusResult>>
+folly::coro::movable_task<std::unique_ptr<GetScmStatusResult>>
 EdenServiceHandler::co_getScmStatusV2(
     apache::thrift::RequestParams params,
     unique_ptr<GetScmStatusParams> scmParams) {
@@ -4930,7 +4931,7 @@ EdenServiceHandler::co_getScmStatusV2(
                    fetchContext = fetchContext.copy(),
                    listIgnored = *scmParams->listIgnored(),
                    enforceParents = enforceParents]() mutable
-      -> folly::coro::Task<std::unique_ptr<ScmStatus>> {
+      -> folly::coro::movable_task<std::unique_ptr<ScmStatus>> {
     co_return co_await mountHandle.getEdenMount().co_diff(
         mountHandle.getRootInode(),
         rootId,
@@ -5089,7 +5090,7 @@ EdenServiceHandler::semifuture_debugGetBlob(
   }
 }
 
-folly::coro::Task<std::unique_ptr<DebugGetScmBlobResponse>>
+folly::coro::movable_task<std::unique_ptr<DebugGetScmBlobResponse>>
 EdenServiceHandler::co_debugGetBlobImpl(
     apache::thrift::Cpp2RequestContext* requestContext,
     std::unique_ptr<DebugGetScmBlobRequest> request) {
@@ -5114,7 +5115,7 @@ EdenServiceHandler::co_debugGetBlobImpl(
   auto id = edenMount->getObjectStore()->parseObjectId(*idStr);
   auto originFlags = DataFetchOriginFlags::raw(*origins);
   auto store = edenMount->getObjectStore();
-  std::vector<folly::coro::Task<ScmBlobWithOrigin>> blobTasks;
+  std::vector<folly::coro::movable_task<ScmBlobWithOrigin>> blobTasks;
 
   // We use co_invoke to have the same collectAll pattern from the
   // Futures-based getBlob. co_invoke is not recommend for 'hot
@@ -5123,7 +5124,7 @@ EdenServiceHandler::co_debugGetBlobImpl(
   if (originFlags.contains(FROMWHERE_MEMORY_CACHE)) {
     blobTasks.push_back(
         folly::coro::co_invoke(
-            [edenMount, id]() -> folly::coro::Task<ScmBlobWithOrigin> {
+            [edenMount, id]() -> folly::coro::movable_task<ScmBlobWithOrigin> {
               co_return transformToBlobFromOrigin(
                   edenMount,
                   id,
@@ -5141,7 +5142,7 @@ EdenServiceHandler::co_debugGetBlobImpl(
     blobTasks.push_back(
         folly::coro::co_invoke(
             [edenMount, id, saplingBackingStore, slOid, &context]()
-                -> folly::coro::Task<ScmBlobWithOrigin> {
+                -> folly::coro::movable_task<ScmBlobWithOrigin> {
               auto blob = saplingBackingStore->getBlobLocal(slOid, context);
               co_return transformToBlobFromOrigin(
                   edenMount,
@@ -5158,7 +5159,7 @@ EdenServiceHandler::co_debugGetBlobImpl(
     blobTasks.push_back(
         folly::coro::co_invoke(
             [edenMount, id, saplingBackingStore, slOid, &context]()
-                -> folly::coro::Task<ScmBlobWithOrigin> {
+                -> folly::coro::movable_task<ScmBlobWithOrigin> {
               auto blob = saplingBackingStore->getBlobRemote(slOid, context);
               co_return transformToBlobFromOrigin(
                   edenMount,
@@ -5171,7 +5172,7 @@ EdenServiceHandler::co_debugGetBlobImpl(
     blobTasks.push_back(
         folly::coro::co_invoke(
             [edenMount, id, store, &context]()
-                -> folly::coro::Task<ScmBlobWithOrigin> {
+                -> folly::coro::movable_task<ScmBlobWithOrigin> {
               try {
                 auto blob = co_await store->co_getBlob(id, context);
                 co_return transformToBlobFromOrigin(
@@ -5196,7 +5197,8 @@ EdenServiceHandler::co_debugGetBlobImpl(
   co_return response;
 }
 
-folly::coro::Task<std::unique_ptr<::facebook::eden::CancelRequestsResponse>>
+folly::coro::movable_task<
+    std::unique_ptr<::facebook::eden::CancelRequestsResponse>>
 EdenServiceHandler::co_cancelRequests(
     apache::thrift::RequestParams params,
     std::unique_ptr<::facebook::eden::CancelRequestsParams> p_params) {
@@ -5388,7 +5390,8 @@ EdenServiceHandler::semifuture_debugGetBlobMetadata(
                 [](std::shared_ptr<SaplingBackingStore> backingStore,
                    SlOid oid,
                    ObjectFetchContextPtr context)
-                    -> folly::coro::Task<SaplingBackingStore::BlobAuxResult> {
+                    -> folly::coro::movable_task<
+                        SaplingBackingStore::BlobAuxResult> {
                   co_return co_await backingStore->co_getBlobMetadataEnqueue(
                       oid, context);
                 },
@@ -6039,7 +6042,7 @@ EdenServiceHandler::semifuture_debugInvalidateNonMaterialized(
   }
 }
 
-folly::coro::Task<std::unique_ptr<GetFileContentResponse>>
+folly::coro::movable_task<std::unique_ptr<GetFileContentResponse>>
 EdenServiceHandler::co_getFileContent(
     apache::thrift::RequestParams params,
     std::unique_ptr<GetFileContentRequest> request) {
@@ -6104,7 +6107,8 @@ EdenServiceHandler::co_getFileContent(
   co_return response;
 }
 
-folly::coro::Task<std::unique_ptr<::facebook::eden::GetActiveRequestsResponse>>
+folly::coro::movable_task<
+    std::unique_ptr<::facebook::eden::GetActiveRequestsResponse>>
 EdenServiceHandler::co_getActiveRequests(apache::thrift::RequestParams params) {
   auto requestContext = params.getRequestContext();
   auto helper =

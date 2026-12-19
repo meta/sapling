@@ -947,8 +947,8 @@ ImmediateFuture<string> FileInode::getxattr(
     return ImmediateFuture<string>{
         // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
         folly::coro::co_invoke(
-            [](FileInodePtr self,
-               ObjectFetchContextPtr context) -> folly::coro::Task<string> {
+            [](FileInodePtr self, ObjectFetchContextPtr context)
+                -> folly::coro::movable_task<string> {
               co_return (co_await self->co_getBlake3(context)).toString();
             },
             inodePtrFromThis(),
@@ -1214,7 +1214,8 @@ ImmediateFuture<string> FileInode::readAll(
   return ImmediateFuture{
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
-          [](auto&& self, auto&&... args) -> folly::coro::Task<std::string> {
+          [](auto&& self,
+             auto&&... args) -> folly::coro::movable_task<std::string> {
             co_return co_await self->co_readAll(
                 std::forward<decltype(args)>(args)...);
           },

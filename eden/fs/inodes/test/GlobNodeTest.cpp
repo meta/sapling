@@ -42,7 +42,7 @@ namespace {
  * Note: This coroutine executes on the server executor which thus needs to be
  * manually drained for the returned Future to be ready.
  */
-folly::coro::Task<std::vector<GlobResult>> evaluateGlob(
+folly::coro::movable_task<std::vector<GlobResult>> evaluateGlob(
     TestMount& mount,
     GlobNode& globRoot,
     std::shared_ptr<GlobNode::PrefetchList> prefetchIds,
@@ -446,7 +446,7 @@ TEST(GlobNodeTest, matchingDirectoryDoesNotLoadTree) {
 namespace {
 // Runs the glob evaluation, capturing its result (including any exception) into
 // evalResult and signalling completion via evalDone.
-folly::coro::Task<void> co_runGlobEvaluation(
+folly::coro::movable_task<void> co_runGlobEvaluation(
     GlobNode& globRoot,
     std::shared_ptr<ObjectStore> objectStore,
     TreeInodePtr rootInode,
@@ -468,7 +468,7 @@ folly::coro::Task<void> co_runGlobEvaluation(
 // Drives the mount's ManualExecutor while injecting a fault on dir/a/b, then
 // asserts the evaluation does not complete until dir/b and dir/c also finish
 // loading before releasing the rest of the tree.
-folly::coro::Task<void> co_driveTreeLoadErrorFault(
+folly::coro::movable_task<void> co_driveTreeLoadErrorFault(
     TestMount& mount,
     FakeTreeBuilder& builder,
     std::atomic<bool>& evalDone) {

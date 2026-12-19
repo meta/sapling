@@ -103,7 +103,7 @@ class HybridRenameMutex {
   }
 
   // ---- Coroutine exclusive ----
-  folly::coro::Task<void> co_lock() {
+  folly::coro::movable_task<void> co_lock() {
     while (true) {
       if (try_lock()) {
         co_return;
@@ -133,7 +133,7 @@ class HybridRenameMutex {
   }
 
   // ---- Coroutine shared ----
-  folly::coro::Task<void> co_lock_shared(Token& token) {
+  folly::coro::movable_task<void> co_lock_shared(Token& token) {
     while (true) {
       if (try_lock_shared(token)) {
         co_return;
@@ -281,7 +281,7 @@ static void BM_SharedMutexFair_CoroLockUnlock(benchmark::State& state) {
   // of scheduling a fresh Task per iteration (which would dominate
   // measurements with executor scheduling cost).
   folly::coro::blockingWait(co_withExecutor(
-      &exec, folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      &exec, folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         for (auto _ : state) {
           co_await m.co_scoped_lock();
         }
@@ -294,7 +294,7 @@ static void BM_HybridRenameMutex_CoroLockUnlock(benchmark::State& state) {
   folly::CPUThreadPoolExecutor exec(1);
   HybridRenameMutex m;
   folly::coro::blockingWait(co_withExecutor(
-      &exec, folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      &exec, folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         for (auto _ : state) {
           co_await m.co_lock();
           m.unlock();

@@ -94,7 +94,7 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
 
   // Globs will be evaluated against the specified commits or the current commit
   // if none are specified. The results will be collected here.
-  std::vector<folly::coro::Task<void>> globTasks{};
+  std::vector<folly::coro::movable_task<void>> globTasks{};
   auto globResults = std::make_shared<ResultList>();
 
   RelativePath searchRoot;
@@ -132,8 +132,8 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
                fileBlobsToPrefetch,
                globResults,
                &originRootId,
-               suppressFileList =
-                   suppressFileList_]() mutable -> folly::coro::Task<void> {
+               suppressFileList = suppressFileList_]() mutable
+                  -> folly::coro::movable_task<void> {
                 auto rootTree =
                     co_await edenMount->getObjectStore()->co_getRootTree(
                         originRootId, fetchContext);
@@ -174,8 +174,8 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
              globResults,
              &originRootId,
              searchRoot,
-             suppressFileList =
-                 suppressFileList_]() mutable -> folly::coro::Task<void> {
+             suppressFileList = suppressFileList_]() mutable
+                -> folly::coro::movable_task<void> {
               auto inode =
                   co_await edenMount->co_getInodeSlow(searchRoot, fetchContext);
               co_await globNode->evaluate(
@@ -273,14 +273,14 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
     std::swap(blobs, *fileBlobsToPrefetch->wlock());
     auto range = folly::Range{blobs.data(), blobs.size()};
 
-    std::vector<folly::coro::Task<void>> prefetchTasks;
+    std::vector<folly::coro::movable_task<void>> prefetchTasks;
     while (range.size() > prefetchBlobBatchSize) {
       auto curRange = range.subpiece(0, prefetchBlobBatchSize);
       range.advance(prefetchBlobBatchSize);
       prefetchTasks.emplace_back(
           folly::coro::co_invoke(
               [store, curRange, fetchContext = fetchContext.copy()]()
-                  -> folly::coro::Task<void> {
+                  -> folly::coro::movable_task<void> {
                 co_await folly::coro::co_reschedule_on_current_executor;
                 fetchContext->throwIfCanceled();
                 co_await store->prefetchBlobs(curRange, fetchContext);
@@ -290,7 +290,7 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
       prefetchTasks.emplace_back(
           folly::coro::co_invoke(
               [store, range, fetchContext = fetchContext.copy()]()
-                  -> folly::coro::Task<void> {
+                  -> folly::coro::movable_task<void> {
                 co_await folly::coro::co_reschedule_on_current_executor;
                 fetchContext->throwIfCanceled();
                 co_await store->prefetchBlobs(range, fetchContext);

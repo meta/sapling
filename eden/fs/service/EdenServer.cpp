@@ -3625,7 +3625,7 @@ folly::coro::now_task<CheckoutResult> EdenServer::co_checkOutRevision(
        root,
        fetchContext = fetchContext.copy(),
        callerName = callerName.str(),
-       checkoutMode]() mutable -> folly::coro::Task<CheckoutResult> {
+       checkoutMode]() mutable -> folly::coro::movable_task<CheckoutResult> {
     co_return co_await mountHandle.getEdenMount().co_checkout(
         mountHandle.getRootInode(),
         root,
@@ -4062,7 +4062,7 @@ folly::Future<TakeoverData> EdenServer::startTakeoverShutdown(
 #endif
 }
 
-folly::coro::Task<void> EdenServer::co_waitForInFlightRequests() {
+folly::coro::movable_task<void> EdenServer::co_waitForInFlightRequests() {
   const auto grace =
       serverState_->getEdenConfig()->takeoverRequestGrace.getValue();
   auto refuse =

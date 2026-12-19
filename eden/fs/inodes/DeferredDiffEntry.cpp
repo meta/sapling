@@ -228,7 +228,7 @@ class ModifiedDiffEntry : public DeferredDiffEntry {
     }
 
     // Possibly modified directory. Load the trees in parallel via co_getTree.
-    std::vector<folly::coro::Task<shared_ptr<const Tree>>> fetches;
+    std::vector<folly::coro::movable_task<shared_ptr<const Tree>>> fetches;
     fetches.reserve(scmEntries_.size());
     for (auto& scmEntry : scmEntries_) {
       fetches.push_back(
@@ -236,7 +236,7 @@ class ModifiedDiffEntry : public DeferredDiffEntry {
               [store = context_->store,
                id = scmEntry.getObjectId(),
                ctx = context_->getFetchContext().copy()]()
-                  -> folly::coro::Task<shared_ptr<const Tree>> {
+                  -> folly::coro::movable_task<shared_ptr<const Tree>> {
                 co_return co_await store->co_getTree(id, ctx);
               }));
     }

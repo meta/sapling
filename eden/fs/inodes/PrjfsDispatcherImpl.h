@@ -137,13 +137,13 @@ class PrjfsDispatcherImpl : public PrjfsDispatcher {
 
   bool symlinksEnabled_;
 
-  folly::coro::Task<bool> co_isFinalSymlinkPathDirectory(
+  folly::coro::movable_task<bool> co_isFinalSymlinkPathDirectory(
       RelativePath symlink,
       std::string targetString,
       ObjectFetchContextPtr context,
       int remainingRecursionDepth);
 
-  folly::coro::Task<std::variant<AbsolutePath, RelativePath>>
+  folly::coro::movable_task<std::variant<AbsolutePath, RelativePath>>
   co_resolveSymlinkPath(
       RelativePath path,
       ObjectFetchContextPtr context,

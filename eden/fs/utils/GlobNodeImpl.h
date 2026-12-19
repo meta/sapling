@@ -182,7 +182,7 @@ class GlobNodeImpl {
     context->throwIfCanceled();
     const GlobPathBuilder pathBuilder;
     std::vector<RelativePath> subDirNames;
-    std::vector<folly::coro::Task<void>> tasks;
+    std::vector<folly::coro::movable_task<void>> tasks;
     std::vector<ObjectId> localFileBlobsToPrefetch;
     std::vector<GlobResult> localGlobResults;
     {
@@ -238,7 +238,8 @@ class GlobNodeImpl {
                      globResult,
                      &originRootId,
                      currentDepth,
-                     shouldReschedule]() mutable -> folly::coro::Task<void> {
+                     shouldReschedule]() mutable
+                        -> folly::coro::movable_task<void> {
                       if (shouldReschedule) {
                         co_await folly::coro::co_reschedule_on_current_executor;
                       }
@@ -294,7 +295,7 @@ class GlobNodeImpl {
                globResult,
                &originRootId,
                currentDepth,
-               &root]() mutable -> folly::coro::Task<void> {
+               &root]() mutable -> folly::coro::movable_task<void> {
                 auto dir = co_await root.co_getOrLoadChildTree(
                     candidateName.basename(), context);
                 auto childResultDir =
@@ -343,7 +344,7 @@ class GlobNodeImpl {
     context->throwIfCanceled();
     const GlobPathBuilder pathBuilder;
     std::vector<std::pair<PathComponent, GlobNodeImpl*>> recurse;
-    std::vector<folly::coro::Task<void>> tasks;
+    std::vector<folly::coro::movable_task<void>> tasks;
     std::vector<ObjectId> localFileBlobsToPrefetch;
     std::vector<GlobResult> localGlobResults;
 
@@ -358,7 +359,7 @@ class GlobNodeImpl {
                this,
                fileBlobsToPrefetch,
                globResult,
-               &originRootId]() mutable -> folly::coro::Task<void> {
+               &originRootId]() mutable -> folly::coro::movable_task<void> {
                 co_await evaluateRecursiveComponentImpl<ROOT, ROOTPtr>(
                     store,
                     context,
@@ -393,7 +394,7 @@ class GlobNodeImpl {
                    globResult,
                    &originRootId,
                    objectId = entry->getObjectId()]() mutable
-                      -> folly::coro::Task<void> {
+                      -> folly::coro::movable_task<void> {
                     auto dir = co_await store->co_getTree(objectId, context);
                     auto childResultDir =
                         makeChildResultDir(resultDir, candidateName.basename());
@@ -514,7 +515,7 @@ class GlobNodeImpl {
                fileBlobsToPrefetch,
                globResult,
                &originRootId,
-               &root]() mutable -> folly::coro::Task<void> {
+               &root]() mutable -> folly::coro::movable_task<void> {
                 auto dir = co_await root.co_getOrLoadChildTree(
                     candidateName.basename(), context);
                 auto childResultDir =

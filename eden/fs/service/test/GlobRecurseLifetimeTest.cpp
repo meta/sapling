@@ -72,21 +72,21 @@ TEST(GlobRecurseLifetimeTest, deferredRecurseNameSurvivesEntryMapGrowth) {
 
   PrefetchParams params;
   params.returnPrefetchedFiles() = true;
-  auto globFuture =
-      folly::coro::co_withExecutor(
-          &exec,
-          folly::coro::co_invoke(
-              [globber = ThriftGlobImpl{params},
-               edenMount,
-               serverState]() mutable -> folly::coro::Task<folly::Unit> {
-                co_await globber.glob(
-                    edenMount,
-                    serverState,
-                    std::vector<std::string>{"*/bar/file.txt"},
-                    ObjectFetchContext::getNullContext());
-                co_return folly::unit;
-              }))
-          .start();
+  auto globFuture = folly::coro::co_withExecutor(
+                        &exec,
+                        folly::coro::co_invoke(
+                            [globber = ThriftGlobImpl{params},
+                             edenMount,
+                             serverState]() mutable
+                                -> folly::coro::movable_task<folly::Unit> {
+                              co_await globber.glob(
+                                  edenMount,
+                                  serverState,
+                                  std::vector<std::string>{"*/bar/file.txt"},
+                                  ObjectFetchContext::getNullContext());
+                              co_return folly::unit;
+                            }))
+                        .start();
 
   ASSERT_TRUE(faultInjector.waitUntilBlocked(kRecurseFault, kTimeout));
 

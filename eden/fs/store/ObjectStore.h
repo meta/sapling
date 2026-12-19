@@ -540,7 +540,7 @@ class ObjectStore : public IObjectStore,
    * local lookups on the caller's thread.
    */
   template <typename T>
-  ImmediateFuture<T> startInline(folly::coro::Task<T> task) const;
+  ImmediateFuture<T> startInline(folly::coro::movable_task<T> task) const;
   ObjectStore(ObjectStore const&) = delete;
   ObjectStore& operator=(ObjectStore const&) = delete;
 

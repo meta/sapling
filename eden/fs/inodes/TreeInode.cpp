@@ -1097,7 +1097,7 @@ TreeInode::getChildren(const ObjectFetchContextPtr& context, bool loadInodes) {
   }
 
   std::vector<std::pair<PathComponent, folly::Try<VirtualInode>>> result;
-  std::vector<folly::coro::Task<VirtualInode>> tasks;
+  std::vector<folly::coro::movable_task<VirtualInode>> tasks;
   std::vector<size_t> taskIdx;
   std::vector<std::pair<PathComponent, TreeInode::LoadChildCleanUp>>
       inodeLoadCleanUps;
@@ -1143,7 +1143,7 @@ TreeInode::getChildren(const ObjectFetchContextPtr& context, bool loadInodes) {
                 [](std::shared_ptr<ObjectStore> s,
                    PendingDirFetch fetch,
                    ObjectFetchContextPtr ctx)
-                    -> folly::coro::Task<VirtualInode> {
+                    -> folly::coro::movable_task<VirtualInode> {
                   co_await folly::coro::co_reschedule_on_current_executor;
                   auto tree = co_await s->co_getTree(fetch.treeId, ctx);
                   auto virtualInode = VirtualInode{std::move(tree), fetch.mode};
@@ -1166,7 +1166,7 @@ TreeInode::getChildren(const ObjectFetchContextPtr& context, bool loadInodes) {
         tasks.emplace_back(
             folly::coro::co_invoke(
                 [](folly::SemiFuture<InodePtr> loadFut)
-                    -> folly::coro::Task<VirtualInode> {
+                    -> folly::coro::movable_task<VirtualInode> {
                   auto inode = co_await std::move(loadFut);
                   co_return VirtualInode{std::move(inode)};
                 },
@@ -1204,7 +1204,7 @@ TreeInode::co_getChildrenAttributes(
   // SCOPE_EXIT drains inodeLoadCleanUps after the lock is released; per-child
   // attribute tasks run in parallel via collectAllTryRange post-lock.
   std::vector<PathComponent> names;
-  std::vector<folly::coro::Task<EntryAttributes>> tasks;
+  std::vector<folly::coro::movable_task<EntryAttributes>> tasks;
   std::vector<std::pair<PathComponent, TreeInode::LoadChildCleanUp>>
       inodeLoadCleanUps;
 
@@ -4248,7 +4248,7 @@ ImmediateFuture<Unit> TreeInode::diff(
               RelativePath currentPath,
               std::vector<shared_ptr<const Tree>> trees,
               const GitIgnoreStack* parentIgnore,
-              bool isIgnored) -> folly::coro::Task<Unit> {
+              bool isIgnored) -> folly::coro::movable_task<Unit> {
             co_return co_await self->co_diff(
                 context,
                 currentPath,
@@ -4848,12 +4848,13 @@ folly::coro::now_task<folly::Unit> TreeInode::co_computeDiff(
       ignore.get(),
       isIgnored);
 
-  std::vector<folly::coro::Task<folly::Unit>> deferredTasks;
+  std::vector<folly::coro::movable_task<folly::Unit>> deferredTasks;
   deferredTasks.reserve(deferredEntries.size());
   for (auto& entry : deferredEntries) {
     deferredTasks.push_back(
         folly::coro::co_invoke(
-            [entryPtr = entry.get()]() -> folly::coro::Task<folly::Unit> {
+            [entryPtr =
+                 entry.get()]() -> folly::coro::movable_task<folly::Unit> {
               co_return co_await entryPtr->co_run();
             }));
   }
@@ -4986,13 +4987,13 @@ folly::coro::now_task<CheckoutSubtreeResult> TreeInode::co_checkout(
   co_await self->getMount()->getServerState()->getFaultInjector().co_checkAsync(
       "TreeInode::checkout", getLogPath(), ctx->isDryRun());
 
-  std::vector<folly::coro::Task<CheckoutActionResult>> actionTasks;
+  std::vector<folly::coro::movable_task<CheckoutActionResult>> actionTasks;
   actionTasks.reserve(setup.actions.size());
   for (const auto& action : setup.actions) {
     actionTasks.push_back(
         folly::coro::co_invoke(
             [action, ctx, store = &getObjectStore()]()
-                -> folly::coro::Task<CheckoutActionResult> {
+                -> folly::coro::movable_task<CheckoutActionResult> {
               co_await folly::coro::co_reschedule_on_current_executor;
               co_return co_await action->co_run(ctx, store);
             }));
@@ -6568,8 +6569,8 @@ folly::coro::now_task<folly::Unit> TreeInode::co_finishInvalidateDirCache(
         getMount()->getInvalidationThreadPool().get(),
         folly::coro::co_invoke(
             [fsChannel = snapshot.prjfsChannel,
-             path = std::move(
-                 *snapshot.windowsPath)]() -> folly::coro::Task<folly::Unit> {
+             path = std::move(*snapshot.windowsPath)]()
+                -> folly::coro::movable_task<folly::Unit> {
               auto result = fsChannel->addDirectoryPlaceholder(path);
               if (result.hasException()) {
                 co_yield folly::coro::co_error(std::move(result).exception());
@@ -8260,7 +8261,7 @@ ImmediateFuture<std::string> TreeInode::getxattr(
         // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
         folly::coro::co_invoke(
             [](TreeInodePtr self, ObjectFetchContextPtr context)
-                -> folly::coro::Task<std::string> {
+                -> folly::coro::movable_task<std::string> {
               auto hash = co_await self->co_getDigestHash(context);
               if (!hash.has_value()) {
                 throw InodeError(kENOATTR, self);

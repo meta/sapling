@@ -1510,7 +1510,8 @@ folly::SemiFuture<BackingStore::GetBlobResult> SaplingBackingStore::getBlob(
       .semi();
 }
 
-folly::coro::Task<BackingStore::GetBlobResult> SaplingBackingStore::co_getBlob(
+folly::coro::movable_task<BackingStore::GetBlobResult>
+SaplingBackingStore::co_getBlob(
     const ObjectId& id,
     const ObjectFetchContextPtr& context) {
   DurationScope<EdenStats> scope{stats_, &SaplingBackingStoreStats::getBlob};
@@ -1805,7 +1806,7 @@ SaplingBackingStore::co_getRootTree(
       serverThreadPool_,
       folly::coro::co_invoke(
           [self, commitId, context = context.copy(), watch]()
-              -> folly::coro::Task<GetRootTreeResult> {
+              -> folly::coro::movable_task<GetRootTreeResult> {
             auto manifestNode = self->getManifestNode(commitId);
 
             XLOGF(
@@ -1987,8 +1988,8 @@ folly::SemiFuture<folly::Unit> SaplingBackingStore::prefetchBlobs(
     const ObjectFetchContextPtr& context) {
   // NOLINTNEXTLINE(facebook-folly-coro-return-captures-local-var)
   return folly::coro::co_invoke(
-             [self = shared_from_this()](
-                 auto ids, auto context) -> folly::coro::Task<folly::Unit> {
+             [self = shared_from_this()](auto ids, auto context)
+                 -> folly::coro::movable_task<folly::Unit> {
                co_return co_await self->co_prefetchBlobs(
                    std::move(ids), std::move(context));
              },
@@ -2141,7 +2142,7 @@ SaplingBackingStore::co_getPathAcls(
       self->serverThreadPool_,
       folly::coro::co_invoke(
           [self, rootId = rootId, paths = std::vector<std::string>(paths)]()
-              -> folly::coro::Task<
+              -> folly::coro::movable_task<
                   std::vector<folly::Try<std::vector<EntryAcl>>>> {
             rust::Vec<rust::String> rustPaths;
             rustPaths.reserve(paths.size());

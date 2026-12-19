@@ -718,7 +718,7 @@ folly::coro::now_task<EntryAttributes> co_getEntryAttributesForNonFile(
 
   std::optional<folly::Try<struct stat>> statTry;
   std::optional<folly::Try<TreeMetadata>> treeAuxTry;
-  std::vector<folly::coro::Task<void>> tasks;
+  std::vector<folly::coro::movable_task<void>> tasks;
 
   if (shouldRequestStatForEntry(requestedAttributes)) {
     tasks.emplace_back(
@@ -728,7 +728,8 @@ folly::coro::now_task<EntryAttributes> co_getEntryAttributesForNonFile(
              &statTry,
              &lastCheckoutTime,
              objectStore = objectStore,
-             fetchContext = fetchContext.copy()]() -> folly::coro::Task<void> {
+             fetchContext =
+                 fetchContext.copy()]() -> folly::coro::movable_task<void> {
               statTry = co_await co_awaitTry(
                   vi.co_stat(lastCheckoutTime, objectStore, fetchContext));
             }));
@@ -743,7 +744,8 @@ folly::coro::now_task<EntryAttributes> co_getEntryAttributesForNonFile(
              &treeAuxTry,
              objectStore = objectStore,
              wanted = treeMetadataFieldsForEntry(requestedAttributes),
-             fetchContext = fetchContext.copy()]() -> folly::coro::Task<void> {
+             fetchContext =
+                 fetchContext.copy()]() -> folly::coro::movable_task<void> {
               treeAuxTry = co_await co_awaitTry(
                   vi.co_getTreeMetadata(objectStore, wanted, fetchContext));
             }));
@@ -1006,7 +1008,7 @@ folly::coro::now_task<EntryAttributes> VirtualInode::co_getEntryAttributes(
   std::optional<folly::Try<BlobMetadata>> blobAuxTry;
   std::optional<folly::Try<struct stat>> statTry;
 
-  std::vector<folly::coro::Task<void>> tasks;
+  std::vector<folly::coro::movable_task<void>> tasks;
 
   if (requestedAttributes.contains(ENTRY_ATTRIBUTE_SOURCE_CONTROL_TYPE)) {
     entryTypeTry =
@@ -1023,7 +1025,7 @@ folly::coro::now_task<EntryAttributes> VirtualInode::co_getEntryAttributes(
              objectStore = objectStore,
              fetchContext = fetchContext.copy(),
              wanted = blobMetadataFieldsForEntry(
-                 requestedAttributes)]() -> folly::coro::Task<void> {
+                 requestedAttributes)]() -> folly::coro::movable_task<void> {
               blobAuxTry = co_await folly::coro::co_awaitTry(
                   getBlobMetadata(path, objectStore, wanted, fetchContext)
                       .semi());
@@ -1038,7 +1040,8 @@ folly::coro::now_task<EntryAttributes> VirtualInode::co_getEntryAttributes(
              &statTry,
              &lastCheckoutTime,
              objectStore = objectStore,
-             fetchContext = fetchContext.copy()]() -> folly::coro::Task<void> {
+             fetchContext =
+                 fetchContext.copy()]() -> folly::coro::movable_task<void> {
               statTry = co_await co_awaitTry(
                   co_stat(lastCheckoutTime, objectStore, fetchContext));
             }));
@@ -1229,7 +1232,7 @@ getChildrenHelper(
   // by index after collectAllTryRange so result preserves iteration order.
   std::vector<std::pair<PathComponent, folly::Try<VirtualInode>>> result;
   result.reserve(tree->size());
-  std::vector<folly::coro::Task<VirtualInode>> tasks;
+  std::vector<folly::coro::movable_task<VirtualInode>> tasks;
   std::vector<size_t> taskIdx;
 
   for (auto& child :
@@ -1255,7 +1258,7 @@ getChildrenHelper(
                    std::shared_ptr<ObjectStore> store,
                    ObjectFetchContextPtr ctx,
                    std::optional<bool> hasACL)
-                    -> folly::coro::Task<VirtualInode> {
+                    -> folly::coro::movable_task<VirtualInode> {
                   co_await folly::coro::co_reschedule_on_current_executor;
                   auto childTree = co_await store->co_getTree(oid, ctx);
                   auto virtualInode = VirtualInode{std::move(childTree), mode};
@@ -1362,7 +1365,7 @@ VirtualInode::co_getChildrenAttributes(
   }
 
   std::vector<PathComponent> names;
-  std::vector<folly::coro::Task<EntryAttributes>> tasks;
+  std::vector<folly::coro::movable_task<EntryAttributes>> tasks;
   names.reserve((*tree)->size());
   tasks.reserve((*tree)->size());
 

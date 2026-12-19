@@ -424,7 +424,7 @@ TEST_F(
       folly::coro::co_withExecutor(
           &pool,
           folly::coro::co_invoke(
-              [&]() -> folly::coro::Task<BackingStore::GetBlobResult> {
+              [&]() -> folly::coro::movable_task<BackingStore::GetBlobResult> {
                 co_return co_await queuedBackingStore->co_getBlobEnqueue(
                     *blobOid,
                     ObjectFetchContext::getNullContext(),
@@ -755,7 +755,7 @@ CO_TEST_F(
   // shared_from_this(), so the caller doesn't need to manage lifetime.
   // This mirrors how the futures test calls getRootTree() directly.
   auto getRootTreeTask = folly::coro::co_invoke(
-      [&]() -> folly::coro::Task<BackingStore::GetRootTreeResult> {
+      [&]() -> folly::coro::movable_task<BackingStore::GetRootTreeResult> {
         co_return co_await queuedBackingStore->co_getRootTree(
             commit1, ObjectFetchContext::getNullContext());
       });
@@ -764,7 +764,7 @@ CO_TEST_F(
   // Verifies co_getRootTree's internal shared_from_this() keeps the
   // object alive, then unblocks so task 1 can complete.
   auto lifetimeCheckTask =
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         // Yield to let task 1 start and suspend at the fault injection point.
         // After this, task 1's co_checkAsync has registered as blocked.
         co_await folly::coro::co_reschedule_on_current_executor;
@@ -858,7 +858,7 @@ TEST_F(
       folly::coro::co_withExecutor(
           &pool,
           folly::coro::co_invoke(
-              [&]() -> folly::coro::Task<BackingStore::GetTreeResult> {
+              [&]() -> folly::coro::movable_task<BackingStore::GetTreeResult> {
                 co_return co_await queuedBackingStore->co_getTreeEnqueue(
                     treeOid, ObjectFetchContext::getNullContext());
               }))

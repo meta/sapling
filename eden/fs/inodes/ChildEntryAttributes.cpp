@@ -14,7 +14,7 @@
 
 namespace facebook::eden {
 
-folly::coro::Task<EntryAttributes> coFetchEntryAttributesFromVI(
+folly::coro::movable_task<EntryAttributes> coFetchEntryAttributesFromVI(
     VirtualInode v,
     std::optional<bool> ancestorUnderAcl,
     EntryAttributeFlags reqAttrs,
@@ -37,7 +37,7 @@ folly::coro::Task<EntryAttributes> coFetchEntryAttributesFromVI(
       reqAttrs, sub, store, checkoutTime, ctx);
 }
 
-folly::coro::Task<EntryAttributes> coFetchTreeEntryAttributes(
+folly::coro::movable_task<EntryAttributes> coFetchTreeEntryAttributes(
     ObjectId oid,
     mode_t mode,
     std::optional<bool> hasACL,
@@ -60,7 +60,7 @@ folly::coro::Task<EntryAttributes> coFetchTreeEntryAttributes(
       reqAttrs, sub, store, checkoutTime, ctx);
 }
 
-folly::coro::Task<EntryAttributes> coFetchLoadedInodeEntryAttributes(
+folly::coro::movable_task<EntryAttributes> coFetchLoadedInodeEntryAttributes(
     folly::SemiFuture<InodePtr> loadFut,
     std::optional<bool> ancestorUnderAcl,
     EntryAttributeFlags reqAttrs,

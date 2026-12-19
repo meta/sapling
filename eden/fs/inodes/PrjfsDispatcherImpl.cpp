@@ -252,7 +252,7 @@ PrjfsDispatcherImpl::resolveSymlinkPath(
           .semi()};
 }
 
-folly::coro::Task<std::variant<AbsolutePath, RelativePath>>
+folly::coro::movable_task<std::variant<AbsolutePath, RelativePath>>
 PrjfsDispatcherImpl::co_resolveSymlinkPath(
     RelativePath path,
     ObjectFetchContextPtr context,
@@ -385,7 +385,8 @@ ImmediateFuture<bool> PrjfsDispatcherImpl::isFinalSymlinkPathDirectory(
                              .semi()};
 }
 
-folly::coro::Task<bool> PrjfsDispatcherImpl::co_isFinalSymlinkPathDirectory(
+folly::coro::movable_task<bool>
+PrjfsDispatcherImpl::co_isFinalSymlinkPathDirectory(
     RelativePath symlink,
     std::string targetString,
     ObjectFetchContextPtr context,

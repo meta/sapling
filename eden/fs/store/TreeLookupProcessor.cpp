@@ -26,7 +26,7 @@ getTreeOrTreeEntry(
              RelativePath path,
              std::shared_ptr<ObjectStore> objectStore,
              ObjectFetchContextPtr context)
-              -> folly::coro::Task<
+              -> folly::coro::movable_task<
                   std::variant<std::shared_ptr<const Tree>, TreeEntry>> {
             co_return co_await co_getTreeOrTreeEntry(
                 std::move(rootTree),

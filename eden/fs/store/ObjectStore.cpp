@@ -267,7 +267,8 @@ std::shared_ptr<const Tree> changeCaseSensitivity(
 } // namespace
 
 template <typename T>
-ImmediateFuture<T> ObjectStore::startInline(folly::coro::Task<T> task) const {
+ImmediateFuture<T> ObjectStore::startInline(
+    folly::coro::movable_task<T> task) const {
   return ImmediateFuture<T>{
       folly::coro::co_withExecutor(executor_, std::move(task))
           .startInlineUnsafe()};
@@ -280,7 +281,7 @@ ImmediateFuture<ObjectStore::GetRootTreeResult> ObjectStore::getRootTree(
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
           [self = shared_from_this()](auto rootId, auto context)
-              -> folly::coro::Task<GetRootTreeResult> {
+              -> folly::coro::movable_task<GetRootTreeResult> {
             co_return co_await self->co_getRootTree(
                 std::move(rootId), std::move(context));
           },
@@ -331,7 +332,7 @@ ImmediateFuture<shared_ptr<const Tree>> ObjectStore::getTree(
       // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
       folly::coro::co_invoke(
           [self = shared_from_this()](auto&&... args)
-              -> folly::coro::Task<std::shared_ptr<const Tree>> {
+              -> folly::coro::movable_task<std::shared_ptr<const Tree>> {
             co_return co_await self->co_getTree(
                 std::forward<decltype(args)>(args)...);
           },
@@ -439,7 +440,7 @@ ImmediateFuture<TreeMetadata> ObjectStore::getTreeMetadata(
       folly::coro::co_invoke(
           [self = shared_from_this()](
               ObjectId oid, MetadataFields wanted, ObjectFetchContextPtr ctx)
-              -> folly::coro::Task<TreeMetadata> {
+              -> folly::coro::movable_task<TreeMetadata> {
             co_return co_await self->co_getTreeMetadata(oid, wanted, ctx);
           },
           ObjectId{id},
@@ -716,7 +717,7 @@ ImmediateFuture<BlobMetadata> ObjectStore::getBlobMetadata(
       folly::coro::co_invoke(
           [self = shared_from_this()](
               ObjectId oid, MetadataFields wanted, ObjectFetchContextPtr ctx)
-              -> folly::coro::Task<BlobMetadata> {
+              -> folly::coro::movable_task<BlobMetadata> {
             co_return co_await self->co_getBlobMetadata(oid, wanted, ctx);
           },
           ObjectId{id},
@@ -815,7 +816,7 @@ ImmediateFuture<uint64_t> ObjectStore::getBlobSize(
       folly::coro::co_invoke(
           [](std::shared_ptr<const ObjectStore> self,
              ObjectId oid,
-             ObjectFetchContextPtr ctx) -> folly::coro::Task<uint64_t> {
+             ObjectFetchContextPtr ctx) -> folly::coro::movable_task<uint64_t> {
             co_return co_await self->co_getBlobSize(oid, ctx);
           },
           shared_from_this(),
@@ -900,11 +901,15 @@ folly::coro::now_task<bool> ObjectStore::co_areBlobsEqual(
   // Parallel SHA-1 fetches via co_getBlobSha1 (already a coroutine).
   auto results = co_await folly::coro::collectAll(
       folly::coro::co_invoke(
-          [this, one, ctx = context.copy()]() -> folly::coro::Task<Hash20> {
+          [this,
+           one,
+           ctx = context.copy()]() -> folly::coro::movable_task<Hash20> {
             co_return co_await co_getBlobSha1(one, ctx);
           }),
       folly::coro::co_invoke(
-          [this, two, ctx = context.copy()]() -> folly::coro::Task<Hash20> {
+          [this,
+           two,
+           ctx = context.copy()]() -> folly::coro::movable_task<Hash20> {
             co_return co_await co_getBlobSha1(two, ctx);
           }));
   co_return std::get<0>(results) == std::get<1>(results);

@@ -113,7 +113,7 @@ folly::coro::now_task<CheckoutActionResult> CheckoutAction::co_run(
     ObjectStore* store) {
   ctx->throwIfCanceled();
 
-  std::vector<folly::coro::Task<folly::Unit>> loadTasks;
+  std::vector<folly::coro::movable_task<folly::Unit>> loadTasks;
   try {
     auto self = shared_from_this();
 
@@ -127,8 +127,8 @@ folly::coro::now_task<CheckoutActionResult> CheckoutAction::co_run(
                  store,
                  id = oldEntry.second.getObjectId(),
                  ctx,
-                 span = std::move(
-                     getTreeSpan)]() mutable -> folly::coro::Task<folly::Unit> {
+                 span = std::move(getTreeSpan)]() mutable
+                    -> folly::coro::movable_task<folly::Unit> {
                   co_await folly::coro::co_reschedule_on_current_executor;
                   try {
                     auto tree =
@@ -145,7 +145,7 @@ folly::coro::now_task<CheckoutActionResult> CheckoutAction::co_run(
         loadTasks.push_back(
             folly::coro::co_invoke(
                 [self, store, id = oldEntry.second.getObjectId(), ctx]()
-                    -> folly::coro::Task<folly::Unit> {
+                    -> folly::coro::movable_task<folly::Unit> {
                   co_await folly::coro::co_reschedule_on_current_executor;
                   try {
                     auto sha1 = co_await store->co_getBlobSha1(
@@ -173,7 +173,7 @@ folly::coro::now_task<CheckoutActionResult> CheckoutAction::co_run(
                    id = newEntry.second.getObjectId(),
                    ctx,
                    span = std::move(getTreeSpan)]() mutable
-                      -> folly::coro::Task<folly::Unit> {
+                      -> folly::coro::movable_task<folly::Unit> {
                     co_await folly::coro::co_reschedule_on_current_executor;
                     try {
                       auto tree = co_await store->co_getTree(
@@ -200,7 +200,7 @@ folly::coro::now_task<CheckoutActionResult> CheckoutAction::co_run(
       loadTasks.push_back(
           folly::coro::co_invoke(
               [self, future = std::move(inodeFuture_)]() mutable
-                  -> folly::coro::Task<folly::Unit> {
+                  -> folly::coro::movable_task<folly::Unit> {
                 co_await folly::coro::co_reschedule_on_current_executor;
                 try {
                   auto inode = co_await std::move(future).semi();

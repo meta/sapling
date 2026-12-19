@@ -39,7 +39,7 @@ namespace {
 // so it cannot be detached into a future directly. This wrapper owns the
 // arguments by value for the duration of the await, yielding a Task the tests
 // can .semi() and drive on the ManualExecutor.
-folly::coro::Task<std::unique_ptr<ScmStatus>> diffTask(
+folly::coro::movable_task<std::unique_ptr<ScmStatus>> diffTask(
     std::shared_ptr<EdenMount> edenMount,
     TreeInodePtr rootInode,
     RootId commitId,
@@ -57,7 +57,7 @@ folly::coro::Task<std::unique_ptr<ScmStatus>> diffTask(
 
 // Same now_task bridging for TreeInode::co_diff. The caller must keep the
 // DiffContext pointed to by ctx alive until the returned future completes.
-folly::coro::Task<folly::Unit> treeDiffTask(
+folly::coro::movable_task<folly::Unit> treeDiffTask(
     TreeInodePtr rootInode,
     DiffContext* ctx,
     std::shared_ptr<const Tree> rootTree) {

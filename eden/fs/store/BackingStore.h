@@ -276,7 +276,7 @@ class BackingStore : public RootIdCodec, public ObjectIdCodec {
       const ObjectId& id,
       const ObjectFetchContextPtr& context) = 0;
 
-  virtual folly::coro::Task<GetBlobResult> co_getBlob(
+  virtual folly::coro::movable_task<GetBlobResult> co_getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) = 0;
 

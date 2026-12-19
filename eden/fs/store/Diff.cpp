@@ -50,13 +50,13 @@ struct TreeAndId {
 };
 
 struct ChildTasks {
-  void add(RelativePath&& path, folly::coro::Task<Unit>&& task) {
+  void add(RelativePath&& path, folly::coro::movable_task<Unit>&& task) {
     paths.emplace_back(std::move(path));
     tasks.emplace_back(std::move(task));
   }
 
   vector<RelativePath> paths;
-  vector<folly::coro::Task<Unit>> tasks;
+  vector<folly::coro::movable_task<Unit>> tasks;
 };
 
 struct ChildFutures {
@@ -369,7 +369,7 @@ folly::coro::now_task<Unit> co_diffTreesInternal(
     TreePtr scmTree,
     TreePtr wdTree);
 
-folly::coro::Task<Unit> wrap_co_diffTreesByObjectId(
+folly::coro::movable_task<Unit> wrap_co_diffTreesByObjectId(
     DiffContext* context,
     RelativePath path,
     ObjectId scmId,
@@ -377,12 +377,12 @@ folly::coro::Task<Unit> wrap_co_diffTreesByObjectId(
   co_return co_await co_diffTrees(context, path.piece(), scmId, wdId);
 }
 
-folly::coro::Task<Unit>
+folly::coro::movable_task<Unit>
 wrap_co_diffAddedTree(DiffContext* context, RelativePath path, ObjectId wdId) {
   co_return co_await co_diffAddedTree(context, path.piece(), wdId);
 }
 
-folly::coro::Task<Unit> wrap_co_diffRemovedTree(
+folly::coro::movable_task<Unit> wrap_co_diffRemovedTree(
     DiffContext* context,
     RelativePath path,
     ObjectId scmId) {
@@ -494,7 +494,8 @@ void co_processBothPresent(
              p = entryPath.copy(),
              scmId = scmEntry.second.getObjectId(),
              wdId = wdEntry.second.getObjectId(),
-             dtype = scmEntry.second.getDtype()]() -> folly::coro::Task<Unit> {
+             dtype = scmEntry.second.getDtype()]()
+                -> folly::coro::movable_task<Unit> {
               bool equal = co_await context->store->co_areBlobsEqual(
                   scmId, wdId, context->getFetchContext());
               if (!equal) {
@@ -637,14 +638,16 @@ folly::coro::now_task<Unit> co_diffTrees(
     ObjectId scmId,
     ObjectId wdId) {
   auto results = co_await folly::coro::collectAll(
-      folly::coro::co_invoke([context, scmId]() -> folly::coro::Task<TreePtr> {
-        co_return co_await context->store->co_getTree(
-            scmId, context->getFetchContext());
-      }),
-      folly::coro::co_invoke([context, wdId]() -> folly::coro::Task<TreePtr> {
-        co_return co_await context->store->co_getTree(
-            wdId, context->getFetchContext());
-      }));
+      folly::coro::co_invoke(
+          [context, scmId]() -> folly::coro::movable_task<TreePtr> {
+            co_return co_await context->store->co_getTree(
+                scmId, context->getFetchContext());
+          }),
+      folly::coro::co_invoke(
+          [context, wdId]() -> folly::coro::movable_task<TreePtr> {
+            co_return co_await context->store->co_getTree(
+                wdId, context->getFetchContext());
+          }));
   auto& [scmTree, wdTree] = results;
 
   if (scmTree && wdTree &&

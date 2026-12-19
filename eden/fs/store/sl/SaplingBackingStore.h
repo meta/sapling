@@ -541,7 +541,7 @@ class SaplingBackingStore final
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 
-  folly::coro::Task<GetBlobResult> co_getBlob(
+  folly::coro::movable_task<GetBlobResult> co_getBlob(
       const ObjectId& id,
       const ObjectFetchContextPtr& context) override;
 

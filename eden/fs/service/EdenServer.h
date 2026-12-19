@@ -481,7 +481,7 @@ class EdenServer : private TakeoverHandler {
    * to finish. Throws, after logging the requests, if some have not finished
    * by then or if any has already been running for longer than that.
    */
-  folly::coro::Task<void> co_waitForInFlightRequests();
+  folly::coro::movable_task<void> co_waitForInFlightRequests();
 
   /**
    * The executor for the work a diff of the working copy entails: loading

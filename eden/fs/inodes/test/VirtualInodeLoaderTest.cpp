@@ -145,7 +145,8 @@ TEST(InodeLoader, notReady) {
     // @lint-ignore CLANGTIDY facebook-folly-coro-return-captures-local-var
     auto future =
         folly::coro::co_invoke(
-            [&]() -> folly::coro::Task<std::vector<folly::Try<Hash20>>> {
+            [&]()
+                -> folly::coro::movable_task<std::vector<folly::Try<Hash20>>> {
               const std::vector<std::string> paths{
                   "dir/a.txt", "not/exist/a", "not/exist/b", "dir/sub/b.txt"};
               co_return co_await co_applyToVirtualInode(
