@@ -258,7 +258,7 @@ and coroutine continuations above.
 Not available:
 
 - **Folly's `CoroContextHandle`** — Rust drives its own futures and never awaits
-  a `folly::coro::Task`. Use `spawn` or the coro adapters instead.
+  a `folly::coro::movable_task`. Use `spawn` or the coro adapters instead.
 - **Typed events (`fireEvent`)** — the native write-completion chain and
   close-signal channel. Not exposed because no Rust consumer needs them yet;
   adding them means an append-only event enum with a `Count` sentinel and
