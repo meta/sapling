@@ -7,7 +7,7 @@ edition = "2024"
 license = "GPL-2.0-only"
 
 [dependencies]
-ctor = "1.0.14"
+ctor = "1.0.15"
 sapling-bindag = { version = "0.1.0", path = "../bindag" }
 sapling-dag = { version = "0.2.0", path = ".." }
 sapling-dev-logger = { version = "0.1.0", path = "../../dev-logger" }

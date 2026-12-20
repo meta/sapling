@@ -38,7 +38,7 @@ thiserror = "2.0.21"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
-ctor = "1.0.14"
+ctor = "1.0.15"
 quickcheck = "1.1"
 sapling-dev-logger = { version = "0.1.0", path = "../dev-logger" }
 sapling-indexedlog = { version = "0.2.0", path = "../indexedlog" }

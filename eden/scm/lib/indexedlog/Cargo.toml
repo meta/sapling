@@ -37,7 +37,7 @@ tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 twox-hash = { version = "2.1.5", features = ["std", "xxhash32", "xxhash64"], default-features = false }
 
 [dev-dependencies]
-ctor = "1.0.14"
+ctor = "1.0.15"
 quickcheck = "1.1"
 sapling-dev-logger = { version = "0.1.0", path = "../dev-logger" }
 
