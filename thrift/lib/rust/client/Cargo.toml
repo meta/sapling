@@ -13,7 +13,7 @@ publish = false
 any_rep = { package = "fbthrift-bindings-any-rep", path = "../bindings/generated/any_rep" }
 anyhow = "1.0.105"
 base64 = { version = "0.23.1", features = ["alloc"] }
-bon = "3.10.3"
+bon = "3.11.0"
 bytes = { version = "1.12.2", features = ["serde"] }
 crc32c = "0.6.9"
 fbthrift = { version = "0.0.1", path = ".." }
