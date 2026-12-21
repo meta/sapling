@@ -20,6 +20,7 @@ from typing import BinaryIO
 from ..sh import Env, Scope
 from ..sh.bufio import BufIO
 from ..sh.interp import interpcode
+from ..sh.types import InterpResult
 from ..t.runtime import TestTmp
 from ..t.shext import shellenv, wrap, wrapexe
 from .python import python
@@ -223,12 +224,18 @@ def testsetup(t: TestTmp):
         # the entry point is a shell script, not argv[0].
         t.setenv("HGEXECUTABLEPATH", hgpath)
 
-        # Override the "sl" cmdtable entry to include SL_IDENTITY=sl so
-        # that out-of-process "sl" commands use the SL identity.
         orig_path = os.pathsep.join([str(t.path / "bin"), t._origpathenv])
-        t.shenv.cmdtable["sl"] = wrapexe(
-            hgpath, env_override={"PATH": orig_path, "SL_IDENTITY": "sl"}
-        )
+        run_external = wrapexe(hgpath, env_override={"PATH": orig_path})
+
+        def external_sl(env: Env) -> InterpResult:
+            # Both names run the same executable. Default to sl unless the
+            # test supplied an identity, e.g. SL_IDENTITY=hg sl init.
+            if "SL_IDENTITY" not in env.exportedenvvars:
+                env.setenv("SL_IDENTITY", "sl", Scope.COMMAND)
+                env.exportenv("SL_IDENTITY")
+            return run_external(env)
+
+        t.shenv.cmdtable["sl"] = external_sl
 
     # change the 'sl' and 'hg' shell commands to run inline without spawning
     if run is not None and inprocesshg:

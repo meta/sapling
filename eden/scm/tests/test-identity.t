@@ -12,6 +12,12 @@
 
   $ cd ..
 
+An explicit SL_IDENTITY applies only to that invocation of sl.
+
+  $ SL_IDENTITY=hg sl init as-hg
+  $ test -f as-hg/.hg/requires
+  $ sl init as-sl
+  $ test -f as-sl/.sl/requires
 
   $ mkdir sapling
   $ cd sapling
