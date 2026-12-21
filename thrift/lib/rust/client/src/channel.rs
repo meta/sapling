@@ -331,6 +331,9 @@ impl ChannelInner {
         request: Bytes,
         options: RpcOptions,
     ) -> Result<oneshot::Receiver<Result<Bytes, ThriftError>>, ThriftError> {
+        if options.fds_to_send.is_some() && self.peer.lacking().is_some() {
+            return Err(CodingError::FdsNeedUnixSocket.into());
+        }
         match &self.peer {
             Peer::Rocket(_) => self.rocket_unary(&request, options),
             Peer::Header(connections) => {

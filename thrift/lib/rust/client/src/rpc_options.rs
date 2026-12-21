@@ -126,22 +126,16 @@ pub struct RpcOptions {
     pub(crate) compression: Option<CompressionConfig>,
     /// Send these open file descriptors along with the request.
     ///
-    /// `RpcOptions::setFdsToSend`. Unix sockets only, with or without TLS:
-    /// descriptors travel as `SCM_RIGHTS` ancillary data. Anywhere else the
-    /// call fails before anything is sent, where C++ sends the request without
-    /// them and with a sequence number the peer is guaranteed to reject
-    /// (`FdSocket.cpp:98-132`).
+    /// `RpcOptions::setFdsToSend`. Supported only on Rocket over unix socket.
+    /// Descriptors are `SCM_RIGHTS` ancillary data. Unsupported transports will
+    /// fail before anything is sent.
     ///
-    /// At most 253 of them, the kernel's `SCM_MAX_FD`. C++ leaves that
-    /// unchecked and lets `sendmsg` fail with `EINVAL`; this refuses the write
-    /// with a message that says which limit was passed.
+    /// Supports up to 253 which matches Linux kernel's `SCM_MAX_FD`. Any more
+    /// and the write is refused.
     ///
-    /// The descriptors are shared rather than moved, which is what keeps
-    /// these options copyable: C++ makes the same trade, holding its to-send
-    /// side as `vector<shared_ptr<const File>>` precisely so `RpcOptions` can
-    /// stay copyable (`SocketFds.h:49-140`). They are closed when the last
-    /// holder goes, so a caller that needs one afterwards should keep its own
-    /// clone of the `Arc` rather than a `dup`.
+    /// The descriptors are shared rather than moved so they can be copied. They
+    /// are closed with the last holder so if you need them afterwards keep your
+    /// own clone.
     #[builder(
         required,
         default,
@@ -154,6 +148,14 @@ pub struct RpcOptions {
     /// the same distinction, but with codegen rather than an option: only a
     /// method annotated `@cpp.GenerateDeprecatedHeaderClientMethods` hands the
     /// caller a `THeader` to read `fds` off.
+    ///
+    /// Where no descriptor can arrive, on a header or HTTP channel or rocket
+    /// over TCP, the handle stays empty.
+    ///
+    /// Over TLS, descriptors from a C++ server close the connection under every
+    /// call on it: the server writes the frame that carries them to the socket
+    /// beneath TLS, unencrypted (`FdSocket.cpp:98-115`). C++ clients get past
+    /// this by negotiating `StopTLS`, which this client does not support.
     pub(crate) receive_fds: Option<FdHandle>,
     /// `RequestRpcMetadata.clientId`, field 18
     #[builder(into)]

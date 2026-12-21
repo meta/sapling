@@ -573,7 +573,7 @@ pub enum CodingError {
     InteractionName(#[source] Utf8Error),
     #[error("expected a T_CALL envelope, got {0:?}")]
     NotACall(MessageType),
-    #[error("file descriptors can only be passed over a unix socket")]
+    #[error("file descriptors can only be passed by Transport::Rocket over a unix socket")]
     FdsNeedUnixSocket,
     #[error("no CA bundle to verify the peer with: set `CertificatePaths::ca_path`")]
     NoCaBundle,
