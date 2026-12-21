@@ -50,6 +50,9 @@ use crate::response::ResponseHandle;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Spawner;
+use crate::stream::ChunkClock;
+use crate::wire;
+use crate::wire::Fail;
 
 /// mirrors `kConnectionWindow`
 const CONNECTION_WINDOW: u32 = 10 << 20;
@@ -81,6 +84,7 @@ pub(crate) struct StreamRequest {
     pub(crate) protocol: ProtocolID,
     pub(crate) options: RpcOptions,
     pub(crate) default_timeout: Option<Duration>,
+    pub(crate) clock: ChunkClock,
     pub(crate) observe: Option<ResponseHandle>,
     pub(crate) open: oneshot::Sender<Result<StreamOpened, ThriftError>>,
 }
@@ -115,27 +119,16 @@ impl Connection {
     }
 }
 
-fn fail_command(command: Command, error: ThriftError) {
-    match command {
-        Command::Unary(request) => {
-            let _ = request.reply.send(Err(error));
+impl Fail for Command {
+    fn fail(self, error: ThriftError) {
+        match self {
+            Command::Unary(request) => {
+                let _ = request.reply.send(Err(error));
+            }
+            Command::Stream(request) => {
+                let _ = request.open.send(Err(error));
+            }
         }
-        Command::Stream(request) => {
-            let _ = request.open.send(Err(error));
-        }
-    }
-}
-
-async fn fail_everything(
-    error: ThriftError,
-    first: Command,
-    mut requests: mpsc::UnboundedReceiver<Command>,
-    health: Health,
-) {
-    health.spend();
-    fail_command(first, error.clone());
-    while let Some(command) = requests.recv().await {
-        fail_command(command, error.clone());
     }
 }
 
@@ -144,14 +137,15 @@ async fn drive(
     mut requests: mpsc::UnboundedReceiver<Command>,
     health: Health,
 ) {
-    let Some(first) = requests.recv().await else {
-        health.spend();
+    let Some((stream, first)) = wire::connect_on_first_request(
+        &config.remote,
+        config.connect_timeout,
+        &mut requests,
+        &health,
+    )
+    .await
+    else {
         return;
-    };
-
-    let stream = match crate::io::connect(&config.remote, config.connect_timeout).await {
-        Ok(stream) => stream,
-        Err(error) => return fail_everything(error, first, requests, health).await,
     };
 
     let failure = Failure::default();
@@ -163,7 +157,7 @@ async fn drive(
     {
         Ok(pair) => pair,
         Err(error) => {
-            return fail_everything(
+            return wire::fail_everything(
                 ThriftError::Transport(match failure.kept() {
                     Some(cause) => TransportError::Closed(cause),
                     None => TransportError::ConnectFailed {
@@ -176,8 +170,8 @@ async fn drive(
                     },
                 }),
                 first,
-                requests,
-                health,
+                &mut requests,
+                &health,
             )
             .await;
         }
@@ -203,7 +197,13 @@ async fn drive(
         sender = match sender.ready().await {
             Ok(ready) => ready,
             Err(error) => {
-                return fail_everything(failed(&error, &failure), request, requests, health).await;
+                return wire::fail_everything(
+                    failed(&error, &failure),
+                    request,
+                    &mut requests,
+                    &health,
+                )
+                .await;
             }
         };
         dispatch(&mut sender, &config, &failure, request);
@@ -296,6 +296,7 @@ fn dispatch_stream(
         protocol,
         options,
         default_timeout,
+        clock,
         observe,
         open,
     } = request;
@@ -322,7 +323,7 @@ fn dispatch_stream(
                 failure: failure.clone(),
                 protocol,
                 timeout: options.timeout.or(default_timeout),
-                options,
+                clock,
                 observe,
                 open,
             }));

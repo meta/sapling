@@ -120,27 +120,15 @@ async fn drive(
     mut requests: mpsc::UnboundedReceiver<UnaryRequest>,
     health: Health,
 ) {
-    let Some(first) = requests.recv().await else {
-        health.spend();
+    let Some((mut stream, first)) = wire::connect_on_first_request(
+        &config.remote,
+        config.connect_timeout,
+        &mut requests,
+        &health,
+    )
+    .await
+    else {
         return;
-    };
-
-    let fail_everything = |error: ThriftError,
-                           first: UnaryRequest,
-                           mut requests: mpsc::UnboundedReceiver<UnaryRequest>,
-                           health: Health| async move {
-        health.spend();
-        let _ = first.reply.send(Err(error.clone()));
-        while let Some(request) = requests.recv().await {
-            let _ = request.reply.send(Err(error.clone()));
-        }
-    };
-
-    let mut stream = match crate::io::connect(&config.remote, config.connect_timeout).await {
-        Ok(stream) => stream,
-        Err(error) => {
-            return fail_everything(error, first, requests, health).await;
-        }
     };
 
     let upgraded = if config.rocket_upgrade {
@@ -151,7 +139,7 @@ async fn drive(
             // speaks, so C++ fails everything and closes rather than guessing
             // (`HeaderClientChannel.cpp:670-681`).
             Err(error) => {
-                return fail_everything(error, first, requests, health).await;
+                return wire::fail_everything(error, first, &mut requests, &health).await;
             }
         }
     } else {

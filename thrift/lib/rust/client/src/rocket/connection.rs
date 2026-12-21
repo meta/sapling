@@ -129,9 +129,8 @@ pub(crate) struct StreamRequest {
     pub(crate) method_name: String,
     pub(crate) protocol: ProtocolID,
     pub(crate) first_response_timeout: Option<Duration>,
-    pub(crate) chunk_timeout: Option<Duration>,
-    pub(crate) first_chunk_timeout: Option<Duration>,
     pub(crate) chunk_buffer_size: i32,
+    pub(crate) clock: ChunkClock,
     pub(crate) observe: Option<ResponseHandle>,
     pub(crate) open: oneshot::Sender<Result<StreamOpened, ThriftError>>,
 }
@@ -324,23 +323,15 @@ async fn drive(
     advertised: Arc<Advertised>,
     health: Health,
 ) {
-    // Mirror C++ client's per-EventBase lazy `PooledRequestChannel` by
-    // connecting on the first request and not at build time.
-    let Some(first) = commands.recv().await else {
-        health.spend();
+    let Some((stream, first)) = wire::connect_on_first_request(
+        &config.remote,
+        config.connect_timeout,
+        &mut commands,
+        &health,
+    )
+    .await
+    else {
         return;
-    };
-
-    let stream = match crate::io::connect(&config.remote, config.connect_timeout).await {
-        Ok(stream) => stream,
-        Err(error) => {
-            health.spend();
-            first.fail(error.clone());
-            while let Some(command) = commands.recv().await {
-                command.fail(error.clone());
-            }
-            return;
-        }
     };
 
     let mut driver = Driver::new(stream, config, commands, advertised, health);
@@ -714,11 +705,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                             open: Some(request.open),
                             chunks,
                             receiver: Some(receiver),
-                            clock: ChunkClock::new(
-                                request.chunk_buffer_size,
-                                request.chunk_timeout,
-                                request.first_chunk_timeout,
-                            ),
+                            clock: request.clock,
                         }),
                     },
                 );

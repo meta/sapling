@@ -44,7 +44,9 @@ use crate::fds::Fd;
 use crate::health::Health;
 use crate::io::FailedWrite;
 use crate::io::FdsNotSent;
+use crate::io::Remote;
 use crate::io::SendFds;
+use crate::io::Stream;
 use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
@@ -440,6 +442,41 @@ pub(crate) fn close<R: Fail, C: Fail>(
         while let Ok(command) = queue.try_recv() {
             command.fail(error.clone());
         }
+    }
+}
+
+pub(crate) async fn connect_on_first_request<C: Fail>(
+    remote: &Remote,
+    timeout: Option<Duration>,
+    requests: &mut mpsc::UnboundedReceiver<C>,
+    health: &Health,
+) -> Option<(Stream, C)> {
+    // Mirror C++ client's per-EventBase lazy `PooledRequestChannel` by
+    // connecting on the first request and not at build time.
+    let Some(first) = requests.recv().await else {
+        health.spend();
+        return None;
+    };
+
+    match crate::io::connect(remote, timeout).await {
+        Ok(stream) => Some((stream, first)),
+        Err(error) => {
+            fail_everything(error, first, requests, health).await;
+            None
+        }
+    }
+}
+
+pub(crate) async fn fail_everything<C: Fail>(
+    error: ThriftError,
+    first: C,
+    requests: &mut mpsc::UnboundedReceiver<C>,
+    health: &Health,
+) {
+    health.spend();
+    first.fail(error.clone());
+    while let Some(request) = requests.recv().await {
+        request.fail(error.clone());
     }
 }
 

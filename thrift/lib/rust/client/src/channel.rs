@@ -75,6 +75,7 @@ use crate::rocket::connection::StreamRequest;
 use crate::rocket::connection::UnaryRequest;
 use crate::rocket::metadata::Request;
 use crate::rpc_options::RpcOptions;
+use crate::stream::ChunkClock;
 use crate::stream::ChunkStream;
 use crate::stream::Replenish;
 use crate::stream::StreamControl;
@@ -312,6 +313,14 @@ impl ChannelInner {
         )
     }
 
+    fn chunk_clock(options: &RpcOptions) -> ChunkClock {
+        ChunkClock::new(
+            options.chunk_buffer_size(),
+            options.chunk_timeout,
+            options.first_chunk_timeout,
+        )
+    }
+
     fn call_envelope(request: &Bytes) -> Result<crate::envelope::Envelope, ThriftError> {
         let parsed = envelope::parse(request)?;
         if parsed.message_type != MessageType::Call {
@@ -424,6 +433,7 @@ impl ChannelInner {
             payload: request.clone(),
             protocol: self.protocol,
             observe: options.response.clone(),
+            clock: Self::chunk_clock(&options),
             options,
             default_timeout: self.recv_timeout,
             open,
@@ -516,9 +526,8 @@ impl ChannelInner {
                 method_name: request.method_name.clone(),
                 protocol: self.protocol,
                 first_response_timeout: request.options.timeout.or(self.recv_timeout),
-                chunk_timeout: request.options.chunk_timeout,
-                first_chunk_timeout: request.options.first_chunk_timeout,
                 chunk_buffer_size: request.options.chunk_buffer_size(),
+                clock: Self::chunk_clock(&request.options),
                 observe: request.options.response.clone(),
                 open,
             }))?;

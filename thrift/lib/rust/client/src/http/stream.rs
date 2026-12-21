@@ -44,7 +44,6 @@ use crate::io::Failure;
 use crate::response::ResponseHandle;
 use crate::rocket::metadata;
 use crate::rocket::metadata::StreamClassified;
-use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
@@ -73,7 +72,7 @@ pub(crate) struct Call {
     pub(crate) failure: Failure,
     pub(crate) protocol: ProtocolID,
     pub(crate) timeout: Option<Duration>,
-    pub(crate) options: RpcOptions,
+    pub(crate) clock: ChunkClock,
     pub(crate) observe: Option<ResponseHandle>,
     pub(crate) open: oneshot::Sender<Result<StreamOpened, ThriftError>>,
 }
@@ -142,7 +141,7 @@ pub(crate) async fn receive(call: Call) {
         failure,
         protocol,
         timeout,
-        options,
+        clock,
         observe,
         open,
     } = call;
@@ -165,11 +164,7 @@ pub(crate) async fn receive(call: Call) {
         pending: VecDeque::new(),
         chunks: Some(chunks),
         control: Some(control),
-        clock: ChunkClock::new(
-            options.chunk_buffer_size(),
-            options.chunk_timeout,
-            options.first_chunk_timeout,
-        ),
+        clock,
         timer: Box::pin(runtime::sleep(Duration::ZERO)),
         armed: None,
     };
