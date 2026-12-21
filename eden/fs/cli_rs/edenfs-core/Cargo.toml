@@ -43,7 +43,7 @@ serde_test = "1.0.177"
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 eden_apfs_mount_helper = { version = "0.1.0", path = "../../../scm/exec/eden_apfs_mount_helper" }

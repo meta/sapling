@@ -18,11 +18,11 @@ cc = "1.15.0"
 sapling-python-sysconfig = { version = "0.1.0", path = "../../lib/util/python-sysconfig" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 sapling-hg-http = { version = "0.1.0", path = "../../lib/hg-http" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 sapling-webview-app = { version = "0.1.0", path = "../../lib/webview-app" }
 
 [target.'cfg(target_os = "windows")'.dependencies]

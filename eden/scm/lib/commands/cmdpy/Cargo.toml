@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 anyhow = "1.0.105"
 bindings = { version = "0.1.0", path = "../../../saplingnative/bindings", default-features = false }
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
-libc = "0.2.191"
+libc = "0.2.192"
 pycontext = { version = "0.1.0", path = "../../../saplingnative/bindings/modules/pycontext" }
 pyhook = { version = "0.1.0", path = "../../../saplingnative/bindings/modules/pyhook" }
 pyio = { version = "0.1.0", path = "../../../saplingnative/bindings/modules/pyio" }

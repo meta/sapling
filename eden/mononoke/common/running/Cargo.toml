@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-libc = "0.2.191"
+libc = "0.2.192"
 mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }
 tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }

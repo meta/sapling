@@ -58,7 +58,7 @@ sapling-testutil = { version = "0.1.0", path = "../../util/testutil" }
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 [features]
 default = []

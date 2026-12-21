@@ -16,7 +16,7 @@ name = "cpython_ext"
 [dependencies]
 anyhow = "1.0.105"
 cpython = { version = "0.7.2", features = ["python3-sys"], default-features = false }
-libc = "0.2.191"
+libc = "0.2.192"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 python3-sys = "0.7.2"
 sapling-backtrace-ext = { version = "0.1.0", path = "../backtrace-ext" }

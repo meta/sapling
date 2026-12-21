@@ -15,7 +15,7 @@ name = "tracing_collector"
 
 [dependencies]
 indexmap = { version = "2.15.0", features = ["serde"] }
-libc = "0.2.191"
+libc = "0.2.192"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 sapling-ascii-tree = { version = "0.1.0", path = "../util/ascii-tree" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
