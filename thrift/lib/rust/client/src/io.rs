@@ -91,9 +91,6 @@ type UnixStream = tokio_uds_compat::UnixStream;
 #[cfg(unix)]
 pub(crate) struct FdSocket {
     socket: tokio::net::UnixStream,
-    /// Where every `recvmsg` puts ancillary data. Belongs to the socket
-    /// rather than to a read; see [`crate::fds::control_buffer`].
-    control: Vec<u8>,
     received: std::collections::VecDeque<(i64, Vec<crate::fds::Fd>)>,
     received_seq: i64,
     sent_seq: i64,
@@ -110,7 +107,6 @@ impl FdSocket {
     fn new(socket: tokio::net::UnixStream) -> Self {
         FdSocket {
             socket,
-            control: crate::fds::control_buffer(),
             received: std::collections::VecDeque::new(),
             received_seq: 0,
             sent_seq: 0,
@@ -234,11 +230,11 @@ impl AsyncRead for FdSocket {
             std::task::ready!(this.socket.poll_read_ready(cx))?;
             // `try_io` is what clears tokio's readiness on `WouldBlock`; doing
             // the syscall outside it would spin.
-            let control = &mut this.control;
+            let mut control = crate::fds::Control::new();
             let attempt = this.socket.try_io(tokio::io::Interest::READABLE, || {
                 // SAFETY: `recvmsg` only writes into the buffer, so no byte
                 // the `ReadBuf` already holds as initialized is unmade by it.
-                crate::fds::recv_with_fds(raw, unsafe { buf.unfilled_mut() }, control)
+                crate::fds::recv_with_fds(raw, unsafe { buf.unfilled_mut() }, control.as_mut())
             });
             match attempt {
                 Ok((read, fds)) => {
@@ -845,7 +841,7 @@ mod tests {
 
         let expected = accepted + first.len() + second.len();
         let reader = tokio::spawn(async move {
-            let mut control = crate::fds::control_buffer();
+            let mut control = crate::fds::Control::new();
             let mut buf = vec![0u8; 64 * 1024];
             let mut plaintext = Vec::new();
             let mut batches = Vec::new();
@@ -857,7 +853,7 @@ mod tests {
                     &mut *(std::ptr::from_mut(&mut buf[..]) as *mut [std::mem::MaybeUninit<u8>])
                 };
                 let (read, fds) = match server.try_io(tokio::io::Interest::READABLE, || {
-                    crate::fds::recv_with_fds(server.as_raw_fd(), uninit, &mut control)
+                    crate::fds::recv_with_fds(server.as_raw_fd(), uninit, control.as_mut())
                 }) {
                     Ok(received) => received,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,

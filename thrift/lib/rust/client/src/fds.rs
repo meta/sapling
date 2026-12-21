@@ -155,11 +155,32 @@ const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
 #[cfg(all(unix, not(target_os = "linux")))]
 const RECV_FLAGS: libc::c_int = 0;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const MAX_FDS_RECEIVED: usize = MAX_FDS_PER_MESSAGE;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const MAX_FDS_RECEIVED: usize = 254;
+
+// SAFETY: `CMSG_SPACE` is arithmetic on its argument and touches nothing.
 #[cfg(unix)]
-pub(crate) fn control_buffer() -> Vec<u8> {
-    let payload = std::mem::size_of::<RawFd>() * MAX_FDS_PER_MESSAGE;
-    // SAFETY: `CMSG_SPACE` is arithmetic on its argument and touches nothing.
-    vec![0u8; unsafe { libc::CMSG_SPACE(payload as u32) } as usize]
+const CONTROL_LEN: usize =
+    unsafe { libc::CMSG_SPACE((std::mem::size_of::<RawFd>() * MAX_FDS_RECEIVED) as u32) } as usize;
+
+#[cfg(unix)]
+#[repr(C, align(8))]
+pub(crate) struct Control([MaybeUninit<u8>; CONTROL_LEN]);
+
+#[cfg(unix)]
+impl Control {
+    pub(crate) fn new() -> Self {
+        Control([MaybeUninit::uninit(); CONTROL_LEN])
+    }
+}
+
+#[cfg(unix)]
+impl AsMut<[MaybeUninit<u8>]> for Control {
+    fn as_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        &mut self.0
+    }
 }
 
 /// Read into `buf`, collecting any descriptors that arrive with it. The first
@@ -176,16 +197,11 @@ pub(crate) fn control_buffer() -> Vec<u8> {
 /// the read that carries the first byte it was attached to, and folly drops
 /// empty ones rather than letting them consume a queue slot
 /// (`AsyncFdSocket.cpp:356-366`).
-///
-/// `control` is reused across reads and arrives holding whatever the last one
-/// left in it, which nothing below reads: `recvmsg` sets `msg_controllen` to
-/// the number of ancillary bytes it wrote, and the walk is bounded by that, so
-/// a read that carried no descriptors leaves `CMSG_FIRSTHDR` answering null.
 #[cfg(unix)]
 pub(crate) fn recv_with_fds(
     socket: RawFd,
     buf: &mut [MaybeUninit<u8>],
-    control: &mut [u8],
+    control: &mut [MaybeUninit<u8>],
 ) -> io::Result<(usize, Vec<OwnedFd>)> {
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr().cast(),
@@ -208,17 +224,9 @@ pub(crate) fn recv_with_fds(
     if read < 0 {
         return Err(io::Error::last_os_error());
     }
-    if message.msg_flags & libc::MSG_CTRUNC != 0 {
-        // The peer sent more than `SCM_MAX_FD` descriptors, and the ones that
-        // did not fit are already lost. Nothing can be salvaged from a message
-        // whose descriptors are incomplete.
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "ancillary data was truncated; some file descriptors were dropped",
-        ));
-    }
 
     let mut fds = Vec::new();
+    let end = message.msg_control as usize + message.msg_controllen as usize;
     // SAFETY: the cmsg walk is the documented `CMSG_FIRSTHDR`/`CMSG_NXTHDR`
     // idiom over a buffer the kernel just filled and bounded by
     // `msg_controllen`.
@@ -226,9 +234,12 @@ pub(crate) fn recv_with_fds(
         let mut header = libc::CMSG_FIRSTHDR(&raw const message);
         while !header.is_null() {
             if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
-                let bytes = (*header).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                let data = libc::CMSG_DATA(header);
+                let bytes = ((*header).cmsg_len as usize)
+                    .saturating_sub(libc::CMSG_LEN(0) as usize)
+                    .min(end.saturating_sub(data as usize));
                 let count = bytes / std::mem::size_of::<RawFd>();
-                let data = libc::CMSG_DATA(header).cast::<RawFd>();
+                let data = data.cast::<RawFd>();
                 for index in 0..count {
                     let fd = OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(index)));
                     #[cfg(not(target_os = "linux"))]
@@ -238,6 +249,16 @@ pub(crate) fn recv_with_fds(
             }
             header = libc::CMSG_NXTHDR(&raw const message, header);
         }
+    }
+    if message.msg_flags & libc::MSG_CTRUNC != 0 {
+        // The kernel dropped whatever did not fit or found no free slot, so
+        // the batch can't be paired with its message. folly fails the read
+        // here, but leaks the descriptors that did arrive, see
+        // `AsyncFdSocket.cpp:335-341`.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ancillary data was truncated; some file descriptors were dropped",
+        ));
     }
     Ok((read as usize, fds))
 }
@@ -253,7 +274,7 @@ mod tests {
 
     fn recv(socket: RawFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
         let uninit = unsafe { &mut *(std::ptr::from_mut(buf) as *mut [MaybeUninit<u8>]) };
-        recv_with_fds(socket, uninit, &mut control_buffer())
+        recv_with_fds(socket, uninit, Control::new().as_mut())
     }
 
     #[test]
@@ -298,6 +319,47 @@ mod tests {
         let mut original = &read_end;
         original.read_exact(&mut echoed).expect("read");
         assert_eq!(&echoed, b"hello");
+    }
+
+    #[test]
+    fn a_truncated_read_closes_the_descriptors_it_delivered() {
+        let (left, right) = UnixStream::pair().expect("socketpair");
+        let (reader, writer) = UnixStream::pair().expect("a pair to watch for EOF");
+        send_with_fds(left.as_raw_fd(), b"x", &[writer.as_fd(); 5]).expect("send");
+        drop(writer);
+
+        let sentinels: Vec<_> = (0..3)
+            .map(|_| UnixStream::pair().expect("a sentinel").0)
+            .collect();
+        let mut control = Control::new();
+        let room_for_two =
+            unsafe { libc::CMSG_SPACE(2 * std::mem::size_of::<RawFd>() as u32) } as usize;
+        let (slots, _) =
+            control.0[room_for_two..].as_chunks_mut::<{ std::mem::size_of::<RawFd>() }>();
+        for (slot, sentinel) in slots.iter_mut().zip(&sentinels) {
+            *slot = sentinel.as_raw_fd().to_ne_bytes().map(MaybeUninit::new);
+        }
+        let mut buf = [MaybeUninit::uninit(); 8];
+        let error = recv_with_fds(right.as_raw_fd(), &mut buf, &mut control.0[..room_for_two])
+            .expect_err("room for two of five descriptors");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        for sentinel in &sentinels {
+            assert_ne!(
+                unsafe { libc::fcntl(sentinel.as_raw_fd(), libc::F_GETFD) },
+                -1,
+                "a number past the ancillary data recvmsg wrote was closed"
+            );
+        }
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            reader.set_nonblocking(true).expect("nonblocking");
+            assert_eq!(
+                (&reader)
+                    .read(&mut [0u8; 1])
+                    .expect("every copy of the writer is closed"),
+                0
+            );
+        }
     }
 
     #[test]
