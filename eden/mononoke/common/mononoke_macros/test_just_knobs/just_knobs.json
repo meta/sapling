@@ -126,6 +126,7 @@
     "scm/mononoke:derive_hg_augmented_manifest_on_demand": true,
     "scm/mononoke:fail_hard_on_derive_hg_augmented_manifest_on_demand": true,
     "scm/mononoke_slapi:enable_snapshot_fetch_restricted_path_checks": true,
+    "scm/mononoke_slapi:derive_hg_augmented_manifest_on_snapshot_creation": true,
     "scm/mononoke:derive_hg_augmented_manifest_with_hg_changeset": true,
     "scm/mononoke:route_original_to_augmented_hg_manifest": true,
     "scm/mononoke:build_augmented_manifests_at_tree_upload": true,
