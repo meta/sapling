@@ -79,7 +79,7 @@ pub(crate) enum Stream {
     #[cfg(windows)]
     Unix(tokio_uds_compat::UnixStream),
     /// TLS over a unix socket. Descriptors ride the records that end their
-    /// frame; see [`crate::fds`].
+    /// frame; see [`crate::transport::fds`].
     #[cfg(unix)]
     UnixTls(Box<tokio_rustls::client::TlsStream<FdSocket>>),
     /// TLS over an `AF_UNIX` socket on Windows, which passes no file
@@ -108,12 +108,12 @@ pub(crate) struct FdSocket {
     /// sends descriptors with the write that ends their frame
     /// (`RocketServerConnection.cpp:251-255`).
     unsent: bytes::Bytes,
-    unsent_fds: Option<std::sync::Arc<Vec<crate::fds::Fd>>>,
+    unsent_fds: Option<std::sync::Arc<Vec<crate::transport::fds::Fd>>>,
 }
 
 #[cfg(unix)]
 enum Received {
-    Kept(std::collections::VecDeque<crate::fds::Ancillary>),
+    Kept(std::collections::VecDeque<crate::transport::fds::Ancillary>),
     Closed,
 }
 
@@ -153,7 +153,7 @@ impl FdSocket {
         &mut self,
         cx: &mut Context<'_>,
         buf: &[u8],
-        fds: &[crate::fds::Fd],
+        fds: &[crate::transport::fds::Fd],
     ) -> Poll<Result<usize, FdsNotSent>> {
         use std::os::fd::AsFd;
         use std::os::fd::AsRawFd;
@@ -163,7 +163,7 @@ impl FdSocket {
         loop {
             std::task::ready!(self.socket.poll_write_ready(cx)).map_err(FdsNotSent::Failed)?;
             let attempt = self.socket.try_io(tokio::io::Interest::WRITABLE, || {
-                crate::fds::send_with_fds(raw, buf, &borrowed)
+                crate::transport::fds::send_with_fds(raw, buf, &borrowed)
             });
             match attempt {
                 Ok(written) => return Poll::Ready(Ok(written)),
@@ -179,7 +179,7 @@ impl FdSocket {
 
     pub(crate) fn claim_send_seq(&mut self, count: usize) -> i64 {
         let seq = self.sent_seq;
-        self.sent_seq = crate::fds::advance_seq(seq, count);
+        self.sent_seq = crate::transport::fds::advance_seq(seq, count);
         seq
     }
 
@@ -191,8 +191,8 @@ impl FdSocket {
         &mut self,
         expected_count: usize,
         expected_seq: i64,
-    ) -> Result<Vec<crate::fds::Fd>, String> {
-        use crate::fds::Ancillary;
+    ) -> Result<Vec<crate::transport::fds::Fd>, String> {
+        use crate::transport::fds::Ancillary;
 
         let Received::Kept(received) = &mut self.received else {
             return Ok(Vec::new());
@@ -213,7 +213,7 @@ impl FdSocket {
                      claimed them, so the ones after them can't be numbered"
                 ));
             };
-            seq = crate::fds::advance_seq(seq, fds.len());
+            seq = crate::transport::fds::advance_seq(seq, fds.len());
         }
         self.received_seq = Some(seq);
         let batch = if seq == expected_seq {
@@ -233,7 +233,10 @@ impl FdSocket {
                 ),
             });
         };
-        self.received_seq = Some(crate::fds::advance_seq(expected_seq, expected_count));
+        self.received_seq = Some(crate::transport::fds::advance_seq(
+            expected_seq,
+            expected_count,
+        ));
         match batch {
             Ancillary::Whole(fds) if fds.len() == expected_count => Ok(fds),
             Ancillary::Whole(fds) => Err(format!(
@@ -301,15 +304,19 @@ impl AsyncRead for FdSocket {
             std::task::ready!(this.socket.poll_read_ready(cx))?;
             // `try_io` is what clears tokio's readiness on `WouldBlock`; doing
             // the syscall outside it would spin.
-            let mut control = crate::fds::Control::new();
+            let mut control = crate::transport::fds::Control::new();
             let attempt = this.socket.try_io(tokio::io::Interest::READABLE, || {
                 // SAFETY: `recvmsg` only writes into the buffer, so no byte
                 // the `ReadBuf` already holds as initialized is unmade by it.
-                crate::fds::recv_with_fds(raw, unsafe { buf.unfilled_mut() }, control.as_mut())
+                crate::transport::fds::recv_with_fds(
+                    raw,
+                    unsafe { buf.unfilled_mut() },
+                    control.as_mut(),
+                )
             });
             match attempt {
                 Ok((read, ancillary)) => {
-                    if !matches!(&ancillary, crate::fds::Ancillary::Whole(fds) if fds.is_empty())
+                    if !matches!(&ancillary, crate::transport::fds::Ancillary::Whole(fds) if fds.is_empty())
                         && let Received::Kept(received) = &mut this.received
                     {
                         received.push_back(ancillary);
@@ -323,7 +330,7 @@ impl AsyncRead for FdSocket {
                 #[cfg(target_vendor = "apple")]
                 Err(error) if error.raw_os_error() == Some(libc::EMFILE) => {
                     if let Received::Kept(received) = &mut this.received {
-                        received.push_back(crate::fds::Ancillary::Truncated);
+                        received.push_back(crate::transport::fds::Ancillary::Truncated);
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -434,7 +441,7 @@ pub(crate) trait SendFds {
         &mut self,
         cx: &mut Context<'_>,
         buf: &[u8],
-        fds: &std::sync::Arc<Vec<crate::fds::Fd>>,
+        fds: &std::sync::Arc<Vec<crate::transport::fds::Fd>>,
     ) -> Poll<Result<usize, FdsNotSent>>;
 
     fn passes_fds(&self) -> bool;
@@ -447,7 +454,7 @@ pub(crate) trait SendFds {
         &mut self,
         expected_count: usize,
         expected_seq: i64,
-    ) -> Result<Vec<crate::fds::Fd>, String>;
+    ) -> Result<Vec<crate::transport::fds::Fd>, String>;
 }
 
 impl SendFds for Stream {
@@ -455,7 +462,7 @@ impl SendFds for Stream {
         &mut self,
         cx: &mut Context<'_>,
         buf: &[u8],
-        fds: &std::sync::Arc<Vec<crate::fds::Fd>>,
+        fds: &std::sync::Arc<Vec<crate::transport::fds::Fd>>,
     ) -> Poll<Result<usize, FdsNotSent>> {
         #[cfg(not(unix))]
         let _ = (&cx, buf, fds);
@@ -511,7 +518,7 @@ impl SendFds for Stream {
         &mut self,
         expected_count: usize,
         expected_seq: i64,
-    ) -> Result<Vec<crate::fds::Fd>, String> {
+    ) -> Result<Vec<crate::transport::fds::Fd>, String> {
         #[cfg(not(unix))]
         let _ = (expected_count, expected_seq);
         match self {
@@ -536,7 +543,7 @@ fn poll_seal_with_fds(
     inner: &mut tokio_rustls::client::TlsStream<FdSocket>,
     cx: &mut Context<'_>,
     buf: &[u8],
-    fds: &std::sync::Arc<Vec<crate::fds::Fd>>,
+    fds: &std::sync::Arc<Vec<crate::transport::fds::Fd>>,
 ) -> Poll<io::Result<usize>> {
     let (socket, connection) = inner.get_mut();
     std::task::ready!(socket.poll_send_unsent(cx))?;
@@ -881,7 +888,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn pipe_holding(contents: &str) -> crate::fds::Fd {
+    fn pipe_holding(contents: &str) -> crate::transport::fds::Fd {
         use std::io::Write;
 
         let (reader, mut writer) = std::io::pipe().expect("a pipe");
@@ -890,7 +897,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn read_all(fds: Vec<crate::fds::Fd>) -> Vec<String> {
+    fn read_all(fds: Vec<crate::transport::fds::Fd>) -> Vec<String> {
         use std::io::Read;
 
         fds.into_iter()
@@ -1002,7 +1009,7 @@ mod tests {
 
         let expected = accepted + first.len() + second.len();
         let reader = tokio::spawn(async move {
-            let mut control = crate::fds::Control::new();
+            let mut control = crate::transport::fds::Control::new();
             let mut buf = vec![0u8; 64 * 1024];
             let mut plaintext = Vec::new();
             let mut batches = Vec::new();
@@ -1014,10 +1021,14 @@ mod tests {
                     &mut *(std::ptr::from_mut(&mut buf[..]) as *mut [std::mem::MaybeUninit<u8>])
                 };
                 let (read, fds) = match server.try_io(tokio::io::Interest::READABLE, || {
-                    crate::fds::recv_with_fds(server.as_raw_fd(), uninit, control.as_mut())
+                    crate::transport::fds::recv_with_fds(
+                        server.as_raw_fd(),
+                        uninit,
+                        control.as_mut(),
+                    )
                 }) {
-                    Ok((read, crate::fds::Ancillary::Whole(fds))) => (read, fds),
-                    Ok((_, crate::fds::Ancillary::Truncated)) => {
+                    Ok((read, crate::transport::fds::Ancillary::Whole(fds))) => (read, fds),
+                    Ok((_, crate::transport::fds::Ancillary::Truncated)) => {
                         panic!("room for every descriptor")
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,

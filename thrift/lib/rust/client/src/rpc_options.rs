@@ -153,9 +153,9 @@ pub struct RpcOptions {
     #[builder(
         required,
         default,
-        with = |fds: Vec<crate::fds::Fd>| (!fds.is_empty()).then(|| Arc::new(fds))
+        with = |fds: Vec<crate::transport::fds::Fd>| (!fds.is_empty()).then(|| Arc::new(fds))
     )]
-    pub(crate) fds_to_send: Option<Arc<Vec<crate::fds::Fd>>>,
+    pub(crate) fds_to_send: Option<Arc<Vec<crate::transport::fds::Fd>>>,
     /// Ask for the descriptors the *reply* carries, to be left on this handle.
     ///
     /// Unasked-for descriptors are closed as the reply is processed. C++ makes

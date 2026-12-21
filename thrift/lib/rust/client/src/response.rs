@@ -23,7 +23,7 @@ use rpc_metadata::ResponseRpcMetadata;
 use crate::any_exception::AnyException;
 use crate::compress::Codec;
 use crate::error::ErrorFrame;
-use crate::rocket::metadata::LOAD_HEADERS;
+use crate::transport::rocket::metadata::LOAD_HEADERS;
 
 /// Response observation beyond the payload.
 ///
@@ -225,17 +225,17 @@ impl ResponseObservation {
 ///
 /// [`RpcOptionsBuilder::receive_fds`]: crate::RpcOptionsBuilder::receive_fds
 #[derive(Clone, Debug, Default)]
-pub struct FdHandle(Arc<Mutex<Vec<crate::fds::Fd>>>);
+pub struct FdHandle(Arc<Mutex<Vec<crate::transport::fds::Fd>>>);
 
 impl FdHandle {
-    pub(crate) fn record(&self, fds: Vec<crate::fds::Fd>) {
+    pub(crate) fn record(&self, fds: Vec<crate::transport::fds::Fd>) {
         if let Ok(mut held) = self.0.lock() {
             *held = fds;
         }
     }
 
     #[must_use]
-    pub fn take(&self) -> Vec<crate::fds::Fd> {
+    pub fn take(&self) -> Vec<crate::transport::fds::Fd> {
         self.0
             .lock()
             .map_or_default(|mut held| std::mem::take(&mut *held))

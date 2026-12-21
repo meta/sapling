@@ -56,32 +56,32 @@ use crate::error::CodingError;
 use crate::error::ErrorFrame;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::fds::Fd;
 use crate::health::Health;
 use crate::io::Remote;
 use crate::io::SendFds;
+use crate::protocol;
+use crate::protocol::Deadlines;
+use crate::protocol::Fail;
+use crate::protocol::FrameQueue;
+use crate::protocol::READ_CHUNK;
+use crate::protocol::Writer;
+use crate::protocol::Wrote;
 use crate::response::FdHandle;
 use crate::response::ResponseHandle;
-use crate::rocket::frame;
-use crate::rocket::frame::ErrorCode;
-use crate::rocket::frame::FrameType;
-use crate::rocket::frame::Payload;
-use crate::rocket::frame::StreamId;
-use crate::rocket::metadata;
-use crate::rocket::metadata::Classified;
 use crate::runtime::Instant;
 use crate::runtime::Spawner;
 use crate::stream::Arrived;
 use crate::stream::ChunkClock;
 use crate::stream::StreamChunk;
 use crate::stream::chunk_of;
-use crate::wire;
-use crate::wire::Deadlines;
-use crate::wire::Fail;
-use crate::wire::FrameQueue;
-use crate::wire::READ_CHUNK;
-use crate::wire::Writer;
-use crate::wire::Wrote;
+use crate::transport::fds::Fd;
+use crate::transport::rocket::frame;
+use crate::transport::rocket::frame::ErrorCode;
+use crate::transport::rocket::frame::FrameType;
+use crate::transport::rocket::frame::Payload;
+use crate::transport::rocket::frame::StreamId;
+use crate::transport::rocket::metadata;
+use crate::transport::rocket::metadata::Classified;
 
 /// A sink grants the peer exactly two sends and never more: the initial
 /// response and the final one. `sendRequestSink` passes 1 and the shared
@@ -329,7 +329,7 @@ async fn drive(
     advertised: Arc<Advertised>,
     health: Health,
 ) {
-    let Some((stream, first)) = wire::connect_on_first_request(
+    let Some((stream, first)) = protocol::connect_on_first_request(
         &config.remote,
         config.connect_timeout,
         &mut commands,
@@ -1023,7 +1023,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             let mut progress = false;
 
             // Drain every queued request before touching the socket.
-            while let Some(command) = wire::poll_next(&mut self.commands, cx) {
+            while let Some(command) = protocol::poll_next(&mut self.commands, cx) {
                 self.on_command(command);
                 progress = true;
             }
@@ -1139,7 +1139,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
 
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Result<bool, CloseCause> {
         self.reserve_read_space();
-        if !wire::poll_fill(&mut self.stream, cx, &mut self.read_buf)? {
+        if !protocol::poll_fill(&mut self.stream, cx, &mut self.read_buf)? {
             return Ok(false);
         }
 
@@ -1528,7 +1528,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         if count == 0 {
             return Ok(Vec::new());
         }
-        let seq = fd_metadata.fdSeqNum.unwrap_or(crate::fds::NO_SEQ_NUM);
+        let seq = fd_metadata
+            .fdSeqNum
+            .unwrap_or(crate::transport::fds::NO_SEQ_NUM);
         self.stream
             .take_received_fds(count, seq)
             .map_err(ThriftError::Protocol)
@@ -1914,7 +1916,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
     }
 
     fn close(&mut self, cause: CloseCause) {
-        wire::close(&self.health, &mut self.in_flight, &mut self.commands, cause);
+        protocol::close(&self.health, &mut self.in_flight, &mut self.commands, cause);
     }
 }
 
@@ -2145,7 +2147,7 @@ mod tests {
             &mut self,
             _context: &mut std::task::Context<'_>,
             _buffer: &[u8],
-            _fds: &Arc<Vec<crate::fds::Fd>>,
+            _fds: &Arc<Vec<crate::transport::fds::Fd>>,
         ) -> std::task::Poll<Result<usize, crate::io::FdsNotSent>> {
             std::task::Poll::Ready(Err(crate::io::FdsNotSent::Refused(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
@@ -2163,7 +2165,7 @@ mod tests {
             &mut self,
             _count: usize,
             _sequence: i64,
-        ) -> Result<Vec<crate::fds::Fd>, String> {
+        ) -> Result<Vec<crate::transport::fds::Fd>, String> {
             Err("test stream has no descriptors".into())
         }
     }
@@ -2205,16 +2207,20 @@ mod tests {
                 };
                 let raw = self.socket.as_raw_fd();
                 match self.socket.try_io(tokio::io::Interest::READABLE, || {
-                    crate::fds::recv_with_fds(raw, uninit, crate::fds::Control::new().as_mut())
+                    crate::transport::fds::recv_with_fds(
+                        raw,
+                        uninit,
+                        crate::transport::fds::Control::new().as_mut(),
+                    )
                 }) {
                     Ok((0, _)) => panic!("the client hung up"),
-                    Ok((read, crate::fds::Ancillary::Whole(fds))) => {
+                    Ok((read, crate::transport::fds::Ancillary::Whole(fds))) => {
                         self.read.extend_from_slice(&buf[..read]);
                         if !fds.is_empty() {
                             self.batches.push_back(fds);
                         }
                     }
-                    Ok((_, crate::fds::Ancillary::Truncated)) => {
+                    Ok((_, crate::transport::fds::Ancillary::Truncated)) => {
                         panic!("the peer has room for every descriptor")
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -2278,7 +2284,7 @@ mod tests {
             loop {
                 self.socket.writable().await.expect("the socket polls");
                 match self.socket.try_io(tokio::io::Interest::WRITABLE, || {
-                    crate::fds::send_with_fds(raw, &reply, &borrowed)
+                    crate::transport::fds::send_with_fds(raw, &reply, &borrowed)
                 }) {
                     Ok(written) => {
                         assert_eq!(written, reply.len(), "the reply goes in one write");
@@ -2371,7 +2377,7 @@ mod tests {
         let beside = call(&commands, Vec::new(), None, None);
         let refused = call(
             &commands,
-            copies(crate::fds::MAX_FDS_RECEIVED + 1),
+            copies(crate::transport::fds::MAX_FDS_RECEIVED + 1),
             None,
             None,
         );

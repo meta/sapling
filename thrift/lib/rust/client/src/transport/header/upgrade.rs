@@ -45,11 +45,11 @@ use crate::error::CloseCause;
 use crate::error::SocketOp;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::header::frame;
 use crate::io::Stream;
+use crate::protocol::FrameQueue;
 use crate::runtime;
 use crate::tls::socket_error;
-use crate::wire::FrameQueue;
+use crate::transport::header::frame;
 
 /// The name the server dispatches on (`Cpp2Connection.cpp:440`). It is not a
 /// method of the service being called; the connection answers it itself.
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_offer_waits_at_least_the_flag_default() {
-        use crate::header::connection::upgrade_timeout;
+        use crate::transport::header::connection::upgrade_timeout;
 
         assert_eq!(upgrade_timeout(None), Duration::from_millis(2000));
         assert_eq!(

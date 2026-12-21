@@ -35,14 +35,14 @@ use crate::envelope;
 use crate::error::ChunkDeadline;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::fds::Fd;
-#[cfg(feature = "http")]
-use crate::http::stream::Control as HttpControl;
 use crate::response::FdHandle;
-use crate::rocket::connection::Command;
-use crate::rocket::connection::Connection;
-use crate::rocket::metadata;
 use crate::rpc_options::MemoryBuffer;
+use crate::transport::fds::Fd;
+#[cfg(feature = "http")]
+use crate::transport::http::stream::Control as HttpControl;
+use crate::transport::rocket::connection::Command;
+use crate::transport::rocket::connection::Connection;
+use crate::transport::rocket::metadata;
 
 // See `ClientBufferedStream.h:722`. enough bytes consumed replenishes credit
 const REQUEST_CREDIT_PAYLOAD_SIZE: usize = 16384;

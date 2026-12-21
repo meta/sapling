@@ -49,32 +49,8 @@ use crate::error::CodingError;
 use crate::error::RocketCall;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::header::connection::Connection as HeaderConnection;
-use crate::header::connection::UnaryRequest as HeaderRequest;
-#[cfg(feature = "http")]
-use crate::http::connection::Command as HttpCommand;
-#[cfg(feature = "http")]
-use crate::http::connection::Connection as HttpConnection;
-#[cfg(feature = "http")]
-use crate::http::connection::StreamRequest as HttpStreamRequest;
-#[cfg(feature = "http")]
-use crate::http::connection::UnaryRequest as HttpRequest;
-#[cfg(feature = "http")]
-use crate::http::stream::StreamOpened as HttpStreamOpened;
 use crate::interaction::Interaction;
 use crate::response::FdHandle;
-use crate::rocket::connection::BidiOpened;
-use crate::rocket::connection::BidiRequest;
-use crate::rocket::connection::Command;
-use crate::rocket::connection::Connection;
-use crate::rocket::connection::NEVER_CALLED_SINK;
-use crate::rocket::connection::SinkFinal;
-use crate::rocket::connection::SinkOpened;
-use crate::rocket::connection::SinkRequest;
-use crate::rocket::connection::StreamOpened;
-use crate::rocket::connection::StreamRequest;
-use crate::rocket::connection::UnaryRequest;
-use crate::rocket::metadata::Request;
 use crate::rpc_options::RpcOptions;
 use crate::stream::ChunkClock;
 use crate::stream::ChunkStream;
@@ -83,6 +59,30 @@ use crate::stream::StreamControl;
 use crate::tls::ClientAuth;
 use crate::tls::HandshakeHandle;
 use crate::tls::HandshakeObservation;
+use crate::transport::header::connection::Connection as HeaderConnection;
+use crate::transport::header::connection::UnaryRequest as HeaderRequest;
+#[cfg(feature = "http")]
+use crate::transport::http::connection::Command as HttpCommand;
+#[cfg(feature = "http")]
+use crate::transport::http::connection::Connection as HttpConnection;
+#[cfg(feature = "http")]
+use crate::transport::http::connection::StreamRequest as HttpStreamRequest;
+#[cfg(feature = "http")]
+use crate::transport::http::connection::UnaryRequest as HttpRequest;
+#[cfg(feature = "http")]
+use crate::transport::http::stream::StreamOpened as HttpStreamOpened;
+use crate::transport::rocket::connection::BidiOpened;
+use crate::transport::rocket::connection::BidiRequest;
+use crate::transport::rocket::connection::Command;
+use crate::transport::rocket::connection::Connection;
+use crate::transport::rocket::connection::NEVER_CALLED_SINK;
+use crate::transport::rocket::connection::SinkFinal;
+use crate::transport::rocket::connection::SinkOpened;
+use crate::transport::rocket::connection::SinkRequest;
+use crate::transport::rocket::connection::StreamOpened;
+use crate::transport::rocket::connection::StreamRequest;
+use crate::transport::rocket::connection::UnaryRequest;
+use crate::transport::rocket::metadata::Request;
 
 #[derive(Clone)]
 pub struct NativeChannel<I = Infallible, K: ChannelKind<I> = Plain> {
@@ -336,11 +336,11 @@ impl ChannelInner {
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(fds) = &options.fds_to_send
-            && fds.len() > crate::fds::MAX_FDS_PER_MESSAGE
+            && fds.len() > crate::transport::fds::MAX_FDS_PER_MESSAGE
         {
             return Err(CodingError::TooManyFds {
                 count: fds.len(),
-                max: crate::fds::MAX_FDS_PER_MESSAGE,
+                max: crate::transport::fds::MAX_FDS_PER_MESSAGE,
             }
             .into());
         }

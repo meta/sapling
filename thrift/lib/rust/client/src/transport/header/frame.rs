@@ -30,7 +30,7 @@ pub(crate) use nativeclient_wire::header::ONEWAY_SEQ_ID;
 use crate::error::CodingError;
 use crate::error::ProtocolError;
 use crate::error::ThriftError;
-use crate::wire::FrameQueue;
+use crate::protocol::FrameQueue;
 
 /// The largest frame this client will take off the wire.
 ///

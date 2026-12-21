@@ -35,29 +35,29 @@ use crate::error::CloseCause;
 use crate::error::CodingError;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::header::frame;
-use crate::header::metadata;
-use crate::header::upgrade;
 use crate::health::Health;
 use crate::io::Remote;
 use crate::io::SendFds;
+use crate::protocol;
+use crate::protocol::Deadlines;
+use crate::protocol::Fail;
+use crate::protocol::READ_CHUNK;
+use crate::protocol::Writer;
+use crate::protocol::Wrote;
 use crate::response::ResponseHandle;
-use crate::rocket;
-use crate::rocket::connection::Advertised;
-use crate::rocket::connection::Command as RocketCommand;
-use crate::rocket::connection::ConnectionConfig as RocketConfig;
-use crate::rocket::connection::UnaryRequest as RocketUnaryRequest;
-use crate::rocket::metadata::Request as RocketRequest;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Spawner;
-use crate::wire;
-use crate::wire::Deadlines;
-use crate::wire::Fail;
-use crate::wire::READ_CHUNK;
-use crate::wire::Writer;
-use crate::wire::Wrote;
+use crate::transport::header::frame;
+use crate::transport::header::metadata;
+use crate::transport::header::upgrade;
+use crate::transport::rocket;
+use crate::transport::rocket::connection::Advertised;
+use crate::transport::rocket::connection::Command as RocketCommand;
+use crate::transport::rocket::connection::ConnectionConfig as RocketConfig;
+use crate::transport::rocket::connection::UnaryRequest as RocketUnaryRequest;
+use crate::transport::rocket::metadata::Request as RocketRequest;
 
 pub(crate) struct ConnectionConfig {
     pub(crate) remote: Remote,
@@ -120,7 +120,7 @@ async fn drive(
     mut requests: mpsc::UnboundedReceiver<UnaryRequest>,
     health: Health,
 ) {
-    let Some((mut stream, first)) = wire::connect_on_first_request(
+    let Some((mut stream, first)) = protocol::connect_on_first_request(
         &config.remote,
         config.connect_timeout,
         &mut requests,
@@ -140,7 +140,7 @@ async fn drive(
             // speaks, so C++ fails everything and closes rather than guessing
             // (`HeaderClientChannel.cpp:670-681`).
             Err(error) => {
-                return wire::fail_everything(error, first, &mut requests, &health).await;
+                return protocol::fail_everything(error, first, &mut requests, &health).await;
             }
         }
     } else {
@@ -381,7 +381,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         loop {
             let mut progress = false;
 
-            while let Some(request) = wire::poll_next(&mut self.requests, cx) {
+            while let Some(request) = protocol::poll_next(&mut self.requests, cx) {
                 self.on_request(request);
                 progress = true;
             }
@@ -451,7 +451,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
 
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Result<bool, CloseCause> {
         self.reserve_read_space();
-        if !wire::poll_fill(&mut self.stream, cx, &mut self.read_buf)? {
+        if !protocol::poll_fill(&mut self.stream, cx, &mut self.read_buf)? {
             return Ok(false);
         }
 
@@ -503,7 +503,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
     }
 
     fn close(&mut self, cause: CloseCause) {
-        wire::close(&self.health, &mut self.in_flight, &mut self.requests, cause);
+        protocol::close(&self.health, &mut self.in_flight, &mut self.requests, cause);
     }
 }
 
@@ -640,7 +640,7 @@ mod tests {
         let len = peer.read_u32().await.expect("the request's length");
         let mut request = vec![0; len as usize];
         peer.read_exact(&mut request).await.expect("the request");
-        let mut queue = wire::FrameQueue::default();
+        let mut queue = protocol::FrameQueue::default();
         frame::encode_request(
             &mut queue,
             frame::Request {
@@ -654,8 +654,9 @@ mod tests {
         .expect("the reply fits a frame");
         let framed: Vec<u8> = queue.front_chunks().flatten().copied().collect();
         let (mut watched, sent) = tokio::net::UnixStream::pair().expect("a pair to watch for EOF");
-        let written = crate::fds::send_with_fds(peer.as_raw_fd(), &framed, &[sent.as_fd()])
-            .expect("the reply and its descriptor");
+        let written =
+            crate::transport::fds::send_with_fds(peer.as_raw_fd(), &framed, &[sent.as_fd()])
+                .expect("the reply and its descriptor");
         assert_eq!(written, framed.len(), "the reply goes in one write");
         drop(sent);
 

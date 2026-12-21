@@ -29,7 +29,7 @@ use nativeclient_wire::rocket::PayloadHead;
 pub(crate) use nativeclient_wire::rocket::StreamId;
 
 use crate::error::ProtocolError;
-use crate::wire::FrameQueue;
+use crate::protocol::FrameQueue;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Payload {

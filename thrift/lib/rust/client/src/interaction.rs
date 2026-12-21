@@ -23,8 +23,8 @@ use rpc_metadata::ClientPushMetadata;
 use rpc_metadata::InteractionCreate;
 use rpc_metadata::InteractionTerminate;
 
-use crate::rocket::connection::Command;
-use crate::rocket::connection::Connection;
+use crate::transport::rocket::connection::Command;
+use crate::transport::rocket::connection::Connection;
 
 // C++ does a counter per-channel (see `RequestChannel.cpp:189-193`) so this is
 // stricter than it needs to be. The wire contract only asks for uniqueness per-

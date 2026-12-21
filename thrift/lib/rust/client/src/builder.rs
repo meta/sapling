@@ -40,17 +40,6 @@ use crate::channel::Observed;
 use crate::channel::Peer;
 use crate::compress::CompressionConfig;
 use crate::error::ThriftError;
-use crate::header;
-use crate::header::connection::Connection as HeaderConnection;
-use crate::header::connection::ConnectionConfig as HeaderConnectionConfig;
-#[cfg(feature = "http")]
-use crate::http::connection::Connection as HttpConnection;
-#[cfg(feature = "http")]
-use crate::http::connection::ConnectionConfig as HttpConnectionConfig;
-#[cfg(feature = "http")]
-use crate::http::message::address as http_address;
-#[cfg(feature = "http")]
-use crate::http::message::authority as http_authority;
 use crate::interface_kind::InterfaceKind;
 use crate::io::Endpoint;
 use crate::io::Io;
@@ -69,10 +58,6 @@ use crate::native_channel_builder::SetSecurity;
 use crate::native_channel_builder::SetTransport;
 use crate::native_channel_builder::SetUnaryResponseLimit;
 use crate::native_channel_builder::State;
-use crate::rocket::connection::Connection;
-use crate::rocket::connection::ConnectionConfig;
-use crate::rocket::frame;
-use crate::rocket::metadata;
 use crate::rpc_options::RpcOptions;
 use crate::rpc_options::RpcOptionsBuilder;
 use crate::rpc_options::rpc_options_builder;
@@ -84,6 +69,21 @@ use crate::tls::builder::TlsBuilder;
 use crate::tls::builder::tls_builder;
 use crate::tls::identity::ChannelDefaults;
 use crate::tls::identity::CoreDefaults;
+use crate::transport::header;
+use crate::transport::header::connection::Connection as HeaderConnection;
+use crate::transport::header::connection::ConnectionConfig as HeaderConnectionConfig;
+#[cfg(feature = "http")]
+use crate::transport::http::connection::Connection as HttpConnection;
+#[cfg(feature = "http")]
+use crate::transport::http::connection::ConnectionConfig as HttpConnectionConfig;
+#[cfg(feature = "http")]
+use crate::transport::http::message::address as http_address;
+#[cfg(feature = "http")]
+use crate::transport::http::message::authority as http_authority;
+use crate::transport::rocket::connection::Connection;
+use crate::transport::rocket::connection::ConnectionConfig;
+use crate::transport::rocket::frame;
+use crate::transport::rocket::metadata;
 
 /// Copied from C++ `PooledRequestChannel` / `IOThreadPoolExecutor`
 const POOL_SIZE: usize = 10;

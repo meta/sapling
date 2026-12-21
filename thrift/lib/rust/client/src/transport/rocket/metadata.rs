@@ -54,10 +54,10 @@ use crate::compress::Negotiated;
 use crate::compress::ServerSupport;
 use crate::error::ThriftError;
 use crate::interface_kind::InterfaceKind;
-use crate::rocket::connection::RequestMetadata;
 use crate::rpc_options::Checksum;
 use crate::rpc_options::Priority;
 use crate::rpc_options::RpcOptions;
+use crate::transport::rocket::connection::RequestMetadata;
 
 pub(crate) const ROCKET_PROTOCOL_KEY: u32 = rpc_metadata::consts::kRocketProtocolKey as u32;
 pub(crate) const CLIENT_MIN_VERSION: i32 = 8;

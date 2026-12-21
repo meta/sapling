@@ -36,7 +36,7 @@ use rustls::pki_types::InvalidDnsNameError;
 use thiserror::Error;
 
 use crate::io::Endpoint;
-use crate::rocket::frame::ErrorCode;
+use crate::transport::rocket::frame::ErrorCode;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum ProtocolError {

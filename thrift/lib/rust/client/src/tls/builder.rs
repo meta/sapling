@@ -24,8 +24,6 @@ use rustls::pki_types::ServerName;
 use crate::builder::Target;
 use crate::builder::Transport;
 use crate::error::ThriftError;
-#[cfg(feature = "http")]
-use crate::http::message::server_name as http_server_name;
 use crate::io::Endpoint;
 use crate::tls::CertificatePaths;
 use crate::tls::ClientCertificate;
@@ -35,6 +33,8 @@ use crate::tls::TlsConfig;
 use crate::tls::TlsSettings;
 use crate::tls::identity::ChannelDefaults;
 use crate::tls::identity::PeerIdentityReader;
+#[cfg(feature = "http")]
+use crate::transport::http::message::server_name as http_server_name;
 
 /// Whether to enforce a peer's identity or simply observe it. This does not
 /// turn off TLS or skip verification of the certificate chain.

@@ -37,22 +37,22 @@ use crate::error::Http2Error;
 use crate::error::Http2Initiator;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::header::metadata;
 use crate::health::Health;
-use crate::http::framing;
-use crate::http::message;
-use crate::http::stream;
-use crate::http::stream::StreamOpened;
 use crate::io::Failure;
 use crate::io::Remote;
 use crate::io::Watched;
+use crate::protocol;
+use crate::protocol::Fail;
 use crate::response::ResponseHandle;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Spawner;
 use crate::stream::ChunkClock;
-use crate::wire;
-use crate::wire::Fail;
+use crate::transport::header::metadata;
+use crate::transport::http::framing;
+use crate::transport::http::message;
+use crate::transport::http::stream;
+use crate::transport::http::stream::StreamOpened;
 
 /// mirrors `kConnectionWindow`
 const CONNECTION_WINDOW: u32 = 10 << 20;
@@ -137,7 +137,7 @@ async fn drive(
     mut requests: mpsc::UnboundedReceiver<Command>,
     health: Health,
 ) {
-    let Some((mut stream, first)) = wire::connect_on_first_request(
+    let Some((mut stream, first)) = protocol::connect_on_first_request(
         &config.remote,
         config.connect_timeout,
         &mut requests,
@@ -158,7 +158,7 @@ async fn drive(
     {
         Ok(pair) => pair,
         Err(error) => {
-            return wire::fail_everything(
+            return protocol::fail_everything(
                 ThriftError::Transport(match failure.kept() {
                     Some(cause) => TransportError::Closed(cause),
                     None => TransportError::ConnectFailed {
@@ -198,7 +198,7 @@ async fn drive(
         sender = match sender.ready().await {
             Ok(ready) => ready,
             Err(error) => {
-                return wire::fail_everything(
+                return protocol::fail_everything(
                     failed(&error, &failure),
                     request,
                     &mut requests,
@@ -432,7 +432,7 @@ mod tests {
 
         let (peer, _) = listener.accept().await.expect("the channel dials");
         let (mut watched, sent) = tokio::net::UnixStream::pair().expect("a pair to watch for EOF");
-        crate::fds::send_with_fds(peer.as_raw_fd(), &EMPTY_SETTINGS, &[sent.as_fd()])
+        crate::transport::fds::send_with_fds(peer.as_raw_fd(), &EMPTY_SETTINGS, &[sent.as_fd()])
             .expect("the peer's SETTINGS and a descriptor");
         drop(sent);
 
