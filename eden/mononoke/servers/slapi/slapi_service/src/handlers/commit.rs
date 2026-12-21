@@ -778,35 +778,44 @@ impl SaplingRemoteApiHandler for FetchSnapshotHandler {
                 return Err(err.into());
             }
         };
-        // The response hands out upload tokens that download each changed
-        // file's content by content id, with no path left to check, so every
-        // changed path must pass the restricted-path check here. Checking
-        // through the bubble lets AclManifest derive for the snapshot.
-        let ctx = repo.ctx();
-        let restricted_paths = Arc::new(repo.repo().restricted_paths().for_bubble(bubble));
-        stream::iter(cs.file_changes.keys().cloned())
-            .map(move |path| {
-                let restricted_paths = restricted_paths.clone();
-                async move {
-                    restricted_paths::spawn_enforce_restricted_path_access(
-                        ctx,
-                        restricted_paths,
-                        &MPath::from(path),
-                        "fetch_snapshot",
-                        Some(cs_id),
-                    )
-                    .await
-                }
-            })
-            // Check every path, in order, before failing: each check logs its
-            // access, and the error names the first denied path.
-            .buffered(MAX_CONCURRENT_FETCHES_PER_REQUEST)
-            .fold(Ok(()), |checked, result| async move { checked.and(result) })
-            .await
-            .map_err(|e| {
-                MononokeError::from(e)
-                    .into_http_error(format!("Restricted-path check failed for snapshot {cs_id}"))
-            })?;
+        if cfg!(not(fbcode_build))
+            || justknobs::eval(
+                "scm/mononoke_slapi:enable_snapshot_fetch_restricted_path_checks",
+                None,
+                Some(repo.repo_ctx().name()),
+            )
+        {
+            // The response hands out upload tokens that download each changed
+            // file's content by content id, with no path left to check, so every
+            // changed path must pass the restricted-path check here. Checking
+            // through the bubble lets AclManifest derive for the snapshot.
+            let ctx = repo.ctx();
+            let restricted_paths = Arc::new(repo.repo().restricted_paths().for_bubble(bubble));
+            stream::iter(cs.file_changes.keys().cloned())
+                .map(move |path| {
+                    let restricted_paths = restricted_paths.clone();
+                    async move {
+                        restricted_paths::spawn_enforce_restricted_path_access(
+                            ctx,
+                            restricted_paths,
+                            &MPath::from(path),
+                            "fetch_snapshot",
+                            Some(cs_id),
+                        )
+                        .await
+                    }
+                })
+                // Check every path, in order, before failing: each check logs its
+                // access, and the error names the first denied path.
+                .buffered(MAX_CONCURRENT_FETCHES_PER_REQUEST)
+                .fold(Ok(()), |checked, result| async move { checked.and(result) })
+                .await
+                .map_err(|e| {
+                    MononokeError::from(e).into_http_error(format!(
+                        "Restricted-path check failed for snapshot {cs_id}"
+                    ))
+                })?;
+        }
         let time = cs.author_date.timestamp_secs();
         let tz = cs.author_date.tz_offset_secs();
         let parents = cs.parents.clone();
