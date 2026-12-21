@@ -324,7 +324,7 @@ mod test {
         let matcher = HintedMatcher::from_patterns(
             Some(
                 &normalize_patterns(
-                    &[".", "doesnt-matter"],
+                    [".", "doesnt-matter"],
                     PatternKind::RelPath,
                     "/root".as_ref(),
                     "/root".as_ref(),
