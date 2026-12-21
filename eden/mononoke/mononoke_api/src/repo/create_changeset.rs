@@ -18,6 +18,7 @@ use chrono::FixedOffset;
 use commit_graph::CommitGraphRef;
 use commit_graph::CommitGraphWriterRef;
 use context::CoreContext;
+use derived_data_manager::BonsaiDerivable;
 use ephemeral_blobstore::Bubble;
 use filestore::FetchKey;
 use filestore::FilestoreConfig;
@@ -34,6 +35,8 @@ use futures_stats::TimedTryFutureExt;
 use itertools::Itertools;
 use manifest::Manifest;
 use manifest::PathTree;
+use mercurial_derivation::RootHgAugmentedManifestId;
+use mercurial_derivation::derive_hg_augmented_manifest::snapshot_augmented_manifest_enabled;
 use metaconfig_types::RepoConfigRef;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::BonsaiChangesetMut;
@@ -47,6 +50,7 @@ use mononoke_types::path::MPath;
 use repo_authorization::RepoWriteOperation;
 use repo_blobstore::RepoBlobstore;
 use repo_blobstore::RepoBlobstoreRef;
+use repo_derived_data::RepoDerivedDataRef;
 use repo_identity::RepoIdentityRef;
 use repo_update_logger::CommitInfo;
 use repo_update_logger::log_new_commits;
@@ -1611,6 +1615,23 @@ impl<R: MononokeRepo> RepoContext<R> {
         if let Some(bubble) = &bubble {
             self.save_changesets(new_changesets, &bubble.repo_view(self.repo()), Some(bubble))
                 .await?;
+            // Deriving the head covers the stack. Keep snapshot mappings in the bubble.
+            if let Some((_, head)) = new_changeset_ids.last()
+                && snapshot_augmented_manifest_enabled(self.ctx())
+                && self
+                    .repo()
+                    .repo_derived_data()
+                    .config()
+                    .is_enabled(RootHgAugmentedManifestId::VARIANT)
+            {
+                let derived_data = self
+                    .repo()
+                    .repo_derived_data()
+                    .for_bubble((*bubble).clone());
+                let _ = self
+                    .derive_hg_augmented_manifest_with(&derived_data, *head)
+                    .await;
+            }
         } else {
             self.save_changesets(new_changesets, self.repo(), None)
                 .await?;

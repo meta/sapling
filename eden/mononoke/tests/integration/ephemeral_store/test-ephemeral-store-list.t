@@ -68,6 +68,22 @@ List the blob contents of a bubble using the bubble ID:
   eph1.repo0000.content_metadata2.blake2.809a236c1e76ef09440ad7c06577ebd68f67186882862c2265e7481aea96af92
   eph1.repo0000.content_metadata2.blake2.8ff72c730b5cb84ca1d9f0ed64427af818f7a7e197d38c2da9e813b8b430cbac
   eph1.repo0000.content_metadata2.blake2.d39ff8be35d80756c6c65a40b8c4d1e7c64f04ff6f99d77d2fadda34cb3dc6b1
+  eph1.repo0000.derived_root_aclmf.91dba37ed314260bd1d66c76a3cd5623d8edb553401cb5e69db644447efede07
+  eph1.repo0000.derived_root_hgaugmentedmanifest.91dba37ed314260bd1d66c76a3cd5623d8edb553401cb5e69db644447efede07
+  eph1.repo0000.filenode_lookup.0f3a02862f6a8832854b1393e0c1d0b354087d4c64b8275e1d69e4966cdd830b
+  eph1.repo0000.filenode_lookup.2e1da4fd60f125702a9ad83c4abf465ceca717dbedbef248185d3ba221754103
+  eph1.repo0000.filenode_lookup.41a0d1cb2ac95be821a3283d4e648c5878004ee80a64f2735706fd7953bc5d74
+  eph1.repo0000.filenode_lookup.6b059dbeaf3b325d43a43658dbdd530a91e12a7c93b75b575a7c1ecbfa926147
+  eph1.repo0000.filenode_lookup.6ff9288e8fd4e3bdc2fa6f2078dc1162cf66924086bdd9ebfb0a647723d4e04d
+  eph1.repo0000.filenode_lookup.782eff9abf5123466f9fcef0db3c6b566454c4dcb4128918285448713651a172
+  eph1.repo0000.hgaugmentedmanifest.sha1.43cea7f8a074e448993c7a4aa25f6aab90332531
+  eph1.repo0000.hgaugmentedmanifest.sha1.a4a4452ab295c7b79ea7dd209069017fd1a28616
+  eph1.repo0000.hgfilenode.sha1.0600b58cce771984a57da11a12d8e402ea7e7e38
+  eph1.repo0000.hgfilenode.sha1.1000c10233128b9a57e1b32d9e10871935677a30
+  eph1.repo0000.hgfilenode.sha1.5e3bb7fb4a359eb38c0ed9f138d3403c0aba892d
+  eph1.repo0000.hgfilenode.sha1.ae5e0e007a6018b6eaf3ca52026a58366d543576
+  eph1.repo0000.hgfilenode.sha1.bdd36416bedff7ec3dadaa2307d73f100939ba51
+  eph1.repo0000.hgfilenode.sha1.eedd92a8835b8456bf820bd586af299989ba09f8
 
 List the blob contents of a bubble using invalid bubble ID:
   $ mononoke_admin ephemeral-store -R repo list -b 100001
@@ -112,6 +128,22 @@ List the blob contents of a bubble using the changeset ID:
   eph1.repo0000.content_metadata2.blake2.809a236c1e76ef09440ad7c06577ebd68f67186882862c2265e7481aea96af92
   eph1.repo0000.content_metadata2.blake2.8ff72c730b5cb84ca1d9f0ed64427af818f7a7e197d38c2da9e813b8b430cbac
   eph1.repo0000.content_metadata2.blake2.d39ff8be35d80756c6c65a40b8c4d1e7c64f04ff6f99d77d2fadda34cb3dc6b1
+  eph1.repo0000.derived_root_aclmf.91dba37ed314260bd1d66c76a3cd5623d8edb553401cb5e69db644447efede07
+  eph1.repo0000.derived_root_hgaugmentedmanifest.91dba37ed314260bd1d66c76a3cd5623d8edb553401cb5e69db644447efede07
+  eph1.repo0000.filenode_lookup.0f3a02862f6a8832854b1393e0c1d0b354087d4c64b8275e1d69e4966cdd830b
+  eph1.repo0000.filenode_lookup.2e1da4fd60f125702a9ad83c4abf465ceca717dbedbef248185d3ba221754103
+  eph1.repo0000.filenode_lookup.41a0d1cb2ac95be821a3283d4e648c5878004ee80a64f2735706fd7953bc5d74
+  eph1.repo0000.filenode_lookup.6b059dbeaf3b325d43a43658dbdd530a91e12a7c93b75b575a7c1ecbfa926147
+  eph1.repo0000.filenode_lookup.6ff9288e8fd4e3bdc2fa6f2078dc1162cf66924086bdd9ebfb0a647723d4e04d
+  eph1.repo0000.filenode_lookup.782eff9abf5123466f9fcef0db3c6b566454c4dcb4128918285448713651a172
+  eph1.repo0000.hgaugmentedmanifest.sha1.43cea7f8a074e448993c7a4aa25f6aab90332531
+  eph1.repo0000.hgaugmentedmanifest.sha1.a4a4452ab295c7b79ea7dd209069017fd1a28616
+  eph1.repo0000.hgfilenode.sha1.0600b58cce771984a57da11a12d8e402ea7e7e38
+  eph1.repo0000.hgfilenode.sha1.1000c10233128b9a57e1b32d9e10871935677a30
+  eph1.repo0000.hgfilenode.sha1.5e3bb7fb4a359eb38c0ed9f138d3403c0aba892d
+  eph1.repo0000.hgfilenode.sha1.ae5e0e007a6018b6eaf3ca52026a58366d543576
+  eph1.repo0000.hgfilenode.sha1.bdd36416bedff7ec3dadaa2307d73f100939ba51
+  eph1.repo0000.hgfilenode.sha1.eedd92a8835b8456bf820bd586af299989ba09f8
 
 
 List the blob contents of a bubble using invalid changeset ID:
@@ -125,11 +157,13 @@ List the blob contents of a bubble using non-matching changeset ID:
   [1]
 
 List the blob contents of a bubble after limiting the results:
+The limit applies before sorting. Any four metadata or derived keys can be
+selected; the unbounded listing below checks their exact names.
   $ mononoke_admin ephemeral-store -R repo list -b 1 -l 4 --start-from repo0000.content_metadata.blake2 --ordered
-  eph1.repo0000.content_metadata2.blake2.* (glob)
-  eph1.repo0000.content_metadata2.blake2.* (glob)
-  eph1.repo0000.content_metadata2.blake2.* (glob)
-  eph1.repo0000.content_metadata2.blake2.* (glob)
+  eph1\.repo0000\.(content_metadata2\.blake2|derived_root_\w+|filenode_lookup|hg\w+\.sha1)\.[0-9a-f]+ (re)
+  eph1\.repo0000\.(content_metadata2\.blake2|derived_root_\w+|filenode_lookup|hg\w+\.sha1)\.[0-9a-f]+ (re)
+  eph1\.repo0000\.(content_metadata2\.blake2|derived_root_\w+|filenode_lookup|hg\w+\.sha1)\.[0-9a-f]+ (re)
+  eph1\.repo0000\.(content_metadata2\.blake2|derived_root_\w+|filenode_lookup|hg\w+\.sha1)\.[0-9a-f]+ (re)
 List the blob contents of a bubble after a specified key:
   $ mononoke_admin ephemeral-store -R repo list -b 1 --start-from repo0000.content_metadata --ordered
   eph1.repo0000.content_metadata2.blake2.4f3fc85925a86f48ba4052a20c4d70ac9c8024f4e2d984870f5a292ffb701f4d
@@ -138,3 +172,19 @@ List the blob contents of a bubble after a specified key:
   eph1.repo0000.content_metadata2.blake2.809a236c1e76ef09440ad7c06577ebd68f67186882862c2265e7481aea96af92
   eph1.repo0000.content_metadata2.blake2.8ff72c730b5cb84ca1d9f0ed64427af818f7a7e197d38c2da9e813b8b430cbac
   eph1.repo0000.content_metadata2.blake2.d39ff8be35d80756c6c65a40b8c4d1e7c64f04ff6f99d77d2fadda34cb3dc6b1
+  eph1.repo0000.derived_root_aclmf.91dba37ed314260bd1d66c76a3cd5623d8edb553401cb5e69db644447efede07
+  eph1.repo0000.derived_root_hgaugmentedmanifest.91dba37ed314260bd1d66c76a3cd5623d8edb553401cb5e69db644447efede07
+  eph1.repo0000.filenode_lookup.0f3a02862f6a8832854b1393e0c1d0b354087d4c64b8275e1d69e4966cdd830b
+  eph1.repo0000.filenode_lookup.2e1da4fd60f125702a9ad83c4abf465ceca717dbedbef248185d3ba221754103
+  eph1.repo0000.filenode_lookup.41a0d1cb2ac95be821a3283d4e648c5878004ee80a64f2735706fd7953bc5d74
+  eph1.repo0000.filenode_lookup.6b059dbeaf3b325d43a43658dbdd530a91e12a7c93b75b575a7c1ecbfa926147
+  eph1.repo0000.filenode_lookup.6ff9288e8fd4e3bdc2fa6f2078dc1162cf66924086bdd9ebfb0a647723d4e04d
+  eph1.repo0000.filenode_lookup.782eff9abf5123466f9fcef0db3c6b566454c4dcb4128918285448713651a172
+  eph1.repo0000.hgaugmentedmanifest.sha1.43cea7f8a074e448993c7a4aa25f6aab90332531
+  eph1.repo0000.hgaugmentedmanifest.sha1.a4a4452ab295c7b79ea7dd209069017fd1a28616
+  eph1.repo0000.hgfilenode.sha1.0600b58cce771984a57da11a12d8e402ea7e7e38
+  eph1.repo0000.hgfilenode.sha1.1000c10233128b9a57e1b32d9e10871935677a30
+  eph1.repo0000.hgfilenode.sha1.5e3bb7fb4a359eb38c0ed9f138d3403c0aba892d
+  eph1.repo0000.hgfilenode.sha1.ae5e0e007a6018b6eaf3ca52026a58366d543576
+  eph1.repo0000.hgfilenode.sha1.bdd36416bedff7ec3dadaa2307d73f100939ba51
+  eph1.repo0000.hgfilenode.sha1.eedd92a8835b8456bf820bd586af299989ba09f8

@@ -1667,6 +1667,17 @@ where
     }
 }
 
+/// TODO(T292957859): Remove this switch after a few weeks of successful snapshot rollout.
+pub fn snapshot_augmented_manifest_enabled(ctx: &CoreContext) -> bool {
+    justknobs::eval(
+        "scm/mononoke_slapi:derive_hg_augmented_manifest_on_snapshot_creation",
+        ctx.metadata()
+            .client_request_info()
+            .map(|c| c.correlator.as_str()),
+        None,
+    )
+}
+
 /// Prepare the Bonsai-specific inputs and derive an augmented manifest directly,
 /// bypassing HgManifest construction entirely.
 pub async fn derive_augmented_manifest_from_bonsai_changeset<Store>(
@@ -1680,6 +1691,7 @@ pub async fn derive_augmented_manifest_from_bonsai_changeset<Store>(
 where
     Store: KeyedBlobstore + Clone + 'static,
 {
+    let allow_untracked = bonsai.is_snapshot() && snapshot_augmented_manifest_enabled(ctx);
     let mut content_ids = HashSet::<ContentId>::new();
     let file_changes = bonsai
         .file_changes()
@@ -1692,6 +1704,17 @@ where
                         Some(change.clone())
                     }
                     FileChange::Deletion => None,
+                    FileChange::UntrackedChange(change) if allow_untracked => {
+                        content_ids.insert(change.content_id());
+                        Some(TrackedFileChange::new(
+                            change.content_id(),
+                            change.file_type(),
+                            change.size(),
+                            None,
+                            change.git_lfs(),
+                        ))
+                    }
+                    FileChange::UntrackedDeletion if allow_untracked => None,
                     FileChange::UntrackedChange(_) | FileChange::UntrackedDeletion => {
                         bail!("Can't derive manifest for snapshot")
                     }

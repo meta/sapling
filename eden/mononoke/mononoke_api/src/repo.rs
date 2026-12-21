@@ -1092,9 +1092,16 @@ impl<R: RepoDerivedDataRef + RepoIdentityRef> RepoContext<R> {
         {
             return Ok(());
         }
-        if let Err(err) = self
-            .repo()
-            .repo_derived_data()
+        self.derive_hg_augmented_manifest_with(self.repo().repo_derived_data(), cs_id)
+            .await
+    }
+
+    async fn derive_hg_augmented_manifest_with(
+        &self,
+        derived_data: &RepoDerivedData,
+        cs_id: ChangesetId,
+    ) -> Result<(), MononokeError> {
+        if let Err(err) = derived_data
             .derive::<RootHgAugmentedManifestId>(&self.ctx, cs_id, DerivationPriority::LOW)
             .await
         {
