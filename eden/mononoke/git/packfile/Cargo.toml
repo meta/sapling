@@ -19,7 +19,7 @@ gix-hash = { version = "0.29.0", features = ["sha1"] }
 gix-pack = "0.78.0"
 hex = { version = "0.4.3", features = ["alloc"] }
 pin-project = "1.2.0"
-rustc-hash = "2.1.4"
+rustc-hash = "2.1.5"
 sha1 = "0.11.0"
 sha1-checked = { version = "0.10.0", features = ["zeroize"] }
 thiserror = "2.0.21"
