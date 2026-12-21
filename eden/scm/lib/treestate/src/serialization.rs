@@ -390,7 +390,7 @@ impl Serializable for Dirstate {
                     .remove("threshold")
                     .map(|t| {
                         t.parse()
-                            .with_context(|| format!("error parsing dirstate threshold {:?}", t))
+                            .with_context(|| format!("error parsing dirstate threshold {t:?}"))
                     })
                     .transpose()?,
             });
