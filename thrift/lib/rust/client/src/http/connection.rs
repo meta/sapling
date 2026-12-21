@@ -161,7 +161,7 @@ async fn drive(
                 ThriftError::Transport(match failure.kept() {
                     Some(cause) => TransportError::Closed(cause),
                     None => TransportError::ConnectFailed {
-                        peer: config.remote.endpoint().to_string(),
+                        peer: config.remote.to_string(),
                         error: Arc::new(if error.is_io() {
                             error.into_io().expect("is_io means into_io is Some")
                         } else {

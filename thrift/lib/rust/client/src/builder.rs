@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ use fbthrift::CompactProtocol;
 use fbthrift::ProtocolID;
 #[cfg(feature = "http")]
 use http::uri::Authority;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
 
 use crate::channel::ChannelInner;
 use crate::channel::NativeChannel;
@@ -50,13 +53,16 @@ use crate::http::message::address as http_address;
 use crate::http::message::authority as http_authority;
 use crate::interface_kind::InterfaceKind;
 use crate::io::Endpoint;
+use crate::io::Io;
 use crate::io::Remote;
 use crate::native_channel_builder::Empty;
 use crate::native_channel_builder::IsComplete;
 use crate::native_channel_builder::IsSet;
 use crate::native_channel_builder::IsUnset;
+use crate::native_channel_builder::SetChannelPool;
 #[cfg(feature = "compression")]
 use crate::native_channel_builder::SetCompression;
+use crate::native_channel_builder::SetConnTimeout;
 use crate::native_channel_builder::SetMayBePlaintext;
 use crate::native_channel_builder::SetRpcOptions;
 use crate::native_channel_builder::SetSecurity;
@@ -108,6 +114,11 @@ pub(crate) enum Target {
     },
 }
 
+enum Dial {
+    At(Endpoint),
+    Handed(Arc<Mutex<Option<Box<dyn Io>>>>),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WireProtocol {
     #[default]
@@ -131,12 +142,14 @@ impl NativeChannel {
             name = ChannelBuilder,
             vis = "pub",
             doc {
-                /// Builds a [`NativeChannel`]: start with
-                /// [`ChannelBuilder::from_sock_addr`] or
-                /// [`ChannelBuilder::from_path`], set each thing at most
+                /// Builds a [`NativeChannel`]. Start with
+                /// [`ChannelBuilder::from_sock_addr`],
+                /// [`ChannelBuilder::from_path`], or
+                /// [`ChannelBuilder::from_stream`], set each thing at most
                 /// once, and finish with [`ChannelBuilder::build_channel`]
-                /// or [`ChannelBuilder::build_client`], or their
-                /// `_observing` forms to learn who answered.
+                /// or [`ChannelBuilder::build_client`]. Use the
+                /// `_observing` forms to watch TLS handshakes
+                /// for peer identities.
             }
         ),
         start_fn(name = builder, vis = ""),
@@ -148,7 +161,7 @@ impl NativeChannel {
         reason = "each parameter is the value its setter takes"
     )]
     fn build<D: ChannelDefaults>(
-        #[builder(start_fn)] endpoint: Endpoint,
+        #[builder(start_fn)] dial: Dial,
         #[builder(field)] persistent_headers: BTreeMap<String, String>,
         #[builder(finish_fn)] observed: Option<HandshakeHandle<D::Identity>>,
         /// How long dialing may take, TLS handshake included. Zero means no
@@ -195,15 +208,12 @@ impl NativeChannel {
                 url: url.clone(),
             },
         };
-        let tls = match security {
-            Security::Plaintext => None,
-            Security::Tls(tls) => Some(Arc::new(
+        let remote = match (dial, security) {
+            (Dial::At(endpoint), Security::Tls(tls)) => Remote::Tls(Arc::new(
                 tls.config::<D>(&transport, &target, &endpoint, observed)?,
             )),
-        };
-        let remote = match &tls {
-            Some(tls) => Remote::Tls(Arc::clone(tls)),
-            None => Remote::Plaintext(endpoint),
+            (Dial::At(endpoint), Security::Plaintext) => Remote::Plaintext(endpoint),
+            (Dial::Handed(stream), _) => Remote::Handed(stream),
         };
 
         let hostname = runtime::hostname();
@@ -241,11 +251,12 @@ impl NativeChannel {
             }
             #[cfg(feature = "http")]
             Target::Http { authority, url } => {
+                let uri = http_address(&authority, &url, matches!(remote, Remote::Tls(_)))?;
                 let config = Arc::new(HttpConnectionConfig {
                     remote,
                     connect_timeout: conn_timeout,
                     agent: CLIENT_AGENT.to_owned(),
-                    uri: http_address(&authority, &url, tls.is_some())?,
+                    uri,
                 });
                 Peer::Http(
                     handles
@@ -295,11 +306,22 @@ pub type NativeChannelBuilder<S = Empty> = ChannelBuilder<CoreDefaults, S>;
 
 impl<D: ChannelDefaults> ChannelBuilder<D> {
     pub fn from_sock_addr(address: SocketAddr) -> Self {
-        NativeChannel::builder(Endpoint::Inet(address))
+        NativeChannel::builder(Dial::At(Endpoint::Inet(address)))
     }
 
     pub fn from_path(path: impl AsRef<Path>) -> Self {
-        NativeChannel::builder(Endpoint::Unix(path.as_ref().to_path_buf()))
+        NativeChannel::builder(Dial::At(Endpoint::Unix(path.as_ref().to_path_buf())))
+    }
+
+    /// Communicate over a `stream` supplied by the caller. This is treated
+    /// as a black box. Set up the `stream` the way you want, e.g. TLS.
+    pub fn from_stream(
+        stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    ) -> ChannelBuilder<D, SetConnTimeout<SetChannelPool<SetMayBePlaintext<SetSecurity>>>> {
+        NativeChannel::builder(Dial::Handed(Arc::new(Mutex::new(Some(Box::new(stream))))))
+            .plaintext()
+            .channel_pool(false)
+            .conn_timeout(Duration::ZERO)
     }
 }
 

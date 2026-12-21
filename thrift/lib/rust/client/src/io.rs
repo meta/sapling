@@ -19,6 +19,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
 #[cfg(feature = "http")]
 use std::sync::OnceLock;
 use std::task::Context;
@@ -61,6 +62,10 @@ impl std::fmt::Display for Endpoint {
     }
 }
 
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
 pub(crate) enum Stream {
     /// Under the `wasm` feature a unix socket as well: Node's socket is the
     /// same object either way, and passes no file descriptors.
@@ -81,6 +86,7 @@ pub(crate) enum Stream {
     /// descriptors.
     #[cfg(windows)]
     UnixTls(Box<tokio_rustls::client::TlsStream<UnixStream>>),
+    Handed(Box<dyn Io>),
 }
 
 #[cfg(unix)]
@@ -260,6 +266,10 @@ macro_rules! delegate {
                 let $inner = Pin::new($inner.as_mut());
                 $body
             }
+            Stream::Handed($inner) => {
+                let $inner = Pin::new($inner.as_mut());
+                $body
+            }
         }
     };
 }
@@ -364,6 +374,7 @@ impl AsyncRead for Stream {
             Stream::Unix(inner) => Pin::new(inner).poll_read(cx, buf),
             #[cfg(any(unix, windows))]
             Stream::UnixTls(inner) => Pin::new(inner.as_mut()).poll_read(cx, buf),
+            Stream::Handed(inner) => Pin::new(inner.as_mut()).poll_read(cx, buf),
         }
     }
 }
@@ -551,6 +562,7 @@ impl AsyncWrite for Stream {
             Stream::Unix(inner) => inner.socket.is_write_vectored(),
             #[cfg(windows)]
             Stream::Unix(inner) => inner.is_write_vectored(),
+            Stream::Handed(inner) => inner.is_write_vectored(),
         }
     }
 
@@ -563,19 +575,19 @@ impl AsyncWrite for Stream {
     }
 }
 
-/// Wraps the remote as either an endpoint in plaintext or as a TLS config which
-/// dials the endpoint it was built against.
 #[derive(Clone)]
 pub(crate) enum Remote {
     Plaintext(Endpoint),
     Tls(Arc<TlsConfig>),
+    Handed(Arc<Mutex<Option<Box<dyn Io>>>>),
 }
 
-impl Remote {
-    pub(crate) fn endpoint(&self) -> &Endpoint {
+impl std::fmt::Display for Remote {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Remote::Plaintext(endpoint) => endpoint,
-            Remote::Tls(config) => config.endpoint(),
+            Remote::Plaintext(endpoint) => write!(formatter, "{endpoint}"),
+            Remote::Tls(config) => write!(formatter, "{}", config.endpoint()),
+            Remote::Handed(_) => formatter.write_str("the caller's stream"),
         }
     }
 }
@@ -584,20 +596,29 @@ pub(crate) async fn connect(
     remote: &Remote,
     timeout: Option<Duration>,
 ) -> Result<Stream, ThriftError> {
-    let endpoint = remote.endpoint();
-    let attempt = dial(
-        endpoint,
-        match remote {
-            Remote::Plaintext(_) => None,
-            Remote::Tls(config) => Some(config),
-        },
-    );
+    let attempt = match remote {
+        Remote::Plaintext(endpoint) => dial(endpoint, None),
+        Remote::Tls(config) => dial(config.endpoint(), Some(config)),
+        Remote::Handed(handed) => {
+            return handed
+                .lock()
+                .ok()
+                .and_then(|mut held| held.take())
+                .map(Stream::Handed)
+                .ok_or_else(|| {
+                    ThriftError::Transport(TransportError::ConnectFailed {
+                        peer: remote.to_string(),
+                        error: Arc::new(io::Error::other("an earlier connection took it")),
+                    })
+                });
+        }
+    };
     match timeout {
         // The handshake is inside the timeout: a peer that completes the TCP
         // connect and then stalls has not connected.
         Some(timeout) => runtime::timeout(timeout, attempt).await.map_err(|_| {
             ThriftError::Transport(TransportError::ConnectTimeout {
-                peer: endpoint.to_string(),
+                peer: remote.to_string(),
                 after: timeout,
             })
         })?,
