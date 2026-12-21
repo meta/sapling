@@ -32,7 +32,6 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
 use crate::channel::NativeChannel;
-use crate::error::CodingError;
 use crate::error::ThriftError;
 use crate::retry::RetryingChannel;
 
@@ -76,7 +75,7 @@ type Factory<T> = Arc<dyn Fn() -> anyhow::Result<T> + Send + Sync + 'static>;
 ///
 /// [`NativeChannel`]: crate::NativeChannel
 pub struct ReconnectingChannel<T> {
-    factory: Factory<T>,
+    factory: Option<Factory<T>>,
     current: Arc<Mutex<Arc<T>>>,
 }
 
@@ -87,7 +86,7 @@ impl<T> ReconnectingChannel<T> {
     ) -> anyhow::Result<Self> {
         let current = Arc::new(Mutex::new(Arc::new(factory()?)));
         Ok(ReconnectingChannel {
-            factory: Arc::new(factory),
+            factory: Some(Arc::new(factory)),
             current,
         })
     }
@@ -102,12 +101,15 @@ impl<T> ReconnectingChannel<T> {
 impl<T: ChannelHealth> ReconnectingChannel<T> {
     fn current(&self) -> anyhow::Result<Arc<T>> {
         let held = Arc::clone(&*self.lock()?);
+        let Some(factory) = &self.factory else {
+            return Ok(held);
+        };
         if held.good() {
             return Ok(held);
         }
 
         // Build the new channel outside the lock.
-        let fresh = Arc::new((self.factory)()?);
+        let fresh = Arc::new(factory()?);
         let mut current = self.lock()?;
 
         // Check if another request has already replaced the bad channel.
@@ -121,7 +123,7 @@ impl<T: ChannelHealth> ReconnectingChannel<T> {
 impl<T> Clone for ReconnectingChannel<T> {
     fn clone(&self) -> Self {
         ReconnectingChannel {
-            factory: Arc::clone(&self.factory),
+            factory: self.factory.clone(),
             current: Arc::clone(&self.current),
         }
     }
@@ -217,13 +219,12 @@ where
         }
     }
 
-    /// Refused rather than forwarded. An interaction's id is unique to the
-    /// connection that created it, so a reconnect would leave its requests
-    /// addressed to a peer that never saw the create. Create the interaction on
-    /// the inner channel instead, and accept that it dies with its connection,
-    /// which is what it does in C++ too.
-    fn create_interaction(&self, _name: &'static CStr) -> Result<Self, anyhow::Error> {
-        Err(ThriftError::YourCode(CodingError::InteractionOnReconnect).into())
+    fn create_interaction(&self, name: &'static CStr) -> Result<Self, anyhow::Error> {
+        let interaction = self.current()?.create_interaction(name)?;
+        Ok(ReconnectingChannel {
+            factory: None,
+            current: Arc::new(Mutex::new(Arc::new(interaction))),
+        })
     }
 }
 

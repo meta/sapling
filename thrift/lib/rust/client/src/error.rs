@@ -569,11 +569,6 @@ pub enum CodingError {
         transport: &'static str,
         call: RocketCall,
     },
-    #[error(
-        "an interaction cannot outlive a reconnect; create it on the channel the factory built, \
-         not on the ReconnectingChannel"
-    )]
-    InteractionOnReconnect,
     #[error("interaction name is not UTF-8")]
     InteractionName(#[source] Utf8Error),
     #[error("expected a T_CALL envelope, got {0:?}")]
