@@ -34,6 +34,8 @@ use rpc_metadata::DrainCompleteCode;
 use rpc_metadata::FdMetadata;
 use rpc_metadata::RequestRpcMetadata;
 use rpc_metadata::ResponseRpcError;
+use rpc_metadata::ResponseRpcErrorCategory;
+use rpc_metadata::ResponseRpcErrorCode;
 use rpc_metadata::ResponseRpcMetadata;
 use rpc_metadata::ServerPushMetadata;
 use rpc_metadata::StreamPayloadMetadata;
@@ -1158,9 +1160,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 }
                 Ok(())
             }
-            FrameType::MetadataPush => self
-                .on_metadata_push(body.freeze().slice(view.metadata_start..view.metadata_end))
-                .map_err(CloseCause::Frame),
+            FrameType::MetadataPush => {
+                self.on_metadata_push(body.freeze().slice(view.metadata_start..view.metadata_end))
+            }
             // Credit for the sending half of a sink. A REQUEST_N on a plain
             // stream is a contract violation in C++
             // (`RocketClient.cpp:812-829`), but one that only logs, so an
@@ -1188,14 +1190,16 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
 
     /// `RocketClient.cpp:230-291`. Compact whatever the SETUP negotiated: C++
     /// hardcodes `unpack(..., /*useBinary=*/false)` for this one frame.
-    fn on_metadata_push(&mut self, metadata: Bytes) -> Result<(), String> {
+    fn on_metadata_push(&mut self, metadata: Bytes) -> Result<(), CloseCause> {
         if metadata.is_empty() {
             return Ok(());
         }
         // A push it cannot read closes the connection rather than being
         // skipped, because the peer is evidently not the one it thinks.
         let Ok(push) = metadata::decode::<ServerPushMetadata>(metadata, false) else {
-            return Err("Failed to deserialize metadata push frame".to_owned());
+            return Err(CloseCause::Frame(
+                "Failed to deserialize metadata push frame".to_owned(),
+            ));
         };
         match push {
             ServerPushMetadata::setupResponse(response) => {
@@ -1212,10 +1216,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 if drain.drainCompleteCode
                     == Some(DrainCompleteCode::EXCEEDED_INGRESS_MEM_LIMIT) =>
             {
-                Err(format!(
-                    "connection rejected with {}: Exceeded ingress memory limit",
-                    ErrorCode::REJECTED.name()
-                ))
+                Err(ingress_limit_rejection())
             }
             // `streamHeadersPush` has no caller-visible home here, and an arm
             // this build has never heard of is ignored on purpose: that is what
@@ -2086,6 +2087,27 @@ fn sink_body(
     {
         Some(algorithm) => compress::decompress(algorithm, raw),
         None => Ok(raw),
+    }
+}
+
+/// mirrors `RocketClient::handleFrameImpl` (`RocketClient.cpp:278-291`)
+fn ingress_limit_rejection() -> CloseCause {
+    const WHAT: &str = "Exceeded ingress memory limit";
+    CloseCause::ErrorFrame {
+        frame: ErrorFrame {
+            code: ErrorCode::REJECTED,
+            data: metadata::encode(
+                &ResponseRpcError {
+                    name_utf8: Some("OVERLOAD".to_owned()),
+                    what_utf8: Some(WHAT.to_owned()),
+                    code: Some(ResponseRpcErrorCode::OVERLOAD),
+                    category: Some(ResponseRpcErrorCategory::LOADSHEDDING),
+                    ..Default::default()
+                },
+                false,
+            ),
+        },
+        message: WHAT.to_owned(),
     }
 }
 
