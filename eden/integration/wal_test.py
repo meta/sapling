@@ -171,33 +171,31 @@ class WalTest(testcase.HgRepoTestMixin, testcase.EdenRepoTest):
         return (path, self._get_inode(path))
 
     def test_wal_replay_after_restart(self) -> None:
-        """Files added after materialization survive a clean restart.
+        """Restart replays pending directory entries and preserves file contents."""
+        test_dir, dir_inode = self._materialize_subdir("restart_test")
+        wal_path = _wal_path_for(self.overlay.overlay_dir, dir_inode)
+        expected = []
+        for i in range(40):
+            name = f"file_{i:03d}"
+            (test_dir / name).write_text(f"content_{i}")
+            expected.append(name)
+            # Inline compaction can retire the WAL on any append.
+            if len(expected) >= 25 and wal_path.is_file():
+                break
+        else:
+            self.fail(f"could not seed a pending WAL at {wal_path}")
 
-        Each addChild appends a WAL entry instead of rewriting the
-        whole directory. We do not compact on shutdown (lazy replay
-        is faster), so the WAL stays on disk across the restart and
-        loadOverlayDir on remount replays it into the base file.
-        """
-        test_dir, _ = self._materialize_subdir("restart_test")
-        # Spread enough writes to keep us below the inline-compaction
-        # threshold so the WAL still has unmerged entries at restart
-        # time (otherwise we test only the no-WAL fast path).
-        # Threshold for an empty dir is 30 (3 * max(0, 10)), so 25
-        # keeps everything in the WAL.
-        file_count = 25
-        for i in range(file_count):
-            (test_dir / f"file_{i:03d}").write_text(f"content_{i}")
-
-        self.eden.restart()
+        self.eden.shutdown()
+        self.assertTrue(
+            wal_path.is_file(), f"expected WAL before restart at {wal_path}"
+        )
+        self.eden.start()
         self._wait_for_mount_running()
 
-        listed = sorted(p.name for p in test_dir.iterdir())
-        expected = sorted(f"file_{i:03d}" for i in range(file_count))
-        self.assertEqual(expected, listed)
-        self.assertEqual("content_0", (test_dir / "file_000").read_text())
+        self.assertEqual(expected, sorted(p.name for p in test_dir.iterdir()))
+        self.assertEqual("content_0", (test_dir / expected[0]).read_text())
         self.assertEqual(
-            f"content_{file_count - 1}",
-            (test_dir / f"file_{file_count - 1:03d}").read_text(),
+            f"content_{len(expected) - 1}", (test_dir / expected[-1]).read_text()
         )
 
     def test_wal_torn_write_recovery(self) -> None:
