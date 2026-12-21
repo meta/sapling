@@ -100,7 +100,7 @@ const UNPAIRED: &str = "received file descriptors can no longer be paired with t
 #[cfg(unix)]
 pub(crate) struct FdSocket {
     socket: tokio::net::UnixStream,
-    received: std::collections::VecDeque<crate::fds::Ancillary>,
+    received: Received,
     received_seq: Option<i64>,
     sent_seq: i64,
     /// TLS records taken out of rustls, written before anything it still
@@ -112,11 +112,17 @@ pub(crate) struct FdSocket {
 }
 
 #[cfg(unix)]
+enum Received {
+    Kept(std::collections::VecDeque<crate::fds::Ancillary>),
+    Closed,
+}
+
+#[cfg(unix)]
 impl FdSocket {
     pub(crate) fn new(socket: tokio::net::UnixStream) -> Self {
         FdSocket {
             socket,
-            received: std::collections::VecDeque::new(),
+            received: Received::Kept(std::collections::VecDeque::new()),
             received_seq: Some(0),
             sent_seq: 0,
             unsent: bytes::Bytes::new(),
@@ -188,6 +194,9 @@ impl FdSocket {
     ) -> Result<Vec<crate::fds::Fd>, String> {
         use crate::fds::Ancillary;
 
+        let Received::Kept(received) = &mut self.received else {
+            return Ok(Vec::new());
+        };
         let Some(mut seq) = self.received_seq else {
             return Err(UNPAIRED.to_owned());
         };
@@ -195,7 +204,7 @@ impl FdSocket {
         // it, so no one gets it. C++ may have an off-by-one bug here, I haven't
         // investigated `RocketClient.cpp:456-461` too closely.
         while seq < expected_seq
-            && let Some(older) = self.received.pop_front()
+            && let Some(older) = received.pop_front()
         {
             let Ancillary::Whole(fds) = older else {
                 self.received_seq = None;
@@ -208,12 +217,12 @@ impl FdSocket {
         }
         self.received_seq = Some(seq);
         let batch = if seq == expected_seq {
-            self.received.pop_front()
+            received.pop_front()
         } else {
             None
         };
         let Some(batch) = batch else {
-            return Err(match self.received.front() {
+            return Err(match received.front() {
                 Some(_) => format!(
                     "a reply claimed {expected_count} file descriptors with sequence \
                      number {expected_seq}, but the next to arrive are numbered {seq}"
@@ -300,8 +309,10 @@ impl AsyncRead for FdSocket {
             });
             match attempt {
                 Ok((read, ancillary)) => {
-                    if !matches!(&ancillary, crate::fds::Ancillary::Whole(fds) if fds.is_empty()) {
-                        this.received.push_back(ancillary);
+                    if !matches!(&ancillary, crate::fds::Ancillary::Whole(fds) if fds.is_empty())
+                        && let Received::Kept(received) = &mut this.received
+                    {
+                        received.push_back(ancillary);
                     }
                     // SAFETY: `recvmsg` wrote `read` bytes into the unfilled
                     // region, so exactly that many are now initialized.
@@ -311,7 +322,9 @@ impl AsyncRead for FdSocket {
                 }
                 #[cfg(target_vendor = "apple")]
                 Err(error) if error.raw_os_error() == Some(libc::EMFILE) => {
-                    this.received.push_back(crate::fds::Ancillary::Truncated);
+                    if let Received::Kept(received) = &mut this.received {
+                        received.push_back(crate::fds::Ancillary::Truncated);
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Poll::Ready(Err(error)),
@@ -400,6 +413,18 @@ impl FdsNotSent {
     fn into_error(self) -> io::Error {
         match self {
             FdsNotSent::Refused(error) | FdsNotSent::Failed(error) => error,
+        }
+    }
+}
+
+impl Stream {
+    pub(crate) fn close_received_fds(&mut self) {
+        match self {
+            #[cfg(unix)]
+            Stream::Unix(inner) => inner.received = Received::Closed,
+            #[cfg(unix)]
+            Stream::UnixTls(inner) => inner.get_mut().0.received = Received::Closed,
+            _ => {}
         }
     }
 }

@@ -130,6 +130,7 @@ async fn drive(
     else {
         return;
     };
+    stream.close_received_fds();
 
     let upgraded = if config.rocket_upgrade {
         let waited = upgrade_timeout(first.timeout());
@@ -589,5 +590,84 @@ mod tests {
                 .contains("Unknown TTransform enum value: 3"),
             "{error}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_raw_header_channel_closes_the_descriptors_its_peer_sends() {
+        use std::os::fd::AsFd;
+        use std::os::fd::AsRawFd;
+
+        use tokio::io::AsyncReadExt;
+
+        let directory =
+            tempfile::tempdir_in("/tmp").expect("a directory short enough for a socket");
+        let path = directory.path().join("peer.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("a listener");
+        let remote = Remote::Plaintext(crate::io::Endpoint::Unix(path));
+        let connection = Connection::spawn(
+            &tokio::runtime::Handle::current(),
+            Arc::new(ConnectionConfig {
+                remote: remote.clone(),
+                connect_timeout: None,
+                client_metadata: String::new(),
+                rocket_upgrade: false,
+                rocket: Arc::new(RocketConfig {
+                    remote,
+                    connect_timeout: None,
+                    setup_payload: Bytes::new(),
+                    metadata_mime: rocket::frame::METADATA_MIME_COMPACT,
+                    metadata_binary: false,
+                    unary_response_limit: None,
+                }),
+            }),
+        );
+        let (reply, answer) = oneshot::channel();
+        connection
+            .send(UnaryRequest {
+                payload: Bytes::from_static(b"request"),
+                envelope_len: 0,
+                method_name: "call".to_owned(),
+                protocol: ProtocolID::CompactProtocol,
+                options: RpcOptions::default(),
+                default_timeout: None,
+                observe: None,
+                reply,
+            })
+            .expect("the driver runs");
+
+        let (mut peer, _) = listener.accept().await.expect("the channel dials");
+        let len = peer.read_u32().await.expect("the request's length");
+        let mut request = vec![0; len as usize];
+        peer.read_exact(&mut request).await.expect("the request");
+        let mut queue = wire::FrameQueue::default();
+        frame::encode_request(
+            &mut queue,
+            frame::Request {
+                seq_id: frame::parse(&request).expect("a header frame").seq_id,
+                protocol: ProtocolID::CompactProtocol,
+                transforms: &[],
+                headers: &BTreeMap::new(),
+                payload: Bytes::from_static(b"reply"),
+            },
+        )
+        .expect("the reply fits a frame");
+        let framed: Vec<u8> = queue.front_chunks().flatten().copied().collect();
+        let (mut watched, sent) = tokio::net::UnixStream::pair().expect("a pair to watch for EOF");
+        let written = crate::fds::send_with_fds(peer.as_raw_fd(), &framed, &[sent.as_fd()])
+            .expect("the reply and its descriptor");
+        assert_eq!(written, framed.len(), "the reply goes in one write");
+        drop(sent);
+
+        assert_eq!(
+            answer.await.expect("an answer").expect("the reply"),
+            Bytes::from_static(b"reply")
+        );
+        let read = tokio::time::timeout(Duration::from_secs(10), watched.read(&mut [0u8; 1]))
+            .await
+            .expect("the channel closes the descriptor its peer sent")
+            .expect("the read");
+        assert_eq!(read, 0);
+        assert!(connection.good(), "the channel stays open");
     }
 }

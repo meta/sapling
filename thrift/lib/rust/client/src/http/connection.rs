@@ -137,7 +137,7 @@ async fn drive(
     mut requests: mpsc::UnboundedReceiver<Command>,
     health: Health,
 ) {
-    let Some((stream, first)) = wire::connect_on_first_request(
+    let Some((mut stream, first)) = wire::connect_on_first_request(
         &config.remote,
         config.connect_timeout,
         &mut requests,
@@ -147,6 +147,7 @@ async fn drive(
     else {
         return;
     };
+    stream.close_received_fds();
 
     let failure = Failure::default();
     let stream = Watched::new(stream, failure.clone());
@@ -388,5 +389,58 @@ fn http2_error(error: &h2::Error) -> Http2Error {
             Some(io) => Http2Error::Io(Arc::new(std::io::Error::new(io.kind(), io.to_string()))),
             None => Http2Error::User(error.to_string()),
         },
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::fd::AsFd;
+    use std::os::fd::AsRawFd;
+
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+
+    const EMPTY_SETTINGS: [u8; 9] = [0, 0, 0, 0x4, 0, 0, 0, 0, 0];
+
+    #[tokio::test]
+    async fn an_http_channel_closes_the_descriptors_its_peer_sends() {
+        let directory =
+            tempfile::tempdir_in("/tmp").expect("a directory short enough for a socket");
+        let path = directory.path().join("peer.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("a listener");
+        let connection = Connection::spawn(
+            &tokio::runtime::Handle::current(),
+            Arc::new(ConnectionConfig {
+                remote: Remote::Plaintext(crate::io::Endpoint::Unix(path)),
+                connect_timeout: None,
+                agent: String::new(),
+                uri: Uri::from_static("http://peer/"),
+            }),
+        );
+        let (reply, _answer) = oneshot::channel();
+        connection
+            .send(Command::Unary(UnaryRequest {
+                payload: Bytes::from_static(b"request"),
+                protocol: ProtocolID::CompactProtocol,
+                options: RpcOptions::default(),
+                default_timeout: None,
+                observe: None,
+                reply,
+            }))
+            .expect("the driver runs");
+
+        let (peer, _) = listener.accept().await.expect("the channel dials");
+        let (mut watched, sent) = tokio::net::UnixStream::pair().expect("a pair to watch for EOF");
+        crate::fds::send_with_fds(peer.as_raw_fd(), &EMPTY_SETTINGS, &[sent.as_fd()])
+            .expect("the peer's SETTINGS and a descriptor");
+        drop(sent);
+
+        let read = tokio::time::timeout(Duration::from_secs(10), watched.read(&mut [0u8; 1]))
+            .await
+            .expect("the channel closes the descriptor its peer sent")
+            .expect("the read");
+        assert_eq!(read, 0);
+        assert!(connection.good(), "the channel stays open");
     }
 }
