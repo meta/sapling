@@ -19,7 +19,7 @@ use thiserror::Error;
 use crate::Peek;
 use crate::tap::Kind;
 
-pub(crate) const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+pub const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const LENGTH_PREFIX_LEN: usize = 3;
 const FRAME_HEADER_LEN: usize = 6;
 const PRIORITY_LEN: usize = 5;

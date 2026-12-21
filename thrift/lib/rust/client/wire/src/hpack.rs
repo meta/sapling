@@ -31,7 +31,7 @@ pub enum Error {
     Huffman,
 }
 
-pub(crate) struct Decoder {
+pub struct Decoder {
     table: VecDeque<(String, String)>,
     size: usize,
     max: usize,
@@ -48,7 +48,10 @@ impl Default for Decoder {
 }
 
 impl Decoder {
-    pub(crate) fn decode(&mut self, block: &[u8]) -> Result<Vec<(String, String)>, Error> {
+    /// # Errors
+    ///
+    /// [`Error`] at the first field that does not decode.
+    pub fn decode(&mut self, block: &[u8]) -> Result<Vec<(String, String)>, Error> {
         let mut fields = Vec::new();
         let mut pos = 0;
         while let Some(&first) = block.get(pos) {
