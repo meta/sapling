@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from typing import cast, Generator, List
+from typing import Callable, cast, Generator, List
 from unittest.mock import patch
 
 from eden.fs.cli import main as main_mod
@@ -343,8 +343,6 @@ class RemoveLegacyEphemeralCheckoutsTest(unittest.TestCase):
         checkout2.save_config(config2._replace(inode_catalog_type="legacyephemeral"))
 
         unmount_calls, destroy_mount_calls = self._add_mock_methods(instance)
-
-        from typing import Callable
 
         original_get_config: Callable[[EdenCheckout], CheckoutConfig] = (
             EdenCheckout.get_config
