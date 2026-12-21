@@ -27,6 +27,7 @@
 #endif
 #include <atomic>
 #include <cerrno>
+#include <cstring>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -238,7 +239,8 @@ class FuseChannelTest : public ::testing::TestWithParam<bool> {
       uint32_t minorVersion = FUSE_KERNEL_MINOR_VERSION,
       uint32_t maxReadahead = 0,
       uint32_t flags = 0,
-      uint32_t flags2 = 0) {
+      uint32_t flags2 = 0,
+      fuse_init_out* negotiated = nullptr) {
     auto initFuture = channel->initialize();
     EXPECT_FALSE(initFuture.isReady());
 
@@ -262,6 +264,9 @@ class FuseChannelTest : public ::testing::TestWithParam<bool> {
     EXPECT_EQ(
         sizeof(fuse_out_header) + sizeof(fuse_init_out), response.header.len);
     EXPECT_EQ(sizeof(fuse_init_out), response.body.size());
+    if (negotiated && response.body.size() == sizeof(*negotiated)) {
+      std::memcpy(negotiated, response.body.data(), sizeof(*negotiated));
+    }
 
     // The init future should be ready very shortly after we receive the INIT
     // response.  The FuseChannel initialization thread makes the future ready
@@ -613,22 +618,22 @@ TEST_P(FuseChannelTest, testInitNegotiatesIoUringOnlyOnAllowedKernel) {
         << "FUSE io_uring transport is not available in this test environment";
   }
 
+  fuse_init_out negotiated{};
   auto completeFuture = performInit(
       channel.get(),
       FUSE_KERNEL_VERSION,
       FUSE_KERNEL_MINOR_VERSION,
       0,
       FUSE_INIT_EXT,
-      static_cast<uint32_t>(FUSE_OVER_IO_URING >> 32));
+      static_cast<uint32_t>(FUSE_OVER_IO_URING >> 32),
+      &negotiated);
+  EXPECT_TRUE(negotiated.flags & FUSE_INIT_EXT);
+  EXPECT_TRUE(
+      negotiated.flags2 & static_cast<uint32_t>(FUSE_OVER_IO_URING >> 32));
 
   channel->takeoverStop();
   auto stopData = std::move(completeFuture).get(kTimeout);
-  auto* fuseStopData = dynamic_cast<FuseChannel::StopData*>(stopData.get());
-  ASSERT_NE(nullptr, fuseStopData);
-  EXPECT_TRUE(fuseStopData->fuseSettings.flags & FUSE_INIT_EXT);
-  EXPECT_TRUE(
-      fuseStopData->fuseSettings.flags2 &
-      static_cast<uint32_t>(FUSE_OVER_IO_URING >> 32));
+  ASSERT_NE(nullptr, dynamic_cast<FuseChannel::StopData*>(stopData.get()));
 }
 
 TEST_P(FuseChannelTest, transportNameDuringInitialization) {
