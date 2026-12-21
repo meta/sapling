@@ -231,7 +231,7 @@ where
 
         let body = StreamBody::new(data.map_ok(Frame::data).map_err(io::Error::other));
         let req = Request::put(href)
-            .header("Content-Length", &size.to_string())
+            .header("Content-Length", size.to_string())
             .body(UnsyncBoxBody::new(body))?;
 
         // NOTE: We read the response body here, otherwise Hyper will not allow this connection to
