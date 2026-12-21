@@ -48,12 +48,9 @@
 # Start up the Mononoke Git Service
   $ monolode start git
   git server is up at * (pid *) (glob)
-# Put the metadata about the bundle in the DB
-  >>> import sqlite3
-  >>> db = sqlite3.connect(getenv("MONOLODE_DIR") + "/data/sqlite/sqlite_dbs")
-  >>> with db: db.execute("INSERT INTO git_bundles (repo_id, bundle_handle, bundle_list, in_bundle_list_order, bundle_fingerprint, generation_start_timestamp) VALUES (1, ?, 1, 1, 'bundle_fingerprint', 0)", (getenv("BUNDLE_PATH"),)) and None
-  >>> db.execute("SELECT * FROM git_bundles").fetchall() == [(1, 1, getenv("BUNDLE_PATH"), 1, 1, "bundle_fingerprint", 0)]
-  True
+# Register the bundle for bundle-uri
+  $ admin git-bundle register -R repo --handle "$BUNDLE_PATH" --fingerprint bundle_fingerprint
+  Registered bundle $TESTTMP/repo_bundle.bundle (fingerprint bundle_fingerprint) as bundle list 1 of repo repo
 
 # Git init the repo and git fetch it with bundles
   $ git init repo

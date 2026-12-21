@@ -7,6 +7,7 @@
 
 mod create;
 mod inspect;
+mod register;
 
 use anyhow::Result;
 use bonsai_git_mapping::BonsaiGitMapping;
@@ -32,6 +33,7 @@ use repo_identity::RepoIdentity;
 use self::create::FromPathArgs;
 use self::create::FromRepoArgs;
 use self::inspect::InspectArgs;
+use self::register::RegisterArgs;
 
 /// Perform git related operations.
 #[derive(Parser)]
@@ -80,6 +82,8 @@ pub enum GitBundleSubcommand {
     Create(CreateBundleArgs),
     /// Inspect bundle-uri's state for a repo
     Inspect(InspectArgs),
+    /// Register an existing bundle as the newest bundle list a repo advertises for bundle-uri
+    Register(RegisterArgs),
 }
 
 #[derive(Args)]
@@ -108,6 +112,9 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         },
         GitBundleSubcommand::Inspect(inspect_args) => {
             inspect::inspect_bundle_uri(&ctx, &app, inspect_args).await
+        }
+        GitBundleSubcommand::Register(register_args) => {
+            register::register_bundle_uri(&ctx, &app, register_args).await
         }
     }
 }
