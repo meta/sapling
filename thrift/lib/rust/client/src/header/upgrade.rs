@@ -111,11 +111,11 @@ async fn exchange(stream: &mut Stream, protocol: ProtocolID) -> Result<bool, Thr
 
     let mut buf = BytesMut::with_capacity(1024);
     loop {
-        if let Some((prefix, len)) = frame::peek_frame(&buf)
-            && let Some(end) = frame::frame_end(prefix, len)
-            && buf.len() >= end
-        {
-            let body = buf.split_to(end).split_off(prefix);
+        if let nativeclient_wire::Framed::Body(body) = nativeclient_wire::next_frame(
+            &mut buf,
+            nativeclient_wire::header::frame_len,
+            frame::MAX_ACCEPTED_FRAME_LEN,
+        ) {
             // The peer hands its socket to a rocket handler only after this
             // reply is flushed and says nothing else until we speak, so
             // anything trailing means it is not the peer we think it is.
@@ -171,12 +171,12 @@ mod tests {
                 out.put_slice(chunk);
             }
 
-            let (prefix, len) = frame::peek_frame(&out).expect("prefix");
-            assert_eq!(
-                frame::frame_end(prefix, len),
-                Some(out.len()),
-                "{protocol:?}"
-            );
+            let nativeclient_wire::Peek::Need { prefix, total } =
+                nativeclient_wire::header::frame_len(&out)
+            else {
+                panic!("a length prefix");
+            };
+            assert_eq!(total, out.len() as u64, "{protocol:?}");
             let reply = frame::parse(&out[prefix..]).expect("parse");
             assert_eq!(reply.seq_id, 1);
 

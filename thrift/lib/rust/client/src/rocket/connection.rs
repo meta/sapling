@@ -23,7 +23,6 @@ use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
 
-use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
 use fbthrift::ApplicationException;
@@ -1118,10 +1117,12 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
     }
 
     fn reserve_read_space(&mut self) {
-        let wanted = match frame::peek_frame_len(&self.read_buf) {
-            Some(len) => (frame::LENGTH_PREFIX_LEN + len).saturating_sub(self.read_buf.len()),
-            None => READ_CHUNK,
-        };
+        let wanted = nativeclient_wire::still_wanted(
+            &self.read_buf,
+            nativeclient_wire::rocket::peek,
+            u64::MAX,
+        )
+        .unwrap_or(READ_CHUNK);
         if self.read_buf.capacity() - self.read_buf.len() < wanted {
             // Growing at all is worth a whole chunk, so a run of small frames
             // does not reallocate for each one.
@@ -1135,12 +1136,11 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             return Ok(false);
         }
 
-        while let Some(len) = frame::peek_frame_len(&self.read_buf) {
-            if self.read_buf.len() < frame::LENGTH_PREFIX_LEN + len {
-                break;
-            }
-            let mut body = self.read_buf.split_to(frame::LENGTH_PREFIX_LEN + len);
-            body.advance(frame::LENGTH_PREFIX_LEN);
+        while let nativeclient_wire::Framed::Body(body) = nativeclient_wire::next_frame(
+            &mut self.read_buf,
+            nativeclient_wire::rocket::peek,
+            u64::MAX,
+        ) {
             self.on_frame(body).map_err(CloseCause::Frame)?;
         }
         Ok(true)
@@ -2134,11 +2134,11 @@ mod tests {
             use std::os::fd::AsRawFd;
 
             loop {
-                if let Some(len) = frame::peek_frame_len(&self.read)
-                    && self.read.len() >= frame::LENGTH_PREFIX_LEN + len
-                {
-                    let mut body = self.read.split_to(frame::LENGTH_PREFIX_LEN + len);
-                    body.advance(frame::LENGTH_PREFIX_LEN);
+                if let nativeclient_wire::Framed::Body(body) = nativeclient_wire::next_frame(
+                    &mut self.read,
+                    nativeclient_wire::rocket::peek,
+                    u64::MAX,
+                ) {
                     let view = frame::parse(&body).expect("the client writes frames");
                     return (view, body);
                 }

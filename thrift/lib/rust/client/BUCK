@@ -45,6 +45,7 @@ NATIVECLIENT_DEPS = (
         "fbsource//third-party/rust:x509-parser",
         "fbsource//third-party/rust:xxhash-rust",
         "fbcode//thrift/lib/rust:fbthrift",
+        "fbcode//thrift/lib/rust/client/wire:nativeclient_wire",
     ]
     + _THRIFT_BINDINGS
     + select({

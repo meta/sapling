@@ -16,33 +16,22 @@
 
 use std::collections::BTreeMap;
 
-use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
 use fbthrift::ProtocolID;
+use nativeclient_wire::header::Cursor;
+use nativeclient_wire::header::FLAG_SUPPORT_OUT_OF_ORDER;
+use nativeclient_wire::header::FrameError;
+use nativeclient_wire::header::FrameHead;
+use nativeclient_wire::header::HeadSpec;
+use nativeclient_wire::header::InfoKind;
+pub(crate) use nativeclient_wire::header::ONEWAY_SEQ_ID;
 
 use crate::error::CodingError;
 use crate::error::ProtocolError;
 use crate::error::ThriftError;
 use crate::wire::FrameQueue;
 
-pub(crate) const MAGIC: u16 = 0x0fff;
-/// `THeader.h:57-61`. C++ *assigns* the flags word rather than or-ing into it
-/// (`HeaderClientChannel.cpp:231`), so every request carries exactly this.
-pub(crate) const FLAG_SUPPORT_OUT_OF_ORDER: u16 = 0x0001;
-/// The only thing that marks a request oneway on this transport: there is no
-/// RPC-kind field (`HeaderServerChannel.h:107-109`).
-pub(crate) const ONEWAY_SEQ_ID: u32 = u32::MAX;
-
-pub(crate) const LENGTH_PREFIX_LEN: usize = 4;
-/// magic(2) + flags(2) + sequence id(4) + header size(2). The header-size field
-/// counts only what follows this, which is why it is added back on read
-/// (`THeader.cpp:462,467`).
-const COMMON_HEADER_LEN: usize = 10;
-/// `THeader::MAX_FRAME_SIZE`. Past this the length no longer fits the field and
-/// the frame is written with the 12-byte big prefix instead
-/// (`THeader.cpp:905-925`).
-pub(crate) const MAX_FRAME_LEN: usize = 0x3fff_ffff;
 /// The largest frame this client will take off the wire.
 ///
 /// C++ has no equivalent: it reads the big-frame length as a `uint64_t` and
@@ -52,18 +41,6 @@ pub(crate) const MAX_FRAME_LEN: usize = 0x3fff_ffff;
 /// somewhere explicit. Four bytes claiming sixteen terabytes is a peer this
 /// client will not talk to, not a buffer it will try to make.
 pub(crate) const MAX_ACCEPTED_FRAME_LEN: u64 = 4 << 30;
-const BIG_FRAME_MAGIC: u32 = 0x4249_4746;
-const BIG_FRAME_PREFIX_LEN: usize = 12;
-/// C++ doesn't check, it writes the truncated count (`THeader.cpp:907`) and
-/// desyncronizes the connection. Here we refuse the request if it exceeds. Same
-/// as [`MAX_ACCEPTED_FRAME_LEN`] on the reading side.
-pub(crate) const MAX_HEADER_BLOCK_LEN: usize = u16::MAX as usize * 4;
-
-const INFO_KEYVALUE: u32 = 1;
-const INFO_PKEYVALUE: u32 = 2;
-/// `infoIdType::END`. Anything at or above it stops the read
-/// (`THeader.cpp:504-507`).
-const INFO_END: u32 = 3;
 
 fn protocol_id(protocol: ProtocolID) -> u32 {
     match protocol {
@@ -71,19 +48,6 @@ fn protocol_id(protocol: ProtocolID) -> u32 {
         ProtocolID::SimpleJSONProtocol => 5,
         _ => 2,
     }
-}
-
-fn put_varint(out: &mut BytesMut, mut value: u32) {
-    while value >= 0x80 {
-        out.put_u8((value as u8) | 0x80);
-        value >>= 7;
-    }
-    out.put_u8(value as u8);
-}
-
-fn put_string(out: &mut BytesMut, value: &str) {
-    put_varint(out, value.len() as u32);
-    out.put_slice(value.as_bytes());
 }
 
 pub(crate) struct Request<'a> {
@@ -100,86 +64,27 @@ pub(crate) fn encode_request(
     out: &mut FrameQueue,
     request: Request<'_>,
 ) -> Result<(), ThriftError> {
-    let mut content = BytesMut::new();
-    put_varint(&mut content, protocol_id(request.protocol));
-    put_varint(&mut content, request.transforms.len() as u32);
-    for transform in request.transforms {
-        put_varint(&mut content, *transform);
-    }
-    if !request.headers.is_empty() {
-        put_varint(&mut content, INFO_KEYVALUE);
-        put_varint(&mut content, request.headers.len() as u32);
-        for (key, value) in request.headers {
-            put_string(&mut content, key);
-            put_string(&mut content, value);
+    let mut head = BytesMut::new();
+    nativeclient_wire::header::put_head(
+        &mut head,
+        &HeadSpec {
+            flags: FLAG_SUPPORT_OUT_OF_ORDER,
+            seq_id: request.seq_id,
+            protocol: protocol_id(request.protocol),
+            transforms: request.transforms,
+            headers: request.headers,
+            payload_len: request.payload.len(),
+        },
+    )
+    .map_err(|error| match error {
+        FrameError::HeaderBlockTooLarge { len, max } => {
+            ThriftError::from(CodingError::HeaderBlockTooLarge { len, max })
         }
-    }
-
-    // `4 - (headerSize % 4)` (`THeader.cpp:895`), which is 4 and not 0 when the
-    // content is already aligned. Every frame carries one to four zero bytes
-    // here, and the reader depends on it: a zero is how the info-id loop learns
-    // it has reached the padding (`THeader.cpp:504-507`).
-    let padding = 4 - (content.len() % 4);
-    content.put_bytes(0, padding);
-
-    if content.len() > MAX_HEADER_BLOCK_LEN {
-        return Err(CodingError::HeaderBlockTooLarge {
-            len: content.len(),
-            max: MAX_HEADER_BLOCK_LEN,
-        }
-        .into());
-    }
-
-    let frame_len = COMMON_HEADER_LEN + content.len() + request.payload.len();
-    let mut head =
-        BytesMut::with_capacity(BIG_FRAME_PREFIX_LEN + COMMON_HEADER_LEN + content.len());
-    // Past `MAX_FRAME_SIZE` the length does not fit its field, so it moves into
-    // a 12-byte prefix and the 4-byte one becomes a magic number. The client's
-    // own `THeader` is built with `ALLOW_BIG_FRAMES`
-    // (`HeaderClientChannel.cpp:341`), so C++ writes these rather than refusing
-    // to. Without this the length would silently wrap and desynchronize the
-    // peer's frame stream.
-    if frame_len > MAX_FRAME_LEN {
-        head.put_u32(BIG_FRAME_MAGIC);
-        head.put_u64(frame_len as u64);
-    } else {
-        head.put_u32(frame_len as u32);
-    }
-    head.put_u16(MAGIC);
-    head.put_u16(FLAG_SUPPORT_OUT_OF_ORDER);
-    head.put_u32(request.seq_id);
-    head.put_u16((content.len() / 4) as u16);
-    head.put_slice(&content);
-
+        other => ThriftError::from(ProtocolError::from(other)),
+    })?;
     out.push(head.freeze());
     out.push(request.payload);
     Ok(())
-}
-
-pub(crate) fn peek_frame(buf: &[u8]) -> Option<(usize, u64)> {
-    if buf.len() < LENGTH_PREFIX_LEN {
-        return None;
-    }
-    let first = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
-    if first != BIG_FRAME_MAGIC {
-        return Some((LENGTH_PREFIX_LEN, u64::from(first)));
-    }
-    if buf.len() < BIG_FRAME_PREFIX_LEN {
-        return None;
-    }
-    Some((
-        BIG_FRAME_PREFIX_LEN,
-        u64::from_be_bytes([
-            buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-        ]),
-    ))
-}
-
-pub(crate) fn frame_end(prefix: usize, len: u64) -> Option<usize> {
-    if len > MAX_ACCEPTED_FRAME_LEN {
-        return None;
-    }
-    Some(prefix + len as usize)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -198,123 +103,67 @@ pub(crate) struct Reply {
     pub(crate) payload_start: usize,
 }
 
-struct Reader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], ProtocolError> {
-        let end = self.pos.checked_add(n).ok_or(ProtocolError::Truncated)?;
-        if end > self.buf.len() {
-            return Err(ProtocolError::Truncated);
-        }
-        let out = &self.buf[self.pos..end];
-        self.pos = end;
-        Ok(out)
-    }
-
-    fn u8(&mut self) -> Result<u8, ProtocolError> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, ProtocolError> {
-        let b = self.take(2)?;
-        Ok(u16::from_be_bytes([b[0], b[1]]))
-    }
-
-    fn u32(&mut self) -> Result<u32, ProtocolError> {
-        let b = self.take(4)?;
-        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    /// Unsigned LEB128, not zigzag (`VarintUtils-inl.h:94-107`).
-    fn varint(&mut self) -> Result<u32, ProtocolError> {
-        let mut value = 0u32;
-        for shift in (0..32).step_by(7) {
-            let byte = self.u8()?;
-            value |= u32::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-        }
-        Err(ProtocolError::BadEnvelope("varint too long".to_owned()))
-    }
-
-    fn string(&mut self) -> Result<String, ProtocolError> {
-        let len = self.varint()? as usize;
-        let raw = self.take(len)?;
-        String::from_utf8(raw.to_vec())
-            .map_err(|_| ProtocolError::BadEnvelope("header value is not utf-8".to_owned()))
-    }
+fn string(block: &mut Cursor<'_>) -> Result<String, ProtocolError> {
+    String::from_utf8(block.string()?.to_vec())
+        .map_err(|_| ProtocolError::BadEnvelope("header value is not utf-8".to_owned()))
 }
 
 pub(crate) fn parse(body: &[u8]) -> Result<Reply, ProtocolError> {
-    if body.len() < COMMON_HEADER_LEN {
-        return Err(ProtocolError::Truncated);
-    }
-    let mut reader = Reader { buf: body, pos: 0 };
-    let magic = reader.u16()?;
-    if magic != MAGIC {
-        return Err(ProtocolError::BadEnvelope(format!(
-            "not a header frame: magic {magic:#06x}"
-        )));
-    }
-    reader.u16()?;
-    let seq_id = reader.u32()?;
-    let header_size = COMMON_HEADER_LEN + 4 * reader.u16()? as usize;
-    if header_size > body.len() {
-        return Err(ProtocolError::BadEnvelope(
-            "header size is larger than frame".to_owned(),
-        ));
-    }
-
-    // Bounded by the header block, so a bad count cannot walk into the payload.
-    // C++ bounds its reads against the whole buffer instead
-    // (`THeader.cpp:418-424`) and will happily read payload bytes as a header
-    // value; there is nothing to gain from copying that.
-    let mut reader = Reader {
-        buf: &body[..header_size],
-        pos: reader.pos,
-    };
-    reader.varint()?;
-    let transform_count = reader.varint()?;
+    let head = FrameHead::read(body)?;
+    let mut block = head.block(body);
+    block.varint()?;
+    let transform_count = block.varint()?;
     let transforms = (0..transform_count)
-        .map(|_| reader.varint())
+        .map(|_| block.varint())
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut headers = BTreeMap::new();
     let mut persistent = BTreeMap::new();
-    while reader.pos < header_size {
-        let info_id = reader.varint()?;
-        // Zero is the padding, and anything the peer invented is unrecoverable
-        // because an info block carries no length. C++ abandons the rest of the
-        // header block in both cases rather than failing (`THeader.cpp:504-507`).
-        if info_id == 0 || info_id >= INFO_END {
-            break;
-        }
-        let count = reader.varint()?;
+    while let Some(kind) = nativeclient_wire::header::info_kind(&mut block)? {
+        let count = block.varint()?;
         for _ in 0..count {
-            let key = reader.string()?;
-            let value = reader.string()?;
-            match info_id {
-                INFO_PKEYVALUE => persistent.insert(key, value),
-                _ => headers.insert(key, value),
+            let key = string(&mut block)?;
+            let value = string(&mut block)?;
+            match kind {
+                InfoKind::PersistentKeyValue => persistent.insert(key, value),
+                InfoKind::KeyValue => headers.insert(key, value),
             };
         }
     }
     Ok(Reply {
-        seq_id,
+        seq_id: head.seq_id,
         transforms,
         headers,
         persistent,
-        payload_start: header_size,
+        payload_start: head.header_end,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use bytes::BufMut;
+    use nativeclient_wire::Framed;
+    use nativeclient_wire::Peek;
+    use nativeclient_wire::header::BIG_FRAME_MAGIC;
+    use nativeclient_wire::header::INFO_KEYVALUE;
+    use nativeclient_wire::header::INFO_PKEYVALUE;
+    use nativeclient_wire::header::LENGTH_PREFIX_LEN;
+    use nativeclient_wire::header::MAGIC;
+    use nativeclient_wire::header::MAX_HEADER_BLOCK_LEN;
+    use nativeclient_wire::header::put_varint;
+
     use super::*;
+
+    fn put_string(out: &mut BytesMut, value: &str) {
+        nativeclient_wire::header::put_string(out, value.as_bytes());
+    }
+
+    fn prefix(bytes: &[u8]) -> usize {
+        let Peek::Need { prefix, .. } = nativeclient_wire::header::frame_len(bytes) else {
+            panic!("a length prefix");
+        };
+        prefix
+    }
 
     fn request(headers: &BTreeMap<String, String>, payload: &'static [u8]) -> BytesMut {
         let mut queue = FrameQueue::default();
@@ -377,9 +226,11 @@ mod tests {
         ]
         .into();
         let bytes = request(&headers, b"payload");
-        let (prefix, len) = peek_frame(&bytes).expect("prefix");
+        let Peek::Need { prefix, total } = nativeclient_wire::header::frame_len(&bytes) else {
+            panic!("a length prefix");
+        };
         assert_eq!(prefix, LENGTH_PREFIX_LEN);
-        assert_eq!(frame_end(prefix, len), Some(bytes.len()));
+        assert_eq!(total, bytes.len() as u64);
 
         let reply = parse(&bytes[prefix..]).expect("parse");
         assert_eq!(reply.seq_id, 1);
@@ -393,26 +244,8 @@ mod tests {
         let value = "v".repeat(1000);
         let headers: BTreeMap<String, String> = [("k".to_owned(), value.clone())].into();
         let bytes = request(&headers, b"");
-        let (prefix, _) = peek_frame(&bytes).expect("prefix");
-        let reply = parse(&bytes[prefix..]).expect("parse");
+        let reply = parse(&bytes[prefix(&bytes)..]).expect("parse");
         assert_eq!(reply.headers.get("k"), Some(&value));
-    }
-
-    #[test]
-    fn the_big_frame_prefix_is_recognised() {
-        let mut buf = BytesMut::new();
-        buf.put_u32(BIG_FRAME_MAGIC);
-        buf.put_u64(0x1_0000_0000);
-        assert_eq!(
-            peek_frame(&buf),
-            Some((BIG_FRAME_PREFIX_LEN, 0x1_0000_0000))
-        );
-        assert_eq!(
-            frame_end(BIG_FRAME_PREFIX_LEN, 0x1_0000_0000),
-            Some(BIG_FRAME_PREFIX_LEN + 0x1_0000_0000)
-        );
-        buf.truncate(8);
-        assert_eq!(peek_frame(&buf), None, "an incomplete big prefix waits");
     }
 
     #[test]
@@ -421,9 +254,17 @@ mod tests {
             let mut buf = BytesMut::new();
             buf.put_u32(BIG_FRAME_MAGIC);
             buf.put_u64(claimed);
-            let (prefix, len) = peek_frame(&buf).expect("prefix");
-            assert_eq!(len, claimed);
-            assert_eq!(frame_end(prefix, len), None, "{claimed} was not refused");
+            assert!(
+                matches!(
+                    nativeclient_wire::next_frame(
+                        &mut buf,
+                        nativeclient_wire::header::frame_len,
+                        MAX_ACCEPTED_FRAME_LEN
+                    ),
+                    Framed::Oversized(_)
+                ),
+                "{claimed} was not refused"
+            );
         }
     }
 
@@ -432,9 +273,15 @@ mod tests {
     #[test]
     fn the_ceiling_is_above_every_ordinary_frame() {
         assert!(MAX_ACCEPTED_FRAME_LEN > u64::from(u32::MAX));
+        let mut buf = BytesMut::new();
+        buf.put_u32(u32::MAX);
         assert_eq!(
-            frame_end(LENGTH_PREFIX_LEN, u64::from(u32::MAX)),
-            Some(LENGTH_PREFIX_LEN + u32::MAX as usize)
+            nativeclient_wire::still_wanted(
+                &buf,
+                nativeclient_wire::header::frame_len,
+                MAX_ACCEPTED_FRAME_LEN
+            ),
+            Some(u32::MAX as usize)
         );
     }
 
@@ -462,7 +309,9 @@ mod tests {
         for chunk in queue.front_chunks() {
             small.put_slice(chunk);
         }
-        let (prefix, len) = peek_frame(&small).expect("prefix");
+        let Peek::Need { prefix, total } = nativeclient_wire::header::frame_len(&small) else {
+            panic!("a length prefix");
+        };
         assert_eq!(
             prefix, LENGTH_PREFIX_LEN,
             "an ordinary frame keeps the 4-byte prefix"
@@ -471,10 +320,10 @@ mod tests {
         // content as well as the payload, so a payload just under the limit
         // still crosses it.
         assert!(
-            len > payload.len() as u64,
+            total - prefix as u64 > payload.len() as u64,
             "the declared length is the whole frame, not the payload"
         );
-        assert_eq!(frame_end(prefix, len), Some(small.len()));
+        assert_eq!(total, small.len() as u64);
     }
 
     #[test]
@@ -508,8 +357,7 @@ mod tests {
         let value = "v".repeat(MAX_HEADER_BLOCK_LEN - 16);
         let headers: BTreeMap<String, String> = [("k".to_owned(), value.clone())].into();
         let bytes = request(&headers, b"");
-        let (prefix, _) = peek_frame(&bytes).expect("prefix");
-        let reply = parse(&bytes[prefix..]).expect("parse");
+        let reply = parse(&bytes[prefix(&bytes)..]).expect("parse");
         assert_eq!(reply.headers.get("k"), Some(&value));
         assert!(
             reply.payload_start >= MAX_HEADER_BLOCK_LEN,

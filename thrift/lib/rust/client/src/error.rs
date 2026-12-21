@@ -743,6 +743,29 @@ impl TransportError {
     }
 }
 
+impl From<nativeclient_wire::rocket::FrameError> for ProtocolError {
+    fn from(error: nativeclient_wire::rocket::FrameError) -> Self {
+        match error {
+            nativeclient_wire::rocket::FrameError::Truncated => ProtocolError::Truncated,
+            nativeclient_wire::rocket::FrameError::UnknownFrameType(code) => {
+                ProtocolError::UnknownFrameType(code)
+            }
+            nativeclient_wire::rocket::FrameError::InvalidFlags(bits) => {
+                ProtocolError::InvalidFlags(bits)
+            }
+        }
+    }
+}
+
+impl From<nativeclient_wire::header::FrameError> for ProtocolError {
+    fn from(error: nativeclient_wire::header::FrameError) -> Self {
+        match error {
+            nativeclient_wire::header::FrameError::Truncated => ProtocolError::Truncated,
+            other => ProtocolError::BadEnvelope(other.to_string()),
+        }
+    }
+}
+
 impl From<ProtocolError> for ThriftError {
     fn from(error: ProtocolError) -> Self {
         ThriftError::Protocol(error.to_string())

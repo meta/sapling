@@ -17,162 +17,19 @@
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
+pub(crate) use nativeclient_wire::rocket::ErrorCode;
+pub(crate) use nativeclient_wire::rocket::Flags;
+pub(crate) use nativeclient_wire::rocket::FrameType;
+pub(crate) use nativeclient_wire::rocket::FrameView;
+pub(crate) use nativeclient_wire::rocket::LENGTH_PREFIX_LEN;
+pub(crate) use nativeclient_wire::rocket::MAX_CLIENT_STREAM_ID;
+pub(crate) use nativeclient_wire::rocket::MAX_FRAGMENT_LEN;
+pub(crate) use nativeclient_wire::rocket::METADATA_MIME_COMPACT;
+use nativeclient_wire::rocket::PayloadHead;
+pub(crate) use nativeclient_wire::rocket::StreamId;
 
 use crate::error::ProtocolError;
 use crate::wire::FrameQueue;
-
-pub(crate) const LENGTH_PREFIX_LEN: usize = 3;
-pub(crate) const MAX_FRAME_LEN: usize = 0x00ff_ffff;
-pub(crate) const MAX_FRAGMENT_LEN: usize = MAX_FRAME_LEN - 512;
-pub(crate) const MAX_CLIENT_STREAM_ID: u32 = (1u32 << 31) - 1;
-
-const KEEPALIVE_INTERVAL_MS: u32 = (1u32 << 31) - 1;
-const MAX_LIFETIME_MS: u32 = (1u32 << 31) - 1;
-
-pub(crate) const METADATA_MIME_COMPACT: &str = "application/x-rocket-metadata+compact";
-pub(crate) const PAYLOAD_MIME: &str = "application/x-rocket-payload";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct StreamId(pub(crate) u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FrameType {
-    Setup,
-    KeepAlive,
-    RequestResponse,
-    RequestFnf,
-    RequestStream,
-    RequestChannel,
-    RequestN,
-    Cancel,
-    Payload,
-    Error,
-    MetadataPush,
-    Ext,
-}
-
-impl FrameType {
-    const fn code(self) -> u16 {
-        match self {
-            FrameType::Setup => 0x01,
-            FrameType::KeepAlive => 0x03,
-            FrameType::RequestResponse => 0x04,
-            FrameType::RequestFnf => 0x05,
-            FrameType::RequestStream => 0x06,
-            FrameType::RequestChannel => 0x07,
-            FrameType::RequestN => 0x08,
-            FrameType::Cancel => 0x09,
-            FrameType::Payload => 0x0A,
-            FrameType::Error => 0x0B,
-            FrameType::MetadataPush => 0x0C,
-            FrameType::Ext => 0x3F,
-        }
-    }
-
-    fn from_code(code: u16) -> Result<Self, ProtocolError> {
-        Ok(match code {
-            0x01 => FrameType::Setup,
-            0x03 => FrameType::KeepAlive,
-            0x04 => FrameType::RequestResponse,
-            0x05 => FrameType::RequestFnf,
-            0x06 => FrameType::RequestStream,
-            0x07 => FrameType::RequestChannel,
-            0x08 => FrameType::RequestN,
-            0x09 => FrameType::Cancel,
-            0x0A => FrameType::Payload,
-            0x0B => FrameType::Error,
-            0x0C => FrameType::MetadataPush,
-            0x3F => FrameType::Ext,
-            other => return Err(ProtocolError::UnknownFrameType(other)),
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Flags(u16);
-
-impl Flags {
-    const NEXT: u16 = 1 << 5;
-    const COMPLETE: u16 = 1 << 6;
-    const FOLLOWS: u16 = 1 << 7;
-    const METADATA: u16 = 1 << 8;
-    const BITS: u16 = 10;
-    const MASK: u16 = (1 << Flags::BITS) - 1;
-    /// C++'s `Flags(uint16_t)` throws away anything with a bit set in the low
-    /// five.
-    const INVALID_MASK: u16 = (1 << 5) - 1;
-
-    pub(crate) const fn empty() -> Self {
-        Flags(0)
-    }
-
-    fn from_wire(bits: u16) -> Result<Self, ProtocolError> {
-        if bits & Flags::INVALID_MASK != 0 {
-            return Err(ProtocolError::InvalidFlags(bits));
-        }
-        Ok(Flags(bits))
-    }
-
-    fn with(self, bit: u16, on: bool) -> Self {
-        Flags(if on { self.0 | bit } else { self.0 & !bit })
-    }
-
-    pub(crate) fn next(self, on: bool) -> Self {
-        self.with(Flags::NEXT, on)
-    }
-    pub(crate) fn complete(self, on: bool) -> Self {
-        self.with(Flags::COMPLETE, on)
-    }
-    pub(crate) fn follows(self, on: bool) -> Self {
-        self.with(Flags::FOLLOWS, on)
-    }
-    fn metadata(self, on: bool) -> Self {
-        self.with(Flags::METADATA, on)
-    }
-
-    pub(crate) fn has_next(self) -> bool {
-        self.0 & Flags::NEXT != 0
-    }
-    pub(crate) fn has_complete(self) -> bool {
-        self.0 & Flags::COMPLETE != 0
-    }
-    pub(crate) fn has_follows(self) -> bool {
-        self.0 & Flags::FOLLOWS != 0
-    }
-    pub(crate) fn has_metadata(self) -> bool {
-        self.0 & Flags::METADATA != 0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ErrorCode(pub(crate) u32);
-
-impl ErrorCode {
-    pub(crate) const INVALID_SETUP: ErrorCode = ErrorCode(0x0000_0001);
-    pub(crate) const UNSUPPORTED_SETUP: ErrorCode = ErrorCode(0x0000_0002);
-    pub(crate) const REJECTED_SETUP: ErrorCode = ErrorCode(0x0000_0003);
-    pub(crate) const CONNECTION_ERROR: ErrorCode = ErrorCode(0x0000_0101);
-    pub(crate) const CONNECTION_CLOSE: ErrorCode = ErrorCode(0x0000_0102);
-    pub(crate) const APPLICATION_ERROR: ErrorCode = ErrorCode(0x0000_0201);
-    pub(crate) const REJECTED: ErrorCode = ErrorCode(0x0000_0202);
-    pub(crate) const CANCELED: ErrorCode = ErrorCode(0x0000_0203);
-    pub(crate) const INVALID: ErrorCode = ErrorCode(0x0000_0204);
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            ErrorCode::INVALID_SETUP => "INVALID_SETUP",
-            ErrorCode::UNSUPPORTED_SETUP => "UNSUPPORTED_SETUP",
-            ErrorCode::REJECTED_SETUP => "REJECTED_SETUP",
-            ErrorCode::CONNECTION_ERROR => "CONNECTION_ERROR",
-            ErrorCode::CONNECTION_CLOSE => "CONNECTION_CLOSE",
-            ErrorCode::APPLICATION_ERROR => "APPLICATION_ERROR",
-            ErrorCode::REJECTED => "REJECTED",
-            ErrorCode::CANCELED => "CANCELED",
-            ErrorCode::INVALID => "INVALID",
-            _ => "UNKNOWN",
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Payload {
@@ -184,133 +41,10 @@ impl Payload {
     pub(crate) fn new(metadata: Bytes, data: Bytes) -> Self {
         Payload { metadata, data }
     }
-
-    fn has_metadata(&self) -> bool {
-        !self.metadata.is_empty()
-    }
-
-    fn wire_len(&self) -> usize {
-        self.metadata.len()
-            + self.data.len()
-            + if self.has_metadata() {
-                LENGTH_PREFIX_LEN
-            } else {
-                0
-            }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FrameView {
-    pub(crate) stream: StreamId,
-    pub(crate) frame_type: FrameType,
-    pub(crate) flags: Flags,
-    pub(crate) error_code: Option<ErrorCode>,
-    pub(crate) request_n: Option<u32>,
-    pub(crate) metadata_start: usize,
-    pub(crate) metadata_end: usize,
-    pub(crate) data_start: usize,
-}
-
-struct Reader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], ProtocolError> {
-        let end = self.pos.checked_add(n).ok_or(ProtocolError::Truncated)?;
-        if end > self.buf.len() {
-            return Err(ProtocolError::Truncated);
-        }
-        let out = &self.buf[self.pos..end];
-        self.pos = end;
-        Ok(out)
-    }
-
-    fn u16(&mut self) -> Result<u16, ProtocolError> {
-        let b = self.take(2)?;
-        Ok(u16::from_be_bytes([b[0], b[1]]))
-    }
-
-    fn u24(&mut self) -> Result<usize, ProtocolError> {
-        let b = self.take(LENGTH_PREFIX_LEN)?;
-        Ok(((b[0] as usize) << 16) | ((b[1] as usize) << 8) | b[2] as usize)
-    }
-
-    fn u32(&mut self) -> Result<u32, ProtocolError> {
-        let b = self.take(4)?;
-        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    }
-}
-
-fn put_u24(out: &mut BytesMut, value: usize) {
-    out.put_u8(((value >> 16) & 0xff) as u8);
-    out.put_u8(((value >> 8) & 0xff) as u8);
-    out.put_u8((value & 0xff) as u8);
-}
-
-pub(crate) fn peek_frame_len(buf: &[u8]) -> Option<usize> {
-    if buf.len() < LENGTH_PREFIX_LEN {
-        return None;
-    }
-    Some(((buf[0] as usize) << 16) | ((buf[1] as usize) << 8) | buf[2] as usize)
 }
 
 pub(crate) fn parse(body: &[u8]) -> Result<FrameView, ProtocolError> {
-    let mut reader = Reader { buf: body, pos: 0 };
-    let stream = StreamId(reader.u32()?);
-    let type_and_flags = reader.u16()?;
-    let frame_type = FrameType::from_code(type_and_flags >> Flags::BITS)?;
-    let flags = Flags::from_wire(type_and_flags & Flags::MASK)?;
-
-    let mut error_code = None;
-    let mut request_n = None;
-    match frame_type {
-        FrameType::Error => error_code = Some(ErrorCode(reader.u32()?)),
-        FrameType::RequestN | FrameType::RequestStream | FrameType::RequestChannel => {
-            request_n = Some(reader.u32()?);
-        }
-        FrameType::KeepAlive => {
-            reader.take(8)?;
-        }
-        FrameType::Ext => {
-            reader.u32()?;
-        }
-        _ => {}
-    }
-
-    // A peer that wrongly sends SETUP to a client would make the parser read a
-    // metadata length out of the version and MIME fields.
-    let carries_payload = !matches!(
-        frame_type,
-        FrameType::RequestN | FrameType::Cancel | FrameType::MetadataPush | FrameType::Setup
-    );
-    let (metadata_start, metadata_end) = if frame_type == FrameType::MetadataPush {
-        (reader.pos, body.len())
-    } else if carries_payload && flags.has_metadata() {
-        let len = reader.u24()?;
-        let start = reader.pos;
-        reader.take(len)?;
-        (start, start + len)
-    } else {
-        (reader.pos, reader.pos)
-    };
-
-    Ok(FrameView {
-        stream,
-        frame_type,
-        flags,
-        error_code,
-        request_n,
-        metadata_start,
-        metadata_end,
-        data_start: if frame_type == FrameType::MetadataPush {
-            body.len()
-        } else {
-            reader.pos
-        },
-    })
+    Ok(nativeclient_wire::rocket::parse_strict(body)?)
 }
 
 #[cfg(test)]
@@ -387,22 +121,6 @@ pub(crate) fn decode(body: &Bytes) -> Result<Frame, ProtocolError> {
     })
 }
 
-fn header(capacity: usize) -> BytesMut {
-    BytesMut::with_capacity(capacity)
-}
-
-fn put_frame_header(
-    out: &mut BytesMut,
-    frame_len: usize,
-    stream: StreamId,
-    ty: FrameType,
-    f: Flags,
-) {
-    put_u24(out, frame_len);
-    out.put_u32(stream.0);
-    out.put_u16((ty.code() << Flags::BITS) | f.0);
-}
-
 fn push_payload_frame(
     out: &mut FrameQueue,
     stream: StreamId,
@@ -412,19 +130,18 @@ fn push_payload_frame(
     initial_request_n: Option<u32>,
     payload: Payload,
 ) {
-    const HEADER_LEN: usize = 6;
-    let credit_len = if initial_request_n.is_some() { 4 } else { 0 };
-    let frame_len = HEADER_LEN + credit_len + payload.wire_len();
-    let flags = flags.metadata(payload.has_metadata());
-
-    let mut buf = header(LENGTH_PREFIX_LEN + HEADER_LEN + credit_len + LENGTH_PREFIX_LEN);
-    put_frame_header(&mut buf, frame_len, stream, ty, flags);
-    if let Some(n) = initial_request_n {
-        buf.put_u32(n);
-    }
-    if payload.has_metadata() {
-        put_u24(&mut buf, payload.metadata.len());
-    }
+    let mut buf = BytesMut::with_capacity(LENGTH_PREFIX_LEN + 6 + 4 + LENGTH_PREFIX_LEN);
+    nativeclient_wire::rocket::put_payload_head(
+        &mut buf,
+        &PayloadHead {
+            stream,
+            frame_type: ty,
+            flags,
+            initial_request_n,
+            metadata_len: payload.metadata.len(),
+            data_len: payload.data.len(),
+        },
+    );
     out.push(buf.freeze());
     out.push(payload.metadata);
     out.push(payload.data);
@@ -492,31 +209,16 @@ fn push_maybe_fragmented(
 }
 
 pub(crate) fn encode_setup(out: &mut FrameQueue, metadata: Bytes, metadata_mime: &str) {
-    let header_len = 20 + metadata_mime.len() + PAYLOAD_MIME.len();
-    let payload = Payload::new(metadata, Bytes::new());
-    let frame_len = header_len + payload.wire_len();
-
-    let mut buf = header(LENGTH_PREFIX_LEN + header_len + LENGTH_PREFIX_LEN);
-    put_frame_header(
-        &mut buf,
-        frame_len,
-        StreamId(0),
-        FrameType::Setup,
-        Flags::empty().metadata(payload.has_metadata()),
+    let mut buf = BytesMut::with_capacity(
+        LENGTH_PREFIX_LEN
+            + 20
+            + metadata_mime.len()
+            + nativeclient_wire::rocket::PAYLOAD_MIME.len()
+            + LENGTH_PREFIX_LEN,
     );
-    buf.put_u16(1);
-    buf.put_u16(0);
-    buf.put_u32(KEEPALIVE_INTERVAL_MS);
-    buf.put_u32(MAX_LIFETIME_MS);
-    buf.put_u8(metadata_mime.len() as u8);
-    buf.put_slice(metadata_mime.as_bytes());
-    buf.put_u8(PAYLOAD_MIME.len() as u8);
-    buf.put_slice(PAYLOAD_MIME.as_bytes());
-    if payload.has_metadata() {
-        put_u24(&mut buf, payload.metadata.len());
-    }
+    nativeclient_wire::rocket::put_setup_head(&mut buf, metadata.len(), metadata_mime);
     out.push(buf.freeze());
-    out.push(payload.metadata);
+    out.push(metadata);
 }
 
 pub(crate) fn encode_request_response(out: &mut FrameQueue, stream: StreamId, payload: Payload) {
@@ -629,31 +331,21 @@ pub(crate) fn encode_sink_complete(out: &mut FrameQueue, stream: StreamId) {
 /// that was never encoded in the first place; everything the Rust generated
 /// code raises arrives here already serialized.
 pub(crate) fn encode_error(out: &mut FrameQueue, stream: StreamId, code: ErrorCode, data: Bytes) {
-    const HEADER_LEN: usize = 6 + 4;
-    let frame_len = HEADER_LEN + data.len();
-    let mut buf = header(LENGTH_PREFIX_LEN + HEADER_LEN);
-    put_frame_header(
-        &mut buf,
-        frame_len,
-        stream,
-        FrameType::Error,
-        Flags::empty(),
-    );
-    buf.put_u32(code.0);
+    let mut buf = BytesMut::with_capacity(LENGTH_PREFIX_LEN + 6 + 4);
+    nativeclient_wire::rocket::put_error_head(&mut buf, stream, code, data.len());
     out.push(buf.freeze());
     out.push(data);
 }
 
 pub(crate) fn encode_request_n(out: &mut FrameQueue, stream: StreamId, n: u32) {
-    let mut buf = header(LENGTH_PREFIX_LEN + 10);
-    put_frame_header(&mut buf, 10, stream, FrameType::RequestN, Flags::empty());
-    buf.put_u32(n);
+    let mut buf = BytesMut::with_capacity(LENGTH_PREFIX_LEN + 10);
+    nativeclient_wire::rocket::put_request_n(&mut buf, stream, n);
     out.push(buf.freeze());
 }
 
 pub(crate) fn encode_cancel(out: &mut FrameQueue, stream: StreamId) {
-    let mut buf = header(LENGTH_PREFIX_LEN + 6);
-    put_frame_header(&mut buf, 6, stream, FrameType::Cancel, Flags::empty());
+    let mut buf = BytesMut::with_capacity(LENGTH_PREFIX_LEN + 6);
+    nativeclient_wire::rocket::put_cancel(&mut buf, stream);
     out.push(buf.freeze());
 }
 
@@ -661,36 +353,20 @@ pub(crate) fn encode_cancel(out: &mut FrameQueue, stream: StreamId) {
 /// by the frame length (`Frames.cpp:563-586`, header size 6), so it does not
 /// use `Payload`.
 pub(crate) fn encode_metadata_push(out: &mut FrameQueue, metadata: Bytes) {
-    let frame_len = 6 + metadata.len();
-    let mut buf = header(LENGTH_PREFIX_LEN + 6);
-    put_frame_header(
-        &mut buf,
-        frame_len,
-        StreamId(0),
-        FrameType::MetadataPush,
-        Flags::empty().metadata(true),
-    );
+    let mut buf = BytesMut::with_capacity(LENGTH_PREFIX_LEN + 6);
+    nativeclient_wire::rocket::put_metadata_push_head(&mut buf, metadata.len());
     out.push(buf.freeze());
     out.push(metadata);
 }
 
 pub(crate) fn encode_keepalive(out: &mut FrameQueue, respond: bool) {
-    let mut buf = header(LENGTH_PREFIX_LEN + 14);
-    put_frame_header(
-        &mut buf,
-        14,
-        StreamId(0),
-        FrameType::KeepAlive,
-        Flags::empty().follows(respond),
-    );
-    buf.put_u64(0);
+    let mut buf = BytesMut::with_capacity(LENGTH_PREFIX_LEN + 14);
+    nativeclient_wire::rocket::put_keepalive(&mut buf, respond);
     out.push(buf.freeze());
 }
 
 #[cfg(test)]
 mod tests {
-    use bytes::Buf;
-
     use super::*;
 
     fn drain(queue: &mut FrameQueue) -> BytesMut {
@@ -706,14 +382,18 @@ mod tests {
     fn split_frames(mut buf: Bytes) -> Vec<Bytes> {
         let mut frames = Vec::new();
         while !buf.is_empty() {
-            let len = peek_frame_len(&buf).expect("length prefix");
-            buf.advance(LENGTH_PREFIX_LEN);
+            let nativeclient_wire::Peek::Need { prefix, total } =
+                nativeclient_wire::rocket::peek(&buf)
+            else {
+                panic!("length prefix");
+            };
+            let total = usize::try_from(total).expect("a small frame");
             assert!(
-                buf.len() >= len,
-                "frame claims {len} but {} left",
+                buf.len() >= total,
+                "frame claims {total} but {} left",
                 buf.len()
             );
-            frames.push(buf.split_to(len));
+            frames.push(buf.split_to(total).split_off(prefix));
         }
         frames
     }
@@ -848,101 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn error_frame_decodes() {
-        let mut buf = BytesMut::new();
-        buf.put_u32(11);
-        buf.put_u16(0x0Bu16 << 10);
-        buf.put_u32(ErrorCode::REJECTED.0);
-        buf.put_slice(b"nope");
-        match decode(&buf.freeze()).expect("decode") {
-            Frame::Error { stream, code, data } => {
-                assert_eq!(stream, StreamId(11));
-                assert_eq!(code, ErrorCode::REJECTED);
-                assert_eq!(data, Bytes::from_static(b"nope"));
-            }
-            other => panic!("expected error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn low_flag_bits_are_rejected() {
-        let mut buf = BytesMut::new();
-        buf.put_u32(1);
-        buf.put_u16((0x0Au16 << 10) | 0x01);
-        assert!(matches!(
-            decode(&buf.freeze()),
-            Err(ProtocolError::InvalidFlags(1))
-        ));
-    }
-
-    #[test]
-    fn unknown_frame_type_is_rejected() {
-        let mut buf = BytesMut::new();
-        buf.put_u32(1);
-        buf.put_u16(0x02u16 << 10);
-        assert!(matches!(
-            decode(&buf.freeze()),
-            Err(ProtocolError::UnknownFrameType(2))
-        ));
-    }
-
-    #[test]
-    fn truncated_frame_is_rejected() {
-        let mut buf = BytesMut::new();
-        buf.put_u32(1);
-        buf.put_u16(0x0Au16 << 10 | Flags::METADATA);
-        buf.put_u8(0);
-        assert!(matches!(
-            decode(&buf.freeze()),
-            Err(ProtocolError::Truncated)
-        ));
-    }
-
-    #[test]
-    fn metadata_flag_with_zero_length_reads_as_absent() {
-        let mut buf = BytesMut::new();
-        buf.put_u32(1);
-        buf.put_u16(0x0Au16 << 10 | Flags::METADATA | Flags::NEXT);
-        put_u24(&mut buf, 0);
-        buf.put_slice(b"body");
-        match decode(&buf.freeze()).expect("decode") {
-            Frame::Payload { payload, .. } => {
-                assert!(payload.metadata.is_empty());
-                assert_eq!(payload.data, Bytes::from_static(b"body"));
-            }
-            other => panic!("expected payload, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn setup_frame_layout() {
-        let mut queue = FrameQueue::default();
-        encode_setup(&mut queue, Bytes::from_static(b"MD"), METADATA_MIME_COMPACT);
-        let frames = split_frames(drain(&mut queue).freeze());
-        assert_eq!(frames.len(), 1);
-
-        let mut body = frames[0].clone();
-        assert_eq!(body.get_u32(), 0);
-        let type_and_flags = body.get_u16();
-        assert_eq!(type_and_flags >> 10, 0x01);
-        assert_eq!(type_and_flags & Flags::MASK, Flags::METADATA);
-        assert_eq!(body.get_u16(), 1);
-        assert_eq!(body.get_u16(), 0);
-        assert_eq!(body.get_u32(), KEEPALIVE_INTERVAL_MS);
-        assert_eq!(body.get_u32(), MAX_LIFETIME_MS);
-        let mime_len = body.get_u8() as usize;
-        assert_eq!(
-            &body.split_to(mime_len)[..],
-            METADATA_MIME_COMPACT.as_bytes()
-        );
-        let mime_len = body.get_u8() as usize;
-        assert_eq!(&body.split_to(mime_len)[..], PAYLOAD_MIME.as_bytes());
-        assert_eq!(peek_frame_len(&body).expect("md len"), 2);
-        body.advance(LENGTH_PREFIX_LEN);
-        assert_eq!(&body[..], b"MD");
-    }
-
-    #[test]
     fn keepalive_round_trip() {
         let mut queue = FrameQueue::default();
         encode_keepalive(&mut queue, true);
@@ -954,29 +539,5 @@ mod tests {
                 data: Bytes::new()
             }
         );
-    }
-
-    #[test]
-    fn payload_parser_rejects_metadata_past_the_frame_before_accounting() {
-        let mut body = BytesMut::new();
-        body.put_u32(1);
-        body.put_u16((0x0Au16 << 10) | Flags::METADATA | Flags::FOLLOWS);
-        put_u24(&mut body, 4);
-        body.extend_from_slice(b"meta");
-        let view = parse(&body).expect("metadata-only payload");
-        assert_eq!(view.metadata_end - view.metadata_start, 4);
-        assert_eq!(view.data_start, body.len());
-        for end in 0..body.len() {
-            assert!(
-                parse(&body[..end]).is_err(),
-                "truncated metadata accepted at {end}"
-            );
-        }
-        for claimed in [5usize, 0xff_ffff] {
-            body[6] = (claimed >> 16) as u8;
-            body[7] = (claimed >> 8) as u8;
-            body[8] = claimed as u8;
-            assert!(matches!(parse(&body), Err(ProtocolError::Truncated)));
-        }
     }
 }

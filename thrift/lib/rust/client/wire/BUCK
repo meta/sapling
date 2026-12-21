@@ -1,0 +1,22 @@
+load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
+
+oncall("rust_thrift")
+
+# The rocket and THeader frames nativeclient speaks, with no I/O, for anything
+# that reads or writes the Thrift wire itself.
+rust_library(
+    name = "nativeclient_wire",
+    srcs = glob(["src/**/*.rs"]),
+    autocargo = {
+        "cargo_toml_config": {
+            "package": {
+                "authors": ["Joshua Kehn <kehn@meta.com>"],
+                "publish": False,
+            },
+        },
+    },
+    deps = [
+        "fbsource//third-party/rust:bytes",
+        "fbsource//third-party/rust:thiserror",
+    ],
+)

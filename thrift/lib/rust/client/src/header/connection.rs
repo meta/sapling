@@ -436,13 +436,13 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
 
     fn reserve_read_space(&mut self) {
         const RESERVE_CAP: usize = 64 * 1024 * 1024;
-        let wanted = match frame::peek_frame(&self.read_buf) {
-            Some((prefix, len)) => frame::frame_end(prefix, len)
-                .unwrap_or(0)
-                .saturating_sub(self.read_buf.len())
-                .clamp(READ_CHUNK, RESERVE_CAP),
-            None => READ_CHUNK,
-        };
+        let wanted = nativeclient_wire::still_wanted(
+            &self.read_buf,
+            nativeclient_wire::header::frame_len,
+            frame::MAX_ACCEPTED_FRAME_LEN,
+        )
+        .unwrap_or(0)
+        .clamp(READ_CHUNK, RESERVE_CAP);
         if self.read_buf.capacity() - self.read_buf.len() < wanted {
             self.read_buf.reserve(wanted);
         }
@@ -454,21 +454,25 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             return Ok(false);
         }
 
-        while let Some((prefix, len)) = frame::peek_frame(&self.read_buf) {
-            let Some(end) = frame::frame_end(prefix, len) else {
-                return Err(CloseCause::Frame(format!(
-                    "the peer announced a {len} byte frame, past the {} this \
-                     client will buffer",
-                    frame::MAX_ACCEPTED_FRAME_LEN
-                )));
-            };
-            if self.read_buf.len() < end {
-                break;
+        loop {
+            match nativeclient_wire::next_frame(
+                &mut self.read_buf,
+                nativeclient_wire::header::frame_len,
+                frame::MAX_ACCEPTED_FRAME_LEN,
+            ) {
+                nativeclient_wire::Framed::Body(body) => {
+                    self.on_frame(body).map_err(CloseCause::Frame)?;
+                }
+                nativeclient_wire::Framed::Partial => return Ok(true),
+                nativeclient_wire::Framed::Oversized(len) => {
+                    return Err(CloseCause::Frame(format!(
+                        "the peer announced a {len} byte frame, past the {} this \
+                         client will buffer",
+                        frame::MAX_ACCEPTED_FRAME_LEN
+                    )));
+                }
             }
-            let body = self.read_buf.split_to(end).split_off(prefix);
-            self.on_frame(body).map_err(CloseCause::Frame)?;
         }
-        Ok(true)
     }
 
     fn on_frame(&mut self, body: BytesMut) -> Result<(), String> {
