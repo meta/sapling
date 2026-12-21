@@ -429,11 +429,32 @@ fn lz4_encode(payload: &[u8]) -> Bytes {
 fn lz4_decode(payload: &[u8]) -> Result<Bytes, ApplicationException> {
     let (len, consumed) = take_varint(payload)
         .ok_or_else(|| decode_failure("lz4 payload has no decoded-length prefix"))?;
+    check_lz4_uncompressed_length(len, payload)?;
     let len =
         usize::try_from(len).map_err(|_| decode_failure("lz4 decoded length does not fit"))?;
-    lz4_flex::block::decompress(&payload[consumed..], len)
-        .map(Bytes::from)
-        .map_err(decode_failure)
+    let decoded = lz4_flex::block::decompress(&payload[consumed..], len).map_err(decode_failure)?;
+    if decoded.len() != len {
+        return Err(decode_failure(format!(
+            "LZ4 decompression returned invalid value {}",
+            decoded.len()
+        )));
+    }
+    Ok(Bytes::from(decoded))
+}
+
+#[cfg(feature = "lz4")]
+const MAX_LZ4_EXPANSION_RATIO: u64 = 255;
+
+/// mirrors `checkLz4UncompressedLength`
+#[cfg(feature = "lz4")]
+fn check_lz4_uncompressed_length(length: u64, buffer: &[u8]) -> Result<(), ApplicationException> {
+    let max_length = MAX_LZ4_EXPANSION_RATIO * buffer.len() as u64;
+    if length > max_length {
+        return Err(decode_failure(format!(
+            "LZ4 uncompressed length {length} exceeds the {max_length} bytes its input can expand to"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "lz4")]
@@ -589,6 +610,44 @@ mod tests {
             assert_eq!(consumed, varint_len(len as u64));
             assert_eq!(lz4_decode(&encoded).expect("decode"), plain);
         }
+    }
+
+    fn lz4_claiming(claimed: u64, block: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_varint(&mut out, claimed);
+        out.extend_from_slice(block);
+        out
+    }
+
+    #[test]
+    fn an_lz4_length_beyond_what_its_input_can_expand_to_is_refused() {
+        let block = lz4_flex::block::compress(b"body");
+        for claimed in [1 << 30, 1 << 62] {
+            let exception = lz4_decode(&lz4_claiming(claimed, &block))
+                .expect_err("a length beyond what its input can expand to");
+            assert_eq!(
+                exception.type_,
+                ApplicationExceptionErrorCode::InvalidTransform,
+                "{claimed}"
+            );
+        }
+    }
+
+    #[test]
+    fn lz4_at_its_densest_still_decodes() {
+        let plain = Bytes::from(vec![0u8; 16 << 20]);
+        assert_eq!(lz4_decode(&lz4_encode(&plain)).expect("decode"), plain);
+    }
+
+    #[test]
+    fn an_lz4_length_its_block_does_not_fill_is_refused() {
+        let block = lz4_flex::block::compress(b"body");
+        let exception =
+            lz4_decode(&lz4_claiming(5, &block)).expect_err("a length its block does not fill");
+        assert_eq!(
+            exception.type_,
+            ApplicationExceptionErrorCode::InvalidTransform
+        );
     }
 
     #[test]
