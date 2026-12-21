@@ -8,7 +8,7 @@
 //! Decode a corrupt revisionstore entry out of an otherwise healthy store.
 //!
 //! Targets `Entry::from_bytes` (node, name length, body length and the body
-//! slice), `InternalMetadata::read` (the metadata-list walk) and
+//! slice), `InternalMetadata::read_with_aux_range` (the metadata-list walk) and
 //! `Entry::calculate_content` (lz4 decompression), reached through
 //! `IndexedLogHgIdDataStore::get_raw_entry` and `ToKeys::to_keys`.
 //!

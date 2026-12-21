@@ -51,7 +51,7 @@ rust_lionhead_harness(
                 "revisionstore::indexedlogdatastore::Entry.?::from_bytes$",
                 "revisionstore::indexedlogdatastore::Entry.?::from_log$",
                 "revisionstore::indexedlogdatastore::Entry.?::calculate_content$",
-                "revisionstore_types::datastore::InternalMetadata.?::read$",
+                "revisionstore_types::datastore::InternalMetadata.?::read_with_aux_range$",
             ],
         ),
     ],

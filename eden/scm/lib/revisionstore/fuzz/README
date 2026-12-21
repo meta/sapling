@@ -5,7 +5,7 @@ cover the revisionstore layer above it: the entry decoders of the three stores
 that keep data in an indexedlog, reached through their store wrappers.
 
   entry_decode          indexedlogdatastore: Entry::from_bytes,
-                        InternalMetadata::read and Entry::calculate_content,
+                        InternalMetadata::read_with_aux_range and Entry::calculate_content,
                         reached via get_raw_entry and to_keys
   store_open_get        IndexedLogHgIdDataStore::new on a corrupted rotated
                         store, then get/get_missing/to_keys - the Log::lookup
