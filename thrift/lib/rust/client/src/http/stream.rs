@@ -47,6 +47,7 @@ use crate::rocket::metadata::StreamClassified;
 use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
+use crate::stream::Arrived;
 use crate::stream::ChunkClock;
 use crate::stream::StreamChunk;
 use crate::stream::chunk_of;
@@ -56,7 +57,7 @@ const RESPONSE_END_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct StreamOpened {
     pub(crate) initial: Bytes,
-    pub(crate) chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
+    pub(crate) chunks: mpsc::UnboundedReceiver<Arrived>,
     pub(crate) control: mpsc::UnboundedSender<Control>,
 }
 
@@ -79,7 +80,7 @@ pub(crate) struct Call {
 
 struct Opening {
     open: oneshot::Sender<Result<StreamOpened, ThriftError>>,
-    chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
+    chunks: mpsc::UnboundedReceiver<Arrived>,
     control: mpsc::UnboundedSender<Control>,
 }
 
@@ -127,7 +128,7 @@ struct Receiver {
     headers: HeaderMap,
     buffer: BytesMut,
     pending: VecDeque<Frame>,
-    chunks: Option<mpsc::UnboundedSender<Result<StreamChunk, ThriftError>>>,
+    chunks: Option<mpsc::UnboundedSender<Arrived>>,
     control: Option<mpsc::UnboundedReceiver<Control>>,
     clock: ChunkClock,
     timer: Pin<Box<Sleep>>,
@@ -474,7 +475,7 @@ impl Receiver {
         if self
             .chunks
             .as_ref()
-            .is_none_or(|chunks| chunks.send(chunk).is_err())
+            .is_none_or(|chunks| chunks.send(chunk.into()).is_err())
         {
             self.cancel();
         }
@@ -484,7 +485,7 @@ impl Receiver {
         let chunks = self.chunks.take();
         self.end(Ending::Graceful);
         if let Some(chunks) = chunks {
-            let _ = chunks.send(chunk);
+            let _ = chunks.send(chunk.into());
         }
     }
 
@@ -522,7 +523,7 @@ impl Receiver {
             Phase::Streaming | Phase::Closing => {
                 self.end(ending);
                 if let Some(chunks) = chunks {
-                    let _ = chunks.send(Err(error));
+                    let _ = chunks.send(Err(error).into());
                 }
             }
         }

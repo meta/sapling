@@ -62,6 +62,7 @@ use crate::http::connection::UnaryRequest as HttpRequest;
 #[cfg(feature = "http")]
 use crate::http::stream::StreamOpened as HttpStreamOpened;
 use crate::interaction::Interaction;
+use crate::response::FdHandle;
 use crate::rocket::connection::BidiOpened;
 use crate::rocket::connection::BidiRequest;
 use crate::rocket::connection::Command;
@@ -529,6 +530,7 @@ impl ChannelInner {
                 chunk_buffer_size: request.options.chunk_buffer_size(),
                 clock: Self::chunk_clock(&request.options),
                 observe: request.options.response.clone(),
+                receive_fds: request.options.receive_fds.clone(),
                 open,
             }))?;
             Ok((connection.clone(), receiver))
@@ -565,6 +567,7 @@ impl ChannelInner {
                 chunk_buffer_size: request.options.chunk_buffer_size(),
                 compression: request.compression(),
                 observe: request.options.response.clone(),
+                receive_fds: request.options.receive_fds.clone(),
                 open,
             }))?;
             Ok((connection.clone(), receiver))
@@ -598,6 +601,7 @@ impl ChannelInner {
                 first_response_timeout: request.options.timeout.or(self.recv_timeout),
                 compression: request.compression(),
                 observe: request.options.response.clone(),
+                receive_fds: request.options.receive_fds.clone(),
                 open,
             }))?;
             Ok((connection.clone(), receiver))
@@ -895,6 +899,7 @@ impl StreamOpening {
         self,
         channel: Arc<ChannelInner>,
         replenish: Replenish,
+        fds: Option<FdHandle>,
     ) -> Result<(Bytes, ChunkStream), ThriftError> {
         let (initial, chunks, control) = match self {
             StreamOpening::Rocket(opening) => {
@@ -922,7 +927,7 @@ impl StreamOpening {
         };
         Ok((
             initial,
-            ChunkStream::new(chunks, control, replenish, channel),
+            ChunkStream::new(chunks, control, replenish, channel).receiving_fds(fds),
         ))
     }
 }
@@ -975,10 +980,11 @@ impl<I: 'static, K: ChannelKind<I> + 'static> Transport for NativeChannel<I, K> 
     > {
         let inner = Arc::clone(&self.inner);
         let replenish = inner.replenish(&rpc_options);
+        let fds = rpc_options.receive_fds.clone();
         let prepared = inner.stream(&request, rpc_options);
         async move {
             // Any interaction has to outlive the stream
-            let (initial, chunks) = prepared?.opened(inner, replenish).await?;
+            let (initial, chunks) = prepared?.opened(inner, replenish, fds).await?;
             Ok((
                 Cursor::new(initial),
                 Box::pin(chunks) as BoxStream<'static, _>,

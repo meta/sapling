@@ -35,8 +35,10 @@ use crate::envelope;
 use crate::error::ChunkDeadline;
 use crate::error::ThriftError;
 use crate::error::TransportError;
+use crate::fds::Fd;
 #[cfg(feature = "http")]
 use crate::http::stream::Control as HttpControl;
+use crate::response::FdHandle;
 use crate::rocket::connection::Command;
 use crate::rocket::connection::Connection;
 use crate::rocket::metadata;
@@ -54,6 +56,20 @@ pub(crate) enum StreamChunk {
 impl StreamChunk {
     pub(crate) fn application(protocol: ProtocolID, exception: &ApplicationException) -> Self {
         StreamChunk::ApplicationEx(envelope::encode_application_exception(protocol, exception))
+    }
+}
+
+pub(crate) struct Arrived {
+    pub(crate) chunk: Result<StreamChunk, ThriftError>,
+    pub(crate) fds: Vec<Fd>,
+}
+
+impl From<Result<StreamChunk, ThriftError>> for Arrived {
+    fn from(chunk: Result<StreamChunk, ThriftError>) -> Self {
+        Arrived {
+            chunk,
+            fds: Vec::new(),
+        }
     }
 }
 
@@ -358,8 +374,9 @@ impl StreamControl {
 
 // See C++ `ClientBufferedStream.h:243-249`
 pub(crate) struct ChunkStream {
-    chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
-    queue: VecDeque<Result<StreamChunk, ThriftError>>,
+    chunks: mpsc::UnboundedReceiver<Arrived>,
+    queue: VecDeque<Arrived>,
+    fds: Option<FdHandle>,
     control: StreamControl,
     replenish: Replenish,
     started: bool,
@@ -370,7 +387,7 @@ pub(crate) struct ChunkStream {
 
 impl ChunkStream {
     pub(crate) fn new(
-        chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
+        chunks: mpsc::UnboundedReceiver<Arrived>,
         control: StreamControl,
         replenish: Replenish,
         channel: Arc<ChannelInner>,
@@ -378,6 +395,7 @@ impl ChunkStream {
         ChunkStream {
             chunks,
             queue: VecDeque::new(),
+            fds: None,
             control,
             replenish,
             started: false,
@@ -385,6 +403,11 @@ impl ChunkStream {
             taken: None,
             _channel: channel,
         }
+    }
+
+    pub(crate) fn receiving_fds(mut self, fds: Option<FdHandle>) -> Self {
+        self.fds = fds;
+        self
     }
 }
 
@@ -426,13 +449,17 @@ impl futures::Stream for ChunkStream {
             while let Ok(queued) = this.chunks.try_recv() {
                 this.queue.push_back(queued);
             }
-            this.replenish.arrived(&next);
+            this.replenish.arrived(&next.chunk);
             for queued in &this.queue {
-                this.replenish.arrived(queued);
+                this.replenish.arrived(&queued.chunk);
             }
             next
         };
-        let (element, bytes) = match next {
+        let Arrived { chunk, fds } = next;
+        if let Some(handle) = &this.fds {
+            handle.record(fds);
+        }
+        let (element, bytes) = match chunk {
             Ok(StreamChunk::Reply(payload)) => {
                 let bytes = payload.len();
                 (ClientStreamElement::Reply(Cursor::new(payload)), bytes)

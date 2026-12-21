@@ -71,6 +71,7 @@ use crate::rocket::metadata;
 use crate::rocket::metadata::Classified;
 use crate::runtime::Instant;
 use crate::runtime::Spawner;
+use crate::stream::Arrived;
 use crate::stream::ChunkClock;
 use crate::stream::StreamChunk;
 use crate::stream::chunk_of;
@@ -134,13 +135,14 @@ pub(crate) struct StreamRequest {
     pub(crate) chunk_buffer_size: i32,
     pub(crate) clock: ChunkClock,
     pub(crate) observe: Option<ResponseHandle>,
+    pub(crate) receive_fds: Option<FdHandle>,
     pub(crate) open: oneshot::Sender<Result<StreamOpened, ThriftError>>,
 }
 
 pub(crate) struct StreamOpened {
     pub(crate) initial: Bytes,
     pub(crate) stream_id: u32,
-    pub(crate) chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
+    pub(crate) chunks: mpsc::UnboundedReceiver<Arrived>,
 }
 
 pub(crate) struct SinkRequest {
@@ -154,6 +156,7 @@ pub(crate) struct SinkRequest {
     /// completion payload.
     pub(crate) compression: Option<Negotiated>,
     pub(crate) observe: Option<ResponseHandle>,
+    pub(crate) receive_fds: Option<FdHandle>,
     pub(crate) open: oneshot::Sender<Result<SinkOpened, ThriftError>>,
 }
 
@@ -190,13 +193,14 @@ pub(crate) struct BidiRequest {
     pub(crate) chunk_buffer_size: i32,
     pub(crate) compression: Option<Negotiated>,
     pub(crate) observe: Option<ResponseHandle>,
+    pub(crate) receive_fds: Option<FdHandle>,
     pub(crate) open: oneshot::Sender<Result<BidiOpened, ThriftError>>,
 }
 
 pub(crate) struct BidiOpened {
     pub(crate) initial: Bytes,
     pub(crate) stream_id: u32,
-    pub(crate) chunks: mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>,
+    pub(crate) chunks: mpsc::UnboundedReceiver<Arrived>,
     pub(crate) credits: mpsc::UnboundedReceiver<u32>,
 }
 
@@ -397,8 +401,8 @@ impl Fail for InFlight {
 struct BidiState {
     open: Option<oneshot::Sender<Result<BidiOpened, ThriftError>>>,
     /// Dropped, not merely flagged, when the receiving half ends
-    chunks: Option<mpsc::UnboundedSender<Result<StreamChunk, ThriftError>>>,
-    chunks_receiver: Option<mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>>,
+    chunks: Option<mpsc::UnboundedSender<Arrived>>,
+    chunks_receiver: Option<mpsc::UnboundedReceiver<Arrived>>,
     credits: mpsc::UnboundedSender<u32>,
     credits_receiver: Option<mpsc::UnboundedReceiver<u32>>,
     sink_open: bool,
@@ -440,7 +444,7 @@ impl BidiState {
             }
             None => {
                 if let Some(chunks) = &self.chunks {
-                    let _ = chunks.send(Err(error));
+                    let _ = chunks.send(Err(error).into());
                 }
             }
         }
@@ -450,7 +454,7 @@ impl BidiState {
 
     fn end_with(&mut self, last: Result<StreamChunk, ThriftError>) {
         if let Some(chunks) = &self.chunks {
-            let _ = chunks.send(last);
+            let _ = chunks.send(last.into());
         }
         self.end_stream();
         self.sink_open = false;
@@ -534,8 +538,8 @@ impl SinkState {
 
 struct StreamState {
     open: Option<oneshot::Sender<Result<StreamOpened, ThriftError>>>,
-    chunks: mpsc::UnboundedSender<Result<StreamChunk, ThriftError>>,
-    receiver: Option<mpsc::UnboundedReceiver<Result<StreamChunk, ThriftError>>>,
+    chunks: mpsc::UnboundedSender<Arrived>,
+    receiver: Option<mpsc::UnboundedReceiver<Arrived>>,
     clock: ChunkClock,
 }
 
@@ -556,7 +560,7 @@ impl StreamState {
                 let _ = open.send(Err(error));
             }
             None => {
-                let _ = self.chunks.send(Err(error));
+                let _ = self.chunks.send(Err(error).into());
             }
         }
     }
@@ -698,7 +702,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     InFlight {
                         method_name: request.method_name,
                         protocol: request.protocol,
-                        receive_fds: None,
+                        receive_fds: request.receive_fds,
                         timeout: request.first_response_timeout,
                         deadline,
                         observe: request.observe,
@@ -739,7 +743,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     InFlight {
                         method_name: request.method_name,
                         protocol: request.protocol,
-                        receive_fds: None,
+                        receive_fds: request.receive_fds,
                         timeout: request.first_response_timeout,
                         deadline,
                         observe: request.observe,
@@ -786,7 +790,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     InFlight {
                         method_name: request.method_name,
                         protocol: request.protocol,
-                        receive_fds: None,
+                        receive_fds: request.receive_fds,
                         timeout: request.first_response_timeout,
                         deadline,
                         observe: request.observe,
@@ -1401,8 +1405,10 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             _ => return,
         };
         if let Some((open, chunks, credits)) = opening {
-            let initial = decode_response(metadata_bytes, binary)
-                .map(|response| build_reply(&request, &response, assembled));
+            let initial = decode_response(metadata_bytes, binary).and_then(|response| {
+                self.claim_reply_fds(&request, &response)?;
+                Ok(build_reply(&request, &response, assembled))
+            });
             let rejected = matches!(initial, Ok(Initial::Rejected(_)));
             let unpacked = matches!(initial, Ok(Initial::Accepted(_) | Initial::Rejected(_)));
             let opened = initial.map(|initial| BidiOpened {
@@ -1480,7 +1486,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             // stream, and a payload with COMPLETE is its last.
             let ends = !matches!(chunk, Ok(StreamChunk::Reply(_))) || flags.has_complete();
             if let Some(chunks) = &state.chunks {
-                let _ = chunks.send(chunk);
+                let _ = chunks.send(chunk.into());
             }
             if ends {
                 state.end_stream();
@@ -1505,22 +1511,27 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         request: &InFlight,
         response: &ResponseRpcMetadata,
     ) -> Result<(), ThriftError> {
-        let Some(fd_metadata) = &response.fdMetadata else {
-            return Ok(());
-        };
-        let count = usize::try_from(fd_metadata.numFds.unwrap_or(0)).unwrap_or(0);
-        if count == 0 {
-            return Ok(());
-        }
-        let seq = fd_metadata.fdSeqNum.unwrap_or(crate::fds::NO_SEQ_NUM);
-        let fds = self
-            .stream
-            .take_received_fds(count, seq)
-            .map_err(ThriftError::Protocol)?;
-        if let Some(handle) = &request.receive_fds {
+        let fds = self.claim_fds(response.fdMetadata.as_deref())?;
+        if !fds.is_empty()
+            && let Some(handle) = &request.receive_fds
+        {
             handle.record(fds);
         }
         Ok(())
+    }
+
+    fn claim_fds(&mut self, fd_metadata: Option<&FdMetadata>) -> Result<Vec<Fd>, ThriftError> {
+        let Some(fd_metadata) = fd_metadata else {
+            return Ok(Vec::new());
+        };
+        let count = usize::try_from(fd_metadata.numFds.unwrap_or(0)).unwrap_or(0);
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let seq = fd_metadata.fdSeqNum.unwrap_or(crate::fds::NO_SEQ_NUM);
+        self.stream
+            .take_received_fds(count, seq)
+            .map_err(ThriftError::Protocol)
     }
 
     /// `RocketClient::handleSinkResponse` (`RocketClient.cpp:666-717`). A sink
@@ -1553,8 +1564,10 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             _ => return,
         };
         if let Some((open, credits, final_response)) = opening {
-            let initial = decode_response(metadata_bytes, binary)
-                .map(|response| build_reply(&request, &response, assembled));
+            let initial = decode_response(metadata_bytes, binary).and_then(|response| {
+                self.claim_reply_fds(&request, &response)?;
+                Ok(build_reply(&request, &response, assembled))
+            });
             let rejected = matches!(initial, Ok(Initial::Rejected(_)));
             let unpacked = matches!(initial, Ok(Initial::Accepted(_) | Initial::Rejected(_)));
             let opened = initial.map(|initial| SinkOpened {
@@ -1686,8 +1699,10 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     .receiver
                     .take()
                     .expect("the receiver leaves with the initial response, once");
-                let initial = decode_response(metadata_bytes, binary)
-                    .map(|response| build_reply(&request, &response, assembled));
+                let initial = decode_response(metadata_bytes, binary).and_then(|response| {
+                    self.claim_reply_fds(&request, &response)?;
+                    Ok(build_reply(&request, &response, assembled))
+                });
                 let rejected = matches!(initial, Ok(Initial::Rejected(_)));
                 let unpacked = matches!(initial, Ok(Initial::Accepted(_) | Initial::Rejected(_)));
                 let opened = initial.map(|initial| StreamOpened {
@@ -1716,15 +1731,17 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 debug_assert!(is_chunk);
                 if flags.has_next() {
                     state.clock.item();
-                    let chunk = decode_chunk_metadata(metadata_bytes, binary).map(|response| {
-                        chunk_of(
-                            &response,
-                            assembled.buffer.freeze().slice(assembled.offset..),
-                            protocol,
-                        )
-                    });
+                    let (chunk, fds) =
+                        match decode_chunk_metadata(metadata_bytes, binary).and_then(|response| {
+                            let fds = self.claim_fds(response.fdMetadata.as_deref())?;
+                            let data = assembled.buffer.freeze().slice(assembled.offset..);
+                            Ok((chunk_of(&response, data, protocol), fds))
+                        }) {
+                            Ok((chunk, fds)) => (Ok(chunk), fds),
+                            Err(error) => (Err(error), Vec::new()),
+                        };
                     let ends = !matches!(chunk, Ok(StreamChunk::Reply(_)));
-                    let _ = state.chunks.send(chunk);
+                    let _ = state.chunks.send(Arrived { chunk, fds });
                     !ends && !flags.has_complete()
                 } else {
                     // COMPLETE on its own ends the stream with no final
@@ -1859,7 +1876,8 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             Outcome::Stream(state) => {
                 let _ = state.chunks.send(
                     stream_error(code, data)
-                        .map(|exception| StreamChunk::application(protocol, &exception)),
+                        .map(|exception| StreamChunk::application(protocol, &exception))
+                        .into(),
                 );
             }
             Outcome::Sink(mut state) if state.open.is_some() => {
@@ -2583,6 +2601,64 @@ mod tests {
                     .expect("the read");
             assert_eq!(read, 0);
         });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sink_and_bidi_first_responses_leave_their_descriptors() {
+        let (commands, mut peer) = unix_driver();
+        let sink_fds = FdHandle::default();
+        let (open, sink) = oneshot::channel();
+        commands
+            .send(Command::Sink(SinkRequest {
+                metadata: RequestMetadata::Encoded(metadata::encode(
+                    &RequestRpcMetadata::default(),
+                    false,
+                )),
+                data: Bytes::from_static(&[0]),
+                method_name: "sink".to_owned(),
+                protocol: ProtocolID::CompactProtocol,
+                first_response_timeout: None,
+                compression: None,
+                observe: None,
+                receive_fds: Some(sink_fds.clone()),
+                open,
+            }))
+            .map_err(|_| "the driver stopped")
+            .expect("the driver runs");
+        let request = peer.request().await;
+        peer.reply(request.stream, &[holding("sink")], Some(claims(0, 1)))
+            .await;
+        sink.await.expect("an answer").expect("the sink opens");
+        assert_eq!(contents(sink_fds.take()), ["sink"]);
+
+        let bidi_fds = FdHandle::default();
+        let (open, bidi) = oneshot::channel();
+        commands
+            .send(Command::Bidi(BidiRequest {
+                metadata: RequestMetadata::Encoded(metadata::encode(
+                    &RequestRpcMetadata::default(),
+                    false,
+                )),
+                data: Bytes::from_static(&[0]),
+                method_name: "bidi".to_owned(),
+                protocol: ProtocolID::CompactProtocol,
+                first_response_timeout: None,
+                chunk_buffer_size: 1,
+                compression: None,
+                observe: None,
+                receive_fds: Some(bidi_fds.clone()),
+                open,
+            }))
+            .map_err(|_| "the driver stopped")
+            .expect("the driver runs");
+        let request = peer.request().await;
+        peer.reply(request.stream, &[holding("bidi")], Some(claims(1, 1)))
+            .await;
+        bidi.await
+            .expect("an answer")
+            .expect("the bidi stream opens");
+        assert_eq!(contents(bidi_fds.take()), ["bidi"]);
     }
 
     #[tokio::test]

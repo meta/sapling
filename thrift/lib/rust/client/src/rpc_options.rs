@@ -170,6 +170,16 @@ pub struct RpcOptions {
     /// call on it: the server writes the frame that carries them to the socket
     /// beneath TLS, unencrypted (`FdSocket.cpp:98-115`). C++ clients get past
     /// this by negotiating `StopTLS`, which this client does not support.
+    ///
+    /// A stream, sink, or bidirectional stream leaves its first response's
+    /// descriptors here as it opens. Each item a stream yields then replaces
+    /// them with its own, so take them between items, on the task polling the
+    /// stream: whatever is left untaken closes when the next item is yielded,
+    /// and a combinator that pulls several items before handing one over
+    /// leaves only the last one's. C++ hands a chunk's descriptors over with
+    /// the chunk (`toAsyncGeneratorWithHeader`). Neither reads any off a sink's
+    /// final response or a bidirectional stream's items, which C++ servers
+    /// never send.
     pub(crate) receive_fds: Option<FdHandle>,
     /// `RequestRpcMetadata.clientId`, field 18
     #[builder(into)]
