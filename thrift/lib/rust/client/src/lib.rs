@@ -54,6 +54,7 @@ mod retry;
 mod rpc_options;
 mod runtime;
 mod stream;
+mod tap;
 mod tls;
 mod transport;
 
@@ -122,6 +123,7 @@ pub use crate::rpc_options::RpcOptions;
 pub use crate::rpc_options::RpcOptionsBuilder;
 pub use crate::rpc_options::rpc_options_builder;
 pub use crate::runtime::Executor;
+pub use crate::tap::tapped;
 pub use crate::tls::CertificatePaths;
 pub use crate::tls::ClientAuth;
 pub use crate::tls::ClientCertificate;

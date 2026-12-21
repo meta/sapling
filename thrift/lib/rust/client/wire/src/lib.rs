@@ -24,7 +24,10 @@
 #![deny(warnings)]
 
 pub mod header;
+pub mod hpack;
+pub mod http2;
 pub mod rocket;
+pub mod tap;
 
 use bytes::Buf;
 use bytes::BytesMut;

@@ -1,3 +1,4 @@
+load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
 load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
 
 oncall("rust_thrift")
@@ -9,6 +10,14 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {
         "cargo_toml_config": {
+            "oss_dependencies_override": {
+                "dependencies": {
+                    "rpc_metadata": {
+                        "package": "fbthrift-bindings-rpc-metadata",
+                        "path": "../../bindings/generated/RpcMetadata",
+                    },
+                },
+            },
             "package": {
                 "authors": ["Joshua Kehn <kehn@meta.com>"],
                 "publish": False,
@@ -16,7 +25,9 @@ rust_library(
         },
     },
     deps = [
+        "fbcode//thrift/lib/rust:fbthrift",
         "fbsource//third-party/rust:bytes",
         "fbsource//third-party/rust:thiserror",
-    ],
+    ]
+    + (["fbcode//thrift/lib/rust/bindings:rpc_metadata"] if rust_oss.is_oss_build() else ["fbcode//thrift/lib/thrift:rpc_metadata-rust"]),
 )
