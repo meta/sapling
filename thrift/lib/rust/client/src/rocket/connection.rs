@@ -2414,6 +2414,79 @@ mod tests {
             .expect("the next call with descriptors");
     }
 
+    #[cfg(unix)]
+    fn holding(contents: &str) -> Fd {
+        use std::io::Write;
+
+        let (reader, mut writer) = std::io::pipe().expect("a pipe");
+        writer.write_all(contents.as_bytes()).expect("the contents");
+        reader.into()
+    }
+
+    #[cfg(unix)]
+    fn contents(fds: Vec<Fd>) -> Vec<String> {
+        use std::io::Read;
+
+        fds.into_iter()
+            .map(|fd| {
+                let mut contents = String::new();
+                std::fs::File::from(fd)
+                    .read_to_string(&mut contents)
+                    .expect("a pipe's contents");
+                contents
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_reply_s_descriptors_leave_the_next_reply_its_own() {
+        let (commands, mut peer) = unix_driver();
+        let late = call(
+            &commands,
+            Vec::new(),
+            Some(FdHandle::default()),
+            Some(Duration::from_millis(50)),
+        );
+        let request = peer.request().await;
+        let error = late
+            .await
+            .expect("an answer")
+            .expect_err("the call times out");
+        assert!(
+            matches!(error, ThriftError::Transport(TransportError::Timeout(_))),
+            "{error:?}"
+        );
+        peer.reply(
+            request.stream,
+            &[holding("late")],
+            Some(FdMetadata {
+                fdSeqNum: Some(0),
+                numFds: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await;
+
+        let handle = FdHandle::default();
+        let next = call(&commands, Vec::new(), Some(handle.clone()), None);
+        let request = peer.request().await;
+        peer.reply(
+            request.stream,
+            &[holding("own")],
+            Some(FdMetadata {
+                fdSeqNum: Some(1),
+                numFds: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await;
+        next.await
+            .expect("an answer")
+            .expect("the reply after the late one");
+        assert_eq!(contents(handle.take()), ["own"]);
+    }
+
     #[tokio::test]
     async fn metadata_only_first_fragment_preserves_the_allocated_envelope_prefix() {
         let (socket, _peer) = tokio::io::duplex(64);

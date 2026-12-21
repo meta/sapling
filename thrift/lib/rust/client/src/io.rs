@@ -177,16 +177,33 @@ impl FdSocket {
         expected_count: usize,
         expected_seq: i64,
     ) -> Result<Vec<crate::fds::Fd>, String> {
+        // Drop anything received before this sequence number. No one waited for
+        // it, so no one gets it. C++ may have an off-by-one bug here, I haven't
+        // investigated `RocketClient.cpp:456-461` too closely.
+        while self
+            .received
+            .front()
+            .is_some_and(|(seq, _)| *seq < expected_seq)
+        {
+            self.received.pop_front();
+        }
         let Some((seq, fds)) = self.received.pop_front() else {
             return Err(format!(
                 "a reply claimed {expected_count} file descriptors with sequence \
                  number {expected_seq}, but none had arrived"
             ));
         };
-        if fds.len() != expected_count || seq != expected_seq {
+        if seq != expected_seq {
+            self.received.push_front((seq, fds));
+            return Err(format!(
+                "a reply claimed {expected_count} file descriptors with sequence \
+                 number {expected_seq}, but the next to arrive are numbered {seq}"
+            ));
+        }
+        if fds.len() != expected_count {
             return Err(format!(
                 "got {} file descriptors with sequence number {seq}, but expected \
-                 {expected_count} / {expected_seq}",
+                 {expected_count}",
                 fds.len()
             ));
         }
