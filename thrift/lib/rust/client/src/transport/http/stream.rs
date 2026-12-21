@@ -35,7 +35,6 @@ use tokio::sync::oneshot;
 use crate::error::CorruptedStream;
 use crate::error::ThriftError;
 use crate::error::TransportError;
-use crate::io::Failure;
 use crate::response::ResponseHandle;
 use crate::runtime;
 use crate::runtime::Instant;
@@ -49,6 +48,7 @@ use crate::transport::http::framing;
 use crate::transport::http::framing::Frame;
 use crate::transport::http::framing::FrameType;
 use crate::transport::http::message;
+use crate::transport::http::watch::Failure;
 use crate::transport::rocket::metadata;
 use crate::transport::rocket::metadata::StreamClassified;
 

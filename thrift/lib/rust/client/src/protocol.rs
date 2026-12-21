@@ -42,15 +42,15 @@ use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::health::Health;
 use crate::io::FailedWrite;
-use crate::io::FdsNotSent;
 use crate::io::Remote;
-use crate::io::SendFds;
 use crate::io::Stream;
 use crate::runtime;
 use crate::runtime::Instant;
 use crate::runtime::Sleep;
 use crate::tls::socket_error;
 use crate::transport::fds::Fd;
+use crate::transport::fds::FdsNotSent;
+use crate::transport::fds::SendFds;
 
 // The higher aarch64 cap is from testing. For some reason it's better.
 // Claude suspects "kernel TCP autocorking" is a reason.

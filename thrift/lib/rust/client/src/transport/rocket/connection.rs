@@ -58,7 +58,6 @@ use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::health::Health;
 use crate::io::Remote;
-use crate::io::SendFds;
 use crate::protocol;
 use crate::protocol::Deadlines;
 use crate::protocol::Fail;
@@ -75,6 +74,7 @@ use crate::stream::ChunkClock;
 use crate::stream::StreamChunk;
 use crate::stream::chunk_of;
 use crate::transport::fds::Fd;
+use crate::transport::fds::SendFds;
 use crate::transport::rocket::frame;
 use crate::transport::rocket::frame::ErrorCode;
 use crate::transport::rocket::frame::FrameType;
@@ -2148,11 +2148,13 @@ mod tests {
             _context: &mut std::task::Context<'_>,
             _buffer: &[u8],
             _fds: &Arc<Vec<crate::transport::fds::Fd>>,
-        ) -> std::task::Poll<Result<usize, crate::io::FdsNotSent>> {
-            std::task::Poll::Ready(Err(crate::io::FdsNotSent::Refused(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "test stream has no descriptor transport",
-            ))))
+        ) -> std::task::Poll<Result<usize, crate::transport::fds::FdsNotSent>> {
+            std::task::Poll::Ready(Err(crate::transport::fds::FdsNotSent::Refused(
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "test stream has no descriptor transport",
+                ),
+            )))
         }
         fn passes_fds(&self) -> bool {
             false
@@ -2310,7 +2312,7 @@ mod tests {
             unary_response_limit: None,
         });
         let mut driver = Driver::new(
-            crate::io::Stream::Unix(crate::io::FdSocket::new(client)),
+            crate::io::Stream::Unix(crate::transport::fds::FdSocket::new(client)),
             config,
             receiver,
             Arc::new(Advertised::default()),

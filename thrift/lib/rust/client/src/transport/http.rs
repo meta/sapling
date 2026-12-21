@@ -24,3 +24,4 @@ pub(crate) mod connection;
 pub(crate) mod framing;
 pub(crate) mod message;
 pub(crate) mod stream;
+mod watch;

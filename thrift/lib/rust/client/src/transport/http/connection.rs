@@ -38,9 +38,7 @@ use crate::error::Http2Initiator;
 use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::health::Health;
-use crate::io::Failure;
 use crate::io::Remote;
-use crate::io::Watched;
 use crate::protocol;
 use crate::protocol::Fail;
 use crate::response::ResponseHandle;
@@ -53,6 +51,8 @@ use crate::transport::http::framing;
 use crate::transport::http::message;
 use crate::transport::http::stream;
 use crate::transport::http::stream::StreamOpened;
+use crate::transport::http::watch::Failure;
+use crate::transport::http::watch::Watched;
 
 /// mirrors `kConnectionWindow`
 const CONNECTION_WINDOW: u32 = 10 << 20;
