@@ -186,6 +186,7 @@ monolode admin ...           # mononoke_admin with the local deployment's config
 monolode testtool drawdag -R repo --derive-all
 monolode gitimport -R REPO GIT_REPO_PATH full-repo   # import a local git repo
 monolode gitexport -R REPO -B main -p PATH -o OUT    # export paths as a git bundle
+monolode git-bundle-generator --filter-repos REPO --oneshot ...   # git bundles (Meta builds)
 monolode logs [-f] SERVICE
 monolode port SERVICE        # the port SERVICE is bound to
 monolode debug scs bookmark-wait -R REPO -B BOOKMARK [--expect COMMIT]
@@ -233,7 +234,9 @@ pass `--log-level` or `--debug`; `gitimport` and `gitexport` keep INFO,
 where they report what they imported. `gitimport` also gets
 `--git-command-path` (`git.real` where the host has it, else `git`) and
 the test client certificate for LFS servers, unless the arguments set
-them. The repo is always named in the arguments (`-R REPO`). `debug scs bookmark-wait` polls SCS until the
+them. The git bundle generator is Meta-only; local deployments serve
+their repos to it, so it finds them with `--load-all-repos-in-tier`. The
+repo is always named in the arguments (`-R REPO`). `debug scs bookmark-wait` polls SCS until the
 bookmark exists (at `COMMIT`, if given) and prints where it points.
 
 `--hg` names the Mononoke commit-identity scheme (RawCommitIdentity

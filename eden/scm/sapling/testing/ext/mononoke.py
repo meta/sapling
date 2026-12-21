@@ -50,18 +50,18 @@ MONOLODE_ENVVARS = [
     "SCS_CLIENT",
     "MONONOKE_GITIMPORT",
     "MONONOKE_GITEXPORT",
+    "GIT_BUNDLE_GENERATOR",
 ]
 
 # Staged binaries that tests run directly, as Monolode has no command for
 # them: the runner's variable for each, and the command it becomes.
 TOOL_BINARIES = {
     "GIT_PUSHREBASE": "git-pushrebase",
-    "GIT_BUNDLE_GENERATOR": "git_bundle_generator",
 }
 
 # Monolode subcommands that run a tool, which takes the rest of the
 # command line after `--`.
-TOOLS = ("admin", "testtool", "scsc", "gitimport", "gitexport")
+TOOLS = ("admin", "testtool", "scsc", "gitimport", "gitexport", "git-bundle-generator")
 
 # Set by the network-isolated test wrapper so that Configerator reads fail
 # fast instead of waiting for a proxy the namespace lacks. A test's
@@ -193,6 +193,11 @@ def setup_monolode(t: TestTmp):
     ) -> int:
         return run(["gitexport"], args, stdin, stdout, stderr, env)[0]
 
+    def git_bundle_generator(
+        args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
+    ) -> int:
+        return run(["git-bundle-generator"], args, stdin, stdout, stderr, env)[0]
+
     def testtool_drawdag(
         args: List[str], stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO, env: Env
     ) -> int:
@@ -255,6 +260,7 @@ url=https://localhost:{port}/edenapi/
         admin,
         gitimport,
         gitexport,
+        git_bundle_generator,
         testtool_drawdag,
         monolode_newserver,
     ]:

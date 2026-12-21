@@ -167,15 +167,21 @@ pub(crate) enum Binary {
     Scsc,
     Gitimport,
     Gitexport,
+    GitBundleGenerator,
 }
 
 impl Binary {
     /// Whether a `--bin-dir` or `--binaries-file` may omit it: the
-    /// on-request-only services and the git import/export tools.
+    /// on-request-only services, the git import/export tools and the git
+    /// bundle generator (Meta builds only).
     pub(crate) fn is_optional(self) -> bool {
         matches!(
             self,
-            Self::LfsServer | Self::LandService | Self::Gitimport | Self::Gitexport
+            Self::LfsServer
+                | Self::LandService
+                | Self::Gitimport
+                | Self::Gitexport
+                | Self::GitBundleGenerator
         )
     }
 
@@ -195,6 +201,7 @@ impl Binary {
             Self::Scsc => "SCS_CLIENT",
             Self::Gitimport => "MONONOKE_GITIMPORT",
             Self::Gitexport => "MONONOKE_GITEXPORT",
+            Self::GitBundleGenerator => "GIT_BUNDLE_GENERATOR",
         }
     }
 }

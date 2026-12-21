@@ -5,8 +5,8 @@
  * GNU General Public License version 2.
  */
 
-//! `admin`, `testtool`, `gitimport` and `gitexport`: run the tool with the
-//! deployment's config flags added. `scsc`: run scsc with the deployment's
+//! `admin`, `testtool`, `gitimport`, `gitexport` and `git-bundle-generator`:
+//! run the tool with the deployment's config flags added. `scsc`: run scsc with the deployment's
 //! SCS address and client certificate environment.
 
 use std::path::PathBuf;
@@ -132,6 +132,10 @@ pub(crate) fn gitimport(deployment: &LocalDeployment, args: Args) -> Result<Exit
 
 pub(crate) fn gitexport(deployment: &LocalDeployment, args: Args) -> Result<ExitCode> {
     run_binary(deployment, Binary::Gitexport, &args.args)
+}
+
+pub(crate) fn git_bundle_generator(deployment: &LocalDeployment, args: Args) -> Result<ExitCode> {
+    run_binary(deployment, Binary::GitBundleGenerator, &args.args)
 }
 
 pub(crate) fn scsc(deployment: &LocalDeployment, args: Args) -> Result<ExitCode> {

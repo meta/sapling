@@ -107,6 +107,8 @@ enum Commands {
     Gitimport(commands::passthrough::Args),
     /// Run gitexport with the local deployment's config flags
     Gitexport(commands::passthrough::Args),
+    /// Run the git bundle generator with the local deployment's config flags (Meta builds)
+    GitBundleGenerator(commands::passthrough::Args),
     /// Print the port a service is bound to
     Port(commands::port::Args),
     /// Show or set which system takes pushes for a git repo
@@ -180,6 +182,12 @@ fn main() -> Result<ExitCode> {
         }
         Commands::Gitexport(args) => {
             return commands::passthrough::gitexport(&find_deployment(cli.deployment_dir)?, args);
+        }
+        Commands::GitBundleGenerator(args) => {
+            return commands::passthrough::git_bundle_generator(
+                &find_deployment(cli.deployment_dir)?,
+                args,
+            );
         }
         Commands::Port(args) => commands::port::run(&find_deployment(cli.deployment_dir)?, args),
         Commands::SourceOfTruth(args) => {

@@ -298,11 +298,15 @@ fn preset_config(types: &[&[&str]]) -> RawRepoConfig {
 }
 
 /// The MononokeServices a local deployment runs: COMMAND for one-shot
-/// tools, each service, and GITIMPORT, which gitimport loads as.
+/// tools, each service, and the services gitimport and the git bundle
+/// generator load as.
 fn local_services() -> Vec<MononokeService> {
     let mut services = vec![MononokeService::COMMAND];
     services.extend(Service::VARIANTS.iter().map(|s| s.mononoke_service()));
-    services.push(MononokeService::GITIMPORT);
+    services.extend([
+        MononokeService::GITIMPORT,
+        MononokeService::GIT_BUNDLE_GENERATOR,
+    ]);
     services
 }
 
@@ -550,8 +554,8 @@ mod tests {
         );
         assert_eq!(
             deployment["loading_profiles"]["local"]["services"],
-            serde_json::json!([1, 2, 3, 4, 5, 7, 24]),
-            "COMMAND, the MononokeService of each local service, then GITIMPORT"
+            serde_json::json!([1, 2, 3, 4, 5, 7, 24, 20]),
+            "COMMAND, the MononokeService of each local service, then GITIMPORT and GIT_BUNDLE_GENERATOR"
         );
     }
 
