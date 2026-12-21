@@ -104,7 +104,7 @@ pub(crate) struct FdSocket {
 
 #[cfg(unix)]
 impl FdSocket {
-    fn new(socket: tokio::net::UnixStream) -> Self {
+    pub(crate) fn new(socket: tokio::net::UnixStream) -> Self {
         FdSocket {
             socket,
             received: std::collections::VecDeque::new(),
@@ -121,7 +121,8 @@ impl FdSocket {
         while !self.unsent.is_empty() {
             let unsent = self.unsent.clone();
             let written = match self.unsent_fds.clone() {
-                Some(fds) => std::task::ready!(self.poll_send_with_fds(cx, &unsent, &fds))?,
+                Some(fds) => std::task::ready!(self.poll_send_with_fds(cx, &unsent, &fds))
+                    .map_err(FdsNotSent::into_error)?,
                 None => std::task::ready!(Pin::new(&mut self.socket).poll_write(cx, &unsent))?,
             };
             if written == 0 {
@@ -138,21 +139,25 @@ impl FdSocket {
         cx: &mut Context<'_>,
         buf: &[u8],
         fds: &[crate::fds::Fd],
-    ) -> Poll<io::Result<usize>> {
+    ) -> Poll<Result<usize, FdsNotSent>> {
         use std::os::fd::AsFd;
         use std::os::fd::AsRawFd;
 
         let raw = self.socket.as_raw_fd();
         let borrowed: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
         loop {
-            std::task::ready!(self.socket.poll_write_ready(cx))?;
+            std::task::ready!(self.socket.poll_write_ready(cx)).map_err(FdsNotSent::Failed)?;
             let attempt = self.socket.try_io(tokio::io::Interest::WRITABLE, || {
                 crate::fds::send_with_fds(raw, buf, &borrowed)
             });
             match attempt {
                 Ok(written) => return Poll::Ready(Ok(written)),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Poll::Ready(Err(error)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Poll::Ready(Err(FdsNotSent::of(error))),
             }
         }
     }
@@ -161,6 +166,10 @@ impl FdSocket {
         let seq = self.sent_seq;
         self.sent_seq = crate::fds::advance_seq(seq, count);
         seq
+    }
+
+    fn unclaim_send_seq(&mut self, seq: i64) {
+        self.sent_seq = seq;
     }
 
     pub(crate) fn take_received(
@@ -314,15 +323,44 @@ impl AsyncRead for Stream {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum FdsNotSent {
+    Refused(io::Error),
+    Failed(io::Error),
+}
+
+impl FdsNotSent {
+    fn of(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected => FdsNotSent::Failed(error),
+            _ => FdsNotSent::Refused(error),
+        }
+    }
+
+    #[cfg(unix)]
+    fn into_error(self) -> io::Error {
+        match self {
+            FdsNotSent::Refused(error) | FdsNotSent::Failed(error) => error,
+        }
+    }
+}
+
 pub(crate) trait SendFds {
     fn poll_write_with_fds(
         &mut self,
         cx: &mut Context<'_>,
         buf: &[u8],
         fds: &std::sync::Arc<Vec<crate::fds::Fd>>,
-    ) -> Poll<io::Result<usize>>;
+    ) -> Poll<Result<usize, FdsNotSent>>;
+
+    fn passes_fds(&self) -> bool;
 
     fn claim_fd_seq(&mut self, count: usize) -> Option<i64>;
+
+    fn unclaim_fd_seq(&mut self, seq: i64);
 
     fn take_received_fds(
         &mut self,
@@ -337,7 +375,7 @@ impl SendFds for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
         fds: &std::sync::Arc<Vec<crate::fds::Fd>>,
-    ) -> Poll<io::Result<usize>> {
+    ) -> Poll<Result<usize, FdsNotSent>> {
         #[cfg(not(unix))]
         let _ = (&cx, buf, fds);
         match self {
@@ -345,28 +383,23 @@ impl SendFds for Stream {
             Stream::Unix(inner) => inner.poll_send_with_fds(cx, buf, fds),
             #[cfg(unix)]
             Stream::UnixTls(inner) => {
-                let (socket, connection) = inner.get_mut();
-                std::task::ready!(socket.poll_send_unsent(cx))?;
-                let mut records = Vec::new();
-                while connection.wants_write() {
-                    connection.write_tls(&mut records)?;
-                }
-                let accepted = io::Write::write(&mut connection.writer(), buf)?;
-                while connection.wants_write() {
-                    connection.write_tls(&mut records)?;
-                }
-                socket.unsent = records.into();
-                socket.unsent_fds = Some(std::sync::Arc::clone(fds));
-                if let Poll::Ready(Err(error)) = socket.poll_send_unsent(cx) {
-                    return Poll::Ready(Err(error));
-                }
-                Poll::Ready(Ok(accepted))
+                poll_seal_with_fds(inner, cx, buf, fds).map_err(FdsNotSent::Failed)
             }
-            _ => Poll::Ready(Err(io::Error::new(
+            _ => Poll::Ready(Err(FdsNotSent::of(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "file descriptors can only be passed over a unix socket",
-            ))),
+            )))),
         }
+    }
+
+    #[cfg(unix)]
+    fn passes_fds(&self) -> bool {
+        matches!(self, Stream::Unix(_) | Stream::UnixTls(_))
+    }
+
+    #[cfg(not(unix))]
+    fn passes_fds(&self) -> bool {
+        false
     }
 
     fn claim_fd_seq(&mut self, count: usize) -> Option<i64> {
@@ -378,6 +411,18 @@ impl SendFds for Stream {
             #[cfg(unix)]
             Stream::UnixTls(inner) => Some(inner.get_mut().0.claim_send_seq(count)),
             _ => None,
+        }
+    }
+
+    fn unclaim_fd_seq(&mut self, seq: i64) {
+        #[cfg(not(unix))]
+        let _ = seq;
+        match self {
+            #[cfg(unix)]
+            Stream::Unix(inner) => inner.unclaim_send_seq(seq),
+            #[cfg(unix)]
+            Stream::UnixTls(inner) => inner.get_mut().0.unclaim_send_seq(seq),
+            _ => {}
         }
     }
 
@@ -403,6 +448,31 @@ impl SendFds for Stream {
             ),
         }
     }
+}
+
+#[cfg(unix)]
+fn poll_seal_with_fds(
+    inner: &mut tokio_rustls::client::TlsStream<FdSocket>,
+    cx: &mut Context<'_>,
+    buf: &[u8],
+    fds: &std::sync::Arc<Vec<crate::fds::Fd>>,
+) -> Poll<io::Result<usize>> {
+    let (socket, connection) = inner.get_mut();
+    std::task::ready!(socket.poll_send_unsent(cx))?;
+    let mut records = Vec::new();
+    while connection.wants_write() {
+        connection.write_tls(&mut records)?;
+    }
+    let accepted = io::Write::write(&mut connection.writer(), buf)?;
+    while connection.wants_write() {
+        connection.write_tls(&mut records)?;
+    }
+    socket.unsent = records.into();
+    socket.unsent_fds = Some(std::sync::Arc::clone(fds));
+    if let Poll::Ready(Err(error)) = socket.poll_send_unsent(cx) {
+        return Poll::Ready(Err(error));
+    }
+    Poll::Ready(Ok(accepted))
 }
 
 impl AsyncWrite for Stream {

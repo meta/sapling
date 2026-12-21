@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::io::IoSlice;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
 
@@ -27,6 +28,8 @@ use bytes::Buf;
 use bytes::Bytes;
 use tokio::io::AsyncWrite;
 
+use crate::fds::Fd;
+use crate::io::FdsNotSent;
 use crate::io::SendFds;
 
 // The higher aarch64 cap is from testing. For some reason it's better.
@@ -38,14 +41,32 @@ const MAX_WRITE_SLICES: usize = 96;
 #[cfg(not(target_arch = "aarch64"))]
 const MAX_WRITE_SLICES: usize = 64;
 
-#[derive(Debug)]
-struct Chunk {
-    bytes: Bytes,
-    fds: Option<std::sync::Arc<Vec<crate::fds::Fd>>>,
+enum Chunk {
+    Plain(Bytes),
+    Unnumbered {
+        tag: u32,
+        fds: Arc<Vec<Fd>>,
+        encode: Box<dyn FnOnce(i64) -> Bytes + Send>,
+    },
+    Numbered {
+        tag: u32,
+        fds: Arc<Vec<Fd>>,
+        seq: i64,
+        frame: Bytes,
+    },
+}
+
+impl Chunk {
+    fn bytes(&self) -> Option<&Bytes> {
+        match self {
+            Chunk::Plain(bytes) | Chunk::Numbered { frame: bytes, .. } => Some(bytes),
+            Chunk::Unnumbered { .. } => None,
+        }
+    }
 }
 
 /// A queue of buffers making up whole frames, ready for a vectored write.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct FrameQueue {
     chunks: VecDeque<Chunk>,
     len: usize,
@@ -57,10 +78,7 @@ impl FrameQueue {
             return;
         }
         self.len += chunk.len();
-        self.chunks.push_back(Chunk {
-            bytes: chunk,
-            fds: None,
-        });
+        self.chunks.push_back(Chunk::Plain(chunk));
     }
 
     /// Queue one contiguous frame that carries `fds`.
@@ -70,14 +88,16 @@ impl FrameQueue {
     /// simplest way to guarantee it. The copy that costs is paid only by
     /// requests that pass descriptors, which in every production caller means
     /// one small message carrying one descriptor.
-    pub(crate) fn push_with_fds(&mut self, chunk: Bytes, fds: std::sync::Arc<Vec<crate::fds::Fd>>) {
-        if chunk.is_empty() {
-            return;
-        }
-        self.len += chunk.len();
-        self.chunks.push_back(Chunk {
-            bytes: chunk,
-            fds: Some(fds),
+    pub(crate) fn push_with_fds(
+        &mut self,
+        tag: u32,
+        fds: Arc<Vec<Fd>>,
+        encode: impl FnOnce(i64) -> Bytes + Send + 'static,
+    ) {
+        self.chunks.push_back(Chunk::Unnumbered {
+            tag,
+            fds,
+            encode: Box::new(encode),
         });
     }
 
@@ -86,44 +106,62 @@ impl FrameQueue {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
+        self.chunks.is_empty()
     }
 
     pub(crate) fn front_chunks(&self) -> impl Iterator<Item = &Bytes> {
-        self.chunks.iter().map(|chunk| &chunk.bytes)
+        self.chunks.iter().filter_map(Chunk::bytes)
     }
 
-    /// The descriptors the head of the queue must be written with, if any.
-    fn front_fds(&self) -> Option<std::sync::Arc<Vec<crate::fds::Fd>>> {
-        self.chunks.front().and_then(|chunk| chunk.fds.clone())
+    fn pop_front(&mut self) {
+        if let Some(chunk) = self.chunks.pop_front()
+            && let Some(bytes) = chunk.bytes()
+        {
+            self.len -= bytes.len();
+        }
     }
 
     pub(crate) fn advance(&mut self, mut n: usize) {
         self.len = self.len.saturating_sub(n);
         while n > 0 {
             match self.chunks.front_mut() {
-                Some(front) if front.bytes.len() <= n => {
-                    n -= front.bytes.len();
+                Some(Chunk::Plain(front) | Chunk::Numbered { frame: front, .. })
+                    if front.len() <= n =>
+                {
+                    n -= front.len();
                     self.chunks.pop_front();
                 }
-                Some(front) => {
-                    front.bytes.advance(n);
+                Some(Chunk::Plain(front)) => {
+                    front.advance(n);
+                    n = 0;
+                }
+                Some(front @ Chunk::Numbered { .. }) => {
                     // A partly written frame keeps its descriptors only until
                     // the first byte goes: the kernel attached them there, and
                     // re-sending them with the remainder would deliver two
                     // copies.
-                    front.fds = None;
+                    if let Chunk::Numbered { frame, .. } = front {
+                        let mut rest = std::mem::take(frame);
+                        rest.advance(n);
+                        *front = Chunk::Plain(rest);
+                    }
                     n = 0;
                 }
-                None => break,
+                Some(Chunk::Unnumbered { .. }) | None => break,
             }
         }
     }
 }
 
+pub(crate) enum Wrote {
+    Nothing,
+    Bytes,
+    Refused { tag: u32, error: io::Error },
+}
+
 /// The write half of a connection: what is queued, and whether the transport
 /// underneath still owes a flush.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Writer {
     queue: FrameQueue,
     needs_flush: bool,
@@ -142,48 +180,75 @@ impl Writer {
         &mut self,
         stream: &mut S,
         cx: &mut Context<'_>,
-    ) -> Poll<io::Result<bool>> {
-        if self.queue.is_empty() {
-            return Poll::Ready(Ok(false));
-        }
-        // A frame carrying descriptors is written on its own and not batched
-        // with what follows, so the write ends where the frame does.
-        let written = if let Some(fds) = self.queue.front_fds() {
-            let chunk = self
-                .queue
-                .chunks
-                .front()
-                .expect("front_fds only answers for a chunk that is there")
-                .bytes
-                .clone();
-            match stream.poll_write_with_fds(cx, &chunk, &fds) {
-                Poll::Ready(Ok(written)) => written,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
-        } else {
-            let vectored = stream.is_write_vectored();
-            let mut slices = [IoSlice::new(&[]); MAX_WRITE_SLICES];
-            let mut count = 0;
-            for chunk in &self.queue.chunks {
-                // Stop before a frame with descriptors: it needs a write of
-                // its own, and the next pass will give it one.
-                if chunk.fds.is_some() || count == MAX_WRITE_SLICES || (!vectored && count == 1) {
-                    break;
-                }
-                slices[count] = IoSlice::new(&chunk.bytes);
-                count += 1;
-            }
-            let pinned = Pin::new(stream);
-            let poll = if vectored {
-                pinned.poll_write_vectored(cx, &slices[..count])
-            } else {
-                pinned.poll_write(cx, &slices[0])
+    ) -> Poll<io::Result<Wrote>> {
+        if matches!(self.queue.chunks.front(), Some(Chunk::Unnumbered { .. }))
+            && let Some(Chunk::Unnumbered { tag, fds, encode }) = self.queue.chunks.pop_front()
+        {
+            let Some(seq) = stream.claim_fd_seq(fds.len()) else {
+                return Poll::Ready(Ok(Wrote::Refused {
+                    tag,
+                    error: io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "file descriptors can only be passed over a unix socket",
+                    ),
+                }));
             };
-            match poll {
+            let frame = encode(seq);
+            self.queue.len += frame.len();
+            self.queue.chunks.push_front(Chunk::Numbered {
+                tag,
+                fds,
+                seq,
+                frame,
+            });
+        }
+        let written = match self.queue.chunks.front() {
+            None => return Poll::Ready(Ok(Wrote::Nothing)),
+            // A frame carrying descriptors is written on its own and not batched
+            // with what follows, so the write ends where the frame does.
+            Some(Chunk::Numbered {
+                tag,
+                fds,
+                seq,
+                frame,
+            }) => match stream.poll_write_with_fds(cx, frame, fds) {
                 Poll::Ready(Ok(written)) => written,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Err(FdsNotSent::Refused(error))) => {
+                    let (tag, seq) = (*tag, *seq);
+                    stream.unclaim_fd_seq(seq);
+                    self.queue.pop_front();
+                    return Poll::Ready(Ok(Wrote::Refused { tag, error }));
+                }
+                Poll::Ready(Err(FdsNotSent::Failed(error))) => return Poll::Ready(Err(error)),
                 Poll::Pending => return Poll::Pending,
+            },
+            Some(_) => {
+                let vectored = stream.is_write_vectored();
+                let mut slices = [IoSlice::new(&[]); MAX_WRITE_SLICES];
+                let mut count = 0;
+                for chunk in &self.queue.chunks {
+                    // Stop before a frame with descriptors: it needs a write of
+                    // its own, and the next pass will give it one.
+                    let Chunk::Plain(bytes) = chunk else {
+                        break;
+                    };
+                    if count == MAX_WRITE_SLICES || (!vectored && count == 1) {
+                        break;
+                    }
+                    slices[count] = IoSlice::new(bytes);
+                    count += 1;
+                }
+                let pinned = Pin::new(stream);
+                let poll = if vectored {
+                    pinned.poll_write_vectored(cx, &slices[..count])
+                } else {
+                    pinned.poll_write(cx, &slices[0])
+                };
+                match poll {
+                    Poll::Ready(Ok(written)) => written,
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => return Poll::Pending,
+                }
             }
         };
         if written == 0 {
@@ -194,7 +259,7 @@ impl Writer {
         }
         self.queue.advance(written);
         self.needs_flush = true;
-        Poll::Ready(Ok(true))
+        Poll::Ready(Ok(Wrote::Bytes))
     }
 
     pub(crate) fn poll_flush<S: AsyncWrite + Unpin>(

@@ -134,11 +134,18 @@ pub struct RpcOptions {
     /// `SCM_MAX_FD`. Any more and the write is refused with
     /// [`CodingError::TooManyFds`] before sending.
     ///
+    /// Anything else the kernel refuses, such as more than macOS's 254 or
+    /// Linux's `ETOOMANYREFS`, fails just this call with
+    /// [`TransportError::FdsRefused`], since none of it was sent. Over TLS the
+    /// request is already sealed into records by then, so the connection
+    /// closes instead.
+    ///
     /// The descriptors are shared rather than moved so they can be copied. They
     /// are closed with the last holder so if you need them afterwards keep your
     /// own clone.
     ///
     /// [`CodingError::TooManyFds`]: crate::CodingError::TooManyFds
+    /// [`TransportError::FdsRefused`]: crate::TransportError::FdsRefused
     #[builder(
         required,
         default,

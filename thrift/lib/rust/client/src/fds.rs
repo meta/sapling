@@ -62,7 +62,7 @@ pub enum Fd {}
 /// deliberately does not check, leaving it to "the front-end that accepts
 /// FDs" (`AsyncFdSocket.cpp:199-202`), a front-end I could not find anywhere
 /// in thrift, so this is it.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) const MAX_FDS_PER_MESSAGE: usize = 253;
 
 /// `folly::SocketFds::kNoSeqNum`. Also what C++ puts on the wire when it finds
@@ -103,19 +103,15 @@ pub(crate) fn send_with_fds(
             "cannot send file descriptors without at least one data byte",
         ));
     }
-    if fds.len() > MAX_FDS_PER_MESSAGE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "{} file descriptors exceeds SCM_MAX_FD ({MAX_FDS_PER_MESSAGE})",
-                fds.len()
-            ),
-        ));
-    }
 
     let raw: Vec<RawFd> = fds.iter().map(AsRawFd::as_raw_fd).collect();
-    let payload = std::mem::size_of_val(&raw[..]);
-    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(payload as u32) } as usize];
+    let payload = u32::try_from(std::mem::size_of_val(&raw[..])).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} file descriptors overflow a control message", fds.len()),
+        )
+    })?;
+    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(payload) } as usize];
 
     let mut iov = libc::iovec {
         iov_base: buf.as_ptr() as *mut libc::c_void,
@@ -137,9 +133,9 @@ pub(crate) fn send_with_fds(
         let header = libc::CMSG_FIRSTHDR(&raw const message);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(payload as u32) as _;
+        (*header).cmsg_len = libc::CMSG_LEN(payload) as _;
         std::ptr::copy_nonoverlapping(raw.as_ptr(), libc::CMSG_DATA(header).cast(), raw.len());
-        message.msg_controllen = libc::CMSG_SPACE(payload as u32) as _;
+        message.msg_controllen = libc::CMSG_SPACE(payload) as _;
     }
 
     // SAFETY: `message` is fully initialized above and borrows only live data.
@@ -156,9 +152,9 @@ const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
 const RECV_FLAGS: libc::c_int = 0;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const MAX_FDS_RECEIVED: usize = MAX_FDS_PER_MESSAGE;
+pub(crate) const MAX_FDS_RECEIVED: usize = MAX_FDS_PER_MESSAGE;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-const MAX_FDS_RECEIVED: usize = 254;
+pub(crate) const MAX_FDS_RECEIVED: usize = 254;
 
 // SAFETY: `CMSG_SPACE` is arithmetic on its argument and touches nothing.
 #[cfg(unix)]
@@ -372,13 +368,32 @@ mod tests {
     }
 
     #[test]
-    fn too_many_descriptors_are_refused_before_the_kernel_sees_them() {
-        let (left, _right) = UnixStream::pair().expect("socketpair");
+    fn the_kernel_alone_limits_the_descriptors_in_a_message() {
+        let (left, right) = UnixStream::pair().expect("socketpair");
         let (spare, _) = UnixStream::pair().expect("spare");
-        let borrowed = spare.as_fd();
-        let many = vec![borrowed; MAX_FDS_PER_MESSAGE + 1];
-        let error = send_with_fds(left.as_raw_fd(), b"x", &many).expect_err("too many");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let error = send_with_fds(
+            left.as_raw_fd(),
+            b"x",
+            &vec![spare.as_fd(); MAX_FDS_RECEIVED + 1],
+        )
+        .expect_err("one past the kernel's limit");
+        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+        right.set_nonblocking(true).expect("nonblocking");
+        assert_eq!(
+            (&right)
+                .read(&mut [0u8; 1])
+                .expect_err("the refused message wrote nothing")
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        let sent = send_with_fds(
+            left.as_raw_fd(),
+            b"x",
+            &vec![spare.as_fd(); MAX_FDS_RECEIVED],
+        )
+        .expect("the kernel's limit");
+        assert_eq!(sent, 1);
     }
 
     #[test]

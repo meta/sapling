@@ -548,19 +548,14 @@ pub(crate) fn encode_request_stream(
     );
 }
 
-pub(crate) fn encode_request_response_with_fds(
-    out: &mut FrameQueue,
-    stream: StreamId,
-    payload: Payload,
-    fds: std::sync::Arc<Vec<crate::fds::Fd>>,
-) {
+pub(crate) fn contiguous(encode: impl FnOnce(&mut FrameQueue)) -> Bytes {
     let mut framed = FrameQueue::default();
-    encode_request_response(&mut framed, stream, payload);
+    encode(&mut framed);
     let mut whole = BytesMut::with_capacity(framed.len());
     for chunk in framed.front_chunks() {
         whole.put_slice(chunk);
     }
-    out.push_with_fds(whole.freeze(), fds);
+    whole.freeze()
 }
 
 /// A sink and a bidirectional stream open the same way: only

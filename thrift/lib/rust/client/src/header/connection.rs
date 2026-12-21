@@ -62,6 +62,7 @@ use crate::runtime::Sleep;
 use crate::runtime::Spawner;
 use crate::tls::socket_error;
 use crate::wire::Writer;
+use crate::wire::Wrote;
 
 const READ_CHUNK: usize = 64 * 1024;
 
@@ -418,14 +419,14 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
 
             if self.failed_write.is_none() {
                 match self.write.poll_write(&mut self.stream, cx) {
-                    Poll::Ready(Ok(wrote)) => progress |= wrote,
+                    Poll::Ready(Ok(Wrote::Bytes | Wrote::Refused { .. })) => progress = true,
                     Poll::Ready(Err(error)) => {
                         self.failed_write = Some(FailedWrite::new(CloseCause::Socket {
                             op: SocketOp::Write,
                             error: socket_error(error),
                         }));
                     }
-                    Poll::Pending => {}
+                    Poll::Ready(Ok(Wrote::Nothing)) | Poll::Pending => {}
                 }
             }
 

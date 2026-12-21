@@ -18,6 +18,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -80,7 +81,9 @@ use crate::stream::ChunkClock;
 use crate::stream::StreamChunk;
 use crate::stream::chunk_of;
 use crate::tls::socket_error;
+use crate::wire::FrameQueue;
 use crate::wire::Writer;
+use crate::wire::Wrote;
 
 const READ_CHUNK: usize = 64 * 1024;
 /// A sink grants the peer exactly two sends and never more: the initial
@@ -650,19 +653,13 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         match command {
             Command::Unary(request) => {
                 let stream = self.make_stream_id();
-                let binary = self.config.metadata_binary;
                 match request.metadata {
                     RequestMetadata::Encoded(metadata) => frame::encode_request_response(
                         self.write.queue(),
                         StreamId(stream),
                         Payload::new(metadata, request.data),
                     ),
-                    RequestMetadata::WithFds { mut metadata, fds } => {
-                        // The number is claimed here, one step before the frame
-                        // is queued, so it matches the order the writes go out
-                        // in. Claiming it in the channel would let two callers
-                        // allocate in one order and enqueue in another.
-                        //
+                    RequestMetadata::WithFds { metadata, fds } => {
                         // A transport that cannot carry descriptors gets no
                         // number at all, and the request is refused here.
                         // C++ instead sends it with the poison value
@@ -674,23 +671,20 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                         // closed connection, taking every unrelated request on
                         // it down too. One failed call says the same thing and
                         // costs nobody else.
-                        let Some(seq) = self.stream.claim_fd_seq(fds.len()) else {
+                        if !self.stream.passes_fds() {
                             let _ = request
                                 .reply
                                 .send(Err(CodingError::FdsNeedUnixSocket.into()));
                             return;
-                        };
-                        metadata.fdMetadata = Some(Box::new(FdMetadata {
-                            fdSeqNum: Some(seq),
-                            numFds: Some(i32::try_from(fds.len()).unwrap_or(i32::MAX)),
-                            ..Default::default()
-                        }));
-                        frame::encode_request_response_with_fds(
-                            self.write.queue(),
-                            StreamId(stream),
-                            Payload::new(metadata::encode(&metadata, binary), request.data),
-                            fds,
-                        );
+                        }
+                        let data = request.data;
+                        self.enqueue_with_fds(stream, metadata, fds, move |out, metadata| {
+                            frame::encode_request_response(
+                                out,
+                                StreamId(stream),
+                                Payload::new(metadata, data),
+                            );
+                        });
                     }
                 }
                 let deadline = self.arm(stream, request.timeout);
@@ -838,6 +832,40 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         }
     }
 
+    fn enqueue_with_fds(
+        &mut self,
+        stream: u32,
+        mut metadata: Box<RequestRpcMetadata>,
+        fds: Arc<Vec<Fd>>,
+        encode: impl FnOnce(&mut FrameQueue, Bytes) + Send + 'static,
+    ) {
+        let binary = self.config.metadata_binary;
+        let count = i32::try_from(fds.len()).unwrap_or(i32::MAX);
+        self.write.queue().push_with_fds(stream, fds, move |seq| {
+            metadata.fdMetadata = Some(Box::new(FdMetadata {
+                fdSeqNum: Some(seq),
+                numFds: Some(count),
+                ..Default::default()
+            }));
+            frame::contiguous(|out| encode(out, metadata::encode(&metadata, binary)))
+        });
+    }
+
+    fn refuse(&mut self, stream: u32, error: io::Error) {
+        let Some(request) = self.in_flight.remove(&stream) else {
+            return;
+        };
+        let error = ThriftError::Transport(TransportError::FdsRefused(Arc::new(error)));
+        match request.outcome {
+            Outcome::Unary(reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Outcome::Stream(mut state) => state.fail(error),
+            Outcome::Sink(mut state) => state.fail(error),
+            Outcome::Bidi(mut state) => state.fail(error),
+        }
+    }
+
     fn on_cancel(&mut self, stream: u32) {
         let Some(request) = self.in_flight.get_mut(&stream) else {
             return;
@@ -982,14 +1010,18 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
 
             if self.failed_write.is_none() {
                 match self.write.poll_write(&mut self.stream, cx) {
-                    Poll::Ready(Ok(wrote)) => progress |= wrote,
+                    Poll::Ready(Ok(Wrote::Bytes)) => progress = true,
+                    Poll::Ready(Ok(Wrote::Refused { tag, error })) => {
+                        self.refuse(tag, error);
+                        progress = true;
+                    }
                     Poll::Ready(Err(error)) => {
                         self.failed_write = Some(FailedWrite::new(CloseCause::Socket {
                             op: SocketOp::Write,
                             error: socket_error(error),
                         }));
                     }
-                    Poll::Pending => {}
+                    Poll::Ready(Ok(Wrote::Nothing)) | Poll::Pending => {}
                 }
             }
 
@@ -2122,15 +2154,19 @@ mod tests {
             _context: &mut std::task::Context<'_>,
             _buffer: &[u8],
             _fds: &Arc<Vec<crate::fds::Fd>>,
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            std::task::Poll::Ready(Err(std::io::Error::new(
+        ) -> std::task::Poll<Result<usize, crate::io::FdsNotSent>> {
+            std::task::Poll::Ready(Err(crate::io::FdsNotSent::Refused(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "test stream has no descriptor transport",
-            )))
+            ))))
+        }
+        fn passes_fds(&self) -> bool {
+            false
         }
         fn claim_fd_seq(&mut self, _count: usize) -> Option<i64> {
             None
         }
+        fn unclaim_fd_seq(&mut self, _seq: i64) {}
         fn take_received_fds(
             &mut self,
             _count: usize,
@@ -2138,6 +2174,244 @@ mod tests {
         ) -> Result<Vec<crate::fds::Fd>, String> {
             Err("test stream has no descriptors".into())
         }
+    }
+
+    #[cfg(unix)]
+    struct Peer {
+        socket: tokio::net::UnixStream,
+        read: BytesMut,
+        batches: std::collections::VecDeque<Vec<Fd>>,
+    }
+
+    #[cfg(unix)]
+    struct Request {
+        stream: u32,
+        metadata: RequestRpcMetadata,
+        fds: Vec<Fd>,
+    }
+
+    #[cfg(unix)]
+    impl Peer {
+        async fn frame(&mut self) -> (frame::FrameView, BytesMut) {
+            use std::os::fd::AsRawFd;
+
+            loop {
+                if let Some(len) = frame::peek_frame_len(&self.read)
+                    && self.read.len() >= frame::LENGTH_PREFIX_LEN + len
+                {
+                    let mut body = self.read.split_to(frame::LENGTH_PREFIX_LEN + len);
+                    body.advance(frame::LENGTH_PREFIX_LEN);
+                    let view = frame::parse(&body).expect("the client writes frames");
+                    return (view, body);
+                }
+                self.socket.readable().await.expect("the socket polls");
+                let mut buf = vec![0u8; READ_CHUNK];
+                // SAFETY: `buf` is initialized, so viewing it as possibly
+                // uninitialized hides nothing `recv_with_fds` could rely on.
+                let uninit = unsafe {
+                    &mut *(std::ptr::from_mut(&mut buf[..]) as *mut [std::mem::MaybeUninit<u8>])
+                };
+                let raw = self.socket.as_raw_fd();
+                match self.socket.try_io(tokio::io::Interest::READABLE, || {
+                    crate::fds::recv_with_fds(raw, uninit, crate::fds::Control::new().as_mut())
+                }) {
+                    Ok((0, _)) => panic!("the client hung up"),
+                    Ok((read, fds)) => {
+                        self.read.extend_from_slice(&buf[..read]);
+                        if !fds.is_empty() {
+                            self.batches.push_back(fds);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => panic!("the peer's read failed: {error}"),
+                }
+            }
+        }
+
+        async fn request(&mut self) -> Request {
+            loop {
+                let (view, body) = self.frame().await;
+                if view.frame_type == FrameType::Setup {
+                    continue;
+                }
+                let metadata: RequestRpcMetadata = metadata::decode(
+                    Bytes::copy_from_slice(&body[view.metadata_start..view.metadata_end]),
+                    false,
+                )
+                .expect("the request's metadata");
+                let fds = match metadata.fdMetadata.as_ref().and_then(|fds| fds.numFds) {
+                    Some(count) if count > 0 => {
+                        self.batches.pop_front().expect("the request's descriptors")
+                    }
+                    _ => Vec::new(),
+                };
+                return Request {
+                    stream: view.stream.0,
+                    metadata,
+                    fds,
+                };
+            }
+        }
+
+        async fn reply(&mut self, stream: u32, fds: &[Fd], fd_metadata: Option<FdMetadata>) {
+            use std::os::fd::AsFd;
+            use std::os::fd::AsRawFd;
+
+            use tokio::io::AsyncWriteExt;
+
+            let metadata = metadata::encode(
+                &ResponseRpcMetadata {
+                    fdMetadata: fd_metadata.map(Box::new),
+                    ..Default::default()
+                },
+                false,
+            );
+            let reply = frame::contiguous(|out| {
+                frame::encode_sink_payload(
+                    out,
+                    StreamId(stream),
+                    true,
+                    Payload::new(metadata, Bytes::from_static(&[0])),
+                );
+            });
+            if fds.is_empty() {
+                self.socket.write_all(&reply).await.expect("the reply");
+                return;
+            }
+            let borrowed: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
+            let raw = self.socket.as_raw_fd();
+            loop {
+                self.socket.writable().await.expect("the socket polls");
+                match self.socket.try_io(tokio::io::Interest::WRITABLE, || {
+                    crate::fds::send_with_fds(raw, &reply, &borrowed)
+                }) {
+                    Ok(written) => {
+                        assert_eq!(written, reply.len(), "the reply goes in one write");
+                        return;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => panic!("the reply's descriptors: {error}"),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn unix_driver() -> (mpsc::UnboundedSender<Command>, Peer) {
+        let (client, server) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let config = Arc::new(ConnectionConfig {
+            remote: Remote::Plaintext(crate::io::Endpoint::Unix("unused".into())),
+            connect_timeout: None,
+            setup_payload: Bytes::new(),
+            metadata_mime: frame::METADATA_MIME_COMPACT,
+            metadata_binary: false,
+            unary_response_limit: None,
+        });
+        let mut driver = Driver::new(
+            crate::io::Stream::Unix(crate::io::FdSocket::new(client)),
+            config,
+            receiver,
+            Arc::new(Advertised::default()),
+            Health::default(),
+        );
+        driver.enqueue_setup();
+        tokio::spawn(driver.run());
+        (
+            commands,
+            Peer {
+                socket: server,
+                read: BytesMut::new(),
+                batches: std::collections::VecDeque::new(),
+            },
+        )
+    }
+
+    #[cfg(unix)]
+    fn call(
+        commands: &mpsc::UnboundedSender<Command>,
+        fds: Vec<Fd>,
+        receive_fds: Option<FdHandle>,
+        timeout: Option<Duration>,
+    ) -> oneshot::Receiver<Result<Bytes, ThriftError>> {
+        let (reply, receiver) = oneshot::channel();
+        let request = RequestRpcMetadata::default();
+        commands
+            .send(Command::Unary(UnaryRequest {
+                metadata: if fds.is_empty() {
+                    RequestMetadata::Encoded(metadata::encode(&request, false))
+                } else {
+                    RequestMetadata::WithFds {
+                        metadata: Box::new(request),
+                        fds: Arc::new(fds),
+                    }
+                },
+                data: Bytes::from_static(&[0]),
+                method_name: "call".to_owned(),
+                protocol: ProtocolID::CompactProtocol,
+                timeout,
+                observe: None,
+                receive_fds,
+                reply,
+            }))
+            .map_err(|_| "the driver stopped")
+            .expect("the driver runs");
+        receiver
+    }
+
+    #[cfg(unix)]
+    fn copies(count: usize) -> Vec<Fd> {
+        use std::os::fd::AsFd;
+
+        let (spare, _) = std::os::unix::net::UnixStream::pair().expect("a spare socket");
+        (0..count)
+            .map(|_| spare.as_fd().try_clone_to_owned().expect("a copy"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_batch_fails_only_its_call_and_gives_back_its_number() {
+        let (commands, mut peer) = unix_driver();
+        let beside = call(&commands, Vec::new(), None, None);
+        let refused = call(
+            &commands,
+            copies(crate::fds::MAX_FDS_RECEIVED + 1),
+            None,
+            None,
+        );
+        let error = refused
+            .await
+            .expect("an answer")
+            .expect_err("more descriptors than the kernel passes at once");
+        assert!(
+            matches!(
+                &error,
+                ThriftError::Transport(TransportError::FdsRefused(refusal))
+                    if refusal.raw_os_error() == Some(libc::EINVAL)
+            ),
+            "{error:?}"
+        );
+
+        let request = peer.request().await;
+        peer.reply(request.stream, &[], None).await;
+        beside
+            .await
+            .expect("an answer")
+            .expect("the call beside the refused one");
+
+        let next = call(&commands, copies(1), None, None);
+        let request = peer.request().await;
+        assert_eq!(
+            request.metadata.fdMetadata.and_then(|fds| fds.fdSeqNum),
+            Some(0),
+            "the refused batch gave its number back"
+        );
+        assert_eq!(request.fds.len(), 1);
+        peer.reply(request.stream, &[], None).await;
+        next.await
+            .expect("an answer")
+            .expect("the next call with descriptors");
     }
 
     #[tokio::test]

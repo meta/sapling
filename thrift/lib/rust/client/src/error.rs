@@ -121,6 +121,8 @@ pub enum TransportError {
         deadline: ChunkDeadline,
         after: Duration,
     },
+    #[error("the kernel refused the call's file descriptors: {0}")]
+    FdsRefused(Arc<io::Error>),
 }
 
 #[derive(Clone, Debug, Error)]
@@ -695,6 +697,7 @@ impl RetryableError for TransportError {
             TransportError::ConnectTimeout { after, .. } => {
                 Retry::MaybeTransient(Transience::ConnectTimeout(*after))
             }
+            TransportError::FdsRefused(_) => Retry::Never,
         }
     }
 }
