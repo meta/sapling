@@ -12,7 +12,7 @@ anyhow = "1.0.105"
 blobstore = { version = "0.1.0", path = ".." }
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

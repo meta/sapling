@@ -19,7 +19,7 @@ thiserror = "2.0.21"
 [dev-dependencies]
 maplit = "1.0"
 mercurial_types-mocks = { version = "0.1.0", path = "../../mercurial/types/mocks" }
-tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 
 [lints]
 workspace = true

@@ -12,7 +12,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 pin-project = "1.2.0"
 
 [dev-dependencies]
-tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 
 [lints]
 workspace = true

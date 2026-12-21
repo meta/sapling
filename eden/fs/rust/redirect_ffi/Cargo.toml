@@ -12,4 +12,4 @@ anyhow = "1.0.105"
 cxx = "1.0.194"
 cxxerror = { version = "0.1.0", path = "../../../scm/lib/edenfs_ffi/cxxerror" }
 edenfs-client = { version = "0.1.0", path = "../../cli_rs/edenfs-client" }
-tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }

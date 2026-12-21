@@ -15,7 +15,7 @@ mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.2", features = ["full", "test-util", "tracing"] }
+tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 
 [lints]
 workspace = true
