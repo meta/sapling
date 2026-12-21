@@ -250,6 +250,17 @@ not a client error. Its failed build must not fail the upload.
   >   | sed -E 's/[0-9a-f]{40}/HASH/g'
   child_not_derived: building the augmented manifest for uploaded tree HASH: tree HASH contains dir (HASH), which is neither built in this batch nor already derived
 
+The failed batch contained the root, not the missing child it referenced.
+  $ ROOT_MFID_5=$(sl log -r . -T '{manifest}')
+  $ tail -n +$((BEFORE + 1)) "$SCUBA" \
+  >   | jq -r --arg root "$ROOT_MFID_5" '
+  >       select(.normal.log_tag == "Failed to build augmented Hg manifests at tree upload")
+  >       | [.normal.failed_batch_complete, .int.failed_batch_tree_count,
+  >          (.normvector.failed_batch_tree_ids == [$root]),
+  >          (.normal.missing_child_tree_id == (.normal.msg | capture("[(](?<id>[0-9a-f]{40})[)]").id))]
+  >       | join(" ")'
+  true 1 true true
+
 The request row carries the build's tree count and a nonzero build time, failed
 build included.
   $ tail -n +$((BEFORE + 1)) "$SCUBA" \
@@ -597,3 +608,31 @@ file changes of each commit's bonsai are printed.
   twelfth stack merge:
   REMOVED: twelve/b
   ADDED/MODIFIED: twelve/dir/a 8b7339de93cae7a6e5da1f294e49d44895d9c855bce3ac686bf9cfeb6b6e2c17
+
+At stage 1 a failed build still returns tokens. Send a tree without its child,
+then a parent of that tree in the same command. Only the second missing child
+was sent. The first request also has a null root, excluded from the build.
+  $ merge_just_knobs <<EOF
+  > {"ints": {"scm/mononoke:hgmanifest_retirement_stage": 1}, "bools": {"scm/mononoke:build_augmented_manifests_at_tree_upload": true}}
+  > EOF
+  $ force_update_configerator
+  $ BEFORE=$(scuba_rows)
+  $ sl debugshell -c '
+  > import hashlib
+  > null = bytes(20)
+  > def tree(child):
+  >     data = b"dir\0" + child.hex().encode() + b"t\n"
+  >     return (hashlib.sha1(null + null + data).digest(), null, null, data)
+  > child = tree(b"x" * 20)
+  > for batch in [[child, (null, null, null, b"")], [tree(child[0])]]:
+  >     tokens, _ = repo.edenapi.uploadtrees(batch)
+  >     assert len(list(tokens)) == len(batch)
+  > '
+  $ tail -n +$((BEFORE + 1)) "$SCUBA" | jq -rs '
+  >   map(select(.normal.log_tag == "Failed to build augmented Hg manifests at tree upload"))
+  >   | .[0] as $first | .[1] as $second
+  >   | [length, $first.normal.failed_batch_complete, $second.normal.failed_batch_complete,
+  >      ($first.normvector.failed_batch_tree_ids | index($first.normal.missing_child_tree_id) == null),
+  >      ($first.normvector.failed_batch_tree_ids == [$second.normal.missing_child_tree_id])]
+  >   | join(" ")'
+  2 false true true true

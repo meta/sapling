@@ -81,6 +81,7 @@ use rate_limiting::Metric;
 use rate_limiting::Scope;
 use repo_blobstore::RepoBlobstoreRef;
 use repo_identity::RepoIdentityRef;
+use scuba_ext::MononokeScubaSampleBuilder;
 use serde::Deserialize;
 use stats::define_stats;
 use stats::prelude::DynamicHistogram;
@@ -709,12 +710,37 @@ fn record_augmented_manifest_outcomes(built: &[UploadTreeAugmented]) {
     STATS::upload_augmented_manifests_skipped_no_acl_work.add_value(no_acl_work as i64);
 }
 
+/// A missing child can be matched to an earlier failed build in the same
+/// command. Completeness is only for this request, not for the command.
+fn add_failed_batch(
+    scuba: &mut MononokeScubaSampleBuilder,
+    batch: &HashSet<HgNodeHash>,
+    complete_batch: bool,
+) {
+    // Sapling sends up to 1,000 trees per request. Bound the diagnostic even
+    // for larger requests, without logging paths or unverified input.
+    const MAX_IDS: usize = 1000;
+    let ids: Vec<_> = batch
+        .iter()
+        .take(MAX_IDS)
+        .map(ToString::to_string)
+        .collect();
+    scuba
+        .add(
+            "failed_batch_complete",
+            complete_batch && ids.len() == batch.len(),
+        )
+        .add("failed_batch_tree_count", batch.len())
+        .add("failed_batch_tree_ids", ids);
+}
+
 /// Build augmented manifests for the trees one request uploads, counting and
 /// logging the outcome, and return the build's error with its label.
 async fn build_and_record_augmented_manifests<R: MononokeRepo>(
     repo: &HgRepoContext<R>,
     trees: Vec<HgManifestEnvelope>,
     batch_len: usize,
+    had_null_trees: bool,
     stage: HgManifestRetirementStage,
 ) -> Result<(), (BuildFailureKind, Error)> {
     // A tree that failed verification is dropped here, so a parent still in
@@ -774,9 +800,14 @@ async fn build_and_record_augmented_manifests<R: MononokeRepo>(
                 }
                 BuildFailureKind::Server => STATS::upload_augmented_manifests_failed.add_value(1),
             }
-            repo.ctx()
-                .scuba()
-                .clone()
+            let mut scuba = repo.ctx().scuba().clone();
+            // Null roots bypass verification. They do not affect classification,
+            // but their IDs are absent from the diagnostic.
+            add_failed_batch(&mut scuba, &batch, complete_batch && !had_null_trees);
+            if let Some(UploadTreeBuildError::MissingChild { child, .. }) = missing_child(&err) {
+                scuba.add("missing_child_tree_id", child.to_string());
+            }
+            scuba
                 .add("repo", repo.repo().repo_identity().name())
                 .add("failure_kind", failure_kind.as_str())
                 .log_with_msg(
@@ -835,6 +866,7 @@ async fn upload_trees<R: MononokeRepo>(
     } else {
         batch.extract_if(.., |item| is_null_tree(item)).collect()
     };
+    let had_null_trees = !null_trees.is_empty();
     let null_tokens = stream::iter(
         null_trees
             .into_iter()
@@ -900,7 +932,9 @@ async fn upload_trees<R: MononokeRepo>(
     // rests on the error the build reports; any other problem in the same
     // batch shows up on that retry, once the draft is derived.
     if !stage.writes_hg_manifests() {
-        match build_and_record_augmented_manifests(&repo, trees, batch_len, stage).await {
+        match build_and_record_augmented_manifests(&repo, trees, batch_len, had_null_trees, stage)
+            .await
+        {
             Ok(()) | Err((BuildFailureKind::ChildNotDerived, _)) => {}
             Err((_, err)) => return Err(HttpError::e500(err).into()),
         }
@@ -912,7 +946,9 @@ async fn upload_trees<R: MononokeRepo>(
     let build = stream::once(async move {
         // Counted and logged; the trees' Hg copies are what commit upload
         // reads.
-        let _ = build_and_record_augmented_manifests(&repo, trees, batch_len, stage).await;
+        let _ =
+            build_and_record_augmented_manifests(&repo, trees, batch_len, had_null_trees, stage)
+                .await;
         None::<Result<UploadTreeResponse, Error>>
     })
     .filter_map(future::ready);
@@ -1697,6 +1733,25 @@ mod tests {
             "at stage 2 a tree that does not match its id fails the request as invalid"
         );
         Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_failed_batch_incomplete() {
+        let mut row = MononokeScubaSampleBuilder::with_discard();
+        let ids = (0..1001)
+            .map(|i| HgNodeHash::from(tree_request(&i.to_string(), None).entry.node_id))
+            .collect();
+        add_failed_batch(&mut row, &ids, true);
+        assert_eq!(row.get("failed_batch_complete"), Some(&false.into()));
+        assert_eq!(row.get("failed_batch_tree_count"), Some(&1001_i64.into()));
+        assert!(matches!(
+            row.get("failed_batch_tree_ids"),
+            Some(scuba_ext::ScubaValue::NormVector(logged)) if logged.len() == 1000
+        ));
+
+        let mut row = MononokeScubaSampleBuilder::with_discard();
+        add_failed_batch(&mut row, &HashSet::from([NULL_HASH]), false);
+        assert_eq!(row.get("failed_batch_complete"), Some(&false.into()));
     }
 
     #[mononoke::fbinit_test]
