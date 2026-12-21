@@ -367,7 +367,7 @@ impl fmt::Display for Http2Initiator {
 #[derive(Clone, Debug, Error)]
 #[non_exhaustive]
 pub enum SecurityError {
-    #[error("could not load TLS credentials from {path}: {source}")]
+    #[error("could not load TLS credentials from {path}")]
     NoCredentials {
         path: String,
         #[source]
@@ -384,7 +384,7 @@ pub enum SecurityError {
     },
     /// The peer's identity failed additional verification in
     /// [`verify_peer`](crate::PeerIdentityReader::verify_peer)
-    #[error("TLS peer verification with {endpoint} failed: {source}")]
+    #[error("TLS peer verification with {endpoint} failed")]
     PeerVerification {
         endpoint: Endpoint,
         #[source]
