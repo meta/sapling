@@ -210,14 +210,22 @@ class WalTest(testcase.HgRepoTestMixin, testcase.EdenRepoTest):
         the good prefix.
         """
         test_dir, dir_inode = self._materialize_subdir("torn_test")
-        for i in range(5):
-            (test_dir / f"good_{i}").write_text("ok")
+        wal_path = _wal_path_for(self.overlay.overlay_dir, dir_inode)
+        expected = []
+        for i in range(20):
+            name = f"good_{i}"
+            (test_dir / name).write_text("ok")
+            expected.append(name)
+            # Any append may compact the WAL. Stop with a pending entry.
+            if len(expected) >= 5 and wal_path.exists():
+                break
+        else:
+            self.fail(f"could not seed a pending WAL at {wal_path}")
 
         # Shutdown gracefully so the daemon's in-memory state is flushed
         # to disk but the WAL is left intact (no compact-on-shutdown).
         self.eden.shutdown()
 
-        wal_path = _wal_path_for(self.overlay.overlay_dir, dir_inode)
         self.assertTrue(wal_path.exists(), f"expected WAL on disk at {wal_path}")
         # Append an entryLen of 1MB with no payload — a clear torn write.
         with wal_path.open("ab") as f:
@@ -227,8 +235,9 @@ class WalTest(testcase.HgRepoTestMixin, testcase.EdenRepoTest):
         self._wait_for_mount_running()
 
         listed = sorted(p.name for p in test_dir.iterdir())
-        expected = sorted(f"good_{i}" for i in range(5))
-        self.assertEqual(expected, listed, "torn tail must not drop good prefix")
+        self.assertEqual(
+            sorted(expected), listed, "torn tail must not drop good prefix"
+        )
 
     def test_fsck_replays_orphan_wal(self) -> None:
         """`eden fsck` replays WAL entries before the orphan scan so
