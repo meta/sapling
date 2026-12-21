@@ -401,9 +401,12 @@ impl rustls::client::ResolvesClientCert for ObservingResolver {
     fn resolve(
         &self,
         _root_hint_subjects: &[&[u8]],
-        _sigschemes: &[rustls::SignatureScheme],
+        sigschemes: &[rustls::SignatureScheme],
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-        let sent = self.certified.is_some();
+        let sent = self
+            .certified
+            .as_ref()
+            .is_some_and(|certified| certified.key.choose_scheme(sigschemes).is_some());
         if let Some(asked) = &self.asked {
             let _ = asked.set(if sent {
                 ClientAuth::Sent
