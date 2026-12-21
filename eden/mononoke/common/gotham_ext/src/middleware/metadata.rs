@@ -47,6 +47,11 @@ const FETCH_FROM_CAS_ATTEMPTED_HEADER: &str = "X-Fetch-From-CAS-Attempted";
 pub struct MetadataState(Metadata);
 
 impl MetadataState {
+    #[cfg(test)]
+    pub(crate) fn new(metadata: Metadata) -> Self {
+        Self(metadata)
+    }
+
     pub fn metadata(&self) -> &Metadata {
         &self.0
     }

@@ -8,6 +8,7 @@
 use std::sync::OnceLock;
 
 use fbinit::FacebookInit;
+use permission_checker::MononokeIdentitySet;
 use trace_context::ObservabilityFlags;
 use trace_context::TraceContext;
 use trace_context::TraceContextStore;
@@ -15,6 +16,7 @@ use trace_objects::Block;
 use trace_objects::BlockProperties;
 use trace_objects::Properties;
 use trace_objects::Timestamp;
+use tracer::IncomingRequestProperties;
 use tracer::ManagedTraceScopeGuard;
 use tracer::SampleValue;
 use tracer::TraceStartParams;
@@ -135,16 +137,41 @@ impl Drop for RequestBlockEnd {
 }
 
 /// Continue an inbound Artillery trace from the `propagated-artillery-trace-ids`
-/// HTTP header, if present. Returned guard MUST be held for the duration of the request.
+/// HTTP header, if present. `caller_identities` are logged on the service block
+/// the continuation creates; pass `None` to log none. Returned guard MUST
+/// be held for the duration of the request.
 pub fn continue_trace_from_context(
     fb: FacebookInit,
     context_bytes: &[u8],
+    caller_identities: Option<&MononokeIdentitySet>,
 ) -> Option<ArtilleryTraceGuard> {
     let ctx = deserialize_artillery_propagated_context(context_bytes)?;
-    tracer(fb)
-        .continue_managed_trace(&ctx)
+    let tracer = tracer(fb);
+    let continuation = match caller_identities.filter(|ids| !ids.is_empty()) {
+        Some(ids) => {
+            let props =
+                IncomingRequestProperties::new().with_caller_identities(caller_identity_uris(ids));
+            tracer.continue_managed_trace_with_properties(&ctx, &props)
+        }
+        None => tracer.continue_managed_trace(&ctx),
+    };
+    continuation
         .ok()
         .map(|trace| ArtilleryTraceGuard::new(fb, trace))
+}
+
+/// Serialize each identity to a `mid://` URI with all its attributes.
+///
+/// `loggingKey` is deliberately not used: it is the URI the identity was parsed
+/// from, so it misses attributes `merge_identity_sets` adds later, such as an
+/// `agent.id` carried by the TLS certificate but not by the CAT.
+fn caller_identity_uris(identities: &MononokeIdentitySet) -> Vec<String> {
+    identities
+        .iter()
+        .filter_map(|identity| {
+            authenticated_identity_serializer::serialize(identity.inner().clone()).ok()
+        })
+        .collect()
 }
 
 /// Start a fresh Artillery trace for a request that arrived without inbound
@@ -232,3 +259,53 @@ pub fn current_originating_trace_id() -> Option<String> {
 // `#[cfg(fbcode_build)]`, so a test placed here does not exist in every build
 // configuration, and its test-only deps read as unused in the ones where the
 // module is compiled out.
+
+#[cfg(test)]
+mod tests {
+    use mononoke_macros::mononoke;
+    use permission_checker::MononokeIdentity;
+    use permission_checker::merge_identity_sets;
+
+    use super::*;
+
+    fn identity(uri: &str) -> MononokeIdentity {
+        MononokeIdentity::from(
+            authenticated_identity_serializer::deserialize(uri)
+                .expect("test identities are valid mid:// URIs"),
+        )
+    }
+
+    #[mononoke::test]
+    fn uris_keep_the_agent_attribute() {
+        let uri = "mid://PROD/USER/alice?agent.id=AGENT%3atest_agent";
+
+        assert_eq!(
+            caller_identity_uris(&MononokeIdentitySet::from([identity(uri)])),
+            [uri]
+        );
+    }
+
+    #[mononoke::test]
+    fn uris_include_attributes_merged_from_another_credential() {
+        let from_cat = MononokeIdentitySet::from([identity("mid://PROD/USER/alice")]);
+        let from_cert = MononokeIdentitySet::from([identity(
+            "mid://PROD/USER/alice?agent.id=AGENT%3atest_agent",
+        )]);
+
+        assert_eq!(
+            caller_identity_uris(&merge_identity_sets(from_cat, from_cert)),
+            ["mid://PROD/USER/alice?agent.id=AGENT%3atest_agent"],
+            "the CAT identity's own URI has no agent.id; the merged identity does"
+        );
+    }
+
+    #[mononoke::test]
+    fn identities_without_attributes_still_serialize() {
+        let legacy = MononokeIdentity::from_legacy_type_data("SERVICE", "scm_service");
+
+        assert_eq!(
+            caller_identity_uris(&MononokeIdentitySet::from([legacy])),
+            ["mid://PROD/SERVICE/scm_service"]
+        );
+    }
+}

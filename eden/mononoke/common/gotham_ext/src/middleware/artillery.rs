@@ -31,9 +31,11 @@ use http::Response;
 use http::Uri;
 use http_body::Frame;
 use http_body::SizeHint;
+use permission_checker::MononokeIdentitySet;
 use pin_project::pin_project;
 
 use crate::handler::ClientRequestPath;
+use crate::middleware::MetadataState;
 use crate::middleware::Middleware;
 
 /// Inbound HTTP header carrying a base64(compact-thrift) `ArtilleryPropagatedContext`.
@@ -67,6 +69,16 @@ fn request_block_covers_response() -> bool {
 /// Operation name for traces rooted here rather than continued. Distinct by
 /// design: it marks requests that arrived with no inbound context.
 const ROOT_OPERATION_NAME: &str = "mononoke_http_request_root";
+
+/// Per-job (`TW_JOB_NAME` switch) killswitch for logging the caller's
+/// identities on the continued service block.
+fn attach_caller_identities_enabled() -> bool {
+    justknobs::eval(
+        "scm/artillery:attach_http_caller_identities",
+        None,
+        tw_job_name(),
+    )
+}
 
 #[derive(StateData)]
 pub(crate) struct ArtilleryTracingEnabled(pub(crate) bool);
@@ -137,6 +149,16 @@ fn drop_at_body_end<T: Send + 'static>(response: &mut Response<Body>, value: T) 
     });
 }
 
+/// The identities to log on the continued service block. `MetadataMiddleware`
+/// runs earlier in every server's chain and leaves the authenticated identities
+/// (mTLS or proxy-forwarded, merged with CATs) in state.
+fn caller_identities(state: &State, attach: bool) -> Option<&MononokeIdentitySet> {
+    if !attach {
+        return None;
+    }
+    MetadataState::try_borrow_from(state).map(|metadata| metadata.metadata().identities())
+}
+
 /// Middleware that continues an inbound Artillery trace, and — when
 /// `scm/artillery:root_trace_when_absent` is on — roots a fresh one for
 /// requests that arrive without inbound context.
@@ -151,8 +173,12 @@ impl ArtilleryMiddleware {
 
     /// Continue the inbound trace from the decoded header. `None` means it held
     /// no usable context, so the caller roots instead.
-    fn continued_trace(&self, context_bytes: &[u8]) -> Option<ArtilleryTraceGuard> {
-        let guard = continue_trace_from_context(self.fb, context_bytes);
+    fn continued_trace(
+        &self,
+        context_bytes: &[u8],
+        caller_identities: Option<&MononokeIdentitySet>,
+    ) -> Option<ArtilleryTraceGuard> {
+        let guard = continue_trace_from_context(self.fb, context_bytes, caller_identities);
         if guard.is_none() {
             tracing::warn!("Artillery: APC header decoded but trace continuation failed");
         }
@@ -186,9 +212,10 @@ impl Middleware for ArtilleryMiddleware {
         // also bypasses the policy, so an inbound trace is continued whatever
         // the policy says about rooting.
         let root_endpoint = ArtilleryRootEndpoint::try_borrow_from(state).and_then(|e| e.0);
-        let continued = context_bytes
-            .as_deref()
-            .and_then(|bytes| self.continued_trace(bytes));
+        let continued = context_bytes.as_deref().and_then(|bytes| {
+            let identities = caller_identities(state, attach_caller_identities_enabled());
+            self.continued_trace(bytes, identities)
+        });
         let end_with_body = continued.is_some() && request_block_covers_response();
         if end_with_body
             && let Some(guard) = &continued
@@ -326,6 +353,10 @@ mod tests {
             (
                 "scm/artillery:request_block_covers_response".to_owned(),
                 KnobVal::Bool(covers),
+            ),
+            (
+                "scm/artillery:attach_http_caller_identities".to_owned(),
+                KnobVal::Bool(false),
             ),
         ]))
     }
@@ -500,5 +531,55 @@ mod body_end_tests {
             dropped.load(Ordering::SeqCst),
             "a body dropped before its end still drops the value"
         );
+    }
+}
+
+#[cfg(test)]
+mod caller_identity_tests {
+    use gotham::helpers::http::Body;
+    use http::Request;
+    use metadata::Metadata;
+    use mononoke_macros::mononoke;
+    use permission_checker::MononokeIdentity;
+
+    use super::*;
+
+    fn state_with(identities: MononokeIdentitySet) -> State {
+        let mut state = State::from_request(
+            Request::new(Body::default()),
+            "127.0.0.1:0".parse().expect("valid socket address"),
+        );
+        state.put(MetadataState::new(
+            Metadata::default().set_identities(identities),
+        ));
+        state
+    }
+
+    #[mononoke::test]
+    fn attaches_the_identities_metadata_middleware_left_in_state() {
+        let identities =
+            MononokeIdentitySet::from([MononokeIdentity::from_legacy_type_data("USER", "alice")]);
+        let state = state_with(identities.clone());
+
+        assert_eq!(caller_identities(&state, true), Some(&identities));
+    }
+
+    #[mononoke::test]
+    fn attaches_nothing_when_the_knob_is_off() {
+        let state = state_with(MononokeIdentitySet::from([
+            MononokeIdentity::from_legacy_type_data("USER", "alice"),
+        ]));
+
+        assert_eq!(caller_identities(&state, false), None);
+    }
+
+    #[mononoke::test]
+    fn attaches_nothing_without_metadata() {
+        let state = State::from_request(
+            Request::new(Body::default()),
+            "127.0.0.1:0".parse().expect("valid socket address"),
+        );
+
+        assert_eq!(caller_identities(&state, true), None);
     }
 }

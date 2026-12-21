@@ -6,6 +6,7 @@
  */
 
 use fbinit::FacebookInit;
+use permission_checker::MononokeIdentitySet;
 use tracing::Subscriber;
 use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
@@ -36,6 +37,7 @@ where
 pub fn continue_trace_from_context(
     _fb: FacebookInit,
     _context_bytes: &[u8],
+    _caller_identities: Option<&MononokeIdentitySet>,
 ) -> Option<ArtilleryTraceGuard> {
     None
 }
@@ -58,4 +60,20 @@ pub fn current_trace_id() -> Option<String> {
 
 pub fn current_originating_trace_id() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use mononoke_macros::mononoke;
+    use permission_checker::MononokeIdentity;
+
+    use super::*;
+
+    #[mononoke::fbinit_test]
+    fn continues_nothing_even_with_caller_identities(fb: FacebookInit) {
+        let identities =
+            MononokeIdentitySet::from([MononokeIdentity::from_legacy_type_data("USER", "alice")]);
+
+        assert!(continue_trace_from_context(fb, b"any context", Some(&identities)).is_none());
+    }
 }
