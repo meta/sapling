@@ -37,14 +37,12 @@ use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use rpc_metadata::RequestRpcMetadata;
+use rpc_metadata::InteractionCreate;
 use rpc_metadata::RpcKind;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use crate::compress;
 use crate::compress::CompressionConfig;
-use crate::compress::Negotiated;
 use crate::envelope;
 use crate::error::CloseCause;
 use crate::error::CodingError;
@@ -69,15 +67,13 @@ use crate::rocket::connection::BidiRequest;
 use crate::rocket::connection::Command;
 use crate::rocket::connection::Connection;
 use crate::rocket::connection::NEVER_CALLED_SINK;
-use crate::rocket::connection::RequestMetadata;
 use crate::rocket::connection::SinkFinal;
 use crate::rocket::connection::SinkOpened;
 use crate::rocket::connection::SinkRequest;
 use crate::rocket::connection::StreamOpened;
 use crate::rocket::connection::StreamRequest;
 use crate::rocket::connection::UnaryRequest;
-use crate::rocket::metadata;
-use crate::rocket::metadata::RequestSpec;
+use crate::rocket::metadata::Request;
 use crate::rpc_options::RpcOptions;
 use crate::stream::ChunkStream;
 use crate::stream::Replenish;
@@ -166,16 +162,6 @@ pub(crate) struct ChannelInner {
     pub(crate) compression: Option<CompressionConfig>,
     pub(crate) defaults: RpcOptions,
     pub(crate) interaction: Option<Interaction>,
-}
-
-/// Compress the arguments, once the metadata that announces it has been built.
-/// The checksum in there covers the payload before compression, see
-/// (`ChecksumPayloadSerializerStrategy.h:104-108`).
-fn compress_data(compression: Option<&Negotiated>, data: Bytes) -> Result<Bytes, ThriftError> {
-    match compression.and_then(|it| it.algorithm) {
-        Some(algorithm) => compress::compress(algorithm, data),
-        None => Ok(data),
-    }
 }
 
 impl<I> NativeChannel<I> {
@@ -307,6 +293,13 @@ impl ChannelInner {
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
         }
+        // Folded in here rather than read where the request is built, because
+        // the two transports build it in two different places and both are
+        // downstream of this. `HeaderChannel.cpp:68-70` fills the channel's
+        // default in the same way, only when the request set none.
+        if options.compression.is_none() {
+            options.compression.clone_from(&self.compression);
+        }
         options
     }
 
@@ -344,18 +337,13 @@ impl ChannelInner {
         Ok(())
     }
 
-    fn request_metadata(
-        &self,
-        metadata: RequestRpcMetadata,
-        fds: Option<&Arc<Vec<crate::fds::Fd>>>,
-    ) -> RequestMetadata {
-        match fds {
-            None => RequestMetadata::Encoded(metadata::encode(&metadata, self.metadata_binary)),
-            Some(fds) => RequestMetadata::WithFds {
-                metadata: Box::new(metadata),
-                fds: Arc::clone(fds),
-            },
+    fn needs_rocket(&self, call: RocketCall) -> Result<(), ThriftError> {
+        // TODO(kehn): making this a compile-time error would require changing
+        // `fbthrift::Transport` and the generated clients
+        if let Some(transport) = self.peer.lacking() {
+            return Err(CodingError::NeedsRocket { transport, call }.into());
         }
+        Ok(())
     }
 
     fn unary(
@@ -383,14 +371,7 @@ impl ChannelInner {
         options: RpcOptions,
     ) -> Result<oneshot::Receiver<Result<Bytes, ThriftError>>, ThriftError> {
         let parsed = Self::call_envelope(&request)?;
-        let mut options = self.with_defaults(options);
-        // Folded in here rather than read where the request is built, because
-        // the two transports build it in two different places and both are
-        // downstream of this. `HeaderChannel.cpp:68-70` fills the channel's
-        // default in the same way, only when the request set none.
-        if options.compression.is_none() {
-            options.compression.clone_from(&self.compression);
-        }
+        let options = self.with_defaults(options);
 
         let (reply, receiver) = oneshot::channel();
         connection.send(HeaderRequest {
@@ -458,62 +439,60 @@ impl ChannelInner {
         request: &Bytes,
         options: RpcOptions,
     ) -> Result<oneshot::Receiver<Result<Bytes, ThriftError>>, ThriftError> {
-        let parsed = Self::call_envelope(request)?;
-        let mut options = self.with_defaults(options);
-        // Picked before the request is built rather than as it is sent, because
-        // what the peer advertised decides which codec goes out.
-        let connection = self.pick().clone();
-        let data = request.slice(parsed.len..);
-        let compression = self.negotiate(&options, &connection, data.len());
-        let fds = options.fds_to_send.take();
-        let send = move |interaction_id, interaction_create| {
-            let request_metadata = metadata::make_request_metadata(RequestSpec {
-                method_name: &parsed.method_name,
-                protocol: self.protocol,
-                kind: RpcKind::SINGLE_REQUEST_SINGLE_RESPONSE,
-                options: &options,
-                data: &data,
-                default_timeout: self.recv_timeout,
-                interaction_id,
-                interaction_create,
-                compression: compression.clone(),
-            })?;
-
+        let (connection, request) =
+            self.rocket_request(request, options, RpcKind::SINGLE_REQUEST_SINGLE_RESPONSE)?;
+        let send = |interaction_id, interaction_create| {
+            let (metadata, data) = request.build(interaction_id, interaction_create)?;
             let (reply, receiver) = oneshot::channel();
             let command = Command::Unary(UnaryRequest {
-                metadata: self.request_metadata(request_metadata, fds.as_ref()),
-                data: compress_data(compression.as_ref(), data.clone())?,
-                method_name: parsed.method_name.clone(),
+                metadata,
+                data,
+                method_name: request.method_name.clone(),
                 protocol: self.protocol,
-                timeout: options.timeout.or(self.recv_timeout),
-                observe: options.response.clone(),
-                receive_fds: options.receive_fds.clone(),
+                timeout: request.options.timeout.or(self.recv_timeout),
+                observe: request.options.response.clone(),
+                receive_fds: request.options.receive_fds.clone(),
                 reply,
             });
             connection.send(command)?;
             Ok(receiver)
         };
 
+        self.dispatch(send)
+    }
+
+    fn rocket_request(
+        &self,
+        request: &Bytes,
+        options: RpcOptions,
+        kind: RpcKind,
+    ) -> Result<(Connection, Request), ThriftError> {
+        let parsed = Self::call_envelope(request)?;
+        let options = self.with_defaults(options);
+        // Picked before the request is built rather than as it is sent, because
+        // what the peer advertised decides which codec goes out.
+        let connection = self.pick().clone();
+        let server = connection.server_support();
+        Ok((
+            connection,
+            Request {
+                method_name: parsed.method_name,
+                protocol: self.protocol,
+                kind,
+                options,
+                data: request.slice(parsed.len..),
+                default_timeout: self.recv_timeout,
+                server,
+                metadata_binary: self.metadata_binary,
+            },
+        ))
+    }
+
+    fn dispatch<T>(&self, send: impl FnOnce(Option<i64>, Option<InteractionCreate>) -> T) -> T {
         match &self.interaction {
             Some(interaction) => interaction.dispatch(send),
             None => send(None, None),
         }
-    }
-
-    /// The request's own config, or the channel's (`HeaderChannel.cpp:68-70`),
-    /// resolved against what the peer said it can decode.
-    fn negotiate(
-        &self,
-        options: &RpcOptions,
-        connection: &Connection,
-        payload_len: usize,
-    ) -> Option<Negotiated> {
-        let config = options.compression.as_ref().or(self.compression.as_ref())?;
-        Some(compress::negotiate(
-            config,
-            connection.server_support(),
-            payload_len,
-        ))
     }
 
     fn stream(&self, request: &Bytes, options: RpcOptions) -> Result<StreamOpening, ThriftError> {
@@ -524,55 +503,29 @@ impl ChannelInner {
                 .http_stream(&connections[self.index()], request, options)
                 .map(StreamOpening::Http);
         }
-        // TODO(kehn): making this a compile-time error would require changing
-        // `fbthrift::Transport` and the generated clients
-        if let Some(transport) = self.peer.lacking() {
-            return Err(CodingError::NeedsRocket {
-                transport,
-                call: RocketCall::Stream,
-            }
-            .into());
-        }
+        self.needs_rocket(RocketCall::Stream)?;
         self.check_fds(&options)?;
-        let parsed = Self::call_envelope(request)?;
-        let options = self.with_defaults(options);
-
-        let connection = self.pick().clone();
-        let data = request.slice(parsed.len..);
-        let compression = self.negotiate(&options, &connection, data.len());
+        let (connection, request) =
+            self.rocket_request(request, options, RpcKind::SINGLE_REQUEST_STREAMING_RESPONSE)?;
         let send = |interaction_id, interaction_create| {
-            let request_metadata = metadata::make_request_metadata(RequestSpec {
-                method_name: &parsed.method_name,
-                protocol: self.protocol,
-                kind: RpcKind::SINGLE_REQUEST_STREAMING_RESPONSE,
-                options: &options,
-                data: &data,
-                default_timeout: self.recv_timeout,
-                interaction_id,
-                interaction_create,
-                compression: compression.clone(),
-            })?;
-
+            let (metadata, data) = request.build(interaction_id, interaction_create)?;
             let (open, receiver) = oneshot::channel();
             connection.send(Command::Stream(StreamRequest {
-                metadata: self.request_metadata(request_metadata, options.fds_to_send.as_ref()),
-                data: compress_data(compression.as_ref(), data.clone())?,
-                method_name: parsed.method_name.clone(),
+                metadata,
+                data,
+                method_name: request.method_name.clone(),
                 protocol: self.protocol,
-                first_response_timeout: options.timeout.or(self.recv_timeout),
-                chunk_timeout: options.chunk_timeout,
-                first_chunk_timeout: options.first_chunk_timeout,
-                chunk_buffer_size: options.chunk_buffer_size(),
-                observe: options.response.clone(),
+                first_response_timeout: request.options.timeout.or(self.recv_timeout),
+                chunk_timeout: request.options.chunk_timeout,
+                first_chunk_timeout: request.options.first_chunk_timeout,
+                chunk_buffer_size: request.options.chunk_buffer_size(),
+                observe: request.options.response.clone(),
                 open,
             }))?;
             Ok((connection.clone(), receiver))
         };
 
-        let opening: Result<_, ThriftError> = match &self.interaction {
-            Some(interaction) => interaction.dispatch(send),
-            None => send(None, None),
-        };
+        let opening: Result<_, ThriftError> = self.dispatch(send);
         Ok(StreamOpening::Rocket(opening?.into()))
     }
 
@@ -587,54 +540,28 @@ impl ChannelInner {
         ),
         ThriftError,
     > {
-        // TODO(kehn): making this a compile-time error would require changing
-        // `fbthrift::Transport` and the generated clients
-        if let Some(transport) = self.peer.lacking() {
-            return Err(CodingError::NeedsRocket {
-                transport,
-                call: RocketCall::BidirectionalStream,
-            }
-            .into());
-        }
+        self.needs_rocket(RocketCall::BidirectionalStream)?;
         self.check_fds(&options)?;
-        let parsed = Self::call_envelope(request)?;
-        let options = self.with_defaults(options);
-
-        let connection = self.pick().clone();
-        let data = request.slice(parsed.len..);
-        let compression = self.negotiate(&options, &connection, data.len());
+        let (connection, request) =
+            self.rocket_request(request, options, RpcKind::BIDIRECTIONAL_STREAM)?;
         let send = |interaction_id, interaction_create| {
-            let request_metadata = metadata::make_request_metadata(RequestSpec {
-                method_name: &parsed.method_name,
-                protocol: self.protocol,
-                kind: RpcKind::BIDIRECTIONAL_STREAM,
-                options: &options,
-                data: &data,
-                default_timeout: self.recv_timeout,
-                interaction_id,
-                interaction_create,
-                compression: compression.clone(),
-            })?;
-
+            let (metadata, data) = request.build(interaction_id, interaction_create)?;
             let (open, receiver) = oneshot::channel();
             connection.send(Command::Bidi(BidiRequest {
-                metadata: self.request_metadata(request_metadata, options.fds_to_send.as_ref()),
-                data: compress_data(compression.as_ref(), data.clone())?,
-                method_name: parsed.method_name.clone(),
+                metadata,
+                data,
+                method_name: request.method_name.clone(),
                 protocol: self.protocol,
-                first_response_timeout: options.timeout.or(self.recv_timeout),
-                chunk_buffer_size: options.chunk_buffer_size(),
-                compression: compression.clone(),
-                observe: options.response.clone(),
+                first_response_timeout: request.options.timeout.or(self.recv_timeout),
+                chunk_buffer_size: request.options.chunk_buffer_size(),
+                compression: request.compression(),
+                observe: request.options.response.clone(),
                 open,
             }))?;
             Ok((connection.clone(), receiver))
         };
 
-        match &self.interaction {
-            Some(interaction) => interaction.dispatch(send),
-            None => send(None, None),
-        }
+        self.dispatch(send)
     }
 
     fn sink(
@@ -648,53 +575,26 @@ impl ChannelInner {
         ),
         ThriftError,
     > {
-        // TODO(kehn): making this a compile-time error would require changing
-        // `fbthrift::Transport` and the generated clients
-        if let Some(transport) = self.peer.lacking() {
-            return Err(CodingError::NeedsRocket {
-                transport,
-                call: RocketCall::Sink,
-            }
-            .into());
-        }
+        self.needs_rocket(RocketCall::Sink)?;
         self.check_fds(&options)?;
-        let parsed = Self::call_envelope(request)?;
-        let options = self.with_defaults(options);
-
-        let connection = self.pick().clone();
-        let data = request.slice(parsed.len..);
-        let compression = self.negotiate(&options, &connection, data.len());
+        let (connection, request) = self.rocket_request(request, options, RpcKind::SINK)?;
         let send = |interaction_id, interaction_create| {
-            let request_metadata = metadata::make_request_metadata(RequestSpec {
-                method_name: &parsed.method_name,
-                protocol: self.protocol,
-                kind: RpcKind::SINK,
-                options: &options,
-                data: &data,
-                default_timeout: self.recv_timeout,
-                interaction_id,
-                interaction_create,
-                compression: compression.clone(),
-            })?;
-
+            let (metadata, data) = request.build(interaction_id, interaction_create)?;
             let (open, receiver) = oneshot::channel();
             connection.send(Command::Sink(SinkRequest {
-                metadata: self.request_metadata(request_metadata, options.fds_to_send.as_ref()),
-                data: compress_data(compression.as_ref(), data.clone())?,
-                method_name: parsed.method_name.clone(),
+                metadata,
+                data,
+                method_name: request.method_name.clone(),
                 protocol: self.protocol,
-                first_response_timeout: options.timeout.or(self.recv_timeout),
-                compression: compression.clone(),
-                observe: options.response.clone(),
+                first_response_timeout: request.options.timeout.or(self.recv_timeout),
+                compression: request.compression(),
+                observe: request.options.response.clone(),
                 open,
             }))?;
             Ok((connection.clone(), receiver))
         };
 
-        match &self.interaction {
-            Some(interaction) => interaction.dispatch(send),
-            None => send(None, None),
-        }
+        self.dispatch(send)
     }
 }
 
@@ -1184,15 +1084,7 @@ impl<I: 'static, K: ChannelKind<I> + 'static> Transport for NativeChannel<I, K> 
     /// Pinned to one connection because `InteractionCreate.interactionId` is
     /// documented as unique *per-connection*.
     fn create_interaction(&self, name: &'static CStr) -> Result<Self, anyhow::Error> {
-        // TODO(kehn): making this a compile-time error would require changing
-        // `fbthrift::Transport` and the generated clients
-        if let Some(transport) = self.inner.peer.lacking() {
-            return Err(ThriftError::YourCode(CodingError::NeedsRocket {
-                transport,
-                call: RocketCall::Interaction,
-            })
-            .into());
-        }
+        self.inner.needs_rocket(RocketCall::Interaction)?;
         let name = name
             .to_str()
             .map_err(CodingError::InteractionName)

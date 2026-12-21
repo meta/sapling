@@ -52,9 +52,8 @@ use crate::rocket;
 use crate::rocket::connection::Advertised;
 use crate::rocket::connection::Command as RocketCommand;
 use crate::rocket::connection::ConnectionConfig as RocketConfig;
-use crate::rocket::connection::RequestMetadata;
 use crate::rocket::connection::UnaryRequest as RocketUnaryRequest;
-use crate::rocket::metadata::RequestSpec as RocketRequestSpec;
+use crate::rocket::metadata::Request as RocketRequest;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Instant;
@@ -216,31 +215,17 @@ fn forward(
     request: UnaryRequest,
 ) -> bool {
     let timeout = request.timeout();
-    let data = request.payload.slice(request.envelope_len..);
-    let compression = request
-        .options
-        .compression
-        .as_ref()
-        .map(|config| compress::negotiate(config, advertised.load(), data.len()));
-    let built = rocket::metadata::make_request_metadata(RocketRequestSpec {
-        method_name: &request.method_name,
+    let rocket_request = RocketRequest {
+        method_name: request.method_name,
         protocol: request.protocol,
         kind: RpcKind::SINGLE_REQUEST_SINGLE_RESPONSE,
-        options: &request.options,
-        data: &data,
+        options: request.options,
+        data: request.payload.slice(request.envelope_len..),
         default_timeout: request.default_timeout,
-        interaction_id: None,
-        interaction_create: None,
-        compression: compression.clone(),
-    })
-    .and_then(|metadata| {
-        let data = match compression.and_then(|it| it.algorithm) {
-            Some(algorithm) => compress::compress(algorithm, data.clone())?,
-            None => data.clone(),
-        };
-        Ok((metadata, data))
-    });
-    let (metadata, data) = match built {
+        server: advertised.load(),
+        metadata_binary: false,
+    };
+    let (metadata, data) = match rocket_request.build(None, None) {
         Ok(built) => built,
         Err(error) => {
             let _ = request.reply.send(Err(error));
@@ -249,9 +234,9 @@ fn forward(
     };
     commands
         .send(RocketCommand::Unary(RocketUnaryRequest {
-            metadata: RequestMetadata::Encoded(rocket::metadata::encode(&metadata, false)),
+            metadata,
             data,
-            method_name: request.method_name,
+            method_name: rocket_request.method_name,
             protocol: request.protocol,
             timeout,
             observe: request.observe,

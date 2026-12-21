@@ -15,6 +15,7 @@
  */
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use fbthrift::ApplicationException;
@@ -48,9 +49,12 @@ use rpc_metadata::StreamRpcError;
 use rpc_metadata::StreamRpcErrorCode;
 
 use crate::checksum;
+use crate::compress;
 use crate::compress::Negotiated;
+use crate::compress::ServerSupport;
 use crate::error::ThriftError;
 use crate::interface_kind::InterfaceKind;
+use crate::rocket::connection::RequestMetadata;
 use crate::rpc_options::Checksum;
 use crate::rpc_options::Priority;
 use crate::rpc_options::RpcOptions;
@@ -169,6 +173,66 @@ pub(crate) fn make_request_metadata(
     }
 
     Ok(metadata)
+}
+
+pub(crate) struct Request {
+    pub(crate) method_name: String,
+    pub(crate) protocol: ProtocolID,
+    pub(crate) kind: RpcKind,
+    pub(crate) options: RpcOptions,
+    pub(crate) data: Bytes,
+    pub(crate) default_timeout: Option<std::time::Duration>,
+    pub(crate) server: ServerSupport,
+    pub(crate) metadata_binary: bool,
+}
+
+impl Request {
+    /// The request's own config, or the channel's (`HeaderChannel.cpp:68-70`),
+    /// resolved against what the peer said it can decode.
+    pub(crate) fn compression(&self) -> Option<Negotiated> {
+        let config = self.options.compression.as_ref()?;
+        Some(compress::negotiate(config, self.server, self.data.len()))
+    }
+
+    pub(crate) fn build(
+        &self,
+        interaction_id: Option<i64>,
+        interaction_create: Option<InteractionCreate>,
+    ) -> Result<(RequestMetadata, Bytes), ThriftError> {
+        let compression = self.compression();
+        let metadata = make_request_metadata(RequestSpec {
+            method_name: &self.method_name,
+            protocol: self.protocol,
+            kind: self.kind,
+            options: &self.options,
+            data: &self.data,
+            default_timeout: self.default_timeout,
+            interaction_id,
+            interaction_create,
+            compression: compression.clone(),
+        })?;
+        let metadata = match &self.options.fds_to_send {
+            None => RequestMetadata::Encoded(encode(&metadata, self.metadata_binary)),
+            Some(fds) => RequestMetadata::WithFds {
+                metadata: Box::new(metadata),
+                fds: Arc::clone(fds),
+            },
+        };
+        Ok((
+            metadata,
+            compress_data(compression.as_ref(), self.data.clone())?,
+        ))
+    }
+}
+
+/// Compress the arguments, once the metadata that announces it has been built.
+/// The checksum in there covers the payload before compression, see
+/// (`ChecksumPayloadSerializerStrategy.h:104-108`).
+fn compress_data(compression: Option<&Negotiated>, data: Bytes) -> Result<Bytes, ThriftError> {
+    match compression.and_then(|it| it.algorithm) {
+        Some(algorithm) => compress::compress(algorithm, data),
+        None => Ok(data),
+    }
 }
 
 /// What rides with one item on a sink's sending half.
