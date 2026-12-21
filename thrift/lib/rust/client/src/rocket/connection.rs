@@ -2216,11 +2216,14 @@ mod tests {
                     crate::fds::recv_with_fds(raw, uninit, crate::fds::Control::new().as_mut())
                 }) {
                     Ok((0, _)) => panic!("the client hung up"),
-                    Ok((read, fds)) => {
+                    Ok((read, crate::fds::Ancillary::Whole(fds))) => {
                         self.read.extend_from_slice(&buf[..read]);
                         if !fds.is_empty() {
                             self.batches.push_back(fds);
                         }
+                    }
+                    Ok((_, crate::fds::Ancillary::Truncated)) => {
+                        panic!("the peer has room for every descriptor")
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                     Err(error) => panic!("the peer's read failed: {error}"),
@@ -2485,6 +2488,127 @@ mod tests {
             .expect("an answer")
             .expect("the reply after the late one");
         assert_eq!(contents(handle.take()), ["own"]);
+    }
+
+    #[cfg(unix)]
+    fn in_own_process(test: impl std::future::Future<Output = ()>) {
+        const CHILD: &str = "NATIVECLIENT_TEST_IN_OWN_PROCESS";
+
+        if std::env::var_os(CHILD).is_some() {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime")
+                .block_on(test);
+            return;
+        }
+        let name = std::thread::current()
+            .name()
+            .expect("libtest names a test's thread after the test")
+            .to_owned();
+        let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([&name, "--exact"])
+            .env(CHILD, "1")
+            .output()
+            .expect("the test in its own process");
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    fn leave_room_for_two() {
+        use std::os::fd::AsRawFd;
+
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        let last = reader.as_raw_fd().max(writer.as_raw_fd());
+        drop((reader, writer));
+        let limit = libc::rlim_t::try_from(last + 1).expect("descriptors are never negative");
+        let limit = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: `setrlimit` only reads the limit it is given.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[cfg(unix)]
+    fn claims(seq: i64, count: i32) -> FdMetadata {
+        FdMetadata {
+            fdSeqNum: Some(seq),
+            numFds: Some(count),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_truncated_batch_fails_only_the_reply_that_claims_it() {
+        in_own_process(async {
+            let (commands, mut peer) = unix_driver();
+            let (batch, own) = (copies(3), holding("own"));
+            let truncated = call(&commands, Vec::new(), Some(FdHandle::default()), None);
+            let request = peer.request().await;
+            leave_room_for_two();
+            peer.reply(request.stream, &batch, Some(claims(0, 3))).await;
+            let error = truncated
+                .await
+                .expect("an answer")
+                .expect_err("three descriptors where there was room for two");
+            assert!(matches!(error, ThriftError::Protocol(_)), "{error:?}");
+
+            let handle = FdHandle::default();
+            let next = call(&commands, Vec::new(), Some(handle.clone()), None);
+            let request = peer.request().await;
+            peer.reply(request.stream, &[own], Some(claims(3, 1))).await;
+            next.await
+                .expect("an answer")
+                .expect("the reply after the truncated one");
+            assert_eq!(contents(handle.take()), ["own"]);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_truncated_batch_no_reply_claims_closes_the_connection() {
+        in_own_process(async {
+            use tokio::io::AsyncReadExt;
+
+            let (commands, mut peer) = unix_driver();
+            let (batch, next_batch) = (copies(3), copies(1));
+            let late = call(
+                &commands,
+                Vec::new(),
+                Some(FdHandle::default()),
+                Some(Duration::from_millis(50)),
+            );
+            let request = peer.request().await;
+            late.await
+                .expect("an answer")
+                .expect_err("the call times out");
+            leave_room_for_two();
+            peer.reply(request.stream, &batch, Some(claims(0, 3))).await;
+
+            let next = call(&commands, Vec::new(), Some(FdHandle::default()), None);
+            let request = peer.request().await;
+            peer.reply(request.stream, &next_batch, Some(claims(3, 1)))
+                .await;
+            let error = next
+                .await
+                .expect("an answer")
+                .expect_err("nothing says where its batch starts");
+            assert!(matches!(error, ThriftError::Protocol(_)), "{error:?}");
+            let read =
+                tokio::time::timeout(Duration::from_secs(10), peer.socket.read(&mut [0u8; 1]))
+                    .await
+                    .expect("the client closes its end")
+                    .expect("the read");
+            assert_eq!(read, 0);
+        });
     }
 
     #[tokio::test]

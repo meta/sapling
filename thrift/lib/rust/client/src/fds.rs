@@ -179,6 +179,12 @@ impl AsMut<[MaybeUninit<u8>]> for Control {
     }
 }
 
+#[cfg(unix)]
+pub(crate) enum Ancillary {
+    Whole(Vec<OwnedFd>),
+    Truncated,
+}
+
 /// Read into `buf`, collecting any descriptors that arrive with it. The first
 /// element of the returned pair is how many bytes of `buf` the kernel wrote,
 /// and so how many of them are now initialized.
@@ -198,7 +204,7 @@ pub(crate) fn recv_with_fds(
     socket: RawFd,
     buf: &mut [MaybeUninit<u8>],
     control: &mut [MaybeUninit<u8>],
-) -> io::Result<(usize, Vec<OwnedFd>)> {
+) -> io::Result<(usize, Ancillary)> {
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr().cast(),
         iov_len: buf.len(),
@@ -247,16 +253,12 @@ pub(crate) fn recv_with_fds(
         }
     }
     if message.msg_flags & libc::MSG_CTRUNC != 0 {
-        // The kernel dropped whatever did not fit or found no free slot, so
-        // the batch can't be paired with its message. folly fails the read
-        // here, but leaks the descriptors that did arrive, see
-        // `AsyncFdSocket.cpp:335-341`.
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "ancillary data was truncated; some file descriptors were dropped",
-        ));
+        // The kernel dropped whatever did not fit or found no free slot. folly
+        // fails the read here, closing the connection, and leaks the
+        // descriptors that did arrive (`AsyncFdSocket.cpp:335-341`).
+        return Ok((read as usize, Ancillary::Truncated));
     }
-    Ok((read as usize, fds))
+    Ok((read as usize, Ancillary::Whole(fds)))
 }
 
 #[cfg(all(test, unix))]
@@ -270,7 +272,10 @@ mod tests {
 
     fn recv(socket: RawFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
         let uninit = unsafe { &mut *(std::ptr::from_mut(buf) as *mut [MaybeUninit<u8>]) };
-        recv_with_fds(socket, uninit, Control::new().as_mut())
+        match recv_with_fds(socket, uninit, Control::new().as_mut())? {
+            (read, Ancillary::Whole(fds)) => Ok((read, fds)),
+            (_, Ancillary::Truncated) => panic!("room for every descriptor"),
+        }
     }
 
     #[test]
@@ -336,9 +341,11 @@ mod tests {
             *slot = sentinel.as_raw_fd().to_ne_bytes().map(MaybeUninit::new);
         }
         let mut buf = [MaybeUninit::uninit(); 8];
-        let error = recv_with_fds(right.as_raw_fd(), &mut buf, &mut control.0[..room_for_two])
-            .expect_err("room for two of five descriptors");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let (read, ancillary) =
+            recv_with_fds(right.as_raw_fd(), &mut buf, &mut control.0[..room_for_two])
+                .expect("room for two of five descriptors");
+        assert_eq!(read, 1);
+        assert!(matches!(ancillary, Ancillary::Truncated));
 
         for sentinel in &sentinels {
             assert_ne!(

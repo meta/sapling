@@ -89,10 +89,13 @@ type UnixStream = tokio::net::UnixStream;
 type UnixStream = tokio_uds_compat::UnixStream;
 
 #[cfg(unix)]
+const UNPAIRED: &str = "received file descriptors can no longer be paired with their replies";
+
+#[cfg(unix)]
 pub(crate) struct FdSocket {
     socket: tokio::net::UnixStream,
-    received: std::collections::VecDeque<(i64, Vec<crate::fds::Fd>)>,
-    received_seq: i64,
+    received: std::collections::VecDeque<crate::fds::Ancillary>,
+    received_seq: Option<i64>,
     sent_seq: i64,
     /// TLS records taken out of rustls, written before anything it still
     /// holds. They end where the frame carrying `unsent_fds` does, and C++
@@ -108,7 +111,7 @@ impl FdSocket {
         FdSocket {
             socket,
             received: std::collections::VecDeque::new(),
-            received_seq: 0,
+            received_seq: Some(0),
             sent_seq: 0,
             unsent: bytes::Bytes::new(),
             unsent_fds: None,
@@ -177,37 +180,57 @@ impl FdSocket {
         expected_count: usize,
         expected_seq: i64,
     ) -> Result<Vec<crate::fds::Fd>, String> {
+        use crate::fds::Ancillary;
+
+        let Some(mut seq) = self.received_seq else {
+            return Err(UNPAIRED.to_owned());
+        };
         // Drop anything received before this sequence number. No one waited for
         // it, so no one gets it. C++ may have an off-by-one bug here, I haven't
         // investigated `RocketClient.cpp:456-461` too closely.
-        while self
-            .received
-            .front()
-            .is_some_and(|(seq, _)| *seq < expected_seq)
+        while seq < expected_seq
+            && let Some(older) = self.received.pop_front()
         {
-            self.received.pop_front();
+            let Ancillary::Whole(fds) = older else {
+                self.received_seq = None;
+                return Err(format!(
+                    "the file descriptors numbered {seq} were truncated and no reply \
+                     claimed them, so the ones after them can't be numbered"
+                ));
+            };
+            seq = crate::fds::advance_seq(seq, fds.len());
         }
-        let Some((seq, fds)) = self.received.pop_front() else {
-            return Err(format!(
-                "a reply claimed {expected_count} file descriptors with sequence \
-                 number {expected_seq}, but none had arrived"
-            ));
+        self.received_seq = Some(seq);
+        let batch = if seq == expected_seq {
+            self.received.pop_front()
+        } else {
+            None
         };
-        if seq != expected_seq {
-            self.received.push_front((seq, fds));
-            return Err(format!(
-                "a reply claimed {expected_count} file descriptors with sequence \
-                 number {expected_seq}, but the next to arrive are numbered {seq}"
-            ));
-        }
-        if fds.len() != expected_count {
-            return Err(format!(
+        let Some(batch) = batch else {
+            return Err(match self.received.front() {
+                Some(_) => format!(
+                    "a reply claimed {expected_count} file descriptors with sequence \
+                     number {expected_seq}, but the next to arrive are numbered {seq}"
+                ),
+                None => format!(
+                    "a reply claimed {expected_count} file descriptors with sequence \
+                     number {expected_seq}, but none had arrived"
+                ),
+            });
+        };
+        self.received_seq = Some(crate::fds::advance_seq(expected_seq, expected_count));
+        match batch {
+            Ancillary::Whole(fds) if fds.len() == expected_count => Ok(fds),
+            Ancillary::Whole(fds) => Err(format!(
                 "got {} file descriptors with sequence number {seq}, but expected \
                  {expected_count}",
                 fds.len()
-            ));
+            )),
+            Ancillary::Truncated => Err(format!(
+                "the kernel dropped some of the {expected_count} file descriptors \
+                 numbered {expected_seq}"
+            )),
         }
-        Ok(fds)
     }
 }
 
@@ -253,6 +276,9 @@ impl AsyncRead for FdSocket {
         let this = self.get_mut();
         let raw = this.socket.as_raw_fd();
         loop {
+            if this.received_seq.is_none() {
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, UNPAIRED)));
+            }
             std::task::ready!(this.socket.poll_read_ready(cx))?;
             // `try_io` is what clears tokio's readiness on `WouldBlock`; doing
             // the syscall outside it would spin.
@@ -263,17 +289,19 @@ impl AsyncRead for FdSocket {
                 crate::fds::recv_with_fds(raw, unsafe { buf.unfilled_mut() }, control.as_mut())
             });
             match attempt {
-                Ok((read, fds)) => {
-                    if !fds.is_empty() {
-                        let seq = this.received_seq;
-                        this.received_seq = crate::fds::advance_seq(seq, fds.len());
-                        this.received.push_back((seq, fds));
+                Ok((read, ancillary)) => {
+                    if !matches!(&ancillary, crate::fds::Ancillary::Whole(fds) if fds.is_empty()) {
+                        this.received.push_back(ancillary);
                     }
                     // SAFETY: `recvmsg` wrote `read` bytes into the unfilled
                     // region, so exactly that many are now initialized.
                     unsafe { buf.assume_init(read) };
                     buf.advance(read);
                     return Poll::Ready(Ok(()));
+                }
+                #[cfg(target_vendor = "apple")]
+                Err(error) if error.raw_os_error() == Some(libc::EMFILE) => {
+                    this.received.push_back(crate::fds::Ancillary::Truncated);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Poll::Ready(Err(error)),
@@ -942,7 +970,10 @@ mod tests {
                 let (read, fds) = match server.try_io(tokio::io::Interest::READABLE, || {
                     crate::fds::recv_with_fds(server.as_raw_fd(), uninit, control.as_mut())
                 }) {
-                    Ok(received) => received,
+                    Ok((read, crate::fds::Ancillary::Whole(fds))) => (read, fds),
+                    Ok((_, crate::fds::Ancillary::Truncated)) => {
+                        panic!("room for every descriptor")
+                    }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                     Err(error) => panic!("the server's read failed: {error}"),
                 };
