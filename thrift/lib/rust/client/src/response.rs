@@ -22,6 +22,7 @@ use rpc_metadata::ResponseRpcMetadata;
 
 use crate::any_exception::AnyException;
 use crate::compress::Codec;
+use crate::error::ErrorFrame;
 use crate::rocket::metadata::LOAD_HEADERS;
 
 /// Response observation beyond the payload.
@@ -46,6 +47,7 @@ pub struct ResponseObservation {
     framework_metadata: Option<Vec<u8>>,
     compression: Option<Codec>,
     any_exception: Option<AnyException>,
+    error_frame: Option<ErrorFrame>,
 }
 
 impl ResponseObservation {
@@ -93,6 +95,7 @@ impl ResponseObservation {
             // Rocket carries it in the payload, which is only decoded once the
             // reply has been checked. See [`ResponseHandle::record_any_exception`].
             any_exception: None,
+            error_frame: None,
         }
     }
 
@@ -123,6 +126,7 @@ impl ResponseObservation {
             // rather than in a header, and the driver has already undone it by
             // the time a reply reaches here.
             compression: None,
+            error_frame: None,
             headers,
         }
     }
@@ -197,6 +201,13 @@ impl ResponseObservation {
     pub fn any_exception(&self) -> Option<&AnyException> {
         self.any_exception.as_ref()
     }
+
+    /// The rocket ERROR frame we received instead of a response. The call
+    /// itself fails with the middling `TApplicationException` with no code.
+    #[must_use]
+    pub fn error_frame(&self) -> Option<&ErrorFrame> {
+        self.error_frame.as_ref()
+    }
 }
 
 /// Where a reply's file descriptors are left, for a caller that asked for
@@ -257,6 +268,15 @@ impl ResponseHandle {
             && let Some(observation) = held.as_mut()
         {
             observation.any_exception = Some(any_exception);
+        }
+    }
+
+    pub(crate) fn record_error_frame(&self, frame: ErrorFrame) {
+        if let Ok(mut held) = self.0.lock() {
+            *held = Some(ResponseObservation {
+                error_frame: Some(frame),
+                ..ResponseObservation::default()
+            });
         }
     }
 

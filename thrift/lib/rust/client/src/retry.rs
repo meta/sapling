@@ -338,7 +338,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_the_server_meant_is_not_sent_again() {
         let (channel, attempts) = flaky(u32::MAX, || ThriftError::Server {
-            code: "OVERLOAD",
+            code: crate::RocketErrorCode::REJECTED,
             message: "loadshedding".to_owned(),
         });
         call(&channel).await.expect_err("the server refused");

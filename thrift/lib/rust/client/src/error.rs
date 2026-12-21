@@ -20,6 +20,7 @@ use std::str::Utf8Error;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use fbthrift::MessageType;
 #[cfg(feature = "http")]
 use http::header::InvalidHeaderName;
@@ -35,6 +36,7 @@ use rustls::pki_types::InvalidDnsNameError;
 use thiserror::Error;
 
 use crate::io::Endpoint;
+use crate::rocket::frame::ErrorCode;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum ProtocolError {
@@ -62,7 +64,7 @@ pub enum ThriftError {
     #[error("{0}")]
     Protocol(String),
     #[error("server error [{code}]: {message}")]
-    Server { code: &'static str, message: String },
+    Server { code: ErrorCode, message: String },
     #[error(transparent)]
     YourCode(#[from] CodingError),
     #[error(transparent)]
@@ -134,6 +136,8 @@ pub enum CloseCause {
     Socket { op: SocketOp, error: SocketError },
     #[error("{0}")]
     Frame(String),
+    #[error("connection rejected with {}: {message}", .frame.code)]
+    ErrorFrame { frame: ErrorFrame, message: String },
     #[error("connection task has exited")]
     TaskExited,
     #[error("no response was delivered")]
@@ -144,6 +148,25 @@ pub enum CloseCause {
     UpgradeUnanswered(Duration),
     #[error("the peer closed the connection while answering upgradeToRocket")]
     UpgradePeerClosed,
+}
+
+/// A rocket ERROR frame: its code and its data, undecoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorFrame {
+    pub(crate) code: ErrorCode,
+    pub(crate) data: Bytes,
+}
+
+impl ErrorFrame {
+    #[must_use]
+    pub fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    #[must_use]
+    pub fn data(&self) -> &Bytes {
+        &self.data
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -499,6 +522,49 @@ impl From<u8> for TlsAlert {
     }
 }
 
+impl From<TlsAlert> for u8 {
+    fn from(alert: TlsAlert) -> Self {
+        match alert {
+            TlsAlert::CloseNotify => 0x00,
+            TlsAlert::UnexpectedMessage => 0x0a,
+            TlsAlert::BadRecordMac => 0x14,
+            TlsAlert::DecryptionFailed => 0x15,
+            TlsAlert::RecordOverflow => 0x16,
+            TlsAlert::DecompressionFailure => 0x1e,
+            TlsAlert::HandshakeFailure => 0x28,
+            TlsAlert::NoCertificate => 0x29,
+            TlsAlert::BadCertificate => 0x2a,
+            TlsAlert::UnsupportedCertificate => 0x2b,
+            TlsAlert::CertificateRevoked => 0x2c,
+            TlsAlert::CertificateExpired => 0x2d,
+            TlsAlert::CertificateUnknown => 0x2e,
+            TlsAlert::IllegalParameter => 0x2f,
+            TlsAlert::UnknownCA => 0x30,
+            TlsAlert::AccessDenied => 0x31,
+            TlsAlert::DecodeError => 0x32,
+            TlsAlert::DecryptError => 0x33,
+            TlsAlert::ExportRestriction => 0x3c,
+            TlsAlert::ProtocolVersion => 0x46,
+            TlsAlert::InsufficientSecurity => 0x47,
+            TlsAlert::InternalError => 0x50,
+            TlsAlert::InappropriateFallback => 0x56,
+            TlsAlert::UserCanceled => 0x5a,
+            TlsAlert::NoRenegotiation => 0x64,
+            TlsAlert::MissingExtension => 0x6d,
+            TlsAlert::UnsupportedExtension => 0x6e,
+            TlsAlert::CertificateUnobtainable => 0x6f,
+            TlsAlert::UnrecognisedName => 0x70,
+            TlsAlert::BadCertificateStatusResponse => 0x71,
+            TlsAlert::BadCertificateHashValue => 0x72,
+            TlsAlert::UnknownPSKIdentity => 0x73,
+            TlsAlert::CertificateRequired => 0x74,
+            TlsAlert::NoApplicationProtocol => 0x78,
+            TlsAlert::EncryptedClientHelloRequired => 0x79,
+            TlsAlert::Unknown(code) => code,
+        }
+    }
+}
+
 impl fmt::Display for TlsAlert {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)
@@ -620,10 +686,14 @@ pub trait ThriftErrorExt {
         )
     }
 
-    /// The TLS failure, when TLS is what failed.
+    /// The TLS failure, when TLS is what failed
     fn tls(&self) -> Option<&TlsError> {
         match self.thrift_error()? {
-            ThriftError::Security(SecurityError::Tls { error, .. }) => Some(error),
+            ThriftError::Security(SecurityError::Tls { error, .. })
+            | ThriftError::Transport(TransportError::Closed(CloseCause::Socket {
+                error: SocketError::Tls(error),
+                ..
+            })) => Some(error),
             _ => None,
         }
     }
@@ -769,5 +839,17 @@ impl From<nativeclient_wire::header::FrameError> for ProtocolError {
 impl From<ProtocolError> for ThriftError {
     fn from(error: ProtocolError) -> Self {
         ThriftError::Protocol(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alert_round_trips_its_wire_code() {
+        for code in 0..=u8::MAX {
+            assert_eq!(u8::from(TlsAlert::from(code)), code);
+        }
     }
 }

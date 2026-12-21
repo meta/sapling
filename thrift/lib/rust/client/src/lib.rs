@@ -61,6 +61,8 @@ mod stream;
 mod tls;
 mod wire;
 
+pub use nativeclient_wire::rocket::ErrorCode as RocketErrorCode;
+
 pub use crate::any_exception::AnyException;
 pub use crate::builder::CaNamed;
 pub use crate::builder::CaSettled;
@@ -90,6 +92,7 @@ pub use crate::error::CloseCause;
 pub use crate::error::CodingError;
 #[cfg(feature = "http")]
 pub use crate::error::CorruptedStream;
+pub use crate::error::ErrorFrame;
 #[cfg(feature = "http")]
 pub use crate::error::Http2Code;
 #[cfg(feature = "http")]

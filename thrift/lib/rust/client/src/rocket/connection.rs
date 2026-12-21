@@ -51,6 +51,7 @@ use crate::compress::ServerSupport;
 use crate::envelope;
 use crate::error::CloseCause;
 use crate::error::CodingError;
+use crate::error::ErrorFrame;
 use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::fds::Fd;
@@ -509,7 +510,7 @@ impl SinkState {
                 &error,
             ))),
             Err(message) => Err(ThriftError::Server {
-                code: code.name(),
+                code,
                 message: format!("Error parsing sink error frame: {message}"),
             }),
         });
@@ -1141,15 +1142,15 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             nativeclient_wire::rocket::peek,
             u64::MAX,
         ) {
-            self.on_frame(body).map_err(CloseCause::Frame)?;
+            self.on_frame(body)?;
         }
         Ok(true)
     }
 
-    fn on_frame(&mut self, body: BytesMut) -> Result<(), String> {
-        let view = frame::parse(&body).map_err(|error| error.to_string())?;
+    fn on_frame(&mut self, body: BytesMut) -> Result<(), CloseCause> {
+        let view = frame::parse(&body).map_err(|error| CloseCause::Frame(error.to_string()))?;
         match view.frame_type {
-            FrameType::Payload => self.on_payload(body, view),
+            FrameType::Payload => self.on_payload(body, view).map_err(CloseCause::Frame),
             FrameType::Error => self.on_error_frame(body, view),
             FrameType::KeepAlive => {
                 if view.flags.has_follows() {
@@ -1157,9 +1158,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 }
                 Ok(())
             }
-            FrameType::MetadataPush => {
-                self.on_metadata_push(body.freeze().slice(view.metadata_start..view.metadata_end))
-            }
+            FrameType::MetadataPush => self
+                .on_metadata_push(body.freeze().slice(view.metadata_start..view.metadata_end))
+                .map_err(CloseCause::Frame),
             // Credit for the sending half of a sink. A REQUEST_N on a plain
             // stream is a contract violation in C++
             // (`RocketClient.cpp:812-829`), but one that only logs, so an
@@ -1747,14 +1748,16 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         self.in_flight.insert(stream, request);
     }
 
-    fn on_error_frame(&mut self, body: BytesMut, view: frame::FrameView) -> Result<(), String> {
+    fn on_error_frame(&mut self, body: BytesMut, view: frame::FrameView) -> Result<(), CloseCause> {
         let code = view.error_code.unwrap_or(ErrorCode(0));
         let data = body.freeze().slice(view.data_start..);
         if let Some(limit) = self.config.unary_response_limit
             && data.len() > limit.min(64 * 1024)
         {
             if view.stream.0 == 0 {
-                return Err("connection Rocket error exceeds byte limit".into());
+                return Err(CloseCause::Frame(
+                    "connection Rocket error exceeds byte limit".into(),
+                ));
             }
             if self
                 .in_flight
@@ -1772,15 +1775,26 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             }
         }
         if view.stream.0 == 0 {
-            return Err(format!(
-                "connection rejected with {}: {}",
-                code.name(),
-                describe_rpc_error(&data)
-            ));
+            return Err(CloseCause::ErrorFrame {
+                message: describe_rpc_error(&data),
+                frame: ErrorFrame { code, data },
+            });
         }
         let Some(request) = self.in_flight.remove(&view.stream.0) else {
             return Ok(());
         };
+        let opening = match &request.outcome {
+            Outcome::Unary(_) => true,
+            Outcome::Stream(state) => state.open.is_some(),
+            Outcome::Sink(state) => state.open.is_some(),
+            Outcome::Bidi(state) => state.open.is_some(),
+        };
+        if opening && let Some(observe) = &request.observe {
+            observe.record_error_frame(ErrorFrame {
+                code,
+                data: data.clone(),
+            });
+        }
         let answered = matches!(
             code,
             ErrorCode::CANCELED | ErrorCode::INVALID | ErrorCode::REJECTED
@@ -2048,7 +2062,7 @@ fn stream_error(code: ErrorCode, data: Bytes) -> Result<ApplicationException, Th
     parsed
         .map(|error| metadata::classify_stream_error(&error))
         .map_err(|message| ThriftError::Server {
-            code: code.name(),
+            code,
             message: format!("Error parsing stream error frame: {message}"),
         })
 }
