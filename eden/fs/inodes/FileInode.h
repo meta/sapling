@@ -432,6 +432,11 @@ class FileInode final : public InodeBaseMetadata<FileInodeState> {
   using State = FileInodeState;
   class LockedState;
 
+  bool matchesBlobSha1(const Hash20& actual, const Hash20& expected);
+  folly::coro::now_task<bool> co_isSameAsSlowImpl(
+      Hash20 expectedBlobSha1,
+      ObjectFetchContextPtr fetchContext);
+
   struct BuiltStat {
     struct stat partialStat{};
     /// Set when non-materialized cache miss — caller dispatches

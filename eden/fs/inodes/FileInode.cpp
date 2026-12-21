@@ -8,6 +8,7 @@
 #include "eden/fs/inodes/FileInode.h"
 
 #include <fmt/format.h>
+#include <filesystem>
 #include <optional>
 
 #include <folly/ExceptionWrapper.h>
@@ -754,29 +755,60 @@ ImmediateFuture<bool> FileInode::isSameAs(
   auto f1 = getSha1(fetchContext);
   auto f2 = getObjectStore().getBlobSha1(blobID, fetchContext);
   return collectAllSafe(f1, f2).thenTry(
-      [](folly::Try<std::tuple<Hash20, Hash20>>&& try_) {
+      [self =
+           inodePtrFromThis()](folly::Try<std::tuple<Hash20, Hash20>>&& try_) {
         if (try_.hasException()) {
           XLOGF(DBG2, "Assuming changed: {}", try_.exception());
           return false;
         } else {
           auto ids = std::move(try_).value();
-          return std::get<0>(ids) == std::get<1>(ids);
+          return self->matchesBlobSha1(std::get<0>(ids), std::get<1>(ids));
         }
       });
 }
 
+bool FileInode::matchesBlobSha1(const Hash20& actual, const Hash20& expected) {
+  if (actual == expected) {
+    return true;
+  }
+#ifdef _WIN32
+  // Older Sapling blobs contain the extended drive prefix used by getFileSha1.
+  // Newer ones can contain just the reparse point's display name. Compare that
+  // spelling literally: do not resolve the target or fold path components.
+  if (isSymlink() && isMaterialized()) {
+    auto match = folly::makeTryWith([&] {
+      const auto target =
+          std::filesystem::read_symlink(getMaterializedFilePath().wide());
+      if (!target.is_absolute() || target.root_name().native().size() != 2) {
+        return false;
+      }
+      const auto bytes = target.generic_u8string();
+      return Hash20::sha1(
+                 folly::ByteRange{
+                     reinterpret_cast<const uint8_t*>(bytes.data()),
+                     bytes.size()}) == expected;
+    });
+    if (match.hasException()) {
+      XLOGF(DBG2, "Assuming changed: {}", match.exception());
+      return false;
+    }
+    return match.value();
+  }
+#endif
+  return false;
+}
+
 // Slow path: fetch SHA-1 (cached on the inode or computed from the backing
 // blob) and compare against the expected value.
-folly::coro::now_task<bool> co_isSameAsSlowImpl(
-    FileInode* self,
+folly::coro::now_task<bool> FileInode::co_isSameAsSlowImpl(
     Hash20 expectedBlobSha1,
     ObjectFetchContextPtr fetchContext) {
-  auto try_ = co_await folly::coro::co_awaitTry(self->co_getSha1(fetchContext));
+  auto try_ = co_await folly::coro::co_awaitTry(co_getSha1(fetchContext));
   if (try_.hasException()) {
     XLOGF(DBG2, "Assuming changed: {}", try_.exception());
     co_return false;
   }
-  co_return std::move(try_).value() == expectedBlobSha1;
+  co_return matchesBlobSha1(try_.value(), expectedBlobSha1);
 }
 
 folly::coro::now_task<bool> FileInode::co_isSameAs(
@@ -789,7 +821,7 @@ folly::coro::now_task<bool> FileInode::co_isSameAs(
     co_return result.value();
   }
   co_return co_await co_isSameAsSlowImpl(
-      this, Hash20::sha1(blob.getContents()), fetchContext.copy());
+      Hash20::sha1(blob.getContents()), fetchContext.copy());
 }
 
 folly::coro::now_task<bool> FileInode::co_isSameAs(
@@ -801,7 +833,7 @@ folly::coro::now_task<bool> FileInode::co_isSameAs(
   if (result.has_value()) {
     co_return result.value();
   }
-  co_return co_await co_isSameAsSlowImpl(this, blobSha1, fetchContext.copy());
+  co_return co_await co_isSameAsSlowImpl(blobSha1, fetchContext.copy());
 }
 
 folly::coro::now_task<bool> FileInode::co_isSameAs(
@@ -832,7 +864,7 @@ folly::coro::now_task<bool> FileInode::co_isSameAs(
     co_return false;
   }
   co_return co_await co_isSameAsSlowImpl(
-      this, auxTry->sha1.value(), fetchContext.copy());
+      auxTry->sha1.value(), fetchContext.copy());
 }
 
 std::optional<uint64_t> FileInode::getMaterializedSize() {
