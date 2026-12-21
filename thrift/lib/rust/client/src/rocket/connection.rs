@@ -14,12 +14,8 @@
  * limitations under the License.
  */
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::collections::HashMap;
-use std::future::Future;
 use std::io;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -56,12 +52,10 @@ use crate::compress::ServerSupport;
 use crate::envelope;
 use crate::error::CloseCause;
 use crate::error::CodingError;
-use crate::error::SocketOp;
 use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::fds::Fd;
 use crate::health::Health;
-use crate::io::FailedWrite;
 use crate::io::Remote;
 use crate::io::SendFds;
 use crate::response::FdHandle;
@@ -73,19 +67,19 @@ use crate::rocket::frame::Payload;
 use crate::rocket::frame::StreamId;
 use crate::rocket::metadata;
 use crate::rocket::metadata::Classified;
-use crate::runtime;
 use crate::runtime::Instant;
-use crate::runtime::Sleep;
 use crate::runtime::Spawner;
 use crate::stream::ChunkClock;
 use crate::stream::StreamChunk;
 use crate::stream::chunk_of;
-use crate::tls::socket_error;
+use crate::wire;
+use crate::wire::Deadlines;
+use crate::wire::Fail;
 use crate::wire::FrameQueue;
+use crate::wire::READ_CHUNK;
 use crate::wire::Writer;
 use crate::wire::Wrote;
 
-const READ_CHUNK: usize = 64 * 1024;
 /// A sink grants the peer exactly two sends and never more: the initial
 /// response and the final one. `sendRequestSink` passes 1 and the shared
 /// `sendRequestStreamChannel` adds "one extra credit for initial response"
@@ -299,25 +293,27 @@ impl Connection {
     }
 }
 
-fn fail_command(command: Command, error: ThriftError) {
-    match command {
-        Command::Unary(request) => {
-            let _ = request.reply.send(Err(error));
-        }
-        Command::Stream(request) => {
-            let _ = request.open.send(Err(error));
-        }
-        Command::Sink(request) => {
-            let _ = request.open.send(Err(error));
-        }
-        Command::MetadataPush(_)
-        | Command::RequestN { .. }
-        | Command::Cancel(_)
-        | Command::SinkNext { .. }
-        | Command::SinkComplete(_)
-        | Command::SinkError { .. } => {}
-        Command::Bidi(request) => {
-            let _ = request.open.send(Err(error));
+impl Fail for Command {
+    fn fail(self, error: ThriftError) {
+        match self {
+            Command::Unary(request) => {
+                let _ = request.reply.send(Err(error));
+            }
+            Command::Stream(request) => {
+                let _ = request.open.send(Err(error));
+            }
+            Command::Sink(request) => {
+                let _ = request.open.send(Err(error));
+            }
+            Command::MetadataPush(_)
+            | Command::RequestN { .. }
+            | Command::Cancel(_)
+            | Command::SinkNext { .. }
+            | Command::SinkComplete(_)
+            | Command::SinkError { .. } => {}
+            Command::Bidi(request) => {
+                let _ = request.open.send(Err(error));
+            }
         }
     }
 }
@@ -339,9 +335,9 @@ async fn drive(
         Ok(stream) => stream,
         Err(error) => {
             health.spend();
-            fail_command(first, error.clone());
+            first.fail(error.clone());
             while let Some(command) = commands.recv().await {
-                fail_command(command, error.clone());
+                command.fail(error.clone());
             }
             return;
         }
@@ -386,6 +382,19 @@ enum Outcome {
     Stream(StreamState),
     Sink(SinkState),
     Bidi(BidiState),
+}
+
+impl Fail for InFlight {
+    fn fail(self, error: ThriftError) {
+        match self.outcome {
+            Outcome::Unary(reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Outcome::Stream(mut state) => state.fail(error),
+            Outcome::Sink(mut state) => state.fail(error),
+            Outcome::Bidi(mut state) => state.fail(error),
+        }
+    }
 }
 
 /// Both halves of a bidirectional stream, which close independently. C++ frees
@@ -584,13 +593,10 @@ struct Driver<S> {
     read_buf: BytesMut,
     write: Writer,
     in_flight: HashMap<u32, InFlight>,
-    deadlines: BinaryHeap<Reverse<(Instant, u32)>>,
-    timer: Pin<Box<Sleep>>,
-    timer_deadline: Option<Instant>,
+    deadlines: Deadlines,
     next_stream_id: u32,
     wrapped_stream_ids: bool,
     health: Health,
-    failed_write: Option<FailedWrite>,
 }
 
 impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
@@ -610,12 +616,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             read_buf: BytesMut::with_capacity(READ_CHUNK),
             write: Writer::default(),
             in_flight: HashMap::new(),
-            deadlines: BinaryHeap::new(),
-            timer: Box::pin(runtime::sleep(Duration::ZERO)),
-            timer_deadline: None,
+            deadlines: Deadlines::default(),
             next_stream_id: 1,
             wrapped_stream_ids: false,
-            failed_write: None,
         }
     }
 
@@ -641,14 +644,6 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         }
     }
 
-    fn arm(&mut self, stream: u32, timeout: Option<Duration>) -> Option<Instant> {
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
-        if let Some(deadline) = deadline {
-            self.deadlines.push(Reverse((deadline, stream)));
-        }
-        deadline
-    }
-
     fn on_command(&mut self, command: Command) {
         match command {
             Command::Unary(request) => {
@@ -665,7 +660,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     let _ = request.reply.send(Err(error));
                     return;
                 }
-                let deadline = self.arm(stream, request.timeout);
+                let deadline = self.deadlines.arm(stream, request.timeout);
                 self.in_flight.insert(
                     stream,
                     InFlight {
@@ -703,7 +698,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     let _ = request.open.send(Err(error));
                     return;
                 }
-                let deadline = self.arm(stream, request.first_response_timeout);
+                let deadline = self.deadlines.arm(stream, request.first_response_timeout);
                 let (chunks, receiver) = mpsc::unbounded_channel();
                 self.in_flight.insert(
                     stream,
@@ -747,7 +742,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     let _ = request.open.send(Err(error));
                     return;
                 }
-                let deadline = self.arm(stream, request.first_response_timeout);
+                let deadline = self.deadlines.arm(stream, request.first_response_timeout);
                 let (credits, credits_receiver) = mpsc::unbounded_channel();
                 let (finish, finish_receiver) = oneshot::channel();
                 self.in_flight.insert(
@@ -794,7 +789,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                     let _ = request.open.send(Err(error));
                     return;
                 }
-                let deadline = self.arm(stream, request.first_response_timeout);
+                let deadline = self.deadlines.arm(stream, request.first_response_timeout);
                 let (chunks, chunks_receiver) = mpsc::unbounded_channel();
                 let (credits, credits_receiver) = mpsc::unbounded_channel();
                 self.in_flight.insert(
@@ -899,14 +894,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             return;
         };
         let error = ThriftError::Transport(TransportError::FdsRefused(Arc::new(error)));
-        match request.outcome {
-            Outcome::Unary(reply) => {
-                let _ = reply.send(Err(error));
-            }
-            Outcome::Stream(mut state) => state.fail(error),
-            Outcome::Sink(mut state) => state.fail(error),
-            Outcome::Bidi(mut state) => state.fail(error),
-        }
+        request.fail(error);
     }
 
     fn on_cancel(&mut self, stream: u32) {
@@ -1025,7 +1013,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         };
         frame::encode_request_n(self.write.queue(), StreamId(stream), credits);
         if let Some(timeout) = rearm {
-            let deadline = self.arm(stream, timeout);
+            let deadline = self.deadlines.arm(stream, timeout);
             if let Some(request) = self.in_flight.get_mut(&stream) {
                 request.deadline = deadline;
             }
@@ -1042,7 +1030,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             let mut progress = false;
 
             // Drain every queued request before touching the socket.
-            while let Some(command) = self.poll_next_command(cx) {
+            while let Some(command) = wire::poll_next(&mut self.commands, cx) {
                 self.on_command(command);
                 progress = true;
             }
@@ -1051,50 +1039,25 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 progress = true;
             }
 
-            if self.failed_write.is_none() {
-                match self.write.poll_write(&mut self.stream, cx) {
-                    Poll::Ready(Ok(Wrote::Bytes)) => progress = true,
-                    Poll::Ready(Ok(Wrote::Refused { tag, error })) => {
-                        self.refuse(tag, error);
-                        progress = true;
-                    }
-                    Poll::Ready(Err(error)) => {
-                        self.failed_write = Some(FailedWrite::new(CloseCause::Socket {
-                            op: SocketOp::Write,
-                            error: socket_error(error),
-                        }));
-                    }
-                    Poll::Ready(Ok(Wrote::Nothing)) | Poll::Pending => {}
+            match self.write.poll_write(&mut self.stream, cx) {
+                Wrote::Bytes => progress = true,
+                Wrote::Refused { tag, error } => {
+                    self.refuse(tag, error);
+                    progress = true;
                 }
+                Wrote::Nothing => {}
             }
-
-            if self.failed_write.is_none() {
-                match self.write.poll_flush(&mut self.stream, cx) {
-                    Poll::Ready(Ok(flushed)) => progress |= flushed,
-                    Poll::Ready(Err(error)) => {
-                        self.failed_write = Some(FailedWrite::new(CloseCause::Socket {
-                            op: SocketOp::Flush,
-                            error: socket_error(error),
-                        }));
-                    }
-                    Poll::Pending => {}
-                }
-            }
+            progress |= self.write.poll_flush(&mut self.stream, cx);
 
             match self.poll_read(cx) {
-                Poll::Ready(Ok(read)) => progress |= read,
-                Poll::Ready(Err(error)) => {
+                Ok(read) => progress |= read,
+                Err(error) => {
                     self.close(error);
                     return Poll::Ready(());
                 }
-                Poll::Pending => {}
             }
 
-            if let Some(Poll::Ready(reason)) = self
-                .failed_write
-                .as_mut()
-                .map(|failed| failed.poll_reason(cx))
-            {
+            if let Some(reason) = self.write.poll_failure(cx) {
                 self.close(reason);
                 return Poll::Ready(());
             }
@@ -1108,40 +1071,14 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         }
     }
 
-    fn poll_next_command(&mut self, cx: &mut Context<'_>) -> Option<Command> {
-        let commands = self.commands.as_mut()?;
-        match commands.poll_recv(cx) {
-            Poll::Ready(Some(command)) => Some(command),
-            Poll::Ready(None) => {
-                self.commands = None;
-                None
-            }
-            Poll::Pending => None,
-        }
-    }
-
     fn poll_deadlines(&mut self, cx: &mut Context<'_>) -> bool {
-        while let Some(Reverse((deadline, stream))) = self.deadlines.peek().copied() {
-            match self.in_flight.get(&stream) {
-                Some(request) if request.deadline == Some(deadline) => break,
-                _ => {
-                    self.deadlines.pop();
-                }
-            }
-        }
-        let Some(Reverse((deadline, stream))) = self.deadlines.peek().copied() else {
-            self.timer_deadline = None;
+        let Some(stream) = self.deadlines.poll_expired(cx, |stream| {
+            self.in_flight
+                .get(&stream)
+                .and_then(|request| request.deadline)
+        }) else {
             return false;
         };
-        if self.timer_deadline != Some(deadline) {
-            self.timer.as_mut().reset(deadline);
-            self.timer_deadline = Some(deadline);
-        }
-        if self.timer.as_mut().poll(cx).is_pending() {
-            return false;
-        }
-        self.deadlines.pop();
-        self.timer_deadline = None;
         if let Some(request) = self.in_flight.remove(&stream) {
             let waited = request.timeout.unwrap_or_default();
             match request.outcome {
@@ -1205,20 +1142,10 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         }
     }
 
-    fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<bool, CloseCause>> {
+    fn poll_read(&mut self, cx: &mut Context<'_>) -> Result<bool, CloseCause> {
         self.reserve_read_space();
-        match tokio_util::io::poll_read_buf(Pin::new(&mut self.stream), cx, &mut self.read_buf) {
-            Poll::Ready(Ok(0)) => {
-                return Poll::Ready(Err(CloseCause::PeerClosed));
-            }
-            Poll::Ready(Ok(_)) => {}
-            Poll::Ready(Err(error)) => {
-                return Poll::Ready(Err(CloseCause::Socket {
-                    op: SocketOp::Read,
-                    error: socket_error(error),
-                }));
-            }
-            Poll::Pending => return Poll::Ready(Ok(false)),
+        if !wire::poll_fill(&mut self.stream, cx, &mut self.read_buf)? {
+            return Ok(false);
         }
 
         while let Some(len) = frame::peek_frame_len(&self.read_buf) {
@@ -1227,11 +1154,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             }
             let mut body = self.read_buf.split_to(frame::LENGTH_PREFIX_LEN + len);
             body.advance(frame::LENGTH_PREFIX_LEN);
-            if let Err(error) = self.on_frame(body) {
-                return Poll::Ready(Err(CloseCause::Frame(error)));
-            }
+            self.on_frame(body).map_err(CloseCause::Frame)?;
         }
-        Poll::Ready(Ok(true))
+        Ok(true)
     }
 
     fn on_frame(&mut self, body: BytesMut) -> Result<(), String> {
@@ -1831,7 +1756,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             Outcome::Stream(state) => state.clock.armed(),
             Outcome::Unary(_) | Outcome::Sink(_) | Outcome::Bidi(_) => None,
         };
-        request.deadline = self.arm(stream, deadline);
+        request.deadline = self.deadlines.arm(stream, deadline);
         self.in_flight.insert(stream, request);
     }
 
@@ -1969,24 +1894,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
     }
 
     fn close(&mut self, cause: CloseCause) {
-        self.health.spend();
-        let error = ThriftError::Transport(TransportError::Closed(cause));
-        for (_, request) in self.in_flight.drain() {
-            match request.outcome {
-                Outcome::Unary(reply) => {
-                    let _ = reply.send(Err(error.clone()));
-                }
-                Outcome::Stream(mut state) => state.fail(error.clone()),
-                Outcome::Sink(mut state) => state.fail(error.clone()),
-                Outcome::Bidi(mut state) => state.fail(error.clone()),
-            }
-        }
-        if let Some(mut commands) = self.commands.take() {
-            commands.close();
-            while let Ok(command) = commands.try_recv() {
-                fail_command(command, error.clone());
-            }
-        }
+        wire::close(&self.health, &mut self.in_flight, &mut self.commands, cause);
     }
 }
 

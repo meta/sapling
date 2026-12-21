@@ -14,12 +14,8 @@
  * limitations under the License.
  */
 
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::collections::BinaryHeap;
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
@@ -37,14 +33,12 @@ use tokio::sync::oneshot;
 use crate::compress;
 use crate::error::CloseCause;
 use crate::error::CodingError;
-use crate::error::SocketOp;
 use crate::error::ThriftError;
 use crate::error::TransportError;
 use crate::header::frame;
 use crate::header::metadata;
 use crate::header::upgrade;
 use crate::health::Health;
-use crate::io::FailedWrite;
 use crate::io::Remote;
 use crate::io::SendFds;
 use crate::response::ResponseHandle;
@@ -57,13 +51,13 @@ use crate::rocket::metadata::Request as RocketRequest;
 use crate::rpc_options::RpcOptions;
 use crate::runtime;
 use crate::runtime::Instant;
-use crate::runtime::Sleep;
 use crate::runtime::Spawner;
-use crate::tls::socket_error;
+use crate::wire;
+use crate::wire::Deadlines;
+use crate::wire::Fail;
+use crate::wire::READ_CHUNK;
 use crate::wire::Writer;
 use crate::wire::Wrote;
-
-const READ_CHUNK: usize = 64 * 1024;
 
 pub(crate) struct ConnectionConfig {
     pub(crate) remote: Remote,
@@ -87,6 +81,12 @@ pub(crate) struct UnaryRequest {
 impl UnaryRequest {
     fn timeout(&self) -> Option<Duration> {
         self.options.timeout.or(self.default_timeout)
+    }
+}
+
+impl Fail for UnaryRequest {
+    fn fail(self, error: ThriftError) {
+        let _ = self.reply.send(Err(error));
     }
 }
 
@@ -283,8 +283,15 @@ fn transform_request(request: &UnaryRequest) -> Result<(Vec<u32>, Bytes), Thrift
 
 struct InFlight {
     timeout: Option<Duration>,
+    deadline: Option<Instant>,
     observe: Option<ResponseHandle>,
     reply: oneshot::Sender<Result<Bytes, ThriftError>>,
+}
+
+impl Fail for InFlight {
+    fn fail(self, error: ThriftError) {
+        let _ = self.reply.send(Err(error));
+    }
 }
 
 struct Driver<S> {
@@ -293,16 +300,13 @@ struct Driver<S> {
     read_buf: BytesMut,
     write: Writer,
     in_flight: HashMap<u32, InFlight>,
-    deadlines: BinaryHeap<Reverse<(Instant, u32)>>,
-    timer: Pin<Box<Sleep>>,
-    timer_deadline: Option<Instant>,
+    deadlines: Deadlines,
     next_seq_id: u32,
     client_metadata: Option<String>,
     /// Every PKEYVALUE header the peer has ever sent on this connection. See
     /// [`frame::Reply::persistent`].
     persistent_headers: BTreeMap<String, String>,
     health: Health,
-    failed_write: Option<FailedWrite>,
 }
 
 impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
@@ -321,12 +325,9 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             read_buf: BytesMut::with_capacity(READ_CHUNK),
             write: Writer::default(),
             in_flight: HashMap::new(),
-            deadlines: BinaryHeap::new(),
-            timer: Box::pin(runtime::sleep(Duration::ZERO)),
-            timer_deadline: None,
+            deadlines: Deadlines::default(),
             next_seq_id: spent_seq_ids,
             persistent_headers: BTreeMap::new(),
-            failed_write: None,
         }
     }
 
@@ -370,14 +371,12 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             let _ = request.reply.send(Err(error));
             return;
         }
-        if let Some(timeout) = timeout {
-            self.deadlines
-                .push(Reverse((Instant::now() + timeout, seq_id)));
-        }
+        let deadline = self.deadlines.arm(seq_id, timeout);
         self.in_flight.insert(
             seq_id,
             InFlight {
                 timeout,
+                deadline,
                 observe: request.observe,
                 reply: request.reply,
             },
@@ -393,7 +392,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         loop {
             let mut progress = false;
 
-            while let Some(request) = self.poll_next_request(cx) {
+            while let Some(request) = wire::poll_next(&mut self.requests, cx) {
                 self.on_request(request);
                 progress = true;
             }
@@ -402,46 +401,21 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 progress = true;
             }
 
-            if self.failed_write.is_none() {
-                match self.write.poll_write(&mut self.stream, cx) {
-                    Poll::Ready(Ok(Wrote::Bytes | Wrote::Refused { .. })) => progress = true,
-                    Poll::Ready(Err(error)) => {
-                        self.failed_write = Some(FailedWrite::new(CloseCause::Socket {
-                            op: SocketOp::Write,
-                            error: socket_error(error),
-                        }));
-                    }
-                    Poll::Ready(Ok(Wrote::Nothing)) | Poll::Pending => {}
-                }
+            match self.write.poll_write(&mut self.stream, cx) {
+                Wrote::Bytes | Wrote::Refused { .. } => progress = true,
+                Wrote::Nothing => {}
             }
-
-            if self.failed_write.is_none() {
-                match self.write.poll_flush(&mut self.stream, cx) {
-                    Poll::Ready(Ok(flushed)) => progress |= flushed,
-                    Poll::Ready(Err(error)) => {
-                        self.failed_write = Some(FailedWrite::new(CloseCause::Socket {
-                            op: SocketOp::Flush,
-                            error: socket_error(error),
-                        }));
-                    }
-                    Poll::Pending => {}
-                }
-            }
+            progress |= self.write.poll_flush(&mut self.stream, cx);
 
             match self.poll_read(cx) {
-                Poll::Ready(Ok(read)) => progress |= read,
-                Poll::Ready(Err(error)) => {
+                Ok(read) => progress |= read,
+                Err(error) => {
                     self.close(error);
                     return Poll::Ready(());
                 }
-                Poll::Pending => {}
             }
 
-            if let Some(Poll::Ready(reason)) = self
-                .failed_write
-                .as_mut()
-                .map(|failed| failed.poll_reason(cx))
-            {
+            if let Some(reason) = self.write.poll_failure(cx) {
                 self.close(reason);
                 return Poll::Ready(());
             }
@@ -455,38 +429,14 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         }
     }
 
-    fn poll_next_request(&mut self, cx: &mut Context<'_>) -> Option<UnaryRequest> {
-        let requests = self.requests.as_mut()?;
-        match requests.poll_recv(cx) {
-            Poll::Ready(Some(request)) => Some(request),
-            Poll::Ready(None) => {
-                self.requests = None;
-                None
-            }
-            Poll::Pending => None,
-        }
-    }
-
     fn poll_deadlines(&mut self, cx: &mut Context<'_>) -> bool {
-        while let Some(Reverse((_, seq_id))) = self.deadlines.peek().copied() {
-            if self.in_flight.contains_key(&seq_id) {
-                break;
-            }
-            self.deadlines.pop();
-        }
-        let Some(Reverse((deadline, seq_id))) = self.deadlines.peek().copied() else {
-            self.timer_deadline = None;
+        let Some(seq_id) = self.deadlines.poll_expired(cx, |seq_id| {
+            self.in_flight
+                .get(&seq_id)
+                .and_then(|request| request.deadline)
+        }) else {
             return false;
         };
-        if self.timer_deadline != Some(deadline) {
-            self.timer.as_mut().reset(deadline);
-            self.timer_deadline = Some(deadline);
-        }
-        if self.timer.as_mut().poll(cx).is_pending() {
-            return false;
-        }
-        self.deadlines.pop();
-        self.timer_deadline = None;
         if let Some(request) = self.in_flight.remove(&seq_id) {
             let waited = request.timeout.unwrap_or_default();
             let _ = request
@@ -510,39 +460,27 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         }
     }
 
-    fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<bool, CloseCause>> {
+    fn poll_read(&mut self, cx: &mut Context<'_>) -> Result<bool, CloseCause> {
         self.reserve_read_space();
-        match tokio_util::io::poll_read_buf(Pin::new(&mut self.stream), cx, &mut self.read_buf) {
-            Poll::Ready(Ok(0)) => {
-                return Poll::Ready(Err(CloseCause::PeerClosed));
-            }
-            Poll::Ready(Ok(_)) => {}
-            Poll::Ready(Err(error)) => {
-                return Poll::Ready(Err(CloseCause::Socket {
-                    op: SocketOp::Read,
-                    error: socket_error(error),
-                }));
-            }
-            Poll::Pending => return Poll::Ready(Ok(false)),
+        if !wire::poll_fill(&mut self.stream, cx, &mut self.read_buf)? {
+            return Ok(false);
         }
 
         while let Some((prefix, len)) = frame::peek_frame(&self.read_buf) {
             let Some(end) = frame::frame_end(prefix, len) else {
-                return Poll::Ready(Err(CloseCause::Frame(format!(
+                return Err(CloseCause::Frame(format!(
                     "the peer announced a {len} byte frame, past the {} this \
                      client will buffer",
                     frame::MAX_ACCEPTED_FRAME_LEN
-                ))));
+                )));
             };
             if self.read_buf.len() < end {
                 break;
             }
             let body = self.read_buf.split_to(end).split_off(prefix);
-            if let Err(error) = self.on_frame(body) {
-                return Poll::Ready(Err(CloseCause::Frame(error)));
-            }
+            self.on_frame(body).map_err(CloseCause::Frame)?;
         }
-        Poll::Ready(Ok(true))
+        Ok(true)
     }
 
     fn on_frame(&mut self, body: BytesMut) -> Result<(), String> {
@@ -572,17 +510,7 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
     }
 
     fn close(&mut self, cause: CloseCause) {
-        self.health.spend();
-        let error = ThriftError::Transport(TransportError::Closed(cause));
-        for (_, request) in self.in_flight.drain() {
-            let _ = request.reply.send(Err(error.clone()));
-        }
-        if let Some(mut requests) = self.requests.take() {
-            requests.close();
-            while let Ok(request) = requests.try_recv() {
-                let _ = request.reply.send(Err(error.clone()));
-            }
-        }
+        wire::close(&self.health, &mut self.in_flight, &mut self.requests, cause);
     }
 }
 

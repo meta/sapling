@@ -16,21 +16,39 @@
 
 //! The parts of a connection that do not depend on which protocol it speaks.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
 use std::io::IoSlice;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
+use std::time::Duration;
 
 use bytes::Buf;
 use bytes::Bytes;
+use bytes::BytesMut;
+use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
+use tokio::sync::mpsc;
 
+use crate::error::CloseCause;
+use crate::error::SocketOp;
+use crate::error::ThriftError;
+use crate::error::TransportError;
 use crate::fds::Fd;
+use crate::health::Health;
+use crate::io::FailedWrite;
 use crate::io::FdsNotSent;
 use crate::io::SendFds;
+use crate::runtime;
+use crate::runtime::Instant;
+use crate::runtime::Sleep;
+use crate::tls::socket_error;
 
 // The higher aarch64 cap is from testing. For some reason it's better.
 // Claude suspects "kernel TCP autocorking" is a reason.
@@ -40,6 +58,8 @@ use crate::io::SendFds;
 const MAX_WRITE_SLICES: usize = 96;
 #[cfg(not(target_arch = "aarch64"))]
 const MAX_WRITE_SLICES: usize = 64;
+
+pub(crate) const READ_CHUNK: usize = 64 * 1024;
 
 enum Chunk {
     Plain(Bytes),
@@ -165,6 +185,7 @@ pub(crate) enum Wrote {
 pub(crate) struct Writer {
     queue: FrameQueue,
     needs_flush: bool,
+    failed: Option<FailedWrite>,
 }
 
 impl Writer {
@@ -177,6 +198,27 @@ impl Writer {
     }
 
     pub(crate) fn poll_write<S: AsyncWrite + SendFds + Unpin>(
+        &mut self,
+        stream: &mut S,
+        cx: &mut Context<'_>,
+    ) -> Wrote {
+        if self.failed.is_some() {
+            return Wrote::Nothing;
+        }
+        match self.poll_write_queue(stream, cx) {
+            Poll::Ready(Ok(wrote)) => wrote,
+            Poll::Ready(Err(error)) => {
+                self.failed = Some(FailedWrite::new(CloseCause::Socket {
+                    op: SocketOp::Write,
+                    error: socket_error(error),
+                }));
+                Wrote::Nothing
+            }
+            Poll::Pending => Wrote::Nothing,
+        }
+    }
+
+    fn poll_write_queue<S: AsyncWrite + SendFds + Unpin>(
         &mut self,
         stream: &mut S,
         cx: &mut Context<'_>,
@@ -266,17 +308,137 @@ impl Writer {
         &mut self,
         stream: &mut S,
         cx: &mut Context<'_>,
-    ) -> Poll<io::Result<bool>> {
-        if !self.needs_flush {
-            return Poll::Ready(Ok(false));
+    ) -> bool {
+        if self.failed.is_some() || !self.needs_flush {
+            return false;
         }
         match Pin::new(stream).poll_flush(cx) {
             Poll::Ready(Ok(())) => {
                 self.needs_flush = false;
-                Poll::Ready(Ok(true))
+                true
             }
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => {
+                self.failed = Some(FailedWrite::new(CloseCause::Socket {
+                    op: SocketOp::Flush,
+                    error: socket_error(error),
+                }));
+                false
+            }
+            Poll::Pending => false,
+        }
+    }
+
+    pub(crate) fn poll_failure(&mut self, cx: &mut Context<'_>) -> Option<CloseCause> {
+        match self.failed.as_mut()?.poll_reason(cx) {
+            Poll::Ready(reason) => Some(reason),
+            Poll::Pending => None,
+        }
+    }
+}
+
+pub(crate) fn poll_fill<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    cx: &mut Context<'_>,
+    read_buf: &mut BytesMut,
+) -> Result<bool, CloseCause> {
+    match tokio_util::io::poll_read_buf(Pin::new(stream), cx, read_buf) {
+        Poll::Ready(Ok(0)) => Err(CloseCause::PeerClosed),
+        Poll::Ready(Ok(_)) => Ok(true),
+        Poll::Ready(Err(error)) => Err(CloseCause::Socket {
+            op: SocketOp::Read,
+            error: socket_error(error),
+        }),
+        Poll::Pending => Ok(false),
+    }
+}
+
+pub(crate) struct Deadlines {
+    heap: BinaryHeap<Reverse<(Instant, u32)>>,
+    timer: Pin<Box<Sleep>>,
+    timer_deadline: Option<Instant>,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Deadlines {
+            heap: BinaryHeap::new(),
+            timer: Box::pin(runtime::sleep(Duration::ZERO)),
+            timer_deadline: None,
+        }
+    }
+}
+
+impl Deadlines {
+    pub(crate) fn arm(&mut self, id: u32, timeout: Option<Duration>) -> Option<Instant> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        if let Some(deadline) = deadline {
+            self.heap.push(Reverse((deadline, id)));
+        }
+        deadline
+    }
+
+    pub(crate) fn poll_expired(
+        &mut self,
+        cx: &mut Context<'_>,
+        armed: impl Fn(u32) -> Option<Instant>,
+    ) -> Option<u32> {
+        while let Some(Reverse((deadline, id))) = self.heap.peek().copied() {
+            if armed(id) == Some(deadline) {
+                break;
+            }
+            self.heap.pop();
+        }
+        let Some(Reverse((deadline, id))) = self.heap.peek().copied() else {
+            self.timer_deadline = None;
+            return None;
+        };
+        if self.timer_deadline != Some(deadline) {
+            self.timer.as_mut().reset(deadline);
+            self.timer_deadline = Some(deadline);
+        }
+        if self.timer.as_mut().poll(cx).is_pending() {
+            return None;
+        }
+        self.heap.pop();
+        self.timer_deadline = None;
+        Some(id)
+    }
+}
+
+pub(crate) fn poll_next<C>(
+    queue: &mut Option<mpsc::UnboundedReceiver<C>>,
+    cx: &mut Context<'_>,
+) -> Option<C> {
+    let receiver = queue.as_mut()?;
+    match receiver.poll_recv(cx) {
+        Poll::Ready(Some(command)) => Some(command),
+        Poll::Ready(None) => {
+            *queue = None;
+            None
+        }
+        Poll::Pending => None,
+    }
+}
+
+pub(crate) trait Fail {
+    fn fail(self, error: ThriftError);
+}
+
+pub(crate) fn close<R: Fail, C: Fail>(
+    health: &Health,
+    in_flight: &mut HashMap<u32, R>,
+    queue: &mut Option<mpsc::UnboundedReceiver<C>>,
+    cause: CloseCause,
+) {
+    health.spend();
+    let error = ThriftError::Transport(TransportError::Closed(cause));
+    for (_, request) in in_flight.drain() {
+        request.fail(error.clone());
+    }
+    if let Some(mut queue) = queue.take() {
+        queue.close();
+        while let Ok(command) = queue.try_recv() {
+            command.fail(error.clone());
         }
     }
 }
