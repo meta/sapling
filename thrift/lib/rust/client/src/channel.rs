@@ -37,6 +37,7 @@ use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use rpc_metadata::RequestRpcMetadata;
 use rpc_metadata::RpcKind;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -326,11 +327,7 @@ impl ChannelInner {
         Ok(parsed)
     }
 
-    fn unary(
-        &self,
-        request: Bytes,
-        options: RpcOptions,
-    ) -> Result<oneshot::Receiver<Result<Bytes, ThriftError>>, ThriftError> {
+    fn check_fds(&self, options: &RpcOptions) -> Result<(), ThriftError> {
         if options.fds_to_send.is_some() && self.peer.lacking().is_some() {
             return Err(CodingError::FdsNeedUnixSocket.into());
         }
@@ -344,6 +341,29 @@ impl ChannelInner {
             }
             .into());
         }
+        Ok(())
+    }
+
+    fn request_metadata(
+        &self,
+        metadata: RequestRpcMetadata,
+        fds: Option<&Arc<Vec<crate::fds::Fd>>>,
+    ) -> RequestMetadata {
+        match fds {
+            None => RequestMetadata::Encoded(metadata::encode(&metadata, self.metadata_binary)),
+            Some(fds) => RequestMetadata::WithFds {
+                metadata: Box::new(metadata),
+                fds: Arc::clone(fds),
+            },
+        }
+    }
+
+    fn unary(
+        &self,
+        request: Bytes,
+        options: RpcOptions,
+    ) -> Result<oneshot::Receiver<Result<Bytes, ThriftError>>, ThriftError> {
+        self.check_fds(&options)?;
         match &self.peer {
             Peer::Rocket(_) => self.rocket_unary(&request, options),
             Peer::Header(connections) => {
@@ -461,16 +481,7 @@ impl ChannelInner {
 
             let (reply, receiver) = oneshot::channel();
             let command = Command::Unary(UnaryRequest {
-                metadata: match fds {
-                    None => RequestMetadata::Encoded(metadata::encode(
-                        &request_metadata,
-                        self.metadata_binary,
-                    )),
-                    Some(fds) => RequestMetadata::WithFds {
-                        metadata: Box::new(request_metadata),
-                        fds,
-                    },
-                },
+                metadata: self.request_metadata(request_metadata, fds.as_ref()),
                 data: compress_data(compression.as_ref(), data.clone())?,
                 method_name: parsed.method_name.clone(),
                 protocol: self.protocol,
@@ -508,6 +519,7 @@ impl ChannelInner {
     fn stream(&self, request: &Bytes, options: RpcOptions) -> Result<StreamOpening, ThriftError> {
         #[cfg(feature = "http")]
         if let Peer::Http(connections) = &self.peer {
+            self.check_fds(&options)?;
             return self
                 .http_stream(&connections[self.index()], request, options)
                 .map(StreamOpening::Http);
@@ -521,6 +533,7 @@ impl ChannelInner {
             }
             .into());
         }
+        self.check_fds(&options)?;
         let parsed = Self::call_envelope(request)?;
         let options = self.with_defaults(options);
 
@@ -542,7 +555,7 @@ impl ChannelInner {
 
             let (open, receiver) = oneshot::channel();
             connection.send(Command::Stream(StreamRequest {
-                metadata: metadata::encode(&request_metadata, self.metadata_binary),
+                metadata: self.request_metadata(request_metadata, options.fds_to_send.as_ref()),
                 data: compress_data(compression.as_ref(), data.clone())?,
                 method_name: parsed.method_name.clone(),
                 protocol: self.protocol,
@@ -583,6 +596,7 @@ impl ChannelInner {
             }
             .into());
         }
+        self.check_fds(&options)?;
         let parsed = Self::call_envelope(request)?;
         let options = self.with_defaults(options);
 
@@ -604,7 +618,7 @@ impl ChannelInner {
 
             let (open, receiver) = oneshot::channel();
             connection.send(Command::Bidi(BidiRequest {
-                metadata: metadata::encode(&request_metadata, self.metadata_binary),
+                metadata: self.request_metadata(request_metadata, options.fds_to_send.as_ref()),
                 data: compress_data(compression.as_ref(), data.clone())?,
                 method_name: parsed.method_name.clone(),
                 protocol: self.protocol,
@@ -643,6 +657,7 @@ impl ChannelInner {
             }
             .into());
         }
+        self.check_fds(&options)?;
         let parsed = Self::call_envelope(request)?;
         let options = self.with_defaults(options);
 
@@ -664,7 +679,7 @@ impl ChannelInner {
 
             let (open, receiver) = oneshot::channel();
             connection.send(Command::Sink(SinkRequest {
-                metadata: metadata::encode(&request_metadata, self.metadata_binary),
+                metadata: self.request_metadata(request_metadata, options.fds_to_send.as_ref()),
                 data: compress_data(compression.as_ref(), data.clone())?,
                 method_name: parsed.method_name.clone(),
                 protocol: self.protocol,

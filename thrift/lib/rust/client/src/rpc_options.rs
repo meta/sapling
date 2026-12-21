@@ -130,6 +130,10 @@ pub struct RpcOptions {
     /// Descriptors are `SCM_RIGHTS` ancillary data. Unsupported transports will
     /// fail before anything is sent.
     ///
+    /// A stream, sink, or bidirectional stream sends them with its opening
+    /// request, as C++ does. A sink's items carry none, C++ has no way to
+    /// attach any to one either.
+    ///
     /// Supports up to 253 on Linux and Android matching Linux kernel's
     /// `SCM_MAX_FD`. Any more and the write is refused with
     /// [`CodingError::TooManyFds`] before sending.

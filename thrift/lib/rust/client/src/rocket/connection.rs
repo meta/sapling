@@ -130,7 +130,7 @@ pub(crate) struct UnaryRequest {
 }
 
 pub(crate) struct StreamRequest {
-    pub(crate) metadata: Bytes,
+    pub(crate) metadata: RequestMetadata,
     pub(crate) data: Bytes,
     pub(crate) method_name: String,
     pub(crate) protocol: ProtocolID,
@@ -149,7 +149,7 @@ pub(crate) struct StreamOpened {
 }
 
 pub(crate) struct SinkRequest {
-    pub(crate) metadata: Bytes,
+    pub(crate) metadata: RequestMetadata,
     pub(crate) data: Bytes,
     pub(crate) method_name: String,
     pub(crate) protocol: ProtocolID,
@@ -187,7 +187,7 @@ pub(crate) enum SinkFinal {
 /// `RequestRpcMetadata.kind` tells the peer which it is
 /// (`ThriftRocketServerHandler.cpp:664-676`).
 pub(crate) struct BidiRequest {
-    pub(crate) metadata: Bytes,
+    pub(crate) metadata: RequestMetadata,
     pub(crate) data: Bytes,
     pub(crate) method_name: String,
     pub(crate) protocol: ProtocolID,
@@ -653,39 +653,17 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
         match command {
             Command::Unary(request) => {
                 let stream = self.make_stream_id();
-                match request.metadata {
-                    RequestMetadata::Encoded(metadata) => frame::encode_request_response(
-                        self.write.queue(),
-                        StreamId(stream),
-                        Payload::new(metadata, request.data),
-                    ),
-                    RequestMetadata::WithFds { metadata, fds } => {
-                        // A transport that cannot carry descriptors gets no
-                        // number at all, and the request is refused here.
-                        // C++ instead sends it with the poison value
-                        // (`FdSocket.cpp:117-132`) -- but only in a release
-                        // build, because the `LOG(DFATAL)` above that line
-                        // aborts a debug one, so shipping the poisoned request
-                        // is a fallback rather than the intent. Measured
-                        // against a real server, what it actually buys is a
-                        // closed connection, taking every unrelated request on
-                        // it down too. One failed call says the same thing and
-                        // costs nobody else.
-                        if !self.stream.passes_fds() {
-                            let _ = request
-                                .reply
-                                .send(Err(CodingError::FdsNeedUnixSocket.into()));
-                            return;
-                        }
-                        let data = request.data;
-                        self.enqueue_with_fds(stream, metadata, fds, move |out, metadata| {
-                            frame::encode_request_response(
-                                out,
-                                StreamId(stream),
-                                Payload::new(metadata, data),
-                            );
-                        });
-                    }
+                let queued = self.enqueue_request(
+                    stream,
+                    request.metadata,
+                    request.data,
+                    move |out, payload| {
+                        frame::encode_request_response(out, StreamId(stream), payload);
+                    },
+                );
+                if let Err(error) = queued {
+                    let _ = request.reply.send(Err(error));
+                    return;
                 }
                 let deadline = self.arm(stream, request.timeout);
                 self.in_flight.insert(
@@ -708,12 +686,23 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 // (`RocketClient.cpp:1196-1199`), saturating rather than
                 // wrapping at the top of the range.
                 let initial_request_n = request.chunk_buffer_size.saturating_add(1).max(1) as u32;
-                frame::encode_request_stream(
-                    self.write.queue(),
-                    StreamId(stream),
-                    initial_request_n,
-                    Payload::new(request.metadata, request.data),
+                let queued = self.enqueue_request(
+                    stream,
+                    request.metadata,
+                    request.data,
+                    move |out, payload| {
+                        frame::encode_request_stream(
+                            out,
+                            StreamId(stream),
+                            initial_request_n,
+                            payload,
+                        );
+                    },
                 );
+                if let Err(error) = queued {
+                    let _ = request.open.send(Err(error));
+                    return;
+                }
                 let deadline = self.arm(stream, request.first_response_timeout);
                 let (chunks, receiver) = mpsc::unbounded_channel();
                 self.in_flight.insert(
@@ -741,12 +730,23 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
             }
             Command::Sink(request) => {
                 let stream = self.make_stream_id();
-                frame::encode_request_channel(
-                    self.write.queue(),
-                    StreamId(stream),
-                    SINK_INITIAL_REQUEST_N,
-                    Payload::new(request.metadata, request.data),
+                let queued = self.enqueue_request(
+                    stream,
+                    request.metadata,
+                    request.data,
+                    move |out, payload| {
+                        frame::encode_request_channel(
+                            out,
+                            StreamId(stream),
+                            SINK_INITIAL_REQUEST_N,
+                            payload,
+                        );
+                    },
                 );
+                if let Err(error) = queued {
+                    let _ = request.open.send(Err(error));
+                    return;
+                }
                 let deadline = self.arm(stream, request.first_response_timeout);
                 let (credits, credits_receiver) = mpsc::unbounded_channel();
                 let (finish, finish_receiver) = oneshot::channel();
@@ -777,12 +777,23 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 // for the initial response, the same arithmetic a server
                 // stream uses. A sink's fixed 2 is the degenerate case of it.
                 let initial_request_n = request.chunk_buffer_size.saturating_add(1).max(1) as u32;
-                frame::encode_request_channel(
-                    self.write.queue(),
-                    StreamId(stream),
-                    initial_request_n,
-                    Payload::new(request.metadata, request.data),
+                let queued = self.enqueue_request(
+                    stream,
+                    request.metadata,
+                    request.data,
+                    move |out, payload| {
+                        frame::encode_request_channel(
+                            out,
+                            StreamId(stream),
+                            initial_request_n,
+                            payload,
+                        );
+                    },
                 );
+                if let Err(error) = queued {
+                    let _ = request.open.send(Err(error));
+                    return;
+                }
                 let deadline = self.arm(stream, request.first_response_timeout);
                 let (chunks, chunks_receiver) = mpsc::unbounded_channel();
                 let (credits, credits_receiver) = mpsc::unbounded_channel();
@@ -830,6 +841,38 @@ impl<S: AsyncRead + AsyncWrite + SendFds + Unpin> Driver<S> {
                 }
             }
         }
+    }
+
+    fn enqueue_request(
+        &mut self,
+        stream: u32,
+        metadata: RequestMetadata,
+        data: Bytes,
+        encode: impl FnOnce(&mut FrameQueue, Payload) + Send + 'static,
+    ) -> Result<(), ThriftError> {
+        match metadata {
+            RequestMetadata::Encoded(metadata) => {
+                encode(self.write.queue(), Payload::new(metadata, data));
+            }
+            // A transport that cannot carry descriptors gets no number at
+            // all, and the request is refused here. C++ instead sends it with
+            // the poison value (`FdSocket.cpp:117-132`) -- but only in a
+            // release build, because the `LOG(DFATAL)` above that line aborts a
+            // debug one, so shipping the poisoned request is a fallback rather
+            // than the intent. Measured against a real server, what it
+            // actually buys is a closed connection, taking every unrelated
+            // request on it down too. One failed call says the same thing and
+            // costs nobody else.
+            RequestMetadata::WithFds { .. } if !self.stream.passes_fds() => {
+                return Err(CodingError::FdsNeedUnixSocket.into());
+            }
+            RequestMetadata::WithFds { metadata, fds } => {
+                self.enqueue_with_fds(stream, metadata, fds, move |out, metadata| {
+                    encode(out, Payload::new(metadata, data));
+                });
+            }
+        }
+        Ok(())
     }
 
     fn enqueue_with_fds(
