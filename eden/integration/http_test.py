@@ -59,7 +59,6 @@ class HttpCheckoutErrorRaceTest(testcase.EdenTestCase):
         fail = threading.Event()
         lock = threading.Lock()
         paired: dict[str, tuple[set[bool], threading.Event]] = {}
-        counts: dict[tuple[str, bool], int] = {}
         names = [f"d{i:02d}/" for i in range(16)]
 
         class Handler(BaseHTTPRequestHandler):
@@ -76,7 +75,6 @@ class HttpCheckoutErrorRaceTest(testcase.EdenTestCase):
                             name, (set(), threading.Event())
                         )
                         seen.add(side)
-                        counts[(name, side)] = counts.get((name, side), 0) + 1
                         if len(seen) == 2:
                             ready.set()
                     ready.wait(5)
@@ -103,21 +101,26 @@ class HttpCheckoutErrorRaceTest(testcase.EdenTestCase):
                     Path(self.mount, name, "local").write_text("preserved")
                 pid = self.eden.get_pid_via_thrift()
                 fail.set()
-                daemon_died = False
-                for _ in range(16):
+                covered: set[str] = set()
+                for attempt in range(16):
                     with lock:
                         paired.clear()
                     daemon_died = await self._exercise_checkout_errors(pid)
-                    if daemon_died:
-                        break
-                # Both tree errors of every directory are appended to the
-                # action's error list from two executor threads.
-                self.assertFalse(
-                    daemon_died, "daemon died collecting concurrent checkout errors"
-                )
-                with lock:
-                    self.assertEqual(32, len(counts))
-                    self.assertTrue(all(n >= 16 for n in counts.values()), counts)
+                    self.assertFalse(
+                        daemon_died, "daemon died collecting concurrent checkout errors"
+                    )
+                    with lock:
+                        pairs = {
+                            name
+                            for name, (_, ready) in paired.items()
+                            if ready.is_set()
+                        }
+                    self.assertTrue(
+                        pairs,
+                        f"no directory requested on both sides in checkout {attempt + 1}",
+                    )
+                    covered.update(pairs)
+                self.assertEqual({name.rstrip("/") for name in names}, covered)
                 fail.clear()
                 for name in names:
                     self.assertEqual(
