@@ -431,7 +431,7 @@ fn apply_pairs(
         dotted_set(doc, &stored, value)?;
         check_doc(target, doc).with_context(|| format!("invalid value for {key}: {raw}"))?;
         if let Some(effective) = effective {
-            keep_inherited(&before, doc, effective)?;
+            keep_inherited(&before, doc, effective).with_context(|| format!("setting {key}"))?;
         }
         applied.push(key.to_owned());
     }
@@ -1126,9 +1126,11 @@ mod tests {
             Some(&effective),
         )
         .expect_err("filling the filestore concurrency needs the preset");
+        let err = format!("{err:#}");
+        assert!(err.contains("correct it with `config edit`"), "{err}");
         assert!(
-            format!("{err:#}").contains("correct it with `config edit`"),
-            "{err:#}"
+            err.contains("setting repo_config.filestore.chunk_size"),
+            "the error names the key that needed the repo resolved: {err}"
         );
     }
 
