@@ -35,5 +35,5 @@ itertools = "0.16.0"
 pretty_assertions = { version = "1.4.1", features = ["alloc"], default-features = false }
 quickcheck = "1.1"
 rand = "0.10.3"
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"
 tempfile = "3.27.0"

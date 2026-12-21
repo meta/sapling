@@ -56,7 +56,7 @@ tracing-subscriber = { version = "0.3.24", features = ["chrono", "env-filter", "
 
 [dev-dependencies]
 http = "1.6.0"
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"
 tempfile = "3.27.0"
 url = "2.5.8"
 

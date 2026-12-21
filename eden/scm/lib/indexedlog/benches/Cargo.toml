@@ -13,7 +13,7 @@ exclude = ["BUCK"]
 publish = false
 
 [dependencies]
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"
 sapling-indexedlog = { version = "0.2.0", path = ".." }
 sapling-minibench = { version = "0.1.0", path = "../../minibench" }
 tempfile = "3.27.0"

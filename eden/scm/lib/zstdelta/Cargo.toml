@@ -25,4 +25,4 @@ zstd-sys = { version = "2.1.2", features = ["experimental"], default-features = 
 [dev-dependencies]
 quickcheck = "1.1"
 rand = "0.10.3"
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"

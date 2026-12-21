@@ -45,7 +45,7 @@ tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 ctor = "1.0.15"
 quickcheck = "1.1"
 rand = "0.10.3"
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"
 sapling-dev-logger = { version = "0.1.0", path = "../dev-logger" }
 sapling-manifest = { version = "0.1.0", path = "../manifest" }
 sapling-minibench = { version = "0.1.0", path = "../minibench" }

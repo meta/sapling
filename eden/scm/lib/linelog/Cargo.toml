@@ -21,5 +21,5 @@ smallvec = { version = "1.16.7", default-features = false }
 
 [dev-dependencies]
 quickcheck = "1.1"
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"
 rand_core = { version = "0.10.1", default-features = false }

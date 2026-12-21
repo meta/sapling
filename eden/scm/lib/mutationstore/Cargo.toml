@@ -24,7 +24,7 @@ sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
 
 [dev-dependencies]
 rand = "0.10.3"
-rand_chacha = "0.10"
+rand_chacha = "0.10.1"
 sapling-drawdag = { version = "0.2.0", path = "../drawdag" }
 sapling-types = { version = "0.1.0", path = "../types", features = ["for-tests"], default-features = false }
 tempfile = "3.27.0"
