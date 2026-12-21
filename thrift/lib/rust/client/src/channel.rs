@@ -334,6 +334,16 @@ impl ChannelInner {
         if options.fds_to_send.is_some() && self.peer.lacking().is_some() {
             return Err(CodingError::FdsNeedUnixSocket.into());
         }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(fds) = &options.fds_to_send
+            && fds.len() > crate::fds::MAX_FDS_PER_MESSAGE
+        {
+            return Err(CodingError::TooManyFds {
+                count: fds.len(),
+                max: crate::fds::MAX_FDS_PER_MESSAGE,
+            }
+            .into());
+        }
         match &self.peer {
             Peer::Rocket(_) => self.rocket_unary(&request, options),
             Peer::Header(connections) => {

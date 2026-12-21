@@ -130,12 +130,15 @@ pub struct RpcOptions {
     /// Descriptors are `SCM_RIGHTS` ancillary data. Unsupported transports will
     /// fail before anything is sent.
     ///
-    /// Supports up to 253 which matches Linux kernel's `SCM_MAX_FD`. Any more
-    /// and the write is refused.
+    /// Supports up to 253 on Linux and Android matching Linux kernel's
+    /// `SCM_MAX_FD`. Any more and the write is refused with
+    /// [`CodingError::TooManyFds`] before sending.
     ///
     /// The descriptors are shared rather than moved so they can be copied. They
     /// are closed with the last holder so if you need them afterwards keep your
     /// own clone.
+    ///
+    /// [`CodingError::TooManyFds`]: crate::CodingError::TooManyFds
     #[builder(
         required,
         default,

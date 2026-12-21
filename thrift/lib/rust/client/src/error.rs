@@ -575,6 +575,8 @@ pub enum CodingError {
     NotACall(MessageType),
     #[error("file descriptors can only be passed by Transport::Rocket over a unix socket")]
     FdsNeedUnixSocket,
+    #[error("{count} file descriptors are more than the {max} the kernel passes in one message")]
+    TooManyFds { count: usize, max: usize },
     #[error("no CA bundle to verify the peer with: set `CertificatePaths::ca_path`")]
     NoCaBundle,
 }
