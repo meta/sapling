@@ -166,7 +166,7 @@ impl EnumSlots {
                     .ok_or_else(|| {
                         anyhow!(
                             "{segment} is not a key of {}: expected one of {}",
-                            parts[..n - 1].join("."),
+                            crate::json_path::path_text(&parts[..n - 1]),
                             slot.names()
                         )
                     })
@@ -183,7 +183,7 @@ impl EnumSlots {
                     let Some(number) = slot.number(name) else {
                         bail!(
                             "{name} is not a value of {}: expected one of {}",
-                            path.join("."),
+                            crate::json_path::path_text(path),
                             slot.names()
                         );
                     };

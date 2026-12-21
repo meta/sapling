@@ -121,6 +121,13 @@ truth (the git server refuses pushes otherwise) and points `HEAD` at
 `heads/main`, so a plain `git clone` checks it out. When servers are
 running, `create-repo` waits until they serve the new repo.
 
+Keys are dotted paths, as `config get` prints them:
+`repo_config.lfs.threshold`, `repo_config.bookmarks[0]`. A key that is
+more than letters, digits, `_` and `-` goes in brackets as a quoted
+JSON string, as in
+`repo_config.source_control_service.service_write_restrictions["clusterops.fbservices"]`.
+`acls get|set` take the same paths.
+
 Without `-R` these address the Deployment. `config get -R REPO` shows
 the repo's effective config: its RepoSpec layered over the preset it
 names, as the servers resolve it. Values print as dotted

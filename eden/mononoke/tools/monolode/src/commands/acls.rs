@@ -20,6 +20,7 @@ use crate::deployment::DeploymentLock;
 use crate::deployment::LocalDeployment;
 use crate::json_path::dotted_get;
 use crate::json_path::dotted_set;
+use crate::json_path::split_pair;
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Commands {
@@ -49,9 +50,8 @@ fn apply(doc: &mut Value, pairs: &[String]) -> Result<Vec<String>> {
     let applied = pairs
         .iter()
         .map(|pair| {
-            let (path, raw) = pair
-                .split_once('=')
-                .ok_or_else(|| anyhow!("expected path=value, got {pair}"))?;
+            let (path, raw) =
+                split_pair(pair).ok_or_else(|| anyhow!("expected path=value, got {pair}"))?;
             let value = serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
             dotted_set(&mut next, path, value)?;
             serde_json::from_value::<Acls>(next.clone())
@@ -135,5 +135,9 @@ mod tests {
             doc, before,
             "a failed set leaves the document as it was, including the pairs before the bad one"
         );
+
+        apply(&mut doc, &[r#"groups["a=b"]=["USER:a"]"#.to_owned()])
+            .expect("a quoted key may hold `=`");
+        assert_eq!(doc["groups"]["a=b"], json!(["USER:a"]));
     }
 }
