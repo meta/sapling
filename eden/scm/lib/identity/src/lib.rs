@@ -95,7 +95,7 @@ struct RepoIdentity {
     /// Files under the "sniff dot dir". They must exist to validate the sniff.
     sniff_dot_dir_required_files: &'static [&'static str],
 
-    /// Affects `sniff_root`. Lower number wins.
+    /// Affects `sniff_idents` and `sniff_root`. Lower number wins.
     /// For example, `a/.git` with priority 0 and `a/b/.sl` with priority 10,
     /// `a/.git` wins even if it's not the inner-most directory.
     sniff_root_priority: usize,
@@ -621,32 +621,38 @@ pub struct SniffIdent {
     ident: &'static Identity,
 }
 
-/// Returns all identities that involves sniffing.
+static SNIFF_IDENTS: LazyLock<Vec<&'static Identity>> = LazyLock::new(|| {
+    let mut idents: Vec<_> = all().iter().chain(EXTRA_SNIFF_IDENTS).collect();
+    idents.sort_by_key(|i| i.repo.sniff_root_priority);
+    idents
+});
+
+/// Returns all candidates for repository discovery: the identities from `all()`
+/// (e.g. `.sl` and `.hg`) plus the `.git` and `.repo` compatibility identities.
+/// Each entry names a marker to look for, even if the current CLI cannot open
+/// that repository type.
+///
+/// Lower `sniff_root_priority` values come first. Ties keep registration order.
 /// `PathAuditor` and `sniff_dir` must share this implementation.
 pub fn sniff_idents() -> impl Iterator<Item = SniffIdent> {
-    all().iter().chain(EXTRA_SNIFF_IDENTS).map(|i| SniffIdent {
+    SNIFF_IDENTS.iter().map(|i| SniffIdent {
         sniff_dot_dir: i.repo.sniff_dot_dir(),
         ident: i,
     })
 }
 
-/// Sniff the given path for the existence of "{path}/.hg" or
-/// "{path}/.sl" directories, yielding the sniffed Identity, if any.
-/// Only permissions errors are propagated.
+/// Return the highest-priority repository at `path` if this CLI can open it.
 pub fn sniff_dir(path: &Path) -> Result<Option<Identity>> {
     'outer_loop: for sid in sniff_idents() {
         let id = sid.ident;
-        if let Some(cli_names) = id.repo.sniff_initial_cli_names {
-            // Support bypassing the CLI name check via PLAINEXCEPT=sniff. This can be useful for ISL.
-            let mut bypass_check = false;
-            if let Ok(except) = try_env_var("PLAINEXCEPT") {
-                if except.contains("sniff") {
-                    bypass_check = true;
-                }
-            }
-            if !bypass_check && !cli_names.contains(cli_name()) {
-                continue;
-            }
+        let enabled = id.repo.sniff_initial_cli_names.is_none_or(|names| {
+            names.contains(cli_name())
+                || try_env_var("PLAINEXCEPT").is_ok_and(|except| except.contains("sniff"))
+        });
+        // Even when `hg` cannot open Git, a valid `.git` must rule out
+        // `.sl` and `.hg` beside it: Git can check them out as ordinary files.
+        if !enabled && !id.is_dot_git() {
+            continue;
         }
         let sniff_dot_dir = sid.sniff_dot_dir;
         let test_path = path.join(sniff_dot_dir);
@@ -657,7 +663,7 @@ pub fn sniff_dir(path: &Path) -> Result<Option<Identity>> {
                     || (md.is_file()
                         && sniff_dot_dir == ".git"
                         && fs::read(&test_path)
-                            .unwrap_or_default()
+                            .with_context(|| format!("error reading {}", test_path.display()))?
                             .starts_with(b"gitdir: ")) =>
             {
                 // Check sniff_dot_dir_required_files.
@@ -677,7 +683,7 @@ pub fn sniff_dir(path: &Path) -> Result<Option<Identity>> {
                 let mut mix = *DEFAULT.read();
                 mix.repo = id.repo;
 
-                return Ok(Some(mix));
+                return Ok(enabled.then_some(mix));
             }
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
                 // Propagate permission error checking dot dir so we
@@ -702,8 +708,7 @@ pub fn must_sniff_dir(path: &Path) -> Result<Identity> {
 
 /// Recursively sniff path and its ancestors for the first directory
 /// containing a ".hg" or ".sl" directory. The ancestor directory and
-/// corresponding Identity are returned, if any. Only permission
-/// errors are propagated.
+/// corresponding Identity are returned, if any.
 ///
 /// This function does not write to the filesystem. It does not auto create
 /// `.git/sl`, despite still returns `SL_GIT` identity for `.git`. `clidispatch`
@@ -1151,6 +1156,26 @@ mod test {
     }
 
     #[test]
+    fn test_sniff_dir_priority() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        for id in [SL, HG] {
+            fs::create_dir(dir.join(id.dot_dir()))?;
+            write_required_files(dir, id);
+        }
+        // Equal priorities preserve registration order (HG before SL in unit tests).
+        assert_eq!(sniff_dir(dir)?.unwrap().repo, HG.repo);
+
+        fs::create_dir(dir.join(TEST.dot_dir()))?;
+        fs::create_dir(dir.join(SL_GIT.sniff_dot_dir()))?;
+        assert_eq!(sniff_dir(dir)?.unwrap().repo, TEST.repo);
+
+        write_required_files(dir, SL_GIT);
+        assert_eq!(sniff_dir(dir)?.unwrap().repo, SL_GIT.repo);
+        Ok(())
+    }
+
+    #[test]
     fn test_sniff_required_files() -> Result<()> {
         // a/.sl: valid (contains "requires")
         // a/b/.sl: invalid (no "requires")
@@ -1180,10 +1205,11 @@ mod test {
         write_required_files(dir, SL_GIT);
 
         let submodule_dir = dir.join("sub1");
-        fs::create_dir_all(&submodule_dir)?;
+        fs::create_dir_all(submodule_dir.join(SL.dot_dir()))?;
+        write_required_files(&submodule_dir, SL);
         fs::write(submodule_dir.join(".git"), "gitdir: ../.git/modules/sub1")?;
 
-        let id = sniff_dir(dir)?.unwrap();
+        let id = sniff_dir(&submodule_dir)?.unwrap();
         assert_eq!(id.repo, SL_GIT.repo);
 
         let full_dot_dir = id.resolve_full_dot_dir(&submodule_dir);
