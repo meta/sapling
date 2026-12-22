@@ -1,3 +1,4 @@
+load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
 load("@fbsource//tools/target_determinator/macros:ci_hint.bzl", "ci_hint")
 load(
     "//eden/mononoke/tests/integration/facebook:fb_manifest_deps.bzl",
@@ -6,14 +7,20 @@ load(
 
 oncall("scm_server_infra")
 
+# OSS builds of sl have no CASd client, so these tests can't read from CAS.
+OSS_EXCLUDED_TESTS = [
+    "test-mononoke-cas-sapling-file-header.t",
+]
+
 # Test suit for testing of Mononoke CAS Sync and also
 # for testing Sapling/Cas integration when a repo is synced
 
 dott_test(
     name = "mononoke_re_cas",
-    dott_files = glob([
-        "*.t",
-    ]),
+    dott_files = glob(
+        ["*.t"],
+        exclude = OSS_EXCLUDED_TESTS if rust_oss.is_oss_build() else [],
+    ),
     deps = [
         "//eden/mononoke:mononoke",
         "//eden/mononoke/jobs/cas_sync:mononoke_cas_sync_job",
