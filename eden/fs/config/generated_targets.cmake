@@ -18,6 +18,7 @@ eden_add_library(eden_fs_config
     CheckoutConfig.cpp
     ConfigSetting.cpp
     ConfigVariables.cpp
+    DynamicConfigSource.cpp
     EdenConfig.cpp
     FieldConverter.cpp
     FileChangeMonitor.cpp
@@ -50,6 +51,7 @@ eden_add_library(eden_fs_config
     Folly::folly_logging_logging
     Folly::folly_portability
     Folly::folly_portability_sys_types
+    Folly::folly_synchronized
     Folly::folly_system_hardware_concurrency
     cpptoml
     eden_build_config

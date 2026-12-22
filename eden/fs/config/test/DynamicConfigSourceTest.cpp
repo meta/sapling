@@ -1,0 +1,296 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This software may be used and distributed according to the terms of the
+ * GNU General Public License version 2.
+ */
+
+#include "eden/fs/config/DynamicConfigSource.h"
+
+#include <cstdio>
+
+#include <fmt/format.h>
+#include <folly/testing/TestUtil.h>
+#include <gtest/gtest.h>
+
+#include "eden/common/utils/FileUtils.h"
+#include "eden/common/utils/PathFuncs.h"
+#include "eden/fs/config/EdenConfig.h"
+
+using folly::test::TemporaryDirectory;
+using namespace facebook::eden;
+using namespace facebook::eden::path_literals;
+
+namespace {
+
+constexpr size_t kEtcEdenItems = 32;
+constexpr size_t kStateDirItems = 64;
+constexpr size_t kNewEtcEdenItems = 320;
+
+ConfigVariables testVariables() {
+  ConfigVariables variables;
+  variables["HOME"] = "/home/testuser";
+  variables["USER"] = "testuser";
+  variables["USER_ID"] = "0";
+  return variables;
+}
+
+struct EtcEdenSettings {
+  bool readStateDir{true};
+  bool enableConfigManager{true};
+  bool dryRun{false};
+  size_t items{kEtcEdenItems};
+};
+
+class DynamicConfigSourceTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ensureDirectoryExists(etcEdenDir_);
+    ensureDirectoryExists(stateDirPath_.dirname());
+  }
+
+  /** Writes the etc eden file with `settings`. */
+  void writeEtcEdenFile(EtcEdenSettings settings) {
+    writeFile(
+        etcEdenPath_,
+        folly::StringPiece{fmt::format(
+            "[config]\n"
+            "edenconfig-read-state-dir = {}\n"
+            "enable-config-manager = {}\n"
+            "config-manager-dry-run = {}\n"
+            "[treecache]\n"
+            "minimum-items = \"{}\"\n",
+            settings.readStateDir,
+            settings.enableConfigManager,
+            settings.dryRun,
+            settings.items)})
+        .value();
+  }
+
+  /** Writes the state-directory file with `kStateDirItems`. */
+  void writeStateDirFile() {
+    writeFile(
+        stateDirPath_,
+        folly::StringPiece{fmt::format(
+            "[treecache]\nminimum-items = \"{}\"\n", kStateDirItems)})
+        .value();
+  }
+
+  /**
+   * Makes the source and a config that uses it. The daemon makes its source
+   * when the files are already on disk. So call this function after the test
+   * writes the first files.
+   */
+  std::shared_ptr<const EdenConfig> makeConfig() {
+    source_ = std::make_shared<DynamicConfigSource>(
+        testVariables(),
+        canonicalPath("/home/testuser"),
+        etcEdenDir_,
+        DynamicConfigSource::Paths{
+            .systemConfig = etcEdenDir_ + "edenfs.rc"_pc,
+            .etcEdenDynamicConfig = etcEdenPath_,
+            .userConfig = userConfigPath_,
+            .stateDirDynamicConfig = stateDirPath_});
+    return std::make_shared<EdenConfig>(
+        testVariables(),
+        canonicalPath("/home/testuser"),
+        etcEdenDir_,
+        EdenConfig::SourceVector{source_});
+  }
+
+  void expectEtcEdenFile(const EdenConfig& config) {
+    EXPECT_EQ(kEtcEdenItems, config.inMemoryTreeCacheMinimumItems.getValue());
+    EXPECT_EQ(absolutePathToThrift(etcEdenPath_), source_->getSourcePath());
+  }
+
+  void expectStateDirFile(const EdenConfig& config) {
+    EXPECT_EQ(kStateDirItems, config.inMemoryTreeCacheMinimumItems.getValue());
+    EXPECT_EQ(absolutePathToThrift(stateDirPath_), source_->getSourcePath());
+  }
+
+  TemporaryDirectory tmp_{"dynamic_config_source_test_"};
+  AbsolutePath root_{canonicalPath(tmp_.path().string())};
+  AbsolutePath etcEdenDir_{root_ + "etc-eden"_pc};
+  AbsolutePath etcEdenPath_{etcEdenDir_ + "edenfs_dynamic.rc"_pc};
+  AbsolutePath userConfigPath_{root_ + "edenrc"_pc};
+  AbsolutePath stateDirPath_{root_ + "state"_pc + kStateDirDynamicConfigPath};
+  std::shared_ptr<DynamicConfigSource> source_;
+};
+
+} // namespace
+
+TEST_F(DynamicConfigSourceTest, readsTheEtcEdenFileWhenTheSwitchIsOff) {
+  writeEtcEdenFile({.readStateDir = false});
+  writeStateDirFile();
+
+  expectEtcEdenFile(*makeConfig());
+}
+
+TEST_F(DynamicConfigSourceTest, readsTheStateDirFileInWriteMode) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+
+  expectStateDirFile(*makeConfig());
+}
+
+TEST_F(DynamicConfigSourceTest, readsTheEtcEdenFileInDryRun) {
+  writeEtcEdenFile({.dryRun = true});
+  writeStateDirFile();
+
+  expectEtcEdenFile(*makeConfig());
+}
+
+TEST_F(DynamicConfigSourceTest, readsTheEtcEdenFileWhenTheConfigManagerIsOff) {
+  writeEtcEdenFile({.enableConfigManager = false});
+  writeStateDirFile();
+
+  expectEtcEdenFile(*makeConfig());
+}
+
+TEST_F(DynamicConfigSourceTest, readsTheEtcEdenFileWithoutTheStateDirFile) {
+  writeEtcEdenFile({});
+
+  expectEtcEdenFile(*makeConfig());
+}
+
+TEST_F(DynamicConfigSourceTest, readsNoFileWithoutTheEtcEdenFile) {
+  writeStateDirFile();
+
+  auto config = makeConfig();
+
+  EXPECT_EQ(
+      ConfigSourceType::Default,
+      config->inMemoryTreeCacheMinimumItems.getSourceType());
+  EXPECT_EQ(absolutePathToThrift(etcEdenPath_), source_->getSourcePath());
+}
+
+TEST_F(DynamicConfigSourceTest, userConfigCanTurnOffTheSwitch) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  writeFile(
+      userConfigPath_,
+      folly::StringPiece{"[config]\nedenconfig-read-state-dir = false\n"})
+      .value();
+
+  expectEtcEdenFile(*makeConfig());
+}
+
+TEST_F(DynamicConfigSourceTest, stateDirFileCannotTurnOffTheSwitch) {
+  writeEtcEdenFile({});
+  writeFile(
+      stateDirPath_,
+      folly::StringPiece{fmt::format(
+          "[config]\n"
+          "edenconfig-read-state-dir = false\n"
+          "[treecache]\n"
+          "minimum-items = \"{}\"\n",
+          kStateDirItems)})
+      .value();
+
+  auto config = makeConfig();
+
+  expectStateDirFile(*config);
+  EXPECT_EQ(nullptr, config->maybeReload());
+}
+
+TEST_F(DynamicConfigSourceTest, reloadFollowsAChangeOfTheChoice) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+  expectStateDirFile(*config);
+  EXPECT_EQ(nullptr, config->maybeReload());
+
+  writeEtcEdenFile({.readStateDir = false});
+  auto reloaded = config->maybeReload();
+  ASSERT_NE(nullptr, reloaded);
+  expectEtcEdenFile(*reloaded);
+
+  // The state-directory file did not change. Only the choice changes.
+  writeEtcEdenFile({});
+  auto reloadedAgain = reloaded->maybeReload();
+  ASSERT_NE(nullptr, reloadedAgain);
+  expectStateDirFile(*reloadedAgain);
+}
+
+TEST_F(
+    DynamicConfigSourceTest,
+    reloadFollowsACreateAndADeleteOfTheStateDirFile) {
+  writeEtcEdenFile({});
+  auto config = makeConfig();
+  expectEtcEdenFile(*config);
+
+  writeStateDirFile();
+  auto reloaded = config->maybeReload();
+  ASSERT_NE(nullptr, reloaded);
+  expectStateDirFile(*reloaded);
+
+  ASSERT_EQ(0, std::remove(stateDirPath_.c_str()));
+  auto reloadedAgain = reloaded->maybeReload();
+  ASSERT_NE(nullptr, reloadedAgain);
+  expectEtcEdenFile(*reloadedAgain);
+}
+
+TEST_F(DynamicConfigSourceTest, reloadReadsAChangeOfTheChosenFile) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+  expectStateDirFile(*config);
+
+  writeFile(stateDirPath_, folly::StringPiece{"[treecache]\n"}).value();
+  auto reloaded = config->maybeReload();
+
+  ASSERT_NE(nullptr, reloaded);
+  EXPECT_EQ(
+      ConfigSourceType::Default,
+      reloaded->inMemoryTreeCacheMinimumItems.getSourceType());
+  EXPECT_EQ(absolutePathToThrift(stateDirPath_), source_->getSourcePath());
+}
+
+TEST_F(DynamicConfigSourceTest, reloadReadsAChangeOfTheEtcEdenFile) {
+  writeEtcEdenFile({.readStateDir = false});
+  auto config = makeConfig();
+  expectEtcEdenFile(*config);
+
+  writeEtcEdenFile({.readStateDir = false, .items = kNewEtcEdenItems});
+  auto reloaded = config->maybeReload();
+
+  ASSERT_NE(nullptr, reloaded);
+  EXPECT_EQ(
+      kNewEtcEdenItems, reloaded->inMemoryTreeCacheMinimumItems.getValue());
+  EXPECT_EQ(absolutePathToThrift(etcEdenPath_), source_->getSourcePath());
+  EXPECT_EQ(nullptr, reloaded->maybeReload());
+}
+
+TEST_F(DynamicConfigSourceTest, etcEdenChangeWithTheSameChoiceGivesNoReload) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+  expectStateDirFile(*config);
+
+  writeEtcEdenFile({.items = kNewEtcEdenItems});
+
+  EXPECT_EQ(nullptr, config->maybeReload());
+  EXPECT_EQ(absolutePathToThrift(stateDirPath_), source_->getSourcePath());
+}
+
+TEST_F(DynamicConfigSourceTest, keepsTheStateDirFileThatDoesNotParse) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+  expectStateDirFile(*config);
+
+  writeFile(stateDirPath_, folly::StringPiece{"[treecache\n"}).value();
+  auto broken = config->maybeReload();
+
+  ASSERT_NE(nullptr, broken);
+  EXPECT_EQ(
+      ConfigSourceType::Default,
+      broken->inMemoryTreeCacheMinimumItems.getSourceType());
+  EXPECT_EQ(absolutePathToThrift(stateDirPath_), source_->getSourcePath());
+  EXPECT_EQ(nullptr, broken->maybeReload());
+
+  writeStateDirFile();
+  auto repaired = broken->maybeReload();
+  ASSERT_NE(nullptr, repaired);
+  expectStateDirFile(*repaired);
+}

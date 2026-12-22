@@ -11,6 +11,7 @@ eden_add_test(eden_fs_config_test
     CheckoutConfigTest.cpp
     ConfigSettingTest.cpp
     DeadConfigKeysTest.cpp
+    DynamicConfigSourceTest.cpp
     EdenConfigReloadTest.cpp
     EdenConfigTest.cpp
     FieldConverterTest.cpp
@@ -32,4 +33,5 @@ eden_add_test(eden_fs_config_test
     eden_fs_config
     eden_fs_model_git_gitignore
     edencommon::edencommon_utils
+    fmt::fmt
 )

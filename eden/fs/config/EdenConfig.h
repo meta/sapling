@@ -557,6 +557,19 @@ class EdenConfig : private ConfigSettingManager {
       "",
       this};
 
+  /**
+   * If true, `DynamicConfigSource` reads the dynamic config from the EdenFS
+   * state directory when the config manager is in write mode and that file
+   * exists.
+   *
+   * Only the probe config supplies this setting. It combines the system config,
+   * the etc eden file, and the user config (`~/.edenrc` by default).
+   */
+  ConfigSetting<bool> edenConfigReadStateDir{
+      "config:edenconfig-read-state-dir",
+      false,
+      this};
+
   // [thrift]
 
   /**
