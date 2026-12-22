@@ -10,6 +10,7 @@
 #include <folly/CppAttributes.h>
 #include <folly/Portability.h>
 #include <folly/coro/Collect.h>
+#include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/Invoke.h>
 #include <folly/coro/Task.h>
 #include <folly/logging/xlog.h>
@@ -379,6 +380,10 @@ folly::coro::movable_task<Unit> wrap_co_diffTreesByObjectId(
     ObjectId scmId,
     ObjectId wdId,
     RootPathMatcher::State state) {
+  co_await folly::coro::co_reschedule_on_current_executor;
+  if (context->isCancelled()) {
+    co_return folly::unit;
+  }
   co_return co_await co_diffTrees(context, path.piece(), scmId, wdId, state);
 }
 

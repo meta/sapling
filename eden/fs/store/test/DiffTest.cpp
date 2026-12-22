@@ -1579,6 +1579,54 @@ TEST_F(DiffTest, sparseRootsFilterFilesBeforeComparingBlobs) {
   }
 }
 
+TEST_F(DiffTest, cancelledDiffDoesNotFetchQueuedSubtrees) {
+  FakeTreeBuilder builder;
+  builder.setFile("dir/file", "old");
+  builder.finalize(backingStore_, /* setReady */ true);
+  backingStore_->putCommit("old", builder)->setReady();
+  auto updated = builder.clone();
+  updated.replaceFile("dir/file", "new");
+  updated.finalize(backingStore_, /* setReady */ true);
+  backingStore_->putCommit("new", updated)->setReady();
+
+  class CancelBeforeChild : public ScmStatusDiffCallback {
+   public:
+    explicit CancelBeforeChild(folly::ManualExecutor& executor)
+        : executor{executor} {}
+
+    void modifiedPath(RelativePathPiece, dtype_t type) override {
+      if (type == dtype_t::Dir) {
+        // The child is queued by the same executor turn that reports dir.
+        executor.add([this] { cancellation.requestCancellation(); });
+      }
+    }
+
+    folly::ManualExecutor& executor;
+    folly::CancellationSource cancellation;
+  } callback{executor_};
+  DiffContext context{
+      &callback,
+      callback.cancellation.getToken(),
+      ObjectFetchContext::getNullContext(),
+      true,
+      kPathMapDefaultCaseSensitive,
+      store_,
+      nullptr};
+  auto task = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    co_await co_diffRoots(&context, RootId{"old"}, RootId{"new"});
+  });
+  folly::coro::co_withExecutor(&executor_, std::move(task))
+      .start()
+      .via(&executor_)
+      .getVia(&executor_);
+  EXPECT_TRUE(callback.cancellation.isCancellationRequested());
+  for (auto* tree : {&builder, &updated}) {
+    auto id =
+        tree->getStoredTree(RelativePathPiece{"dir"})->get().getObjectId();
+    EXPECT_EQ(0, backingStore_->getAccessCount(id));
+  }
+}
+
 TEST_F(DiffTest, filteredDiffPrunesExcludedRoots) {
   FakeTreeBuilder builder1;
   builder1.setFile("a/keep.txt", "keep1");

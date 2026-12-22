@@ -86,6 +86,7 @@ eden_add_library(eden_fs_store
   DEPS
     Folly::folly_conv
     Folly::folly_coro_collect
+    Folly::folly_coro_current_executor
     Folly::folly_coro_invoke
     Folly::folly_cpp_attributes
     Folly::folly_portability

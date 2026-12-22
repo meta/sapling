@@ -117,6 +117,7 @@ cpp_library(
         "fbsource//xplat/folly:cpp_attributes",
         "fbsource//xplat/folly:portability",
         "fbsource//xplat/folly/coro:collect",
+        "fbsource//xplat/folly/coro:current_executor",
         "fbsource//xplat/folly/coro:invoke",
         "//eden/common/utils:bug",
         "//eden/common/utils:process_info_cache",
