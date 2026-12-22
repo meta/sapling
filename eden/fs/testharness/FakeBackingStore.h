@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include <folly/container/F14Map.h>
 #include "eden/fs/model/Blob.h"
@@ -262,6 +263,14 @@ class FakeBackingStore final : public BackingStore {
    */
   size_t getAccessCount(const ObjectId& id) const;
 
+  void startRecordingFetchContexts() {
+    data_.wlock()->lastFetchContext.emplace();
+  }
+
+  ObjectFetchContextPtr takeLastFetchContext() {
+    return std::move(data_.wlock()->lastFetchContext.value());
+  }
+
   // TODO(T119221752): Implement for all BackingStore subclasses
   int64_t dropAllPendingRequestsFromQueue() override {
     XLOG(
@@ -334,6 +343,13 @@ class FakeBackingStore final : public BackingStore {
     std::unordered_map<ObjectId, std::unique_ptr<StoredTree>> trees;
     std::unordered_map<ObjectId, std::unique_ptr<StoredBlob>> blobs;
 
+    void recordFetchContext(const ObjectFetchContextPtr& context) {
+      if (lastFetchContext) {
+        lastFetchContext = context.copy();
+      }
+    }
+
+    std::optional<ObjectFetchContextPtr> lastFetchContext;
     std::unordered_map<RootId, size_t> commitAccessCounts;
     std::unordered_map<ObjectId, size_t> accessCounts;
     folly::F14FastMap<ObjectId, TreeMetadataPtr> treeMetadata;

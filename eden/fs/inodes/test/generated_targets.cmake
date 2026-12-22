@@ -192,6 +192,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
       eden_fs_journal
       eden_fs_model_testutil
       eden_fs_store
+      eden_fs_store_context
       eden_fs_testharness_fake_backing_store_and_tree_builder
       eden_fs_testharness_fake_fuse
       eden_fs_testharness_fake_privhelper

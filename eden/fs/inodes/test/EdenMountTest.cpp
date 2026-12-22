@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <filesystem>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -142,6 +143,18 @@ class EdenMountShutdownBlocker {
 
   InodePtr inode;
 };
+
+void expectMountFetchContext(
+    const TestMount& testMount,
+    std::string_view expectedCause) {
+  auto context = testMount.getBackingStore()->takeLastFetchContext();
+  ASSERT_TRUE(context);
+  EXPECT_EQ(expectedCause, context->getCauseDetail());
+  ASSERT_NE(nullptr, context->getRequestInfo());
+  EXPECT_EQ(
+      *testMount.getEdenMount()->getMountRequestInfo(),
+      *context->getRequestInfo());
+}
 } // namespace
 
 TEST(EdenMount, initFailure) {
@@ -316,6 +329,31 @@ TEST(EdenMount, getTreeOrTreeEntry) {
   }
 }
 
+TEST(EdenMount, remountGetsANewClientCorrelator) {
+  TestMount testMount{FakeTreeBuilder{}};
+  const auto first = testMount.getEdenMount()->getMountRequestInfo();
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->at(ObjectFetchContext::kClientEntryPoint), "edenfs");
+  EXPECT_FALSE(first->at(ObjectFetchContext::kClientCorrelator).empty());
+  testMount.remount();
+  const auto& second = testMount.getEdenMount()->getMountRequestInfo();
+  ASSERT_TRUE(second);
+  EXPECT_NE(
+      first->at(ObjectFetchContext::kClientCorrelator),
+      second->at(ObjectFetchContext::kClientCorrelator));
+}
+
+TEST(EdenMount, mountWithoutRootTreeFetchesItForAnEmptyOverlay) {
+  TestMount testMount;
+  FakeTreeBuilder builder;
+  testMount.updateEdenConfig({{"mount:mount-without-root-tree", "true"}});
+  testMount.getBackingStore()->startRecordingFetchContexts();
+
+  testMount.initialize(builder);
+
+  expectMountFetchContext(testMount, "EdenMount::createRootInode");
+}
+
 TEST(EdenMount, mountWithoutRootTreeAfterACleanShutdown) {
   FakeTreeBuilder builder;
   builder.setFile("src/test.c", "testy tests");
@@ -342,9 +380,11 @@ TEST(EdenMount, mountWithoutRootTreeFetchesItForTheOverlayCheck) {
   builder.setFile("src/test.c", "testy tests");
   TestMount testMount{builder};
   testMount.updateEdenConfig({{"mount:mount-without-root-tree", "true"}});
+  testMount.getBackingStore()->startRecordingFetchContexts();
 
   testMount.remount(/*simulateUncleanShutdown=*/true);
 
+  expectMountFetchContext(testMount, "EdenMount::fetchRootTreeBeforeCheck");
   EXPECT_NE(nullptr, testMount.getEdenMount()->getCheckedOutRootTree());
   EXPECT_EQ("testy tests", testMount.readFile("src/test.c"));
 }

@@ -224,6 +224,7 @@ cpp_unittest(
         "//eden/fs/inodes:inodes",
         "//eden/fs/journal:journal",
         "//eden/fs/model:testutil",
+        "//eden/fs/store:context",
         "//eden/fs/store:store",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
         "//eden/fs/testharness:fake_fuse",

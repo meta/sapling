@@ -8,6 +8,8 @@
 #include "eden/fs/inodes/EdenMount.h"
 
 #include <boost/filesystem.hpp>
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
 #include <folly/ExceptionWrapper.h>
 #ifdef EDEN_HAVE_FSKIT
 #include "eden/fs/fskit/rpc/FSKitRpcChannel.h" // @manual
@@ -238,7 +240,14 @@ std::shared_ptr<EdenMount> EdenMount::create(
     std::unique_ptr<Journal> journal,
     EdenStatsPtr stats,
     std::optional<InodeCatalogType> inodeCatalogType,
-    std::shared_ptr<WalkDetector> walkDetector) {
+    std::shared_ptr<WalkDetector> walkDetector,
+    ObjectFetchContext::RequestInfo requestInfo) {
+  if (requestInfo.empty()) {
+    requestInfo = {
+        {ObjectFetchContext::kClientCorrelator,
+         boost::uuids::to_string(boost::uuids::random_generator{}())},
+        {ObjectFetchContext::kClientEntryPoint, "edenfs"}};
+  }
   return std::shared_ptr<EdenMount>{
       new EdenMount{
           std::move(config),
@@ -248,7 +257,9 @@ std::shared_ptr<EdenMount> EdenMount::create(
           std::move(journal),
           std::move(stats),
           std::move(inodeCatalogType),
-          std::move(walkDetector)},
+          std::move(walkDetector),
+          std::make_shared<const ObjectFetchContext::RequestInfo>(
+              std::move(requestInfo))},
       EdenMountDeleter{}};
 }
 
@@ -266,8 +277,10 @@ EdenMount::EdenMount(
     std::unique_ptr<Journal> journal,
     EdenStatsPtr stats,
     std::optional<InodeCatalogType> inodeCatalogType,
-    std::shared_ptr<WalkDetector> walkDetector)
+    std::shared_ptr<WalkDetector> walkDetector,
+    ObjectFetchContext::RequestInfoPtr mountRequestInfo)
     : checkoutConfig_{std::move(checkoutConfig)},
+      mountRequestInfo_{std::move(mountRequestInfo)},
       serverState_{std::move(serverState)},
 #ifdef _WIN32
       invalidationExecutor_{std::make_shared<UnboundedQueueExecutor>(
@@ -362,6 +375,15 @@ InodeCatalogType EdenMount::getInodeCatalogType(
       });
 }
 
+ObjectFetchContextPtr EdenMount::mountFetchContext(
+    ObjectFetchContext::StaticCauseDetail detail) const {
+  return makeRefPtr<StatsFetchContext>(
+      std::nullopt,
+      ObjectFetchContext::Cause::Unknown,
+      detail,
+      mountRequestInfo_.get());
+}
+
 ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
     OverlayChecker::ProgressCallback&& progressCallback,
     const std::optional<SerializedInodeMap>& takeover) {
@@ -370,7 +392,7 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
       parentCommit.getLastCheckoutId(ParentCommit::RootIdPreference::To)
           .value();
 
-  static auto context = ObjectFetchContext::getNullContextWithCauseDetail(
+  auto context = mountFetchContext(
       ObjectFetchContext::StaticCauseDetail::fromLiteral(
           "EdenMount::initialize"));
   // With mount:mount-without-root-tree, the root inode comes from the
@@ -382,7 +404,7 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
   return serverState_->getFaultInjector()
       .checkAsync("mount", getPath().view())
       .thenValue(
-          [this, parent, withoutRootTree](
+          [this, parent, withoutRootTree, context = context.copy()](
               auto&&) -> ImmediateFuture<std::shared_ptr<const Tree>> {
             if (withoutRootTree) {
               return std::shared_ptr<const Tree>{};
@@ -395,6 +417,7 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
       .thenValue(
           [this,
            progressCallback = std::move(progressCallback),
+           context = std::move(context),
            parent,
            parentCommit](std::shared_ptr<const Tree> parentTree) mutable {
             ParentCommitState::CheckoutState checkoutState =
@@ -427,7 +450,7 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
                     serverState_->getReloadableConfig(),
                     getPath(),
                     std::move(progressCallback),
-                    [this](
+                    [this, context = std::move(context)](
                         const std::shared_ptr<const Tree>& parentTree,
                         RelativePathPiece path) {
                       return parentTree ? ::facebook::eden::getTreeOrTreeEntry(
@@ -466,7 +489,7 @@ ImmediateFuture<folly::Unit> EdenMount::initializeImpl(
 folly::Function<void()> EdenMount::fetchRootTreeBeforeCheck(RootId rootId) {
   // Runs on the overlay's own thread, which can wait for the fetch.
   return [this, rootId = std::move(rootId)] {
-    static auto context = ObjectFetchContext::getNullContextWithCauseDetail(
+    auto context = mountFetchContext(
         ObjectFetchContext::StaticCauseDetail::fromLiteral(
             "EdenMount::fetchRootTreeBeforeCheck"));
     getStats()->increment(&OverlayStats::mountWithoutRootTreeFetched);
@@ -489,7 +512,7 @@ ImmediateFuture<TreeInodePtr> EdenMount::createRootInode(
   }
   if (!tree) {
     getStats()->increment(&OverlayStats::mountWithoutRootTreeFetched);
-    static auto context = ObjectFetchContext::getNullContextWithCauseDetail(
+    auto context = mountFetchContext(
         ObjectFetchContext::StaticCauseDetail::fromLiteral(
             "EdenMount::createRootInode"));
     return objectStore_->getRootTree(rootId, context)

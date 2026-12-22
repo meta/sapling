@@ -312,9 +312,9 @@ class InodeCatalog {
 
   using LookupCallbackValue =
       std::variant<std::shared_ptr<const Tree>, TreeEntry>;
-  using LookupCallback = std::function<ImmediateFuture<LookupCallbackValue>(
+  using LookupCallback = folly::Function<ImmediateFuture<LookupCallbackValue>(
       const std::shared_ptr<const Tree>&,
-      RelativePathPiece)>;
+      RelativePathPiece) const>;
 
   /**
    * Scan filesystem changes when EdenFS is not running. This is only required

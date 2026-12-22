@@ -3064,7 +3064,8 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
     bool readOnly,
     OverlayChecker::ProgressCallback&& progressCallback,
     optional<TakeoverData::MountInfo>&& optionalTakeover,
-    bool quiet) {
+    bool quiet,
+    ObjectFetchContext::RequestInfo requestInfo) {
   folly::stop_watch<> mountStopWatch;
 
   const auto mountPath = initialConfig->getMountPath();
@@ -3109,7 +3110,8 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
         std::move(journal),
         getStats().copy(),
         std::nullopt,
-        std::move(walkDetector));
+        std::move(walkDetector),
+        std::move(requestInfo));
   } catch (...) {
     // mountFinished() records the stop of a mount in mountPoints_. This one
     // never got there; if the path is there, it belongs to another mount.

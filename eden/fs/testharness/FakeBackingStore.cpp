@@ -114,10 +114,11 @@ ImmediateFuture<BackingStore::GetRootTreeResult> FakeBackingStore::getRootTree(
 folly::coro::now_task<BackingStore::GetRootTreeResult>
 FakeBackingStore::co_getRootTree(
     const RootId& commitID,
-    const ObjectFetchContextPtr& /*context*/) {
+    const ObjectFetchContextPtr& context) {
   StoredId* storedTreeId;
   {
     auto data = data_.wlock();
+    data->recordFetchContext(context);
     ++data->commitAccessCounts[commitID];
     auto commitIter = data->commits.find(commitID);
     if (commitIter == data->commits.end()) {

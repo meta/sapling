@@ -343,7 +343,7 @@ folly::SemiFuture<Unit> Overlay::initialize(
                            config,
                            mountPath = std::move(mountPath),
                            progressCallback = std::move(progressCallback),
-                           lookupCallback = lookupCallback,
+                           lookupCallback = std::move(lookupCallback),
                            beforeCheck = std::move(beforeCheck),
                            promise = std::move(initPromise)]() mutable {
     try {
@@ -353,6 +353,9 @@ folly::SemiFuture<Unit> Overlay::initialize(
           progressCallback,
           lookupCallback,
           beforeCheck);
+      // gcThread() runs until the overlay closes. Drop the callback's
+      // reference to the fetch context before entering that loop.
+      lookupCallback = nullptr;
     } catch (...) {
       auto ew = folly::exception_wrapper{std::current_exception()};
       XLOGF(

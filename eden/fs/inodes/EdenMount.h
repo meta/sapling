@@ -50,6 +50,7 @@
 #include "eden/fs/privhelper/PrivHelper.h"
 #include "eden/fs/service/gen-cpp2/eden_types.h"
 #include "eden/fs/store/BlobAccess.h"
+#include "eden/fs/store/ObjectFetchContext.h"
 #include "eden/fs/store/ScmStatusCache.h"
 #include "eden/fs/store/ScmStatusDiffCallback.h"
 #include "eden/fs/store/WalkDetector.h"
@@ -375,7 +376,8 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
       std::unique_ptr<Journal> journal,
       EdenStatsPtr stats,
       std::optional<InodeCatalogType> inodeCatalogType = std::nullopt,
-      std::shared_ptr<WalkDetector> walkDetector = nullptr);
+      std::shared_ptr<WalkDetector> walkDetector = nullptr,
+      ObjectFetchContext::RequestInfo requestInfo = {});
 
   /**
    * Asynchronous EdenMount initialization - post instantiation.
@@ -679,6 +681,10 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
 
   uint64_t getMountGeneration() const {
     return mountGeneration_;
+  }
+
+  const ObjectFetchContext::RequestInfoPtr& getMountRequestInfo() const {
+    return mountRequestInfo_;
   }
 
   folly::ReadMostlySharedPtr<const EdenConfig> getEdenConfig() const;
@@ -1344,7 +1350,11 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
       std::unique_ptr<Journal> journal,
       EdenStatsPtr stats,
       std::optional<InodeCatalogType> inodeCatalogType,
-      std::shared_ptr<WalkDetector> walkDetector);
+      std::shared_ptr<WalkDetector> walkDetector,
+      ObjectFetchContext::RequestInfoPtr mountRequestInfo);
+
+  ObjectFetchContextPtr mountFetchContext(
+      ObjectFetchContext::StaticCauseDetail detail) const;
 
   /**
    * Tell the walk detector, if this mount has one, which commit the working
@@ -1432,6 +1442,7 @@ class EdenMount : public std::enable_shared_from_this<EdenMount> {
   void releaseInodeGCLease(bool representsRunningGc) noexcept;
 
   const std::unique_ptr<const CheckoutConfig> checkoutConfig_;
+  const ObjectFetchContext::RequestInfoPtr mountRequestInfo_;
 
   /**
    * A promise associated with the future returned from

@@ -322,7 +322,8 @@ class EdenServer : private TakeoverHandler {
       bool readOnly,
       OverlayChecker::ProgressCallback&& progressCallback = [](auto) {},
       std::optional<TakeoverData::MountInfo>&& optionalTakeover = std::nullopt,
-      bool quiet = false);
+      bool quiet = false,
+      ObjectFetchContext::RequestInfo requestInfo = {});
 
   /**
    * Unmount an EdenMount.

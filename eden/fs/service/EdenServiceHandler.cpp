@@ -962,6 +962,8 @@ EdenServiceHandler::getProcessor() {
 folly::SemiFuture<folly::Unit> EdenServiceHandler::semifuture_mount(
     std::unique_ptr<MountArgument> argument) {
   auto helper = INSTRUMENT_THRIFT_CALL(INFO, (*argument->mountPoint()));
+  auto& context = helper->getThriftFetchContext();
+  context.fillClientRequestInfo(argument->cri());
   server_->noteActivity("mount");
   return wrapImmediateFuture(
              std::move(helper),
@@ -974,7 +976,13 @@ folly::SemiFuture<folly::Unit> EdenServiceHandler::semifuture_mount(
                    mountPoint, edenClientPath);
 
                return server_
-                   ->mount(std::move(initialConfig), *argument->readOnly())
+                   ->mount(
+                       std::move(initialConfig),
+                       *argument->readOnly(),
+                       [](auto) {},
+                       std::nullopt,
+                       /*quiet=*/false,
+                       *context.getRequestInfo())
                    .unit();
              }).thenError([this](const folly::exception_wrapper& ex) {
                auto outcome = ErrorLogOutcome::Disabled;
