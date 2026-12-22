@@ -20,7 +20,7 @@ path = "test/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-quick-xml = { version = "0.42.0", features = ["overlapped-lists", "serialize"] }
+quick-xml = { version = "0.43.0", features = ["overlapped-lists", "serialize"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 
 [dev-dependencies]

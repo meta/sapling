@@ -29,7 +29,7 @@ pub(crate) fn serialize_static(
     resolve_fn: impl Fn(&types::Project) -> Result<String>,
     options: &StaticOptions,
 ) -> Result<String> {
-    let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
+    let mut writer = Writer::new_with_indent(Vec::new(), ' ', 2);
 
     writer.write_event(Event::Start(BytesStart::new("manifest")))?;
 
