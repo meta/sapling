@@ -314,6 +314,16 @@ class ObjectFetchContext : public RefCounted {
 
   virtual const RequestInfo* getRequestInfo() const = 0;
 
+  static std::string getClientCorrelator(const RequestInfo* info) {
+    if (info) {
+      auto it = info->find(kClientCorrelator);
+      if (it != info->end()) {
+        return it->second;
+      }
+    }
+    return {};
+  }
+
   /**
    * Support deprioritizing in sub-classes.
    * Note: Normally, each ObjectFetchContext is designed to be used for only one

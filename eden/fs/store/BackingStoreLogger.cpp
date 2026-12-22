@@ -102,7 +102,8 @@ void BackingStoreLogger::logImport(
           pid,
           std::move(cmdline),
           std::move(importPathString),
-          std::move(typeString)});
+          std::move(typeString),
+          ObjectFetchContext::getClientCorrelator(context.getRequestInfo())});
 }
 
 } // namespace facebook::eden

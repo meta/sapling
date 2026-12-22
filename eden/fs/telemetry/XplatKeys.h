@@ -58,6 +58,7 @@ inline constexpr std::string_view kSuccess = "success";
 inline constexpr std::string_view kReason = "reason";
 inline constexpr std::string_view kPath = "path";
 inline constexpr std::string_view kClientCmdline = "client_cmdline";
+inline constexpr std::string_view kClientCorrelator = "client_correlator";
 inline constexpr std::string_view kClientPid = "client_pid";
 inline constexpr std::string_view kIsTakeover = "is_takeover";
 inline constexpr std::string_view kRepoSource = "repo_source";

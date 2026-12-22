@@ -611,6 +611,7 @@ struct FinishedMount : public EdenFSEvent {
   bool success = false;
   bool clean = false;
   int64_t inode_catalog_type = -1;
+  std::string client_correlator;
 
   FinishedMount(
       std::string backing_store_type,
@@ -623,7 +624,8 @@ struct FinishedMount : public EdenFSEvent {
       double duration,
       bool success,
       bool clean,
-      int64_t inode_catalog_type)
+      int64_t inode_catalog_type,
+      std::string client_correlator)
       : backing_store_type(std::move(backing_store_type)),
         repo_type(std::move(repo_type)),
         repo_source(std::move(repo_source)),
@@ -634,9 +636,13 @@ struct FinishedMount : public EdenFSEvent {
         duration(duration),
         success(success),
         clean(clean),
-        inode_catalog_type(inode_catalog_type) {}
+        inode_catalog_type(inode_catalog_type),
+        client_correlator(std::move(client_correlator)) {}
 
   void populate(DynamicEvent& event) const override {
+    if (!client_correlator.empty()) {
+      event.addString("client_correlator", client_correlator);
+    }
     event.addString("backing_store_type", backing_store_type);
     event.addString("repo_type", repo_type);
     event.addString("repo_source", repo_source);
@@ -663,18 +669,21 @@ struct ServerDataFetch : public EdenFSEvent {
   std::optional<std::string> client_cmdline;
   std::string fetched_path;
   std::string fetched_object_type;
+  std::string client_correlator;
 
   ServerDataFetch(
       std::string cause,
       OptionalProcessId client_pid,
       std::optional<std::string> client_cmdline,
       std::string fetched_path,
-      std::string fetched_object_type)
+      std::string fetched_object_type,
+      std::string client_correlator)
       : cause(std::move(cause)),
         client_pid(std::move(client_pid)),
         client_cmdline(std::move(client_cmdline)),
         fetched_path(std::move(fetched_path)),
-        fetched_object_type(std::move(fetched_object_type)) {}
+        fetched_object_type(std::move(fetched_object_type)),
+        client_correlator(std::move(client_correlator)) {}
 
   void populate(DynamicEvent& event) const override {
     event.addString("interface", cause);
@@ -683,6 +692,9 @@ struct ServerDataFetch : public EdenFSEvent {
     }
     if (client_cmdline) {
       event.addString("client_cmdline", client_cmdline.value());
+    }
+    if (!client_correlator.empty()) {
+      event.addString("client_correlator", client_correlator);
     }
     event.addString("fetched_path", fetched_path);
     event.addString("fetched_object_type", fetched_object_type);
