@@ -8,6 +8,8 @@
 //! Repos the manifest does not list, defined by their entity in the
 //! `mononoke_repos` CPEntity tenant.
 
+use anyhow::anyhow;
+use async_trait::async_trait;
 use metaconfig_repo_entity::RepoEntityId;
 
 use super::*;
@@ -228,6 +230,95 @@ async fn test_a_found_repo_the_manifest_lists_is_not_also_found_by_name(
     assert!(
         fx.driver.configs.found_unlisted_repo_names().is_empty(),
         "listed, so not also found by name"
+    );
+    Ok(())
+}
+
+// A repo the manifest does not list that a request built stays built however long nothing uses
+// it, though its idle window has passed.
+// FIXME: it should be unloaded as an idle deep-sharded repo is, for its next request to build it
+// again.
+#[mononoke::fbinit_test]
+async fn test_an_idle_unlisted_repo_stays_built(fb: FacebookInit) -> Result<()> {
+    let fx = unlisted_reconcile_fixture(fb)?;
+    justknobs::test_helpers::override_just_knobs(JustKnobsInMemory::new(HashMap::from([
+        (
+            "scm/mononoke:resolve_unlisted_repos_by_name".to_string(),
+            KnobVal::Bool(true),
+        ),
+        (
+            "scm/mononoke:lazy_repo_idle_unload_secs".to_string(),
+            KnobVal::Int(1),
+        ),
+    ])));
+    fx.repos
+        .get(UNLISTED_REPO)
+        .await?
+        .expect("built on request");
+
+    fx.pass().await?;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    fx.pass().await?;
+    assert!(
+        fx.repos.peek_by_name(UNLISTED_REPO).is_some(),
+        "FIXME: the idle repo should be unloaded"
+    );
+    Ok(())
+}
+
+/// The production first-request loader, finding repos as it does, whose
+/// builds all fail.
+struct FailingLoader(FactoryRepoLoader<ConfigOnlyRepo>);
+
+#[async_trait]
+impl RepoLoader<ConfigOnlyRepo> for FailingLoader {
+    fn load(&self, repo_name: String) -> BoxFuture<'static, Result<ConfigOnlyRepo>> {
+        async move { Err(anyhow!("{repo_name} does not build")) }.boxed()
+    }
+
+    async fn find(&self, repo_name: &str) -> Result<Option<i32>> {
+        RepoLoader::<ConfigOnlyRepo>::find(&self.0, repo_name).await
+    }
+}
+
+// A request whose build of a repo the manifest does not list fails leaves the repo's slot, unbuilt.
+// Reconcile keeps that slot once the knob is off for the repo, so the next request tries to build
+// the repo instead of finding nothing.
+// FIXME: reconcile should remove the slot once it no longer finds the repo, as it drops a built one.
+#[mononoke::fbinit_test]
+async fn test_reconcile_keeps_the_slot_of_an_unlisted_repo_it_no_longer_finds(
+    fb: FacebookInit,
+) -> Result<()> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| {
+            Arc::new(FailingLoader(inner))
+        })?;
+    fx.source.insert_config(
+        &RepoEntityId::new(UNLISTED_REPO).config_path(),
+        &unlisted_entity(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(true));
+    assert!(
+        fx.repos.get(UNLISTED_REPO).await.is_err(),
+        "its build fails"
+    );
+
+    fx.pass().await?;
+    assert!(
+        fx.repos.contains(UNLISTED_REPO),
+        "the slot stays while the knob finds the repo"
+    );
+
+    justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(false));
+    fx.pass().await?;
+    assert!(
+        fx.repos.contains(UNLISTED_REPO),
+        "FIXME: the slot should be removed once the knob is off for the repo"
+    );
+    assert!(
+        fx.repos.get(UNLISTED_REPO).await.is_err(),
+        "FIXME: the request should find nothing"
     );
     Ok(())
 }
