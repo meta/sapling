@@ -116,7 +116,7 @@ This has been known to cause deadlocks in the past. This includes:
 - `folly::SemiFuture::via(&QueuedImmediateExecutor::instance())`
 
 `folly::InlineLikeExecutor` also have the downside to be incompatible with
-`folly::coro::Task` which is Folly's coroutine implementation.
+`folly::coro::movable_task` which is Folly's coroutine implementation.
 
 ### Implicit `folly::Future` execution in the background
 
