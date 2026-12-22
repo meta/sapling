@@ -56,7 +56,10 @@ fuse_attr_out FuseDispatcher::Attr::asFuseAttr() const {
 
 FuseDispatcher::~FuseDispatcher() = default;
 
-FuseDispatcher::FuseDispatcher(EdenStatsPtr stats) : stats_(std::move(stats)) {}
+FuseDispatcher::FuseDispatcher(
+    EdenStatsPtr stats,
+    ObjectFetchContext::RequestInfoPtr requestInfo)
+    : stats_{std::move(stats)}, requestInfo_{std::move(requestInfo)} {}
 
 void FuseDispatcher::initConnection(const fuse_init_out& out) {
   connInfo_ = out;

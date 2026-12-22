@@ -14,8 +14,11 @@
 namespace facebook::eden {
 PrjfsDispatcher::~PrjfsDispatcher() {}
 
-PrjfsDispatcher::PrjfsDispatcher(EdenStatsPtr stats)
+PrjfsDispatcher::PrjfsDispatcher(
+    EdenStatsPtr stats,
+    ObjectFetchContext::RequestInfoPtr requestInfo)
     : stats_{std::move(stats)},
+      requestInfo_{std::move(requestInfo)},
       executor_{1, "PrjfsDispatcher"},
       notificationExecutor_{
           folly::SerialExecutor::create(folly::getKeepAliveToken(&executor_))} {

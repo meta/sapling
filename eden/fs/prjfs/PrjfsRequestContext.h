@@ -21,7 +21,10 @@ namespace facebook::eden {
 
 class PrjfsObjectFetchContext : public FsObjectFetchContext {
  public:
-  explicit PrjfsObjectFetchContext(ProcessId pid) : pid_{pid} {}
+  PrjfsObjectFetchContext(ProcessId pid, RequestInfoPtr requestInfo)
+      : pid_{pid} {
+    setRequestInfo(std::move(requestInfo));
+  }
 
   OptionalProcessId getClientPid() const override {
     return pid_;

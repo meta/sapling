@@ -1122,19 +1122,28 @@ class EdenServerMountTest : public ::testing::Test {
     return config;
   }
 
+  std::unique_ptr<CheckoutConfig> prepareFuseMount() {
+    auto config = checkoutConfig();
+    auto* privHelper = dynamic_cast<FakePrivHelper*>(
+        testServer_->getServer().getServerState()->getPrivHelper());
+    privHelper->registerMount(mountPath_, fuse_);
+    return config;
+  }
+
   std::shared_ptr<EdenMount> mountCheckout() {
     auto& server = testServer_->getServer();
-    auto config = checkoutConfig();
-
-    auto* privHelper =
-        dynamic_cast<FakePrivHelper*>(server.getServerState()->getPrivHelper());
-    privHelper->registerMount(mountPath_, fuse_);
+    auto config = prepareFuseMount();
 
     // The mount's ImmediateFuture defers its work until it is driven; run it
     // on the server's pool so the FUSE handshake below can happen meanwhile.
     auto mountFuture = server.mount(std::move(config), /*readOnly=*/false)
                            .semi()
                            .via(server.getServerState()->getThreadPool().get());
+    waitForFuseInit();
+    return std::move(mountFuture).get(10s);
+  }
+
+  void waitForFuseInit() {
     // The mount opens the FUSE device partway through its start; answer the
     // FUSE_INIT it then sends, as the kernel would.
     auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -1146,23 +1155,77 @@ class EdenServerMountTest : public ::testing::Test {
     }
     fuse_->sendInitRequest();
     fuse_->recvResponse();
-    return std::move(mountFuture).get(10s);
   }
 
   const AbsolutePath& mountPath() const {
     return mountPath_;
   }
 
- private:
-  static inline const RootId kCommit{"1"};
-
   std::shared_ptr<FakeBackingStore> backingStore_{
       std::make_shared<FakeBackingStore>()};
+  std::shared_ptr<FakeFuse> fuse_{std::make_shared<FakeFuse>()};
+
+ private:
+  static inline const RootId kCommit{"1"};
   SingleBackingStoreFactory factory_{backingStore_};
   std::unique_ptr<TestServer> testServer_;
   AbsolutePath mountPath_;
-  std::shared_ptr<FakeFuse> fuse_{std::make_shared<FakeFuse>()};
 };
+
+TEST_F(EdenServerMountTest, ClientRequestInfoReachesRootAndFuseRead) {
+  auto& server = testServer().getServer();
+  ScopedServerThread serverThread{server};
+  testServer().waitUntilReady();
+  folly::EventBase clientEventBase;
+  auto socketPath = EdenStateDir{server.getEdenDir()}.getThriftSocketPath();
+  apache::thrift::Client<EdenService> client{
+      apache::thrift::HeaderClientChannel::newChannel(
+          apache::thrift::HeaderClientChannel::WithoutRocketUpgrade{},
+          folly::AsyncSocket::newSocket(
+              &clientEventBase,
+              folly::SocketAddress::makeFromPath(socketPath.view())))};
+  auto config = prepareFuseMount();
+  backingStore_->startRecordingFetchContexts();
+  MountArgument args;
+  args.mountPoint() = mountPath().asString();
+  args.edenClientPath() = config->getClientDirectory().asString();
+  auto& cri = args.cri().ensure();
+  cri.correlator() = "caf-id";
+  cri.entry_point() = "casfs";
+  auto init = std::async(std::launch::async, [this] { waitForFuseInit(); });
+  client.sync_mount(args);
+  init.get();
+
+  auto rootContext = backingStore_->takeLastFetchContext();
+  std::weak_ptr<EdenMount> mount =
+      server.getMount(mountPath()).getEdenMountPtr();
+
+  fuse_->sendLookup(FUSE_ROOT_ID, "hello");
+  auto lookup = fuse_->recvResponse();
+  ASSERT_EQ(0, lookup.header.error);
+  ASSERT_EQ(sizeof(fuse_entry_out), lookup.body.size());
+  fuse_entry_out entry{};
+  std::memcpy(&entry, lookup.body.data(), sizeof(entry));
+  fuse_read_in read{};
+  read.size = 6;
+  fuse_->sendRequest(FUSE_READ, entry.nodeid, read);
+  EXPECT_EQ(0, fuse_->recvResponse().header.error);
+  auto readContext = backingStore_->takeLastFetchContext();
+
+  server.unmount(mountPath(), UnmountOptions{})
+      .via(server.getMainEventBase())
+      .getVia(server.getMainEventBase());
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] { return mount.expired(); }));
+  const ObjectFetchContext::RequestInfo expected{
+      {ObjectFetchContext::kClientCorrelator, "caf-id"},
+      {ObjectFetchContext::kClientEntryPoint, "casfs"}};
+  for (const auto* context : {rootContext.get(), readContext.get()}) {
+    ASSERT_NE(nullptr, context);
+    ASSERT_NE(nullptr, context->getRequestInfo());
+    EXPECT_EQ(expected, *context->getRequestInfo());
+  }
+  EXPECT_EQ("FUSE_READ", readContext->getCauseDetail());
+}
 
 // `eden rm` unmounts a checkout, and `eden stop` arrives while the mount is
 // still shutting down: performCleanup() finds the mount in mountPoints_ and

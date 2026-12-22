@@ -71,7 +71,7 @@ std::string makeDotEdenConfig(EdenMount& mount) {
 } // namespace
 
 PrjfsDispatcherImpl::PrjfsDispatcherImpl(EdenMount* mount)
-    : PrjfsDispatcher(mount->getStats().copy()),
+    : PrjfsDispatcher(mount->getStats().copy(), mount->getMountRequestInfo()),
       mount_{mount},
       dotEdenConfig_{makeDotEdenConfig(*mount)},
       symlinksEnabled_{true} {}

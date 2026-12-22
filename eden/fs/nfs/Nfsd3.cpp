@@ -2740,6 +2740,8 @@ ImmediateFuture<folly::Unit> Nfsd3ServerProcessor::dispatchRpc(
       edenFsEventsLogger_,
       longRunningFSRequestThreshold_,
       authSysCreds);
+  context->getFsObjectFetchContext().setRequestInfo(
+      dispatcher_->getMountRequestInfo());
   context->startRequest(
       dispatcher_->getStats().copy(), handlerEntry.duration, nullRequestWatch);
   // The data that contextRef reference to is alive for the duration of the

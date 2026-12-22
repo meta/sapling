@@ -421,6 +421,10 @@ class PrjfsChannelInner {
     return dispatcher_->getStats();
   }
 
+  const ObjectFetchContext::RequestInfoPtr& getMountRequestInfo() const {
+    return dispatcher_->getMountRequestInfo();
+  }
+
   void initializeSymlinkSupport();
 
   bool symlinksSupported() {

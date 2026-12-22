@@ -18,6 +18,7 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 
 #include <folly/executors/InlineExecutor.h>
@@ -26,7 +27,10 @@
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/fs/inodes/PrjfsDispatcherImpl.h"
 #include "eden/fs/journal/Journal.h"
+#include "eden/fs/prjfs/PrjfsChannel.h"
+#include "eden/fs/prjfs/PrjfsRequestContext.h"
 #include "eden/fs/store/ObjectFetchContext.h"
+#include "eden/fs/testharness/FakeBackingStore.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/TestMount.h"
 
@@ -128,6 +132,43 @@ class PrjfsDispatcherImplTest : public ::testing::Test {
   TestMount mount_;
   std::unique_ptr<PrjfsDispatcherImpl> dispatcher_;
 };
+
+TEST_F(PrjfsDispatcherImplTest, readCarriesMountRequestInfo) {
+  const auto& mount = *mount_.getEdenMount();
+  auto& server = *mount_.getServerState();
+  auto& dispatcher = *dispatcher_;
+  PrjfsChannel channel{
+      mount.getPath(),
+      std::move(dispatcher_),
+      server.getReloadableConfig(),
+      &mount.getStraceLogger(),
+      server.getEdenFsEventsLogger(),
+      server.getFaultInjector(),
+      server.getProcessInfoCache(),
+      mount.getCheckoutConfig()->getRepoGuid(),
+      /*enableWindowsSymlinks=*/true,
+      server.getNotifier(),
+      mount.getInvalidationThreadPool()};
+  PRJ_CALLBACK_DATA data{};
+  data.TriggeringProcessId = 1234;
+  PrjfsRequestContext request{
+      channel.getInner(), data, PrjfsTraceCallType::GET_FILE_DATA, nullptr};
+  request.startRequest(
+      dispatcher.getStats().copy(), &PrjfsStats::read, nullptr);
+
+  const auto& store = mount_.getBackingStore();
+  store->startRecordingFetchContexts();
+  EXPECT_EQ(
+      "contents",
+      dispatcher
+          .read(RelativePath{"adir/file.txt"}, request.getObjectFetchContext())
+          .get());
+  auto fetch = store->takeLastFetchContext();
+  ASSERT_TRUE(fetch);
+  ASSERT_NE(nullptr, fetch->getRequestInfo());
+  EXPECT_EQ(fetch->getRequestInfo(), mount.getMountRequestInfo().get());
+  EXPECT_EQ(fetch->getClientPid(), ProcessId{1234});
+}
 
 // A symlink whose target is a bare drive-letter absolute path (C:\...) pointing
 // inside the mount must resolve to the corresponding in-mount RelativePath.

@@ -60,9 +60,12 @@ class FsObjectFetchContext : public ObjectFetchContext {
     return priority_.load(std::memory_order_acquire);
   }
 
-  const std::unordered_map<std::string, std::string>* FOLLY_NULLABLE
-  getRequestInfo() const override {
-    return nullptr;
+  const RequestInfo* FOLLY_NULLABLE getRequestInfo() const override {
+    return requestInfo_.get();
+  }
+
+  void setRequestInfo(RequestInfoPtr info) {
+    requestInfo_ = std::move(info);
   }
 
   void deprioritize(uint64_t delta) override {
@@ -97,6 +100,7 @@ class FsObjectFetchContext : public ObjectFetchContext {
   static constexpr uint64_t kNoParentDirEntryCounts = ~uint64_t{0};
 
   EdenTopStats edenTopStats_;
+  RequestInfoPtr requestInfo_;
 
   /**
    * Normally, one requestData is created for only one fetch request,

@@ -41,9 +41,16 @@ using EdenStatsPtr = RefPtr<EdenStats>;
 
 class NfsDispatcher {
  public:
-  explicit NfsDispatcher(EdenStatsPtr stats, const Clock& clock);
+  explicit NfsDispatcher(
+      EdenStatsPtr stats,
+      const Clock& clock,
+      ObjectFetchContext::RequestInfoPtr requestInfo = nullptr);
 
   virtual ~NfsDispatcher();
+
+  const ObjectFetchContext::RequestInfoPtr& getMountRequestInfo() const {
+    return requestInfo_;
+  }
 
   const EdenStatsPtr& getStats() const {
     return stats_;
@@ -397,6 +404,7 @@ class NfsDispatcher {
 
  private:
   EdenStatsPtr stats_;
+  ObjectFetchContext::RequestInfoPtr requestInfo_;
   const Clock& clock_;
 };
 

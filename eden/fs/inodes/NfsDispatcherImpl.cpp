@@ -39,7 +39,10 @@ ImmediateFuture<struct stat> statHelper(
 }
 
 NfsDispatcherImpl::NfsDispatcherImpl(EdenMount* mount)
-    : NfsDispatcher(mount->getStats().copy(), mount->getClock()),
+    : NfsDispatcher(
+          mount->getStats().copy(),
+          mount->getClock(),
+          mount->getMountRequestInfo()),
       mount_(mount),
       inodeMap_(mount_->getInodeMap()),
       allowAppleDouble_(mount_->getEdenConfig()->allowAppleDouble.getValue()) {}

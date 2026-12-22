@@ -604,6 +604,7 @@ cpp_unittest(
         "//eden/common/utils:path",
         "//eden/fs/inodes:inodes",
         "//eden/fs/journal:journal",
+        "//eden/fs/prjfs:prjfs",
         "//eden/fs/store:context",
         "//eden/fs/testharness:fake_backing_store_and_tree_builder",
         "//eden/fs/testharness:test_mount",

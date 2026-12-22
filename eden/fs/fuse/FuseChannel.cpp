@@ -2473,6 +2473,8 @@ void FuseChannel::dispatchRequest(
         // in both. I'm sure this could be improved with some cleverness.
         auto request =
             std::make_shared<FuseRequestContext>(this, source, header);
+        request->getFsObjectFetchContext().setRequestInfo(
+            dispatcher_->getMountRequestInfo());
 
         size_t pendingRequests;
         if (atomicRequestCount_) {

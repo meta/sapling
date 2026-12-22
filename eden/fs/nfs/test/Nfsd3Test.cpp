@@ -52,12 +52,14 @@ using namespace facebook::eden;
  */
 class FakeNfsDispatcher : public NfsDispatcher {
  public:
-  FakeNfsDispatcher(EdenStatsPtr stats, const Clock& clock)
-      : NfsDispatcher(std::move(stats), clock) {}
+  using NfsDispatcher::NfsDispatcher;
+
+  ObjectFetchContextPtr lastGetattrContext;
 
   ImmediateFuture<struct stat> getattr(
       InodeNumber /*ino*/,
-      const ObjectFetchContextPtr& /*context*/) override {
+      const ObjectFetchContextPtr& context) override {
+    lastGetattrContext = context.copy();
     struct stat st{};
     st.st_mode = S_IFDIR | 0755;
     st.st_nlink = 2;
@@ -127,8 +129,12 @@ struct Nfsd3Test : ::testing::Test {
     reloadableConfig_ = std::make_shared<ReloadableConfig>(config_);
     errorLogger_ = std::make_unique<ErrorLogger>();
 
-    auto dispatcher =
-        std::make_unique<FakeNfsDispatcher>(makeRefPtr<EdenStats>(), clock_);
+    auto dispatcher = std::make_unique<FakeNfsDispatcher>(
+        makeRefPtr<EdenStats>(),
+        clock_,
+        std::make_shared<const ObjectFetchContext::RequestInfo>(
+            ObjectFetchContext::RequestInfo{
+                {ObjectFetchContext::kClientCorrelator, "mount-id"}}));
     dispatcher_ = dispatcher.get();
 
     manualExecutor_ = std::make_shared<folly::ManualExecutor>();
@@ -360,6 +366,14 @@ struct Nfsd3Test : ::testing::Test {
   std::unique_ptr<Nfsd3, FsChannelDeleter> nfsd3_;
   int clientFd_ = -1;
 };
+
+TEST_F(Nfsd3Test, getattrCarriesMountRequestInfo) {
+  expectAcceptedSuccess(sendGetattr(1, userCred()));
+  ASSERT_TRUE(dispatcher_->lastGetattrContext);
+  EXPECT_EQ(
+      dispatcher_->lastGetattrContext->getRequestInfo(),
+      dispatcher_->getMountRequestInfo().get());
+}
 
 TEST_F(Nfsd3Test, lookup_of_a_missing_name_is_a_negative_reply) {
   const auto before = getCounter("nfs.error.noent.sum");

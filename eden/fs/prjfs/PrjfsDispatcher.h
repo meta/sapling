@@ -17,17 +17,16 @@
 #include "eden/common/utils/UnboundedQueueExecutor.h"
 #include "eden/fs/inodes/InodeTimestamps.h"
 #include "eden/fs/prjfs/Enumerator.h"
+#include "eden/fs/store/ObjectFetchContext.h"
 
 namespace facebook::eden {
 
 class PrjfsRequestContext;
-class ObjectFetchContext;
 class EdenStats;
 template <class T>
 class ImmediateFuture;
 
 using EdenStatsPtr = RefPtr<EdenStats>;
-using ObjectFetchContextPtr = RefPtr<ObjectFetchContext>;
 
 struct LookupResult {
   // To ensure that the OS has a record of the canonical file name, and not
@@ -42,7 +41,13 @@ struct LookupResult {
 class PrjfsDispatcher {
  public:
   virtual ~PrjfsDispatcher();
-  explicit PrjfsDispatcher(EdenStatsPtr stats);
+  explicit PrjfsDispatcher(
+      EdenStatsPtr stats,
+      ObjectFetchContext::RequestInfoPtr requestInfo);
+
+  const ObjectFetchContext::RequestInfoPtr& getMountRequestInfo() const {
+    return requestInfo_;
+  }
 
   const EdenStatsPtr& getStats() const;
 
@@ -250,6 +255,7 @@ class PrjfsDispatcher {
 
  private:
   EdenStatsPtr stats_;
+  ObjectFetchContext::RequestInfoPtr requestInfo_;
 
   UnboundedQueueExecutor executor_;
   // All the notifications are dispatched to this executor. The

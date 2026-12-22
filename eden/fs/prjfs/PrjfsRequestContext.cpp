@@ -24,7 +24,8 @@ PrjfsRequestContext::PrjfsRequestContext(
           channel->getEdenFsEventsLogger(),
           channel->getLongRunningFSRequestThreshold(),
           makeRefPtr<PrjfsObjectFetchContext>(
-              ProcessId{prjfsData.TriggeringProcessId})),
+              ProcessId{prjfsData.TriggeringProcessId},
+              channel->getMountRequestInfo())),
       channel_(std::move(channel)),
       commandId_(prjfsData.CommandId),
       callType_{callType},

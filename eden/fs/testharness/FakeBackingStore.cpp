@@ -203,8 +203,9 @@ FakeBackingStore::co_getTreeMetadata(
 
 SemiFuture<BackingStore::GetBlobResult> FakeBackingStore::getBlob(
     const ObjectId& id,
-    const ObjectFetchContextPtr& /*context*/) {
+    const ObjectFetchContextPtr& context) {
   auto data = data_.wlock();
+  data->recordFetchContext(context);
   ++data->accessCounts[id];
   auto it = data->blobs.find(id);
   if (it == data->blobs.end()) {
@@ -241,10 +242,11 @@ folly::coro::now_task<BackingStore::GetTreeResult> FakeBackingStore::co_getTree(
 folly::coro::movable_task<BackingStore::GetBlobResult>
 FakeBackingStore::co_getBlob(
     const ObjectId& id,
-    const ObjectFetchContextPtr& /*context*/) {
+    const ObjectFetchContextPtr& context) {
   folly::SemiFuture<BlobPtr> future = folly::SemiFuture<BlobPtr>::makeEmpty();
   {
     auto data = data_.wlock();
+    data->recordFetchContext(context);
     ++data->accessCounts[id];
     auto it = data->blobs.find(id);
     if (it == data->blobs.end()) {

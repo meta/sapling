@@ -10,8 +10,13 @@
 
 namespace facebook::eden {
 
-NfsDispatcher::NfsDispatcher(EdenStatsPtr stats, const Clock& clock)
-    : stats_{std::move(stats)}, clock_{clock} {}
+NfsDispatcher::NfsDispatcher(
+    EdenStatsPtr stats,
+    const Clock& clock,
+    ObjectFetchContext::RequestInfoPtr requestInfo)
+    : stats_{std::move(stats)},
+      requestInfo_{std::move(requestInfo)},
+      clock_{clock} {}
 
 NfsDispatcher::~NfsDispatcher() = default;
 

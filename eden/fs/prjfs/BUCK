@@ -57,6 +57,7 @@ cpp_library(
         "//eden/fs/inodes:request_context",
         "//eden/fs/model:model",
         "//eden/fs/service:thrift-cpp2-types",
+        "//eden/fs/store:context",
         "//eden/fs/utils:process_access_log",
         "//thrift/lib/cpp/util:enum_utils",
     ],

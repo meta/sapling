@@ -81,7 +81,7 @@ bool isRestrictedTreeStat(const struct stat& st) {
 } // namespace
 
 FuseDispatcherImpl::FuseDispatcherImpl(EdenMount* mount)
-    : FuseDispatcher(mount->getStats().copy()),
+    : FuseDispatcher(mount->getStats().copy(), mount->getMountRequestInfo()),
       mount_(mount),
       inodeMap_(mount_->getInodeMap()) {}
 

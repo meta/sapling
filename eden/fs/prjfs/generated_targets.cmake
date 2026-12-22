@@ -45,6 +45,7 @@ eden_add_library(eden_fs_prjfs
     eden_fs_inodes_inode_metadata
     eden_fs_inodes_request_context
     eden_fs_model
+    eden_fs_store_context
     eden_fs_utils_process_access_log
     eden_service_thrift_cpp
     edencommon::edencommon_telemetry

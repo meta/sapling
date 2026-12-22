@@ -47,11 +47,19 @@ using EdenStatsPtr = RefPtr<EdenStats>;
 class FuseDispatcher {
   fuse_init_out connInfo_{};
   EdenStatsPtr stats_;
+  ObjectFetchContext::RequestInfoPtr requestInfo_;
 
  public:
   virtual ~FuseDispatcher();
 
-  explicit FuseDispatcher(EdenStatsPtr stats);
+  explicit FuseDispatcher(
+      EdenStatsPtr stats,
+      ObjectFetchContext::RequestInfoPtr requestInfo = nullptr);
+
+  const ObjectFetchContext::RequestInfoPtr& getMountRequestInfo() const {
+    return requestInfo_;
+  }
+
   const EdenStatsPtr& getStats() const;
 
   const fuse_init_out& getConnInfo() const;
