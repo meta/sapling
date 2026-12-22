@@ -774,6 +774,31 @@ impl MononokeConfigs {
         self.get_or_load_repo_config(name).map(Some)
     }
 
+    /// The repos found by name ([`Self::find_unlisted_repo`]) that the
+    /// manifest does not list, that are still subscribed and that the knob
+    /// still finds. A repo leaves once the manifest lists it, once its entity
+    /// stops serving this tier, which ends its subscription, or once the knob
+    /// is off for it.
+    pub fn found_unlisted_repo_names(&self) -> Vec<String> {
+        let manifest = self.manifest();
+        let listed = |name: &str| manifest.as_ref().is_some_and(|m| m.repo(name).is_some());
+        match self.repo_handles.read() {
+            Ok(handles) => handles
+                .iter()
+                .filter(|(name, subscription)| {
+                    subscription.source.decided_by_spec()
+                        && !listed(name)
+                        && unlisted_repos_enabled(name)
+                })
+                .map(|(name, _)| name.clone())
+                .collect(),
+            Err(e) => {
+                warn!("repo_handles lock poisoned: {e}");
+                Vec::new()
+            }
+        }
+    }
+
     /// Idempotent best-effort subscription of a per-repo `ConfigHandle`.
     /// No-op when already registered, when there is no manifest, or when no
     /// spec source has the repo (a static config). Subscription failure of a

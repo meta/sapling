@@ -161,23 +161,73 @@ async fn test_a_request_builds_an_unlisted_repo(fb: FacebookInit) -> Result<()> 
     Ok(())
 }
 
-// Reconcile drops a repo the manifest does not list that a request built, at its next pass,
-// though the knob is still on for it and its entity still serves this tier: the next request
-// builds it again.
-// FIXME: reconcile should keep the repo while the knob finds it, and drop it once it does not.
+// Reconcile keeps a repo the manifest does not list that a request built while the knob finds it,
+// and drops it, with its subscription, once the knob is off for it.
 #[mononoke::fbinit_test]
-async fn test_reconcile_drops_an_unlisted_repo_a_request_built(fb: FacebookInit) -> Result<()> {
+async fn test_reconcile_keeps_an_unlisted_repo_while_the_knob_finds_it(
+    fb: FacebookInit,
+) -> Result<()> {
+    let fx = unlisted_reconcile_fixture(fb)?;
+    justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(true));
+    let built = fx
+        .repos
+        .get(UNLISTED_REPO)
+        .await?
+        .expect("built on request");
+
+    fx.pass().await?;
+    let kept = fx
+        .repos
+        .get_by_name(UNLISTED_REPO)
+        .expect("kept while the knob is on for it");
+    assert!(Arc::ptr_eq(&built, &kept), "kept as built, not rebuilt");
+
+    justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(false));
+    fx.pass().await?;
+    assert!(
+        !fx.repos.contains(UNLISTED_REPO),
+        "dropped once the knob is off for it"
+    );
+    assert!(
+        fx.driver.configs.live_repo_spec(UNLISTED_REPO).is_none(),
+        "its subscription ended"
+    );
+    Ok(())
+}
+
+// A repo found by name that the manifest then lists is reported once, as the manifest lists it,
+// not also as found by name. The manifest names its entity's path, so its subscription keeps the
+// entity as its source.
+#[mononoke::fbinit_test]
+async fn test_a_found_repo_the_manifest_lists_is_not_also_found_by_name(
+    fb: FacebookInit,
+) -> Result<()> {
     let fx = unlisted_reconcile_fixture(fb)?;
     justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(true));
     fx.repos
         .get(UNLISTED_REPO)
         .await?
         .expect("built on request");
+    assert_eq!(
+        fx.driver.configs.found_unlisted_repo_names(),
+        [UNLISTED_REPO],
+        "found by name while unlisted"
+    );
 
-    fx.pass().await?;
+    let mut manifest: TierManifest =
+        serde_json::from_str(&manifest_with_a_at(&git_path("a"), true)?)?;
+    manifest.repos.push(TierRepoEntry {
+        repo_name: UNLISTED_REPO.to_owned(),
+        repo_id: UNLISTED_REPO_ID,
+        config_path: RepoEntityId::new(UNLISTED_REPO).config_path(),
+        is_deep_sharded: true,
+        ..Default::default()
+    });
+    fx.update(MANIFEST_PATH, &serde_json::to_string(&manifest)?, 1);
+
     assert!(
-        fx.repos.get_by_name(UNLISTED_REPO).is_none(),
-        "FIXME: the repo should stay built while the knob is on for it"
+        fx.driver.configs.found_unlisted_repo_names().is_empty(),
+        "listed, so not also found by name"
     );
     Ok(())
 }

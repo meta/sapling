@@ -931,12 +931,13 @@ struct ReconcileConfigSource {
 }
 
 impl ConfigSource for ReconcileConfigSource {
-    /// The manifest's repos. Reconcile builds and drops only the manager's; any
-    /// other repo loaded on request is kept up to date like a deep-sharded one:
-    /// rebuilt on change and kept when disabled, but dropped when it leaves the
-    /// manifest. Reconcile never builds one.
+    /// The manifest's repos, and the repos found by name that the knob still
+    /// finds. Reconcile builds and drops only the manager's; any other repo
+    /// loaded on request is kept up to date like a deep-sharded one: rebuilt on
+    /// change and kept when disabled, but dropped when it leaves this list.
+    /// Reconcile never builds one.
     fn manifest(&self) -> Vec<ManifestEntry> {
-        self.configs.manifest().map_or_else(Vec::new, |m| {
+        let listed = self.configs.manifest().map_or_else(Vec::new, |m| {
             m.repos()
                 .iter()
                 .map(|e| ManifestEntry {
@@ -944,7 +945,16 @@ impl ConfigSource for ReconcileConfigSource {
                     is_deep_sharded: e.is_deep_sharded || !self.managed.includes(&e.repo_name),
                 })
                 .collect()
-        })
+        });
+        let found = self
+            .configs
+            .found_unlisted_repo_names()
+            .into_iter()
+            .map(|name| ManifestEntry {
+                name,
+                is_deep_sharded: true,
+            });
+        listed.into_iter().chain(found).collect()
     }
 
     fn desired(&self, name: &str) -> Option<DesiredRepo> {
