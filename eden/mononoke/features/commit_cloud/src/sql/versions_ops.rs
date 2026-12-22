@@ -55,8 +55,9 @@ mononoke_queries! {
         `version` = CASE
             WHEN `version` + 1 = {version} THEN {version}
             ELSE
-                /* hack: the query below always generates runtime error this is a way to raise an exception (err 1242) */
-                (SELECT name FROM sqlite_master WHERE type='table' LIMIT 2)
+                /* hack: abs() of the smallest integer always raises an integer overflow error,
+                  failing the statement like the MySQL query does */
+                abs(-9223372036854775807 - 1)
             END")
     }
 
