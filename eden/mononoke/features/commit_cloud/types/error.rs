@@ -21,6 +21,8 @@ pub enum CommitCloudUserError {
         "'commit cloud' failed: creating a new workspace with name {0} in repo {1} is not allowed"
     )]
     WorkspaceNameNotAllowed(String, String),
+    #[error("Updated remote bookmark {0} has no commit, for workspace {1} in repo {2}")]
+    RemoteBookmarkWithoutCommit(String, String, String),
 }
 
 #[derive(Debug, Error)]

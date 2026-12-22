@@ -372,6 +372,7 @@ pub(crate) async fn update_references_data(
     params: UpdateReferencesParams,
     cc_ctx: &CommitCloudContext,
     head_author_dates: &HashMap<CloudChangesetId, i64>,
+    replace_stored_remote_bookmarks: bool,
 ) -> anyhow::Result<Transaction> {
     let mut txn = txn;
     txn = update_heads(
@@ -400,6 +401,7 @@ pub(crate) async fn update_references_data(
         cc_ctx,
         params.updated_remote_bookmarks,
         params.removed_remote_bookmarks,
+        replace_stored_remote_bookmarks,
     )
     .await?;
     txn = update_snapshots(

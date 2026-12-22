@@ -60,6 +60,7 @@
     "scm/mononoke:commit_graph_pull_optimizations": true,
     "scm/mononoke:commit_graph_skip_stored_changesets": true,
     "scm/mononoke:commit_graph_retry_lock_wait_timeouts": true,
+    "scm/mononoke:commitcloud_enable_remote_bookmark_upsert": true,
     "scm/mononoke:commitcloud_manager_access": true,
     "scm/mononoke:commitcloud_read_head_author_date": true,
     "scm/mononoke:commitcloud_write_head_author_date": true,

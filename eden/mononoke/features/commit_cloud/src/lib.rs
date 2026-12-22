@@ -49,6 +49,7 @@ use metaconfig_types::CommitCloudConfig;
 use mononoke_macros::mononoke;
 use mononoke_types::DateTime;
 use mononoke_types::Timestamp;
+use mononoke_types::sha1_hash;
 use permission_checker::AclProvider;
 use permission_checker::BoxPermissionChecker;
 use references::history::WorkspaceHistory;
@@ -72,6 +73,28 @@ use crate::sql::ops::Get;
 use crate::sql::ops::Insert;
 use crate::sql::ops::SqlCommitCloud;
 use crate::sql::ops::Update;
+
+/// Checks that every updated remote bookmark names the commit it moves to.
+/// A missing commit arrives as the null ID, which the update would store.
+/// Removals are matched by name, so they don't need one.
+fn check_updated_remote_bookmarks(
+    cc_ctx: &CommitCloudContext,
+    params: &UpdateReferencesParams,
+) -> Result<(), CommitCloudUserError> {
+    match params
+        .updated_remote_bookmarks
+        .iter()
+        .flatten()
+        .find(|bookmark| bookmark.commit().0 == sha1_hash::NULL)
+    {
+        Some(bookmark) => Err(CommitCloudUserError::RemoteBookmarkWithoutCommit(
+            bookmark.full_name(),
+            cc_ctx.workspace.clone(),
+            cc_ctx.reponame.clone(),
+        )),
+        None => Ok(()),
+    }
+}
 
 /// Checks that a request based on `base_version` refers to a version the
 /// workspace has had, given that its latest version is `latest_version`.
@@ -266,6 +289,15 @@ impl CommitCloud {
         cc_ctx: &CommitCloudContext,
         params: &UpdateReferencesParams,
     ) -> Result<ReferencesData, CommitCloudError> {
+        let enable_remote_bookmark_upsert = justknobs::eval(
+            "scm/mononoke:commitcloud_enable_remote_bookmark_upsert",
+            None,
+            None,
+        );
+        if enable_remote_bookmark_upsert {
+            check_updated_remote_bookmarks(cc_ctx, params)?;
+        }
+
         let mut latest_version: u64 = 0;
         let mut version_timestamp: i64 = 0;
 
@@ -339,6 +371,7 @@ impl CommitCloud {
                 params.clone(),
                 cc_ctx,
                 &head_author_dates,
+                enable_remote_bookmark_upsert,
             )
             .await
             .context(format!(
@@ -780,7 +813,16 @@ impl CommitCloud {
             new_heads,
             updated_bookmarks: new_bookmarks,
             removed_bookmarks: old_bookmarks,
-            updated_remote_bookmarks: Some(destination_workspace.remote_bookmarks.clone()),
+            // Updates stored remote bookmarks without a commit before they
+            // were rejected, and the update would reject them now.
+            updated_remote_bookmarks: Some(
+                destination_workspace
+                    .remote_bookmarks
+                    .iter()
+                    .filter(|bookmark| bookmark.commit().0 != sha1_hash::NULL)
+                    .cloned()
+                    .collect(),
+            ),
             removed_remote_bookmarks: Some(current_workspace.remote_bookmarks.clone()),
             new_snapshots: vec![],
             removed_snapshots: vec![],

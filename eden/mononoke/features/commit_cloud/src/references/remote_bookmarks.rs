@@ -19,6 +19,7 @@ use crate::sql::ops::Delete;
 use crate::sql::ops::Insert;
 use crate::sql::ops::SqlCommitCloud;
 use crate::sql::remote_bookmarks_ops::DeleteArgs;
+use crate::sql::remote_bookmarks_ops::upsert_remote_bookmark;
 
 // This must stay as-is to work with serde
 #[allow(clippy::ptr_arg)]
@@ -62,6 +63,7 @@ pub async fn update_remote_bookmarks(
     cc_ctx: &CommitCloudContext,
     updated_remote_bookmarks: Option<Vec<WorkspaceRemoteBookmark>>,
     removed_remote_bookmarks: Option<Vec<WorkspaceRemoteBookmark>>,
+    replace_stored: bool,
 ) -> anyhow::Result<Transaction> {
     if removed_remote_bookmarks
         .clone()
@@ -89,14 +91,19 @@ pub async fn update_remote_bookmarks(
     if !books.is_empty() {
         //TODO: Resolve remote bookmarks if no node available (e.g. master)
         for book in books {
-            txn = Insert::<WorkspaceRemoteBookmark>::insert(
-                sql_commit_cloud,
-                txn,
-                cc_ctx.reponame.clone(),
-                cc_ctx.workspace.clone(),
-                book,
-            )
-            .await?;
+            txn = if replace_stored {
+                upsert_remote_bookmark(txn, cc_ctx.reponame.clone(), cc_ctx.workspace.clone(), book)
+                    .await?
+            } else {
+                Insert::<WorkspaceRemoteBookmark>::insert(
+                    sql_commit_cloud,
+                    txn,
+                    cc_ctx.reponame.clone(),
+                    cc_ctx.workspace.clone(),
+                    book,
+                )
+                .await?
+            };
         }
     }
 

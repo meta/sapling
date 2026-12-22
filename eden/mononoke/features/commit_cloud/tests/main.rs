@@ -11,4 +11,5 @@ mod history;
 mod local_bookmarks;
 mod remote_bookmarks;
 mod snapshots;
+mod update_references;
 mod versions;
