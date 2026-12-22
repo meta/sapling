@@ -978,19 +978,23 @@ impl ProtocolReader for Json5ProtocolDeserializer {
         let Some(ReadFrame::Struct(values)) = self.stack.last_mut() else {
             bail!("JSON5 field outside a struct");
         };
-        let Some((name, value)) = values.pop_front() else {
-            return Ok((field(&[]), TType::Stop, -1));
+        // A null member is absent. Returning it would make generated union code
+        // count it as a second member.
+        let (name, value) = loop {
+            let Some((name, value)) = values.pop_front() else {
+                return Ok((field(&[]), TType::Stop, -1));
+            };
+            let (_, provided_id) = parse_identifier(&name)?;
+            provided_id
+                .map(i16::try_from)
+                .transpose()
+                .context("JSON5 field ID is outside the i16 range")?;
+            if !matches!(value, Value::Null) {
+                break (name, value);
+            }
         };
         let value_type = value.kind();
-        let (_, provided_id) = parse_identifier(&name)?;
-        provided_id
-            .map(i16::try_from)
-            .transpose()
-            .context("JSON5 field ID is outside the i16 range")?;
         self.set_value(value)?;
-        if value_type == TType::Void {
-            return Ok((field(name.as_bytes()), value_type, -1));
-        }
 
         let known = resolve_field(&name, fields)?;
         match known {
