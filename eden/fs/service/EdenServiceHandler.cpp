@@ -112,6 +112,7 @@
 #include "eden/fs/utils/MountInfoTable.h"
 #include "eden/fs/utils/NotImplemented.h"
 #include "eden/fs/utils/ProcUtil.h"
+#include "eden/fs/utils/RootPathMatcher.h"
 #include "eden/fs/utils/SourceLocation.h"
 
 using folly::Future;
@@ -2800,76 +2801,6 @@ buildIncludedAndExcludedRoots(
       std::move(outIncludedRoots), std::move(outExcludedRoots));
 }
 
-/*
- * Determines if a given path should be returned based on the includedRoots and
- * excludedRoots provided by the caller of changesSinceV2.
- *
- */
-bool isPathIncluded(
-    const std::vector<RelativePath>& includedRoots,
-    const std::vector<RelativePath>& excludedRoots,
-    const std::vector<std::string>& includedSuffixes,
-    const std::vector<std::string>& excludedSuffixes,
-    const RelativePath& path,
-    dtype_t type,
-    CaseSensitivity caseSensitivity) {
-  if (!includedRoots.empty()) {
-    bool included = false;
-    // test to see if path matches includedRoots - include the path
-    for (const auto& includedRoot : includedRoots) {
-      if (isPathPieceEqual(includedRoot, path, caseSensitivity) ||
-          includedRoot.isParentDirOf(path, caseSensitivity)) {
-        included = true;
-        break;
-      }
-    }
-
-    // includedRoots not empty and no match - do not include the path
-    if (!included) {
-      return false;
-    }
-  }
-
-  // Ignore suffixes for directory changes
-  if (!includedSuffixes.empty() && type != dtype_t::Dir) {
-    bool included = false;
-    // test to see if path matches includedSuffixes - include the path
-    for (const auto& includedSuffix : includedSuffixes) {
-      if (ends_with(path.asString(), includedSuffix)) {
-        included = true;
-        break;
-      }
-    }
-
-    // includedSuffixes not empty and no match - do not include the path
-    if (!included) {
-      return false;
-    }
-  }
-
-  // if exclude filter is not empty
-  if (!excludedRoots.empty()) {
-    // test to see if path matches excludedRoots - exclude the path
-    for (const auto& excludedRoot : excludedRoots) {
-      if (isPathPieceEqual(excludedRoot, path, caseSensitivity) ||
-          excludedRoot.isParentDirOf(path, caseSensitivity)) {
-        return false;
-      }
-    }
-  }
-
-  if (!excludedSuffixes.empty() && type != dtype_t::Dir) {
-    for (const auto& excludedSuffix : excludedSuffixes) {
-      if (ends_with(path.asString(), excludedSuffix)) {
-        return false;
-      }
-    }
-  }
-
-  // Path should be included
-  return true;
-}
-
 ScopeMove classifyScopeMove(
     RelativePathPiece from,
     RelativePathPiece to,
@@ -2995,7 +2926,7 @@ void EdenServiceHandler::sync_changesSinceV2(
     auto maxNumberOfChanges = config->notifyMaxNumberOfChanges.getValue();
     auto notificationsStateDirectory =
         config->notificationsStateDirectory.getValue();
-    auto includedAndExcludedRoots = buildIncludedAndExcludedRoots(
+    auto [include, exclude] = buildIncludedAndExcludedRoots(
         includeVCSRoots,
         includeStateChanges,
         config->vcsDirectories.getValue(),
@@ -3003,26 +2934,25 @@ void EdenServiceHandler::sync_changesSinceV2(
         excludedRoots,
         root,
         notificationsStateDirectory);
-    auto includedAndExcludedSuffixes =
-        std::make_pair(includedSuffixes, excludedSuffixes);
+    const auto caseSensitivity = mount.getCheckoutConfig()->getCaseSensitive();
+    const RootPathMatcher rootMatcher{include, exclude, caseSensitivity};
+    const auto isPathIncluded = [&](RelativePathPiece path, dtype_t type) {
+      return rootMatcher.matchesPath(path) &&
+          (type == dtype_t::Dir ||
+           matchesPathSuffixes(
+               path.view(), includedSuffixes, excludedSuffixes));
+    };
 
     // excludedRoots takes precedence, so a directory rename only matters to
     // the included roots that are not excluded.
-    const auto caseSensitivity = mount.getCheckoutConfig()->getCaseSensitive();
+    const RootPathMatcher excludeMatcher{{}, exclude, caseSensitivity};
     std::vector<RelativePath> watchedRoots;
     std::copy_if(
-        includedAndExcludedRoots.first.begin(),
-        includedAndExcludedRoots.first.end(),
+        include.begin(),
+        include.end(),
         std::back_inserter(watchedRoots),
         [&](const RelativePath& includedRoot) {
-          return isPathIncluded(
-              {},
-              includedAndExcludedRoots.second,
-              {},
-              {},
-              includedRoot,
-              dtype_t::Dir,
-              caseSensitivity);
+          return excludeMatcher.matchesPath(includedRoot);
         });
 
     uint64_t numChanges = 0;
@@ -3060,14 +2990,7 @@ void EdenServiceHandler::sync_changesSinceV2(
           }
 
           const auto passesFilters = [&](const RelativePath& path) {
-            return isPathIncluded(
-                includedAndExcludedRoots.first,
-                includedAndExcludedRoots.second,
-                includedAndExcludedSuffixes.first,
-                includedAndExcludedSuffixes.second,
-                path,
-                current.type,
-                caseSensitivity);
+            return isPathIncluded(path, current.type);
           };
 
           // A caller without root keeps what the path filters below report.

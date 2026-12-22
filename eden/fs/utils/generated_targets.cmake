@@ -43,6 +43,14 @@ eden_add_library(eden_fs_utils_matcher
     edencommon::edencommon_utils
 )
 
+eden_add_library(eden_fs_utils_root_path_matcher
+  SRCS
+    RootPathMatcher.cpp
+  EXPORTED_DEPS
+    edencommon::edencommon_utils
+    sigbus_memops
+)
+
 eden_add_library(eden_fs_utils_glob
   SRCS
     GlobNodeImpl.cpp

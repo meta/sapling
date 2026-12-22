@@ -60,6 +60,17 @@ cpp_library(
 )
 
 cpp_library(
+    name = "root_path_matcher",
+    srcs = ["RootPathMatcher.cpp"],
+    headers = ["RootPathMatcher.h"],
+    exported_deps = [
+        "//eden/common/utils:case_sensitivity",
+        "//eden/common/utils:path",
+        "//eden/common/utils:utils",
+    ],
+)
+
+cpp_library(
     name = "glob",
     srcs = [
         "GlobNodeImpl.cpp",

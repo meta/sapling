@@ -144,6 +144,16 @@ cpp_unittest(
 )
 
 cpp_unittest(
+    name = "root_path_matcher_test",
+    srcs = ["RootPathMatcherTest.cpp"],
+    network_access = network_access_utils.none(),
+    deps = [
+        "fbsource//third-party/googletest:gtest",
+        "//eden/fs/utils:root_path_matcher",
+    ],
+)
+
+cpp_unittest(
     name = "request_permit_vendor_test",
     srcs = ["RequestPermitVendorTest.cpp"],
     network_access = network_access_utils.none(),

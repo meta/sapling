@@ -232,6 +232,7 @@ eden_add_library(eden_fs_service_server
     eden_fs_utils_mount_info_table
     eden_fs_utils_nfs_socket
     eden_fs_utils_proc_util
+    eden_fs_utils_root_path_matcher
     eden_fs_utils_source_location
     fmt::fmt
     redirect_ffi

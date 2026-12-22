@@ -471,6 +471,7 @@ cpp_library(
         "//eden/fs/utils:mount_info_table",
         "//eden/fs/utils:nfs_socket",
         "//eden/fs/utils:proc_util",
+        "//eden/fs/utils:root_path_matcher",
         "//eden/fs/utils:source_location",
         "//fb303:service_data",
         "//fb303:thread_cached_service_data",

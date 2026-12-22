@@ -114,6 +114,14 @@ eden_add_test(eden_fs_utils_test_glob_test
     fmt::fmt
 )
 
+eden_add_test(eden_fs_utils_test_root_path_matcher_test
+  SRCS
+    RootPathMatcherTest.cpp
+  DEPS
+    ${LIBGMOCK_LIBRARIES}
+    eden_fs_utils_root_path_matcher
+)
+
 eden_add_test(eden_fs_utils_test_request_permit_vendor_test
   SRCS
     RequestPermitVendorTest.cpp
