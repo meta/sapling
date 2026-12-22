@@ -1110,7 +1110,8 @@ function enable_scmquery_scs_direct {
     "scm/scmquery:client_library_ls_v2_direct": true,
     "scm/scmquery:client_library_merge_base_direct": true,
     "scm/scmquery:client_library_get_generation_direct": true,
-    "scm/scmquery:client_library_get_tags_direct": true
+    "scm/scmquery:client_library_get_tags_direct": true,
+    "scm/scmquery:client_library_path_exists_direct": true
   },
   "ints": {
     "scm/scmquery:changed_file_groups_limit": 1000,
