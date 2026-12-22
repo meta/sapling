@@ -123,7 +123,9 @@ pub(crate) fn send_with_fds(
             format!("{} file descriptors overflow a control message", fds.len()),
         )
     })?;
-    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(payload) } as usize];
+    let control_len = unsafe { libc::CMSG_SPACE(payload) } as usize;
+    let mut control: Vec<MaybeUninit<libc::cmsghdr>> =
+        vec![MaybeUninit::zeroed(); control_len.div_ceil(std::mem::size_of::<libc::cmsghdr>())];
 
     let mut iov = libc::iovec {
         iov_base: buf.as_ptr() as *mut libc::c_void,
@@ -136,7 +138,7 @@ pub(crate) fn send_with_fds(
     message.msg_iov = &raw mut iov;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = control.len() as _;
+    message.msg_controllen = control_len as _;
 
     // SAFETY: `control` is sized by `CMSG_SPACE` for exactly this payload, so
     // the header and the descriptors both fit; `CMSG_FIRSTHDR` is non-null
