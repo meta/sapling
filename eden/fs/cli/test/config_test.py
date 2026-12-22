@@ -343,7 +343,7 @@ class CasConfigTest(unittest.TestCase):
 
     def test_clone_persists_native_directory_root(self) -> None:
         with TemporaryDirectory() as temp:
-            base = Path(temp)
+            base = Path(temp).resolve()
             instance = config_mod.EdenInstance(
                 base / "state", base / "etc", base / "home"
             )
@@ -362,11 +362,27 @@ class CasConfigTest(unittest.TestCase):
                 ),
             )
             with (
+                patch.dict(
+                    os.environ,
+                    EDEN_CLIENT_CORRELATOR="caf-id",
+                    EDEN_CLIENT_ENTRY_POINT="virtual_cas",
+                ),
                 patch.object(instance, "get_thrift_client") as client,
                 patch.object(instance, "_post_clone_checkout_setup"),
             ):
+                mount_rpc = client.return_value.__enter__.return_value.mount
                 instance.clone(checkout_config, str(base / "mount"), digest)
-            mount = client.return_value.__enter__.return_value.mount.call_args.args[0]
+                mount = mount_rpc.call_args.args[0]
+                self.assertEqual(mount.cri.correlator, "caf-id")
+                self.assertEqual(mount.cri.entry_point, "virtual_cas")
+
+                os.environ["EDEN_CLIENT_CORRELATOR"] = "mount-id"
+                instance.mount(base / "mount", read_only=False)
+                self.assertEqual(mount_rpc.call_args.args[0].cri.correlator, "mount-id")
+
+                del os.environ["EDEN_CLIENT_CORRELATOR"]
+                instance.mount(base / "mount", read_only=False)
+                self.assertIsNone(mount_rpc.call_args.args[0].cri)
             client_dir = Path(mount.edenClientPath.decode())
             root_bytes = b"\x20d:" + digest.encode() + b":/"
             self.assertEqual((client_dir / "SNAPSHOT").read_bytes()[12:], root_bytes)

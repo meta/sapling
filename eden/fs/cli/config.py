@@ -44,6 +44,7 @@ from typing import (
 import toml
 from eden.fs.service.eden.thrift_clients import EdenService
 from eden.fs.service.eden.thrift_types import (
+    ClientRequestInfo,
     EdenError,
     MountArgument,
     MountId,
@@ -197,6 +198,16 @@ class InProgressCheckoutError(Exception):
 
 class CheckoutConfigCorruptedError(Exception):
     pass
+
+
+def _mount_request_info() -> ClientRequestInfo | None:
+    correlator = os.getenv("EDEN_CLIENT_CORRELATOR")
+    if not correlator:
+        return None
+    return ClientRequestInfo(
+        correlator=correlator,
+        entry_point=os.getenv("EDEN_CLIENT_ENTRY_POINT") or "edenfs",
+    )
 
 
 class CasConfig(typing.NamedTuple):
@@ -844,6 +855,7 @@ Do you want to run `eden mount %s` instead?"""
             mountPoint=os.fsencode(path),
             edenClientPath=os.fsencode(client_dir),
             readOnly=False,
+            cri=_mount_request_info(),
         )
 
         mount_timeout = self.get_config_int(
@@ -1084,6 +1096,7 @@ Do you want to run `eden mount %s` instead?"""
             mountPoint=os.fsencode(path),
             edenClientPath=os.fsencode(client_dir),
             readOnly=read_only,
+            cri=_mount_request_info(),
         )
 
         try:
