@@ -238,6 +238,7 @@ thrift_rust_library(
     autocargo = {"ignore_rule": True},
     crate_root = "facebook/compat/src/lib.rs",
     features = ["http"],
+    test_deps = ["fbcode//common/rust/identity:identity"],
     use_fbcode_deps = True,
     deps = [
         "fbcode//common/rust/shed/fbinit:fbinit",
