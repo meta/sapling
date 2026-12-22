@@ -33,6 +33,10 @@ class RootId;
 ImmediateFuture<folly::Unit>
 diffRoots(DiffContext* context, const RootId& root1, const RootId& root2);
 
+/** Coroutine equivalent of diffRoots, with the same context lifetime rule. */
+folly::coro::now_task<folly::Unit>
+co_diffRoots(DiffContext* context, const RootId& root1, const RootId& root2);
+
 /**
  * Compute the diff between a source control Tree and the current directory
  * state. This function is called with the ids of a source control tree

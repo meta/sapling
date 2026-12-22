@@ -632,6 +632,22 @@ ImmediateFuture<Unit> diffRemovedTree(
       context, currentPath, getTreeAndId(context, scmId), TreeAndId::null());
 }
 
+folly::coro::now_task<Unit>
+co_diffRoots(DiffContext* context, const RootId& root1, const RootId& root2) {
+  auto [scmRoot, wdRoot] = co_await folly::coro::collectAll(
+      context->store->co_getRootTree(root1, context->getFetchContext()),
+      context->store->co_getRootTree(root2, context->getFetchContext()));
+  if (scmRoot.tree && wdRoot.tree &&
+      context->store->areObjectsKnownIdentical(scmRoot.treeId, wdRoot.treeId)) {
+    co_return folly::unit;
+  }
+  co_return co_await co_diffTreesInternal(
+      context,
+      RelativePathPiece{},
+      std::move(scmRoot.tree),
+      std::move(wdRoot.tree));
+}
+
 folly::coro::now_task<Unit> co_diffTrees(
     DiffContext* context,
     RelativePathPiece currentPath,
