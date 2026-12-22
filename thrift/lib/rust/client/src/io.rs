@@ -53,9 +53,17 @@ impl std::fmt::Display for Endpoint {
     }
 }
 
+#[cfg(not(feature = "wasm"))]
 pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 
+#[cfg(not(feature = "wasm"))]
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+#[cfg(feature = "wasm")]
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin {}
+
+#[cfg(feature = "wasm")]
+impl<T: AsyncRead + AsyncWrite + Unpin> Io for T {}
 
 pub(crate) enum Stream {
     /// Under the `wasm` feature a unix socket as well: Node's socket is the

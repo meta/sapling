@@ -116,7 +116,7 @@ pub(crate) enum Target {
 
 enum Dial {
     At(Endpoint),
-    Handed(Arc<Mutex<Option<Box<dyn Io>>>>),
+    Handed(Box<dyn Io>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,6 +159,13 @@ impl NativeChannel {
     #[expect(
         clippy::needless_pass_by_value,
         reason = "each parameter is the value its setter takes"
+    )]
+    #[cfg_attr(
+        feature = "wasm",
+        expect(
+            clippy::arc_with_non_send_sync,
+            reason = "the event loop is one thread"
+        )
     )]
     fn build<D: ChannelDefaults>(
         #[builder(start_fn)] dial: Dial,
@@ -213,7 +220,7 @@ impl NativeChannel {
                 tls.config::<D>(&transport, &target, &endpoint, observed)?,
             )),
             (Dial::At(endpoint), Security::Plaintext) => Remote::Plaintext(endpoint),
-            (Dial::Handed(stream), _) => Remote::Handed(stream),
+            (Dial::Handed(stream), _) => Remote::Handed(Arc::new(Mutex::new(Some(stream)))),
         };
 
         let hostname = runtime::hostname();
@@ -316,9 +323,10 @@ impl<D: ChannelDefaults> ChannelBuilder<D> {
     /// Communicate over a `stream` supplied by the caller. This is treated
     /// as a black box. Set up the `stream` the way you want, e.g. TLS.
     pub fn from_stream(
-        stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+        #[cfg(not(feature = "wasm"))] stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+        #[cfg(feature = "wasm")] stream: impl AsyncRead + AsyncWrite + Unpin + 'static,
     ) -> ChannelBuilder<D, SetConnTimeout<SetChannelPool<SetMayBePlaintext<SetSecurity>>>> {
-        NativeChannel::builder(Dial::Handed(Arc::new(Mutex::new(Some(Box::new(stream))))))
+        NativeChannel::builder(Dial::Handed(Box::new(stream)))
             .plaintext()
             .channel_pool(false)
             .conn_timeout(Duration::ZERO)
