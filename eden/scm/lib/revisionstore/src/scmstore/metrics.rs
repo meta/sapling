@@ -29,6 +29,9 @@ pub struct FetchMetrics {
     /// Number of entities which returned a fetch error (including batch errors)
     pub(crate) errors: &'static Counter,
 
+    /// Number of entities whose fetched data failed validation (also counted in errors)
+    pub(crate) invalid: &'static Counter,
+
     // Total time spent completing the fetch
     pub(crate) time: &'static Counter,
 
@@ -47,6 +50,7 @@ macro_rules! static_fetch_metrics {
                 pub static HITS: ::metrics::Counter = ::metrics::Counter::new_counter(concat!($prefix, ".hits"));
                 pub static MISSES: ::metrics::Counter = ::metrics::Counter::new_counter(concat!($prefix, ".misses"));
                 pub static ERRORS: ::metrics::Counter = ::metrics::Counter::new_counter(concat!($prefix, ".errors"));
+                pub static INVALID: ::metrics::Counter = ::metrics::Counter::new_counter(concat!($prefix, ".invalid"));
                 pub static TIME: ::metrics::Counter = ::metrics::Counter::new_counter(concat!($prefix, ".time"));
                 pub static COMPUTED: ::metrics::Counter = ::metrics::Counter::new_counter(concat!($prefix, ".computed"));
             }
@@ -58,6 +62,7 @@ macro_rules! static_fetch_metrics {
                 hits: &[<fetch_metrics_ $name:lower>]::HITS,
                 misses: &[<fetch_metrics_ $name:lower>]::MISSES,
                 errors: &[<fetch_metrics_ $name:lower>]::ERRORS,
+                invalid: &[<fetch_metrics_ $name:lower>]::INVALID,
                 time: &[<fetch_metrics_ $name:lower>]::TIME,
                 computed: &[<fetch_metrics_ $name:lower>]::COMPUTED,
             };
@@ -157,6 +162,10 @@ impl FetchMetrics {
 
     pub(crate) fn err(&self, keys: usize) {
         self.errors.add(keys);
+    }
+
+    pub(crate) fn invalid(&self, keys: usize) {
+        self.invalid.add(keys);
     }
 
     pub(crate) fn computed(&self, keys: usize) {

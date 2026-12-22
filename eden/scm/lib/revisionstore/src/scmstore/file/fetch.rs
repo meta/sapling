@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::bail;
 use async_runtime::block_on;
 use async_runtime::spawn_blocking;
 use async_runtime::stream_to_iter;
@@ -66,6 +67,7 @@ use crate::scmstore::fetch::MaxFetchCount;
 use crate::scmstore::fetch::fan_out_cloned;
 use crate::scmstore::file::LazyFile;
 use crate::scmstore::file::metrics::FileStoreFetchMetrics;
+use crate::scmstore::metrics::FetchMetrics;
 use crate::scmstore::metrics::StoreLocation;
 use crate::scmstore::value::StoreValue;
 use crate::util;
@@ -874,6 +876,7 @@ impl<'a> FetchState<'a> {
 
             let file_cache = self.file_cache.clone();
             let ignore_result = self.fctx.mode().ignore_result();
+            let cas_metrics = self.metrics.cas;
             // Cache compression is CPU intensive. Process bounded groups in parallel so CAS
             // responses do not queue in memory behind the coordinator thread.
             let processed_files = stream::iter(files_to_process)
@@ -892,6 +895,7 @@ impl<'a> FetchState<'a> {
                                         content.clone(),
                                         file_cache,
                                         ignore_result,
+                                        cas_metrics,
                                     )
                                 })
                             })
@@ -1002,8 +1006,10 @@ impl<'a> FetchState<'a> {
         content: Blob,
         file_cache: Option<&IndexedLogHgIdDataStore>,
         ignore_result: bool,
+        metrics: &FetchMetrics,
     ) -> (Key, Result<(StoreFile, Option<Entry>)>) {
         let result = (|| {
+            check_cas_file_header(&aux_data, &content).inspect_err(|_| metrics.invalid(1))?;
             let mut file = StoreFile {
                 content: Some(LazyFile::Raw(content)),
                 aux_data: Some(aux_data),
@@ -1273,6 +1279,25 @@ fn sapling_remote_api_error_key(err: &SaplingRemoteApiError) -> Option<Key> {
     }
 }
 
+/// Errors if `aux_data` has an empty header for `content` that starts with the hg metadata marker.
+/// Sapling always stores such content behind an escape block, `\x01\n\x01\n`, so caching the
+/// blob rebuilt from the empty header under the filenode would change the file for every later read.
+fn check_cas_file_header(aux_data: &FileAuxData, content: &Blob) -> Result<()> {
+    if aux_data
+        .file_header_metadata
+        .as_ref()
+        .is_some_and(|header| !header.is_empty())
+    {
+        return Ok(());
+    }
+
+    let mut prefix = [0; 2];
+    if content.copy_range(0, &mut prefix) == prefix.len() && &prefix == b"\x01\n" {
+        bail!("empty file header for content that starts with the hg metadata marker");
+    }
+    Ok(())
+}
+
 impl FetchState<'_> {
     // Flush pending files to indexedlog file cache. This appends to the indexedlog in-memory
     // buffer, but will not necessarily sync the logs to disk.
@@ -1303,6 +1328,34 @@ impl Drop for FetchState<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cas_file_header_checks_the_marker_across_chunks() -> Result<()> {
+        let mut aux = FileAuxData {
+            file_header_metadata: Some(Bytes::new()),
+            ..Default::default()
+        };
+        let mut builder = blob::Builder::new();
+        builder.append(Bytes::from_static(b"\x01"));
+        builder.append(Bytes::from_static(b"\ntext"));
+        let content = builder.into_blob();
+        assert!(check_cas_file_header(&aux, &content).is_err());
+
+        aux.file_header_metadata = Some(Bytes::from_static(b"\x01\n\x01\n"));
+        check_cas_file_header(&aux, &content)
+    }
+
+    #[test]
+    fn cas_file_header_accepts_unescaped_content() -> Result<()> {
+        let aux = FileAuxData {
+            file_header_metadata: Some(Bytes::new()),
+            ..Default::default()
+        };
+        for data in [b"".as_slice(), b"\x01", b"\x01xtext"] {
+            check_cas_file_header(&aux, &Blob::from_static(data))?;
+        }
+        Ok(())
+    }
 
     /// A batch of `count` results of `size` bytes each.
     fn batch(count: usize, size: u64) -> Result<CasBatch> {
