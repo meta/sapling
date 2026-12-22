@@ -87,6 +87,7 @@ eden_add_library(eden_fs_store
     Folly::folly_conv
     Folly::folly_coro_collect
     Folly::folly_coro_invoke
+    Folly::folly_cpp_attributes
     Folly::folly_portability
     eden_fs_model_git_gitignore
     eden_fs_telemetry_log_info
@@ -119,6 +120,7 @@ eden_add_library(eden_fs_store
     eden_fs_telemetry_stats
     eden_fs_utils_matcher
     eden_fs_utils_mini_tracer
+    eden_fs_utils_root_path_matcher
     eden_fs_utils_sharded_lru_cache
     eden_service_thrift_cpp
     edencommon::edencommon_utils

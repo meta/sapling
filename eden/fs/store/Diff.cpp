@@ -7,11 +7,13 @@
 
 #include "eden/fs/store/Diff.h"
 
+#include <folly/CppAttributes.h>
 #include <folly/Portability.h>
 #include <folly/coro/Collect.h>
 #include <folly/coro/Invoke.h>
 #include <folly/coro/Task.h>
 #include <folly/logging/xlog.h>
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include "eden/fs/store/DiffContext.h"
 #include "eden/fs/store/ObjectStore.h"
 #include "eden/fs/store/ScmStatusDiffCallback.h"
+#include "eden/fs/utils/RootPathMatcher.h"
 
 using folly::Try;
 using folly::Unit;
@@ -367,144 +370,116 @@ folly::coro::now_task<Unit> co_diffTreesInternal(
     DiffContext* context,
     RelativePathPiece currentPath,
     TreePtr scmTree,
-    TreePtr wdTree);
+    TreePtr wdTree,
+    RootPathMatcher::State state);
 
 folly::coro::movable_task<Unit> wrap_co_diffTreesByObjectId(
     DiffContext* context,
     RelativePath path,
     ObjectId scmId,
-    ObjectId wdId) {
-  co_return co_await co_diffTrees(context, path.piece(), scmId, wdId);
+    ObjectId wdId,
+    RootPathMatcher::State state) {
+  co_return co_await co_diffTrees(context, path.piece(), scmId, wdId, state);
 }
 
-folly::coro::movable_task<Unit>
-wrap_co_diffAddedTree(DiffContext* context, RelativePath path, ObjectId wdId) {
-  co_return co_await co_diffAddedTree(context, path.piece(), wdId);
+folly::coro::movable_task<Unit> wrap_co_diffAddedTree(
+    DiffContext* context,
+    RelativePath path,
+    ObjectId wdId,
+    RootPathMatcher::State state) {
+  co_return co_await co_diffAddedTree(context, path.piece(), wdId, state);
 }
 
 folly::coro::movable_task<Unit> wrap_co_diffRemovedTree(
     DiffContext* context,
     RelativePath path,
-    ObjectId scmId) {
-  co_return co_await co_diffRemovedTree(context, path.piece(), scmId);
+    ObjectId scmId,
+    RootPathMatcher::State state) {
+  co_return co_await co_diffRemovedTree(context, path.piece(), scmId, state);
 }
 
-void co_processRemovedSide(
+void processEntry(
     DiffContext* context,
     ChildTasks& childTasks,
     RelativePathPiece currentPath,
-    const Tree::value_type& scmEntry) {
-  // Skip ACL-restricted entries: diffing across an ACL placeholder
-  // would invent bogus removes from missing contents.
-  if (scmEntry.second.isRestricted()) {
-    XLOGF(
-        DBG7,
-        "skipping restricted entry in diff: {}",
-        currentPath + scmEntry.first);
+    RootPathMatcher::State state,
+    const Tree::value_type* FOLLY_NULLABLE scmEntry,
+    const Tree::value_type* FOLLY_NULLABLE wdEntry) {
+  if (state.match == RootPathMatcher::Match::Skip || (!scmEntry && !wdEntry)) {
     return;
   }
-  auto entryPath = currentPath + scmEntry.first;
-  context->callback->removedPath(entryPath, scmEntry.second.getDtype());
-  if (!scmEntry.second.isTree()) {
+  const auto& name = scmEntry ? scmEntry->first : wdEntry->first;
+  const auto* scm = scmEntry ? &scmEntry->second : nullptr;
+  const auto* wd = wdEntry ? &wdEntry->second : nullptr;
+  // A restricted side must not look like a missing file or subtree.
+  if ((scm && scm->isRestricted()) || (wd && wd->isRestricted())) {
+    XLOGF(DBG7, "skipping restricted entry in diff: {}", currentPath + name);
     return;
   }
-  auto childTask = wrap_co_diffRemovedTree(
-      context, entryPath.copy(), scmEntry.second.getObjectId());
-  childTasks.add(std::move(entryPath), std::move(childTask));
-}
-
-void co_processAddedSide(
-    DiffContext* context,
-    ChildTasks& childTasks,
-    RelativePathPiece currentPath,
-    const Tree::value_type& wdEntry) {
-  // Skip ACL-restricted entries: diffing across an ACL placeholder
-  // would invent bogus adds from missing contents.
-  if (wdEntry.second.isRestricted()) {
-    XLOGF(
-        DBG7,
-        "skipping restricted entry in diff: {}",
-        currentPath + wdEntry.first);
+  const bool scmTree = scm && scm->isTree();
+  const bool wdTree = wd && wd->isTree();
+  if (scmTree && wdTree &&
+      context->store->areObjectsKnownIdentical(
+          scm->getObjectId(), wd->getObjectId())) {
     return;
   }
-  auto entryPath = currentPath + wdEntry.first;
-  context->callback->addedPath(entryPath, wdEntry.second.getDtype());
-  if (wdEntry.second.isTree()) {
-    auto childTask = wrap_co_diffAddedTree(
-        context, entryPath.copy(), wdEntry.second.getObjectId());
-    childTasks.add(std::move(entryPath), std::move(childTask));
-  }
-}
-
-void co_processBothPresent(
-    DiffContext* context,
-    ChildTasks& childTasks,
-    RelativePathPiece currentPath,
-    const Tree::value_type& scmEntry,
-    const Tree::value_type& wdEntry) {
-  // Skip the subtree if either side is restricted. Once one side is
-  // an ACL placeholder, diffing it against the other side would invent
-  // bogus adds/removes from missing contents.
-  if (scmEntry.second.isRestricted() || wdEntry.second.isRestricted()) {
-    XLOGF(
-        DBG7,
-        "skipping restricted entry in diff: {}",
-        currentPath + scmEntry.first);
-    return;
-  }
-  auto entryPath = currentPath + scmEntry.first;
-  bool isTreeSCM = scmEntry.second.isTree();
-  bool isTreeWD = wdEntry.second.isTree();
-  if (isTreeSCM) {
-    if (isTreeWD) {
-      XDCHECK_EQ(scmEntry.second.getType(), wdEntry.second.getType());
-      if (context->store->areObjectsKnownIdentical(
-              scmEntry.second.getObjectId(), wdEntry.second.getObjectId())) {
-        return;
-      }
-      context->callback->modifiedPath(entryPath, wdEntry.second.getDtype());
-      auto childTask = wrap_co_diffTreesByObjectId(
-          context,
-          entryPath.copy(),
-          scmEntry.second.getObjectId(),
-          wdEntry.second.getObjectId());
-      childTasks.add(std::move(entryPath), std::move(childTask));
-    } else {
-      context->callback->addedPath(entryPath, wdEntry.second.getDtype());
-      context->callback->removedPath(entryPath, scmEntry.second.getDtype());
-      auto childTask = wrap_co_diffRemovedTree(
-          context, entryPath.copy(), scmEntry.second.getObjectId());
-      childTasks.add(std::move(entryPath), std::move(childTask));
+  auto path = currentPath + name;
+  // Suffixes select files, not subtrees. A file can become a directory or
+  // vice versa, so keep walking the tree side even when the file is filtered.
+  const bool included = state.match == RootPathMatcher::Match::Included;
+  const bool reportFile = included &&
+      ((context->includedSuffixes.empty() &&
+        context->excludedSuffixes.empty()) ||
+       matchesPathSuffixes(
+           path.view(), context->includedSuffixes, context->excludedSuffixes));
+  if (scmTree && wdTree) {
+    if (included) {
+      context->callback->modifiedPath(path, wd->getDtype());
     }
-  } else {
-    if (isTreeWD) {
-      context->callback->removedPath(entryPath, scmEntry.second.getDtype());
-      context->callback->addedPath(entryPath, wdEntry.second.getDtype());
-      auto childTask = wrap_co_diffAddedTree(
-          context, entryPath.copy(), wdEntry.second.getObjectId());
-      childTasks.add(std::move(entryPath), std::move(childTask));
+    auto task = wrap_co_diffTreesByObjectId(
+        context, path.copy(), scm->getObjectId(), wd->getObjectId(), state);
+    childTasks.add(std::move(path), std::move(task));
+  } else if (scmTree) {
+    if (wd && reportFile) {
+      context->callback->addedPath(path, wd->getDtype());
+    }
+    if (included) {
+      context->callback->removedPath(path, scm->getDtype());
+    }
+    auto task = wrap_co_diffRemovedTree(
+        context, path.copy(), scm->getObjectId(), state);
+    childTasks.add(std::move(path), std::move(task));
+  } else if (wdTree) {
+    if (scm && reportFile) {
+      context->callback->removedPath(path, scm->getDtype());
+    }
+    if (included) {
+      context->callback->addedPath(path, wd->getDtype());
+    }
+    auto task =
+        wrap_co_diffAddedTree(context, path.copy(), wd->getObjectId(), state);
+    childTasks.add(std::move(path), std::move(task));
+  } else if (reportFile) {
+    if (!scm) {
+      context->callback->addedPath(path, wd->getDtype());
+    } else if (!wd) {
+      context->callback->removedPath(path, scm->getDtype());
+    } else if (!compareTreeEntryType(scm->getType(), wd->getType())) {
+      context->callback->modifiedPath(path, wd->getDtype());
     } else {
-      if (!compareTreeEntryType(
-              scmEntry.second.getType(), wdEntry.second.getType())) {
-        context->callback->modifiedPath(entryPath, wdEntry.second.getDtype());
-      } else {
-        // co_areBlobsEqual is a coroutine; wrap in co_invoke for movability.
-        auto childTask = folly::coro::co_invoke(
-            [context,
-             p = entryPath.copy(),
-             scmId = scmEntry.second.getObjectId(),
-             wdId = wdEntry.second.getObjectId(),
-             dtype = scmEntry.second.getDtype()]()
-                -> folly::coro::movable_task<Unit> {
-              bool equal = co_await context->store->co_areBlobsEqual(
-                  scmId, wdId, context->getFetchContext());
-              if (!equal) {
-                context->callback->modifiedPath(p, dtype);
-              }
-              co_return folly::unit;
-            });
-        childTasks.add(std::move(entryPath), std::move(childTask));
-      }
+      auto task = folly::coro::co_invoke(
+          [context,
+           p = path.copy(),
+           scmId = scm->getObjectId(),
+           wdId = wd->getObjectId(),
+           dtype = scm->getDtype()]() -> folly::coro::movable_task<Unit> {
+            if (!co_await context->store->co_areBlobsEqual(
+                    scmId, wdId, context->getFetchContext())) {
+              context->callback->modifiedPath(p, dtype);
+            }
+            co_return folly::unit;
+          });
+      childTasks.add(std::move(path), std::move(task));
     }
   }
 }
@@ -527,55 +502,12 @@ folly::coro::now_task<Unit> co_waitOnResults(
   co_return folly::unit;
 }
 
-folly::coro::now_task<Unit> co_computeTreeDiff(
-    DiffContext* context,
-    RelativePathPiece currentPath,
-    TreePtr scmTree,
-    TreePtr wdTree) {
-  ChildTasks childTasks;
-
-  Tree::container emptyEntries{kPathMapDefaultCaseSensitive};
-  auto scmIter = scmTree ? scmTree->cbegin() : emptyEntries.cbegin();
-  auto scmEnd = scmTree ? scmTree->cend() : emptyEntries.cend();
-  auto wdIter = wdTree ? wdTree->cbegin() : emptyEntries.cbegin();
-  auto wdEnd = wdTree ? wdTree->cend() : emptyEntries.cend();
-  while (true) {
-    if (scmIter == scmEnd) {
-      if (wdIter == wdEnd) {
-        break;
-      }
-      co_processAddedSide(context, childTasks, currentPath, *wdIter);
-      ++wdIter;
-    } else if (wdIter == wdEnd) {
-      co_processRemovedSide(context, childTasks, currentPath, *scmIter);
-      ++scmIter;
-    } else {
-      auto compare = comparePathPiece(
-          scmIter->first, wdIter->first, context->getCaseSensitive());
-      if (compare == CompareResult::BEFORE) {
-        co_processRemovedSide(context, childTasks, currentPath, *scmIter);
-        ++scmIter;
-      } else if (compare == CompareResult::AFTER) {
-        co_processAddedSide(context, childTasks, currentPath, *wdIter);
-        ++wdIter;
-      } else {
-        co_processBothPresent(
-            context, childTasks, currentPath, *scmIter, *wdIter);
-        ++scmIter;
-        ++wdIter;
-      }
-    }
-  }
-
-  co_await co_waitOnResults(context, std::move(childTasks));
-  co_return folly::unit;
-}
-
 folly::coro::now_task<Unit> co_diffTreesInternal(
     DiffContext* context,
     RelativePathPiece currentPath,
     TreePtr scmTree,
-    TreePtr wdTree) {
+    TreePtr wdTree,
+    RootPathMatcher::State dirState) {
   if (context->isCancelled()) {
     XLOGF(
         DBG7,
@@ -583,8 +515,72 @@ folly::coro::now_task<Unit> co_diffTreesInternal(
         currentPath);
     co_return folly::unit;
   }
-  co_return co_await co_computeTreeDiff(
-      context, currentPath, std::move(scmTree), std::move(wdTree));
+  if (dirState.match == RootPathMatcher::Match::Skip) {
+    co_return folly::unit;
+  }
+  ChildTasks childTasks;
+
+  Tree::container emptyEntries{context->getCaseSensitive()};
+  const auto& scm = scmTree ? scmTree->entries() : emptyEntries;
+  const auto& wd = wdTree ? wdTree->entries() : emptyEntries;
+  // For sparse literal selections, probe just the candidate names. A broad
+  // selection is cheaper to merge in order than to look up one name at a time.
+  constexpr size_t kEntriesPerProbe = 16;
+  if (dirState.canEnumerateChildren(
+          std::max(scm.size(), wd.size()) / kEntriesPerProbe,
+          context->getCaseSensitive()) &&
+      scm.getCaseSensitivity() == context->getCaseSensitive() &&
+      wd.getCaseSensitivity() == context->getCaseSensitive()) {
+    dirState.forEachChild(
+        [&](PathComponentPiece name, RootPathMatcher::State child) {
+          auto left = scm.find(name);
+          auto right = wd.find(name);
+          processEntry(
+              context,
+              childTasks,
+              currentPath,
+              child,
+              left == scm.end() ? nullptr : &*left,
+              right == wd.end() ? nullptr : &*right);
+        });
+  } else {
+    auto left = scm.begin();
+    auto right = wd.begin();
+    const auto leftEnd = scm.end();
+    const auto rightEnd = wd.end();
+    while (left != leftEnd || right != rightEnd) {
+      CompareResult order;
+      if (left == leftEnd) {
+        order = CompareResult::AFTER;
+      } else if (right == rightEnd) {
+        order = CompareResult::BEFORE;
+      } else {
+        order = comparePathPiece(
+            left->first, right->first, context->getCaseSensitive());
+      }
+      const auto& name =
+          order == CompareResult::AFTER ? right->first : left->first;
+      const auto child = dirState.node
+          ? RootPathMatcher::child(dirState, name.piece())
+          : dirState;
+      processEntry(
+          context,
+          childTasks,
+          currentPath,
+          child,
+          order == CompareResult::AFTER ? nullptr : &*left,
+          order == CompareResult::BEFORE ? nullptr : &*right);
+      if (order != CompareResult::AFTER) {
+        ++left;
+      }
+      if (order != CompareResult::BEFORE) {
+        ++right;
+      }
+    }
+  }
+
+  co_await co_waitOnResults(context, std::move(childTasks));
+  co_return folly::unit;
 }
 
 } // namespace
@@ -632,8 +628,11 @@ ImmediateFuture<Unit> diffRemovedTree(
       context, currentPath, getTreeAndId(context, scmId), TreeAndId::null());
 }
 
-folly::coro::now_task<Unit>
-co_diffRoots(DiffContext* context, const RootId& root1, const RootId& root2) {
+folly::coro::now_task<Unit> co_diffRoots(
+    DiffContext* context,
+    const RootId& root1,
+    const RootId& root2,
+    RootPathMatcher::State state) {
   auto [scmRoot, wdRoot] = co_await folly::coro::collectAll(
       context->store->co_getRootTree(root1, context->getFetchContext()),
       context->store->co_getRootTree(root2, context->getFetchContext()));
@@ -645,14 +644,16 @@ co_diffRoots(DiffContext* context, const RootId& root1, const RootId& root2) {
       context,
       RelativePathPiece{},
       std::move(scmRoot.tree),
-      std::move(wdRoot.tree));
+      std::move(wdRoot.tree),
+      state);
 }
 
 folly::coro::now_task<Unit> co_diffTrees(
     DiffContext* context,
     RelativePathPiece currentPath,
     ObjectId scmId,
-    ObjectId wdId) {
+    ObjectId wdId,
+    RootPathMatcher::State state) {
   auto results = co_await folly::coro::collectAll(
       folly::coro::co_invoke(
           [context, scmId]() -> folly::coro::movable_task<TreePtr> {
@@ -672,27 +673,29 @@ folly::coro::now_task<Unit> co_diffTrees(
   }
 
   co_return co_await co_diffTreesInternal(
-      context, currentPath, std::move(scmTree), std::move(wdTree));
+      context, currentPath, std::move(scmTree), std::move(wdTree), state);
 }
 
 folly::coro::now_task<Unit> co_diffAddedTree(
     DiffContext* context,
     RelativePathPiece currentPath,
-    ObjectId wdId) {
+    ObjectId wdId,
+    RootPathMatcher::State state) {
   auto wdTree =
       co_await context->store->co_getTree(wdId, context->getFetchContext());
   co_return co_await co_diffTreesInternal(
-      context, currentPath, nullptr, std::move(wdTree));
+      context, currentPath, nullptr, std::move(wdTree), state);
 }
 
 folly::coro::now_task<Unit> co_diffRemovedTree(
     DiffContext* context,
     RelativePathPiece currentPath,
-    ObjectId scmId) {
+    ObjectId scmId,
+    RootPathMatcher::State state) {
   auto scmTree =
       co_await context->store->co_getTree(scmId, context->getFetchContext());
   co_return co_await co_diffTreesInternal(
-      context, currentPath, std::move(scmTree), nullptr);
+      context, currentPath, std::move(scmTree), nullptr, state);
 }
 
 } // namespace facebook::eden

@@ -4955,6 +4955,85 @@ EdenServiceHandler::semifuture_getScmStatusBetweenRevisions(
       .semi();
 }
 
+namespace {
+std::vector<RelativePath> relpathsFromUserPaths(
+    const std::vector<PathString>& paths) {
+  std::vector<RelativePath> result;
+  result.reserve(paths.size());
+  for (const auto& path : paths) {
+    result.push_back(relpathFromUserPath(path));
+  }
+  return result;
+}
+} // namespace
+
+folly::coro::Task<std::unique_ptr<GetScmStatusResult>>
+EdenServiceHandler::co_getScmStatusBetweenRevisionsV2(
+    apache::thrift::RequestParams params,
+    std::unique_ptr<GetScmStatusBetweenRevisionsV2Params> statusParams) {
+  auto* context = params.getRequestContext();
+  const auto& includedRoots = *statusParams->includedRoots();
+  const auto& includedSuffixes = *statusParams->includedSuffixes();
+  const auto& excludedRoots = *statusParams->excludedRoots();
+  const auto& excludedSuffixes = *statusParams->excludedSuffixes();
+  auto helper = INSTRUMENT_THRIFT_CALL_WITH_CANCELLATION(
+      DBG2,
+      true,
+      context,
+      *statusParams->mountPoint(),
+      folly::to<string>("oldHash=", logHash(*statusParams->oldHash())),
+      folly::to<string>("newHash=", logHash(*statusParams->newHash())),
+      folly::to<string>("includedRoots=", toLogArg(includedRoots)),
+      folly::to<string>("includedSuffixes=", toLogArg(includedSuffixes)),
+      folly::to<string>("excludedRoots=", toLogArg(excludedRoots)),
+      folly::to<string>("excludedSuffixes=", toLogArg(excludedSuffixes)));
+  auto mountHandle = lookupMount(statusParams->mountPoint());
+  auto& fetchContext = helper->getFetchContext();
+
+  // Filters are handled as in getScmStatusBetweenRevisions.
+  auto& objectStore = mountHandle.getObjectStore();
+  auto oldRootId = objectStore.parseRootId(resolveRootIdWithLastFilter(
+      std::move(*statusParams->oldHash()), mountHandle));
+  auto newRootId = objectStore.parseRootId(resolveRootIdWithLastFilter(
+      std::move(*statusParams->newHash()), mountHandle));
+
+  auto caseSensitive =
+      mountHandle.getEdenMount().getCheckoutConfig()->getCaseSensitive();
+  const RootPathMatcher rootMatcher{
+      relpathsFromUserPaths(includedRoots),
+      relpathsFromUserPaths(excludedRoots),
+      caseSensitive};
+
+  ScmStatusDiffCallback callback;
+  // The connection token fires when the client goes away, the request token
+  // when EdenFS cancels the request, for example for a forced restart.
+  auto cancellation = folly::cancellation_token_merge(
+      context->getConnectionContext()->getCancellationToken(),
+      fetchContext->getCancellationToken());
+  DiffContext diffContext{
+      &callback,
+      cancellation,
+      fetchContext,
+      true,
+      caseSensitive,
+      mountHandle.getObjectStorePtr(),
+      nullptr};
+  diffContext.includedSuffixes = std::move(*statusParams->includedSuffixes());
+  diffContext.excludedSuffixes = std::move(*statusParams->excludedSuffixes());
+  co_await co_withExecutor(
+      server_->getDiffWorkExecutor(),
+      co_diffRoots(&diffContext, oldRootId, newRootId, rootMatcher.lookup({})));
+  // A cancelled diff holds a partial status.
+  if (cancellation.isCancellationRequested()) {
+    throw folly::OperationCancelled{};
+  }
+
+  auto result = std::make_unique<GetScmStatusResult>();
+  result->status() = callback.extractStatus();
+  result->version() = server_->getVersion();
+  co_return result;
+}
+
 folly::SemiFuture<std::unique_ptr<MatchFileSystemResponse>>
 EdenServiceHandler::semifuture_matchFilesystem(
     std::unique_ptr<MatchFileSystemRequest> params) {

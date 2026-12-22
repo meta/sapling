@@ -387,6 +387,12 @@ class EdenServiceHandler
       std::unique_ptr<std::string> oldHash,
       std::unique_ptr<std::string> newHash) override;
 
+  folly::coro::Task<std::unique_ptr<GetScmStatusResult>>
+  co_getScmStatusBetweenRevisionsV2(
+      apache::thrift::RequestParams params,
+      std::unique_ptr<GetScmStatusBetweenRevisionsV2Params> statusParams)
+      override;
+
   folly::SemiFuture<std::unique_ptr<MatchFileSystemResponse>>
   semifuture_matchFilesystem(
       std::unique_ptr<MatchFileSystemRequest> params) override;

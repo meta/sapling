@@ -9,6 +9,8 @@
 
 #include <folly/CancellationToken.h>
 #include <folly/Range.h>
+#include <string>
+#include <vector>
 
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/fs/store/StatsFetchContext.h"
@@ -63,6 +65,10 @@ class DiffContext {
    * it can completely omit processing ignored subdirectories.
    */
   bool const listIgnored;
+
+  // File filters for revision diffs. They never prune directories.
+  std::vector<std::string> includedSuffixes;
+  std::vector<std::string> excludedSuffixes;
 
   const GitIgnoreStack* getToplevelIgnore() const;
   bool isCancelled() const;

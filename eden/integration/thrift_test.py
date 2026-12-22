@@ -6,6 +6,7 @@
 
 # pyre-strict
 
+import asyncio
 import binascii
 import hashlib
 import os
@@ -24,6 +25,7 @@ from eden.fs.service.eden.thrift_types import (
     FileAttributeDataOrErrorV2,
     GetConfigParams,
     GetFileContentRequest,
+    GetScmStatusBetweenRevisionsV2Params,
     MountId,
     ScmBlobOrError,
     ScmFileStatus,
@@ -666,6 +668,105 @@ class ThriftTest(testcase.EdenRepoTest):
                 b"bdir/file": ScmFileStatus.MODIFIED,
                 b"README": ScmFileStatus.REMOVED,
             },
+        )
+
+    async def test_diff_revisions_v2_included_roots_and_suffixes(self) -> None:
+        async with self.get_async_thrift_client() as client:
+            by_root = await client.getScmStatusBetweenRevisionsV2(
+                GetScmStatusBetweenRevisionsV2Params(
+                    mountPoint=os.fsencode(self.mount),
+                    oldHash=self.commit1.encode("utf-8"),
+                    newHash=self.commit2.encode("utf-8"),
+                    includedRoots=[b"cdir", b"README"],
+                )
+            )
+            by_suffix = await client.getScmStatusBetweenRevisionsV2(
+                GetScmStatusBetweenRevisionsV2Params(
+                    mountPoint=os.fsencode(self.mount),
+                    oldHash=self.commit1.encode("utf-8"),
+                    newHash=self.commit2.encode("utf-8"),
+                    includedSuffixes=[".txt"],
+                    excludedSuffixes=[".TXT"],
+                )
+            )
+            by_exclusion = await client.getScmStatusBetweenRevisionsV2(
+                GetScmStatusBetweenRevisionsV2Params(
+                    mountPoint=os.fsencode(self.mount),
+                    oldHash=self.commit1.encode("utf-8"),
+                    newHash=self.commit2.encode("utf-8"),
+                    excludedRoots=[b"bdir"],
+                    excludedSuffixes=[".txt"],
+                )
+            )
+
+        self.assertDictEqual(dict(by_root.status.errors), {})
+        self.assertDictEqual(
+            dict(by_root.status.entries),
+            {
+                b"cdir/subdir/new.txt": ScmFileStatus.ADDED,
+                b"README": ScmFileStatus.REMOVED,
+            },
+        )
+        self.assertDictEqual(dict(by_suffix.status.errors), {})
+        self.assertDictEqual(
+            dict(by_suffix.status.entries),
+            {b"cdir/subdir/new.txt": ScmFileStatus.ADDED},
+        )
+        self.assertDictEqual(dict(by_exclusion.status.errors), {})
+        self.assertDictEqual(
+            dict(by_exclusion.status.entries),
+            {b"README": ScmFileStatus.REMOVED},
+        )
+
+    async def test_diff_revisions_v2_empty_filters_match_omitted(self) -> None:
+        async with self.get_async_thrift_client() as client:
+            mount_point = os.fsencode(self.mount)
+            old_hash = self.commit1.encode("utf-8")
+            new_hash = self.commit2.encode("utf-8")
+            expected = await client.getScmStatusBetweenRevisions(
+                mount_point, old_hash, new_hash
+            )
+            omitted = await client.getScmStatusBetweenRevisionsV2(
+                GetScmStatusBetweenRevisionsV2Params(
+                    mountPoint=mount_point, oldHash=old_hash, newHash=new_hash
+                )
+            )
+            empty = await client.getScmStatusBetweenRevisionsV2(
+                GetScmStatusBetweenRevisionsV2Params(
+                    mountPoint=mount_point,
+                    oldHash=old_hash,
+                    newHash=new_hash,
+                    includedRoots=[],
+                    excludedRoots=[],
+                    includedSuffixes=[],
+                    excludedSuffixes=[],
+                )
+            )
+        self.assertTrue(expected.entries)
+        self.assertEqual(omitted.status, expected)
+        self.assertEqual(empty.status, expected)
+
+    async def test_diff_revisions_v2_with_zero_shared_threads(self) -> None:
+        self.eden.user_rc_path.write_text(
+            "[thrift]\ncheckout-revision-num-servicing-threads = 0\n"
+        )
+        self.eden.restart()
+        async with self.get_async_thrift_client() as client:
+            result = await asyncio.wait_for(
+                client.getScmStatusBetweenRevisionsV2(
+                    GetScmStatusBetweenRevisionsV2Params(
+                        mountPoint=os.fsencode(self.mount),
+                        oldHash=self.commit1.encode("utf-8"),
+                        newHash=self.commit2.encode("utf-8"),
+                        includedRoots=[b"cdir"],
+                    )
+                ),
+                timeout=5,
+            )
+        self.assertDictEqual(dict(result.status.errors), {})
+        self.assertDictEqual(
+            dict(result.status.entries),
+            {b"cdir/subdir/new.txt": ScmFileStatus.ADDED},
         )
 
     async def test_diff_revisions_with_reverted_file(self) -> None:

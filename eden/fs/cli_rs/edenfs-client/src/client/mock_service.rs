@@ -262,6 +262,11 @@ mock! {
             new_hash: &ThriftRootId,
         ) -> BoxFuture<'static, Result<ScmStatus, GetScmStatusBetweenRevisionsError>>;
 
+        fn getScmStatusBetweenRevisionsV2(
+            &self,
+            params: &GetScmStatusBetweenRevisionsV2Params,
+        ) -> BoxFuture<'static, Result<GetScmStatusResult, GetScmStatusBetweenRevisionsV2Error>>;
+
         fn matchFilesystem(
             &self,
             params: &MatchFileSystemRequest,

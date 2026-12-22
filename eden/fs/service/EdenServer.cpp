@@ -860,7 +860,8 @@ size_t getNumberPendingFuseRequests(const EdenMount* mount) {
 std::shared_ptr<folly::Executor> makeDiffWorkThreads(
     std::shared_ptr<const EdenConfig>& edenConfig) {
   return std::make_shared<UnboundedQueueExecutor>(
-      edenConfig->numDiffWorkThreads.getValue(), "DiffWorkThreadPool");
+      std::max<uint64_t>(edenConfig->numDiffWorkThreads.getValue(), 1),
+      "DiffWorkThreadPool");
 }
 
 std::shared_ptr<folly::Executor> makePrefetchFilesV2Threads(

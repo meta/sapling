@@ -92,7 +92,7 @@ RootPathMatcher::State RootPathMatcher::lookup(RelativePathPiece path) const {
 
 RootPathMatcher::State RootPathMatcher::child(
     State parent,
-    PathComponentPiece name) const {
+    PathComponentPiece name) {
   if (!parent.node) {
     return parent;
   }

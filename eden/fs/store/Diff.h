@@ -10,6 +10,7 @@
 #include <folly/coro/safe/NowTask.h>
 
 #include "eden/common/utils/PathFuncs.h"
+#include "eden/fs/utils/RootPathMatcher.h"
 
 namespace facebook::eden {
 
@@ -33,9 +34,12 @@ class RootId;
 ImmediateFuture<folly::Unit>
 diffRoots(DiffContext* context, const RootId& root1, const RootId& root2);
 
-/** Coroutine equivalent of diffRoots, with the same context lifetime rule. */
-folly::coro::now_task<folly::Unit>
-co_diffRoots(DiffContext* context, const RootId& root1, const RootId& root2);
+/** The context and any matcher supplying state must outlive the walk. */
+folly::coro::now_task<folly::Unit> co_diffRoots(
+    DiffContext* context,
+    const RootId& root1,
+    const RootId& root2,
+    RootPathMatcher::State state = {});
 
 /**
  * Compute the diff between a source control Tree and the current directory
@@ -99,16 +103,19 @@ folly::coro::now_task<folly::Unit> co_diffTrees(
     DiffContext* context,
     RelativePathPiece currentPath,
     ObjectId scmId,
-    ObjectId wdId);
+    ObjectId wdId,
+    RootPathMatcher::State state = {});
 
 folly::coro::now_task<folly::Unit> co_diffAddedTree(
     DiffContext* context,
     RelativePathPiece currentPath,
-    ObjectId wdId);
+    ObjectId wdId,
+    RootPathMatcher::State state = {});
 
 folly::coro::now_task<folly::Unit> co_diffRemovedTree(
     DiffContext* context,
     RelativePathPiece currentPath,
-    ObjectId scmId);
+    ObjectId scmId,
+    RootPathMatcher::State state = {});
 
 } // namespace facebook::eden

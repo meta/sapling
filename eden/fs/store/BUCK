@@ -114,6 +114,7 @@ cpp_library(
     ),
     deps = [
         "fbsource//xplat/folly:conv",
+        "fbsource//xplat/folly:cpp_attributes",
         "fbsource//xplat/folly:portability",
         "fbsource//xplat/folly/coro:collect",
         "fbsource//xplat/folly/coro:invoke",
@@ -157,6 +158,7 @@ cpp_library(
         "//eden/fs/telemetry:stats",
         "//eden/fs/utils:matcher",
         "//eden/fs/utils:mini_tracer",
+        "//eden/fs/utils:root_path_matcher",
         "//eden/fs/utils:sharded_lru_cache",
     ],
 )

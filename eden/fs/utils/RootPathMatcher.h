@@ -34,9 +34,30 @@ class RootPathMatcher {
   };
 
   struct State {
-    Match match;
+    Match match{Match::Included};
     // Null when no further root rule can affect the current match.
-    const Node* node;
+    const Node* node{nullptr};
+
+    bool canEnumerateChildren(size_t limit, CaseSensitivity caseSensitive)
+        const {
+      return match == Match::Ancestor && node &&
+          node->children.getCaseSensitivity() == caseSensitive &&
+          node->children.size() <= limit;
+    }
+
+    // Only an Ancestor's children enumerate all possible matches. An
+    // Included state also covers names that are absent from the trie.
+    template <typename Fn>
+    void forEachChild(Fn&& fn) const {
+      if (!node) {
+        return;
+      }
+      for (const auto& [name, child] : node->children) {
+        if (child->match != Match::Skip) {
+          fn(name.piece(), child->state());
+        }
+      }
+    }
   };
 
   RootPathMatcher(
@@ -52,7 +73,7 @@ class RootPathMatcher {
 
   bool matchesPath(RelativePathPiece path) const;
   State lookup(RelativePathPiece path) const;
-  State child(State parent, PathComponentPiece name) const;
+  static State child(State parent, PathComponentPiece name);
 
  private:
   struct Node {

@@ -751,9 +751,9 @@ python_unittest(
     network_access = network_access_utils.all(),
     supports_static_listing = False,
     deps = [
-        "//eden/fs/cli:lib",
+        "//eden/fs/config:config_thrift-python-types",
+        "//eden/fs/service:thrift-python-types",
         "//eden/integration/lib:lib",
-        "//thrift/lib/python:types",
     ],
 )
 
