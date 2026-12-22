@@ -42,6 +42,7 @@ use crate::references::local_bookmarks::update_bookmarks;
 use crate::references::remote_bookmarks::update_remote_bookmarks;
 use crate::references::snapshots::update_snapshots;
 use crate::sql::common::UpdateWorkspaceNameArgs;
+use crate::sql::ops::Freshness;
 use crate::sql::ops::Get;
 use crate::sql::ops::SqlCommitCloud;
 use crate::sql::ops::Update;
@@ -255,6 +256,7 @@ pub(crate) async fn fetch_references(
     ctx: &CoreContext,
     cc_ctx: &CommitCloudContext,
     sql: &SqlCommitCloud,
+    freshness: Freshness,
 ) -> Result<RawReferencesData, anyhow::Error> {
     // The four reads below are independent SQL queries against different
     // tables (heads/local_bookmarks/remote_bookmarks/snapshots), keyed only
@@ -263,20 +265,34 @@ pub(crate) async fn fetch_references(
     // time from ~4 round trips to ~1 on the `hg cloud sync` hot path (every
     // get_references/update_references call goes through here).
     let (heads, local_bookmarks, remote_bookmarks, snapshots) = try_join!(
-        Get::<WorkspaceHead>::get(sql, ctx, cc_ctx.reponame.clone(), cc_ctx.workspace.clone()),
+        Get::<WorkspaceHead>::get(
+            sql,
+            ctx,
+            freshness,
+            cc_ctx.reponame.clone(),
+            cc_ctx.workspace.clone()
+        ),
         Get::<WorkspaceLocalBookmark>::get(
             sql,
             ctx,
+            freshness,
             cc_ctx.reponame.clone(),
             cc_ctx.workspace.clone()
         ),
         Get::<WorkspaceRemoteBookmark>::get(
             sql,
             ctx,
+            freshness,
             cc_ctx.reponame.clone(),
             cc_ctx.workspace.clone()
         ),
-        Get::<WorkspaceSnapshot>::get(sql, ctx, cc_ctx.reponame.clone(), cc_ctx.workspace.clone()),
+        Get::<WorkspaceSnapshot>::get(
+            sql,
+            ctx,
+            freshness,
+            cc_ctx.reponame.clone(),
+            cc_ctx.workspace.clone()
+        ),
     )?;
 
     Ok(RawReferencesData {

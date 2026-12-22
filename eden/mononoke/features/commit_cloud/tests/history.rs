@@ -30,6 +30,7 @@ async fn test_history(fb: FacebookInit) -> anyhow::Result<()> {
     use commit_cloud::sql::history_ops::GetOutput;
     use commit_cloud::sql::history_ops::GetType;
     use commit_cloud::sql::history_ops::HistoryDeleteArgs;
+    use commit_cloud::sql::ops::Freshness;
     use commit_cloud::sql::ops::GenericGet;
 
     let ctx = CoreContext::test_mock(fb);
@@ -82,6 +83,7 @@ async fn test_history(fb: FacebookInit) -> anyhow::Result<()> {
     let res: Vec<GetOutput> = sql
         .get(
             &ctx,
+            Freshness::MaybeStale,
             reponame.clone(),
             workspace.clone(),
             GetType::GetHistoryVersion { version: 1 },
@@ -139,6 +141,7 @@ async fn test_history(fb: FacebookInit) -> anyhow::Result<()> {
     let res: Vec<GetOutput> = sql
         .get(
             &ctx,
+            Freshness::MaybeStale,
             reponame.clone(),
             workspace.clone(),
             GetType::GetHistoryDate {
@@ -172,6 +175,7 @@ async fn test_history(fb: FacebookInit) -> anyhow::Result<()> {
     let res: Vec<GetOutput> = sql
         .get(
             &ctx,
+            Freshness::MaybeStale,
             reponame.clone(),
             workspace.clone(),
             GetType::GetHistoryDate {
@@ -207,6 +211,7 @@ async fn test_history(fb: FacebookInit) -> anyhow::Result<()> {
     let res: Vec<GetOutput> = sql
         .get(
             &ctx,
+            Freshness::MaybeStale,
             reponame.clone(),
             renamed_workspace.clone(),
             GetType::GetHistoryDate {

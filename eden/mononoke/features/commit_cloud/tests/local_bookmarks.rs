@@ -15,6 +15,7 @@ use commit_cloud::sql::builder::SqlCommitCloudBuilder;
 use commit_cloud::sql::common::UpdateWorkspaceNameArgs;
 use commit_cloud::sql::local_bookmarks_ops::DeleteArgs;
 use commit_cloud::sql::ops::Delete;
+use commit_cloud::sql::ops::Freshness;
 use commit_cloud::sql::ops::Get;
 use commit_cloud::sql::ops::GetAsMap;
 use commit_cloud::sql::ops::Insert;
@@ -128,8 +129,14 @@ async fn test_local_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
         .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceLocalBookmark> =
-        sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceLocalBookmark> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res.len(), 2);
 
     let res_map: LocalBookmarksMap = sql
@@ -159,8 +166,14 @@ async fn test_local_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
     )
     .await?;
     txn.commit().await?;
-    let res: Vec<WorkspaceLocalBookmark> =
-        sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceLocalBookmark> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res, vec![bookmark2]);
 
     let new_name_args = UpdateWorkspaceNameArgs {
@@ -176,8 +189,14 @@ async fn test_local_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
     txn.commit().await?;
     assert_eq!(affected_rows, 1);
 
-    let res: Vec<WorkspaceLocalBookmark> =
-        sql.get(&ctx, reponame.clone(), renamed_workspace).await?;
+    let res: Vec<WorkspaceLocalBookmark> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            renamed_workspace,
+        )
+        .await?;
     assert_eq!(res.len(), 1);
 
     Ok(())

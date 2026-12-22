@@ -68,6 +68,7 @@ use crate::references::resolve_write_head_author_dates;
 use crate::references::update_references_data;
 use crate::references::versions::WorkspaceVersion;
 use crate::sql::ops::Delete;
+use crate::sql::ops::Freshness;
 use crate::sql::ops::GenericGet;
 use crate::sql::ops::Get;
 use crate::sql::ops::Insert;
@@ -178,6 +179,7 @@ impl CommitCloud {
         let maybeworkspace = WorkspaceVersion::fetch_from_db(
             &self.ctx,
             &self.storage,
+            Freshness::MaybeStale,
             &cc_ctx.workspace,
             &cc_ctx.reponame,
         )
@@ -229,6 +231,7 @@ impl CommitCloud {
         let maybeworkspace = WorkspaceVersion::fetch_from_db(
             &self.ctx,
             &self.storage,
+            Freshness::MaybeStale,
             &cc_ctx.workspace,
             &cc_ctx.reponame,
         )
@@ -258,9 +261,10 @@ impl CommitCloud {
         // fast path stays free. See references::log_get_references_timing.
         let total_start = Instant::now();
 
-        let raw_references_data = fetch_references(&self.ctx, cc_ctx, &self.storage)
-            .await
-            .map_err(CommitCloudInternalError::Error)?;
+        let raw_references_data =
+            fetch_references(&self.ctx, cc_ctx, &self.storage, Freshness::MaybeStale)
+                .await
+                .map_err(CommitCloudInternalError::Error)?;
         let fetch_ms = total_start.elapsed().as_millis() as i64;
 
         let cast_start = Instant::now();
@@ -304,6 +308,7 @@ impl CommitCloud {
         let maybeworkspace = WorkspaceVersion::fetch_from_db(
             &self.ctx,
             &self.storage,
+            Freshness::MaybeStale,
             &cc_ctx.workspace,
             &cc_ctx.reponame,
         )
@@ -317,9 +322,10 @@ impl CommitCloud {
 
         check_base_version(cc_ctx, params.version, latest_version)?;
 
-        let raw_references_data = fetch_references(&self.ctx, cc_ctx, &self.storage)
-            .await
-            .map_err(CommitCloudInternalError::Error)?;
+        let raw_references_data =
+            fetch_references(&self.ctx, cc_ctx, &self.storage, Freshness::MaybeStale)
+                .await
+                .map_err(CommitCloudInternalError::Error)?;
         if params.version < latest_version {
             return cast_references_data(
                 raw_references_data,
@@ -507,6 +513,7 @@ impl CommitCloud {
         let maybeworkspace = WorkspaceVersion::fetch_from_db(
             &self.ctx,
             &self.storage,
+            Freshness::MaybeStale,
             &ctx.workspace,
             &ctx.reponame,
         )
@@ -596,6 +603,7 @@ impl CommitCloud {
             WorkspaceVersion::fetch_from_db(
                 &self.ctx,
                 &self.storage,
+                Freshness::MaybeStale,
                 new_workspace,
                 &cc_ctx.reponame
             )
@@ -680,6 +688,7 @@ impl CommitCloud {
         let history = GenericGet::<WorkspaceHistory>::get(
             &self.storage,
             &self.ctx,
+            Freshness::MaybeStale,
             cc_ctx.reponame.clone(),
             cc_ctx.workspace.clone(),
             args.clone(),
@@ -710,6 +719,7 @@ impl CommitCloud {
             WorkspaceVersion::fetch_from_db(
                 &self.ctx,
                 &self.storage,
+                Freshness::MaybeStale,
                 &cc_ctx.workspace,
                 &cc_ctx.reponame
             )
@@ -725,6 +735,7 @@ impl CommitCloud {
         let results = GenericGet::<WorkspaceHistory>::get(
             &self.storage,
             &self.ctx,
+            Freshness::MaybeStale,
             cc_ctx.reponame.clone(),
             cc_ctx.workspace.clone(),
             args.clone(),
@@ -742,6 +753,7 @@ impl CommitCloud {
         let maybeworkspace = WorkspaceVersion::fetch_from_db(
             &self.ctx,
             &self.storage,
+            Freshness::MaybeStale,
             &cc_ctx.workspace,
             &cc_ctx.reponame,
         )
@@ -759,6 +771,7 @@ impl CommitCloud {
         let result = GenericGet::<WorkspaceHistory>::get(
             &self.storage,
             &self.ctx,
+            Freshness::MaybeStale,
             cc_ctx.reponame.clone(),
             cc_ctx.workspace.clone(),
             args.clone(),
@@ -781,7 +794,8 @@ impl CommitCloud {
             .map(|h| h.commit.clone())
             .collect();
 
-        let current_workspace = fetch_references(&self.ctx, cc_ctx, &self.storage).await?;
+        let current_workspace =
+            fetch_references(&self.ctx, cc_ctx, &self.storage, Freshness::MaybeStale).await?;
         let current_heads: HashSet<CloudChangesetId> = current_workspace
             .heads
             .iter()

@@ -16,6 +16,7 @@ use sql_ext::Transaction;
 use crate::ctx::CommitCloudContext;
 use crate::sql::common::UpdateWorkspaceNameArgs;
 use crate::sql::ops::Delete;
+use crate::sql::ops::Freshness;
 use crate::sql::ops::Get;
 use crate::sql::ops::GetAsMap;
 use crate::sql::ops::Insert;
@@ -53,11 +54,12 @@ impl Get<WorkspaceLocalBookmark> for SqlCommitCloud {
     async fn get(
         &self,
         ctx: &CoreContext,
+        freshness: Freshness,
         reponame: String,
         workspace: String,
     ) -> anyhow::Result<Vec<WorkspaceLocalBookmark>> {
         let rows = GetLocalBookmarks::query(
-            &self.connections.read_connection,
+            self.read_connection(freshness),
             ctx.sql_query_telemetry(),
             &reponame.clone(),
             &workspace,

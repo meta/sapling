@@ -23,6 +23,7 @@ use sql_construct::SqlConstruct;
 
 #[mononoke::fbinit_test]
 async fn test_snapshots(fb: FacebookInit) -> anyhow::Result<()> {
+    use commit_cloud::sql::ops::Freshness;
     use commit_cloud::sql::ops::Get;
     use commit_cloud::sql::snapshots_ops::DeleteArgs;
 
@@ -60,7 +61,14 @@ async fn test_snapshots(fb: FacebookInit) -> anyhow::Result<()> {
         .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceSnapshot> = sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceSnapshot> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res.len(), 2);
 
     let removed_snapshots = vec![snapshot1.commit];
@@ -79,7 +87,14 @@ async fn test_snapshots(fb: FacebookInit) -> anyhow::Result<()> {
     .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceSnapshot> = sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceSnapshot> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res, vec![snapshot2.clone()]);
 
     let new_name_args = UpdateWorkspaceNameArgs {
@@ -95,7 +110,14 @@ async fn test_snapshots(fb: FacebookInit) -> anyhow::Result<()> {
     txn.commit().await?;
     assert_eq!(affected_rows, 1);
 
-    let res: Vec<WorkspaceSnapshot> = sql.get(&ctx, reponame.clone(), renamed_workspace).await?;
+    let res: Vec<WorkspaceSnapshot> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            renamed_workspace,
+        )
+        .await?;
     assert_eq!(res.len(), 1);
 
     Ok(())

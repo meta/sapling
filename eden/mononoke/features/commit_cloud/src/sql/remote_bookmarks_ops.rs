@@ -16,6 +16,7 @@ use sql_ext::mononoke_queries;
 use crate::ctx::CommitCloudContext;
 use crate::sql::common::UpdateWorkspaceNameArgs;
 use crate::sql::ops::Delete;
+use crate::sql::ops::Freshness;
 use crate::sql::ops::Get;
 use crate::sql::ops::GetAsMap;
 use crate::sql::ops::Insert;
@@ -62,11 +63,12 @@ impl Get<WorkspaceRemoteBookmark> for SqlCommitCloud {
     async fn get(
         &self,
         ctx: &CoreContext,
+        freshness: Freshness,
         reponame: String,
         workspace: String,
     ) -> anyhow::Result<Vec<WorkspaceRemoteBookmark>> {
         let rows = GetRemoteBookmarks::query(
-            &self.connections.read_connection,
+            self.read_connection(freshness),
             ctx.sql_query_telemetry(),
             &reponame.clone(),
             &workspace,

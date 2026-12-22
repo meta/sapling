@@ -11,6 +11,7 @@ use mononoke_types::Timestamp;
 use crate::CoreContext;
 use crate::Get;
 use crate::SqlCommitCloud;
+use crate::sql::ops::Freshness;
 use crate::sql::versions_ops::get_other_repo_workspaces;
 use crate::sql::versions_ops::get_version_by_prefix;
 
@@ -27,12 +28,19 @@ impl WorkspaceVersion {
     pub async fn fetch_from_db(
         ctx: &CoreContext,
         sql: &SqlCommitCloud,
+        freshness: Freshness,
         workspace: &str,
         reponame: &str,
     ) -> anyhow::Result<Option<Self>> {
-        Get::<WorkspaceVersion>::get(sql, ctx, reponame.to_owned(), workspace.to_owned())
-            .await
-            .map(|versions| versions.into_iter().next())
+        Get::<WorkspaceVersion>::get(
+            sql,
+            ctx,
+            freshness,
+            reponame.to_owned(),
+            workspace.to_owned(),
+        )
+        .await
+        .map(|versions| versions.into_iter().next())
     }
 
     pub async fn fetch_by_prefix(

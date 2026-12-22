@@ -111,6 +111,7 @@ fn test_rbs_to_list() {
 
 #[mononoke::fbinit_test]
 async fn test_remote_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
+    use commit_cloud::sql::ops::Freshness;
     use commit_cloud::sql::ops::Get;
     use commit_cloud::sql::remote_bookmarks_ops::DeleteArgs;
 
@@ -147,8 +148,14 @@ async fn test_remote_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
         .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceRemoteBookmark> =
-        sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceRemoteBookmark> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res.len(), 2);
 
     let res_map: RemoteBookmarksMap = sql
@@ -176,8 +183,14 @@ async fn test_remote_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
     .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceRemoteBookmark> =
-        sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceRemoteBookmark> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res, vec![bookmark2]);
 
     let new_name_args = UpdateWorkspaceNameArgs {
@@ -193,8 +206,14 @@ async fn test_remote_bookmarks(fb: FacebookInit) -> anyhow::Result<()> {
     txn.commit().await?;
     assert_eq!(affected_rows, 1);
 
-    let res: Vec<WorkspaceRemoteBookmark> =
-        sql.get(&ctx, reponame.clone(), renamed_workspace).await?;
+    let res: Vec<WorkspaceRemoteBookmark> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            renamed_workspace,
+        )
+        .await?;
     assert_eq!(res.len(), 1);
 
     Ok(())

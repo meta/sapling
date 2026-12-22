@@ -24,6 +24,7 @@ use crate::references::remote_bookmarks::rbs_from_list;
 use crate::references::remote_bookmarks::rbs_to_list;
 use crate::sql::common::UpdateWorkspaceNameArgs;
 use crate::sql::ops::Delete;
+use crate::sql::ops::Freshness;
 use crate::sql::ops::GenericGet;
 use crate::sql::ops::Insert;
 use crate::sql::ops::SqlCommitCloud;
@@ -105,6 +106,7 @@ impl GenericGet<WorkspaceHistory> for SqlCommitCloud {
     async fn get(
         &self,
         ctx: &CoreContext,
+        freshness: Freshness,
         reponame: String,
         workspace: String,
         args: Self::GetArgs,
@@ -112,7 +114,7 @@ impl GenericGet<WorkspaceHistory> for SqlCommitCloud {
         match args {
             GetType::GetHistoryVersionTimestamp => {
                 let rows = GetHistoryVersionTimestamp::query(
-                    &self.connections.read_connection,
+                    self.read_connection(freshness),
                     ctx.sql_query_telemetry(),
                     &reponame,
                     &workspace,
@@ -130,7 +132,7 @@ impl GenericGet<WorkspaceHistory> for SqlCommitCloud {
             }
             GetType::GetHistoryDate { timestamp, limit } => {
                 let rows = GetHistoryDate::query(
-                    &self.connections.read_connection,
+                    self.read_connection(freshness),
                     ctx.sql_query_telemetry(),
                     &reponame,
                     &workspace,
@@ -159,7 +161,7 @@ impl GenericGet<WorkspaceHistory> for SqlCommitCloud {
             }
             GetType::GetHistoryVersion { version } => {
                 let rows = GetHistoryVersion::query(
-                    &self.connections.read_connection,
+                    self.read_connection(freshness),
                     ctx.sql_query_telemetry(),
                     &reponame,
                     &workspace,

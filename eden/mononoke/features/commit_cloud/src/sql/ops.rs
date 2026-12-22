@@ -7,10 +7,22 @@
 
 use async_trait::async_trait;
 use context::CoreContext;
+use sql_ext::Connection;
 use sql_ext::SqlConnections;
 use sql_ext::Transaction;
 
 use crate::ctx::CommitCloudContext;
+
+/// How up to date a read must be.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Freshness {
+    /// Read from the primary database, which has every committed write. Use
+    /// it only for reads that must see the latest writes.
+    MostRecent,
+    /// Read from a replica, which can lag behind the primary.
+    MaybeStale,
+}
+
 pub struct SqlCommitCloud {
     pub connections: SqlConnections,
 }
@@ -19,6 +31,14 @@ impl SqlCommitCloud {
     pub fn new(connections: SqlConnections) -> Self {
         Self { connections }
     }
+
+    /// The connection for a read of the given freshness.
+    pub fn read_connection(&self, freshness: Freshness) -> &Connection {
+        match freshness {
+            Freshness::MaybeStale => &self.connections.read_connection,
+            Freshness::MostRecent => &self.connections.read_master_connection,
+        }
+    }
 }
 
 #[async_trait]
@@ -26,6 +46,7 @@ pub trait Get<T = Self> {
     async fn get(
         &self,
         ctx: &CoreContext,
+        freshness: Freshness,
         reponame: String,
         workspace: String,
     ) -> anyhow::Result<Vec<T>>;
@@ -48,6 +69,7 @@ pub trait GenericGet<T = Self> {
     async fn get(
         &self,
         ctx: &CoreContext,
+        freshness: Freshness,
         reponame: String,
         workspace: String,
         args: Self::GetArgs,

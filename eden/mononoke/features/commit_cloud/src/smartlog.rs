@@ -19,6 +19,7 @@ use crate::CommitCloud;
 use crate::Phase;
 use crate::SqlCommitCloud;
 use crate::ctx::CommitCloudContext;
+use crate::sql::ops::Freshness;
 use crate::sql::ops::Get;
 use crate::sql::ops::GetAsMap;
 
@@ -66,7 +67,12 @@ impl RawSmartlogData {
         sql: &SqlCommitCloud,
     ) -> Result<Self, anyhow::Error> {
         let heads: Vec<WorkspaceHead> = sql
-            .get(ctx, cc_ctx.reponame.clone(), cc_ctx.workspace.clone())
+            .get(
+                ctx,
+                Freshness::MaybeStale,
+                cc_ctx.reponame.clone(),
+                cc_ctx.workspace.clone(),
+            )
             .await?;
 
         let local_bookmarks = sql

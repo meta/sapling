@@ -59,6 +59,7 @@ fn test_heads_to_list() {
 #[mononoke::fbinit_test]
 async fn test_heads(fb: FacebookInit) -> anyhow::Result<()> {
     use commit_cloud::sql::heads_ops::DeleteArgs;
+    use commit_cloud::sql::ops::Freshness;
     use commit_cloud::sql::ops::Get;
     let ctx = CoreContext::test_mock(fb);
     let sql = SqlCommitCloudBuilder::with_sqlite_in_memory()?.new();
@@ -94,7 +95,14 @@ async fn test_heads(fb: FacebookInit) -> anyhow::Result<()> {
         .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceHead> = sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceHead> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res.len(), 2);
     let removed_commits = vec![head1.commit];
     txn = sql
@@ -112,7 +120,14 @@ async fn test_heads(fb: FacebookInit) -> anyhow::Result<()> {
     .await?;
     txn.commit().await?;
 
-    let res: Vec<WorkspaceHead> = sql.get(&ctx, reponame.clone(), workspace.clone()).await?;
+    let res: Vec<WorkspaceHead> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            workspace.clone(),
+        )
+        .await?;
     assert_eq!(res, vec![head2]);
 
     let new_name_args = UpdateWorkspaceNameArgs {
@@ -128,7 +143,14 @@ async fn test_heads(fb: FacebookInit) -> anyhow::Result<()> {
     txn.commit().await?;
     assert_eq!(affected_rows, 1);
 
-    let res: Vec<WorkspaceHead> = sql.get(&ctx, reponame.clone(), renamed_workspace).await?;
+    let res: Vec<WorkspaceHead> = sql
+        .get(
+            &ctx,
+            Freshness::MaybeStale,
+            reponame.clone(),
+            renamed_workspace,
+        )
+        .await?;
     assert_eq!(res.len(), 1);
 
     Ok(())
