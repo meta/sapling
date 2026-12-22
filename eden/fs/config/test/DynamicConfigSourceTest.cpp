@@ -8,8 +8,17 @@
 #include "eden/fs/config/DynamicConfigSource.h"
 
 #include <cstdio>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
+#include <folly/logging/LogCategory.h>
+#include <folly/logging/LogHandler.h>
+#include <folly/logging/LogMessage.h>
+#include <folly/logging/LoggerDB.h>
+#include <folly/logging/testing/TestLogHandler.h>
 #include <folly/testing/TestUtil.h>
 #include <gtest/gtest.h>
 
@@ -40,6 +49,41 @@ struct EtcEdenSettings {
   bool enableConfigManager{true};
   bool dryRun{false};
   size_t items{kEtcEdenItems};
+};
+
+/** Records the log messages that are written during its lifetime. */
+class LogCapture {
+ public:
+  LogCapture() {
+    rootCategory_->addHandler(handler_);
+  }
+
+  ~LogCapture() {
+    rootCategory_->replaceHandlers(std::move(previousHandlers_));
+  }
+
+  LogCapture(const LogCapture&) = delete;
+  LogCapture& operator=(const LogCapture&) = delete;
+
+  /** Returns the path of each selected-path line, in log order. */
+  std::vector<std::string> selectedPaths() const {
+    constexpr std::string_view kPrefix = "Selected dynamic config file: ";
+    std::vector<std::string> paths;
+    for (const auto& entry : handler_->getMessages()) {
+      const auto& message = entry.first.getRawMessage();
+      if (message.starts_with(kPrefix)) {
+        paths.push_back(message.substr(kPrefix.size()));
+      }
+    }
+    return paths;
+  }
+
+ private:
+  std::shared_ptr<folly::TestLogHandler> handler_{
+      std::make_shared<folly::TestLogHandler>()};
+  folly::LogCategory* rootCategory_{folly::LoggerDB::get().getCategory("")};
+  std::vector<std::shared_ptr<folly::LogHandler>> previousHandlers_{
+      rootCategory_->getHandlers()};
 };
 
 class DynamicConfigSourceTest : public ::testing::Test {
@@ -297,4 +341,45 @@ TEST_F(DynamicConfigSourceTest, keepsTheStateDirFileThatDoesNotParse) {
   auto repaired = broken->maybeReload();
   ASSERT_NE(nullptr, repaired);
   expectStateDirFile(*repaired);
+}
+
+TEST_F(DynamicConfigSourceTest, logsThePathWhenTheSelectedFileChanges) {
+  LogCapture log;
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+
+  writeFile(stateDirPath_, folly::StringPiece{"[treecache]\n"}).value();
+  config = config->maybeReload();
+  ASSERT_NE(nullptr, config);
+
+  writeEtcEdenFile({.readStateDir = false});
+  config = config->maybeReload();
+  ASSERT_NE(nullptr, config);
+
+  writeEtcEdenFile({});
+  ASSERT_NE(nullptr, config->maybeReload());
+
+  EXPECT_EQ(
+      (std::vector<std::string>{
+          absolutePathToThrift(etcEdenPath_),
+          absolutePathToThrift(stateDirPath_)}),
+      log.selectedPaths());
+}
+
+TEST_F(DynamicConfigSourceTest, logsNoPathWhenBothFilesHaveTheSamePath) {
+  LogCapture log;
+  etcEdenPath_ = stateDirPath_;
+  writeEtcEdenFile({.readStateDir = false});
+  auto config = makeConfig();
+  expectEtcEdenFile(*config);
+
+  // The file size must change. On Windows, two fast writes can have the same
+  // mtime.
+  writeEtcEdenFile({.items = kStateDirItems});
+  auto reloaded = config->maybeReload();
+
+  ASSERT_NE(nullptr, reloaded);
+  expectStateDirFile(*reloaded);
+  EXPECT_EQ(std::vector<std::string>{}, log.selectedPaths());
 }

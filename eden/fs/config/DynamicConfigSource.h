@@ -74,6 +74,7 @@ class DynamicConfigSource final : public ConfigSource {
   struct State {
     std::shared_ptr<const EdenConfig> probe;
     Choice choice{Choice::EtcEden};
+    bool hasReloaded{false};
     TomlFileConfigSource etcEdenSource;
     TomlFileConfigSource stateDirSource;
 

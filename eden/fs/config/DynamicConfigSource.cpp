@@ -93,8 +93,16 @@ void DynamicConfigSource::reload(
     const ConfigVariables& substitutions,
     ConfigSettingMap& map) {
   auto state = state_.wlock();
-  state->choice = chooseFile(*state);
-  state->sourceFor(state->choice).reload(substitutions, map);
+  const auto choice = chooseFile(*state);
+  auto& source = state->sourceFor(choice);
+  // Both choices can have the same path.
+  if (state->hasReloaded && choice != state->choice &&
+      etcEdenPath_ != stateDirPath_) {
+    XLOGF(INFO, "Selected dynamic config file: {}", source.getSourcePath());
+  }
+  state->choice = choice;
+  state->hasReloaded = true;
+  source.reload(substitutions, map);
 }
 
 DynamicConfigSource::Choice DynamicConfigSource::chooseFile(

@@ -24,6 +24,7 @@ eden_add_test(eden_fs_config_test
     Boost::headers
     Folly::folly_file
     Folly::folly_file_util
+    Folly::folly_logging_log_handler
     Folly::folly_logging_logging
     Folly::folly_range
     Folly::folly_scope_guard

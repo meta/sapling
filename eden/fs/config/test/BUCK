@@ -15,6 +15,7 @@ cpp_unittest(
         "fbsource//xplat/folly:file_util",
         "fbsource//xplat/folly:range",
         "fbsource//xplat/folly:scope_guard",
+        "fbsource//xplat/folly/logging:log_handler",
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/logging/testing:test_handler",
         "fbsource//xplat/folly/testing:test_util",
