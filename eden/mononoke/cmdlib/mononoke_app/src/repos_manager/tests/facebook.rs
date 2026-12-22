@@ -160,3 +160,24 @@ async fn test_a_request_builds_an_unlisted_repo(fb: FacebookInit) -> Result<()> 
     assert!(Arc::ptr_eq(&repo, &again), "the built repo is returned");
     Ok(())
 }
+
+// Reconcile drops a repo the manifest does not list that a request built, at its next pass,
+// though the knob is still on for it and its entity still serves this tier: the next request
+// builds it again.
+// FIXME: reconcile should keep the repo while the knob finds it, and drop it once it does not.
+#[mononoke::fbinit_test]
+async fn test_reconcile_drops_an_unlisted_repo_a_request_built(fb: FacebookInit) -> Result<()> {
+    let fx = unlisted_reconcile_fixture(fb)?;
+    justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(true));
+    fx.repos
+        .get(UNLISTED_REPO)
+        .await?
+        .expect("built on request");
+
+    fx.pass().await?;
+    assert!(
+        fx.repos.get_by_name(UNLISTED_REPO).is_none(),
+        "FIXME: the repo should stay built while the knob is on for it"
+    );
+    Ok(())
+}
