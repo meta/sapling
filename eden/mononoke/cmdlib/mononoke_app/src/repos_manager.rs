@@ -1327,6 +1327,7 @@ where
                 build_errors,
             }));
             self.unload_idle_repos();
+            self.remove_unfound_repos();
 
             // Evict spec-hash cache entries for repos no longer in the manifest.
             // Done here (once per pass) because ConfigSource has no end-of-pass
@@ -1354,18 +1355,18 @@ where
         }
     }
 
-    /// Unloads the built deep-sharded repos that nothing has used for their
-    /// idle window. The next request builds them again. Shallow members are
-    /// skipped, so they stay built.
+    /// Unloads the built deep-sharded repos, and repos the manifest does not
+    /// list, that nothing has used for their idle window. The next request
+    /// builds them again. Shallow members are skipped, so they stay built.
     fn unload_idle_repos(&self) {
         let Some(manifest) = self.configs.manifest() else {
             return;
         };
         let now = Instant::now();
         for name in self.repos.iter_loaded_names() {
-            if !manifest
+            if manifest
                 .repo(&name)
-                .is_some_and(|entry| entry.is_deep_sharded)
+                .is_some_and(|entry| !entry.is_deep_sharded)
             {
                 continue;
             }
@@ -1382,6 +1383,33 @@ where
             let mut scuba = self.repo_factory.env.scuba_sample_builder.clone();
             scuba.add("repo", name.as_str());
             scuba.log_with_msg("Lazy repo unloaded", None);
+        }
+    }
+
+    /// Removes the repos the manifest does not list that are no longer found
+    /// by name ([`MononokeConfigs::found_unlisted_repo_names`]), built or not,
+    /// with their subscriptions: their next request finds nothing instead of
+    /// building them again.
+    fn remove_unfound_repos(&self) {
+        let Some(manifest) = self.configs.manifest() else {
+            return;
+        };
+        // Names before the found list: a request subscribes a repo before it
+        // adds its slot, so a slot listed here is found below unless the repo
+        // went away.
+        let names: Vec<String> = self.repos.iter_names().collect();
+        let found: HashSet<String> = self
+            .configs
+            .found_unlisted_repo_names()
+            .into_iter()
+            .collect();
+        for name in names
+            .iter()
+            .filter(|name| manifest.repo(name).is_none() && !found.contains(*name))
+        {
+            self.repos.remove(name);
+            unsubscribe_if_absent(&self.repos, &self.configs, name);
+            info!("Removed repo no longer found by name: {}", name);
         }
     }
 

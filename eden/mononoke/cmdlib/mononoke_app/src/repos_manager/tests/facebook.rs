@@ -234,12 +234,11 @@ async fn test_a_found_repo_the_manifest_lists_is_not_also_found_by_name(
     Ok(())
 }
 
-// A repo the manifest does not list that a request built stays built however long nothing uses
-// it, though its idle window has passed.
-// FIXME: it should be unloaded as an idle deep-sharded repo is, for its next request to build it
-// again.
+// A repo the manifest does not list that a request built is unloaded once nothing has used it for
+// its idle window, as an idle deep-sharded repo is: its slot stays, and the next request builds
+// it again.
 #[mononoke::fbinit_test]
-async fn test_an_idle_unlisted_repo_stays_built(fb: FacebookInit) -> Result<()> {
+async fn test_an_idle_unlisted_repo_is_unloaded(fb: FacebookInit) -> Result<()> {
     let fx = unlisted_reconcile_fixture(fb)?;
     justknobs::test_helpers::override_just_knobs(JustKnobsInMemory::new(HashMap::from([
         (
@@ -260,9 +259,14 @@ async fn test_an_idle_unlisted_repo_stays_built(fb: FacebookInit) -> Result<()> 
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fx.pass().await?;
     assert!(
-        fx.repos.peek_by_name(UNLISTED_REPO).is_some(),
-        "FIXME: the idle repo should be unloaded"
+        fx.repos.peek_by_name(UNLISTED_REPO).is_none(),
+        "the idle repo is unloaded"
     );
+    assert!(fx.repos.contains(UNLISTED_REPO), "its slot stays");
+    fx.repos
+        .get(UNLISTED_REPO)
+        .await?
+        .expect("built again on its next request");
     Ok(())
 }
 
@@ -282,11 +286,10 @@ impl RepoLoader<ConfigOnlyRepo> for FailingLoader {
 }
 
 // A request whose build of a repo the manifest does not list fails leaves the repo's slot, unbuilt.
-// Reconcile keeps that slot once the knob is off for the repo, so the next request tries to build
-// the repo instead of finding nothing.
-// FIXME: reconcile should remove the slot once it no longer finds the repo, as it drops a built one.
+// Reconcile keeps that slot while the knob finds the repo, and removes it, with its subscription,
+// once the knob is off for the repo, as it drops a built one: the next request finds nothing.
 #[mononoke::fbinit_test]
-async fn test_reconcile_keeps_the_slot_of_an_unlisted_repo_it_no_longer_finds(
+async fn test_reconcile_removes_the_slot_of_an_unlisted_repo_it_no_longer_finds(
     fb: FacebookInit,
 ) -> Result<()> {
     let fx: ReconcileFixture =
@@ -313,12 +316,16 @@ async fn test_reconcile_keeps_the_slot_of_an_unlisted_repo_it_no_longer_finds(
     justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(false));
     fx.pass().await?;
     assert!(
-        fx.repos.contains(UNLISTED_REPO),
-        "FIXME: the slot should be removed once the knob is off for the repo"
+        !fx.repos.contains(UNLISTED_REPO),
+        "the slot is removed once the knob is off for the repo"
     );
     assert!(
-        fx.repos.get(UNLISTED_REPO).await.is_err(),
-        "FIXME: the request should find nothing"
+        fx.driver.configs.live_repo_spec(UNLISTED_REPO).is_none(),
+        "its subscription ended"
+    );
+    assert!(
+        fx.repos.get(UNLISTED_REPO).await?.is_none(),
+        "the next request finds nothing"
     );
     Ok(())
 }
