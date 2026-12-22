@@ -116,6 +116,7 @@ cpp_library(
         "fbsource//xplat/folly:conv",
         "fbsource//xplat/folly:cpp_attributes",
         "fbsource//xplat/folly:portability",
+        "fbsource//xplat/folly:scope_guard",
         "fbsource//xplat/folly/coro:collect",
         "fbsource//xplat/folly/coro:current_executor",
         "fbsource//xplat/folly/coro:invoke",

@@ -1579,51 +1579,94 @@ TEST_F(DiffTest, sparseRootsFilterFilesBeforeComparingBlobs) {
   }
 }
 
-TEST_F(DiffTest, cancelledDiffDoesNotFetchQueuedSubtrees) {
-  FakeTreeBuilder builder;
-  builder.setFile("dir/file", "old");
-  builder.finalize(backingStore_, /* setReady */ true);
-  backingStore_->putCommit("old", builder)->setReady();
-  auto updated = builder.clone();
-  updated.replaceFile("dir/file", "new");
-  updated.finalize(backingStore_, /* setReady */ true);
-  backingStore_->putCommit("new", updated)->setReady();
-
+TEST_F(DiffTest, revisionDiffQueuesOnlyWideSubtrees) {
   class CancelBeforeChild : public ScmStatusDiffCallback {
    public:
     explicit CancelBeforeChild(folly::ManualExecutor& executor)
         : executor{executor} {}
 
-    void modifiedPath(RelativePathPiece, dtype_t type) override {
+    void modifiedPath(RelativePathPiece path, dtype_t type) override {
       if (type == dtype_t::Dir) {
-        // The child is queued by the same executor turn that reports dir.
         executor.add([this] { cancellation.requestCancellation(); });
+      } else {
+        ScmStatusDiffCallback::modifiedPath(path, type);
       }
     }
 
     folly::ManualExecutor& executor;
     folly::CancellationSource cancellation;
-  } callback{executor_};
-  DiffContext context{
-      &callback,
-      callback.cancellation.getToken(),
-      ObjectFetchContext::getNullContext(),
-      true,
-      kPathMapDefaultCaseSensitive,
-      store_,
-      nullptr};
-  auto task = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-    co_await co_diffRoots(&context, RootId{"old"}, RootId{"new"});
-  });
-  folly::coro::co_withExecutor(&executor_, std::move(task))
-      .start()
-      .via(&executor_)
-      .getVia(&executor_);
-  EXPECT_TRUE(callback.cancellation.isCancellationRequested());
-  for (auto* tree : {&builder, &updated}) {
-    auto id =
-        tree->getStoredTree(RelativePathPiece{"dir"})->get().getObjectId();
-    EXPECT_EQ(0, backingStore_->getAccessCount(id));
+  };
+
+  for (const auto count : {1, 2, 3}) {
+    SCOPED_TRACE(count);
+    const auto oldRoot = "old-" + std::to_string(count);
+    const auto newRoot = "new-" + std::to_string(count);
+    FakeTreeBuilder builder;
+    for (int i = 0; i < count; ++i) {
+      builder.setFile(
+          "dir" + std::to_string(i) + "/file", oldRoot + std::to_string(i));
+    }
+    builder.finalize(backingStore_, /* setReady */ true);
+    backingStore_->putCommit(oldRoot, builder)->setReady();
+    auto updated = builder.clone();
+    for (int i = 0; i < count; ++i) {
+      updated.replaceFile(
+          "dir" + std::to_string(i) + "/file", newRoot + std::to_string(i));
+    }
+    updated.finalize(backingStore_, /* setReady */ true);
+    backingStore_->putCommit(newRoot, updated)->setReady();
+
+    const auto treeId = [](FakeTreeBuilder& tree, int i) {
+      auto dir = "dir" + std::to_string(i);
+      return tree.getStoredTree(RelativePathPiece{dir})->get().getObjectId();
+    };
+    const auto& fetchContext = ObjectFetchContext::getNullContext();
+    const bool narrow = count == 1;
+    if (narrow) {
+      for (auto* tree : {&builder, &updated}) {
+        getVia(store_->getTree(treeId(*tree, 0), fetchContext));
+      }
+    }
+
+    CancelBeforeChild callback{executor_};
+    DiffContext context{
+        &callback,
+        callback.cancellation.getToken(),
+        fetchContext,
+        true,
+        kPathMapDefaultCaseSensitive,
+        store_,
+        nullptr};
+    context.revisionDiffWorkerCount = 2;
+    auto task = folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      co_await co_diffRoots(&context, RootId{oldRoot}, RootId{newRoot});
+    });
+    folly::coro::co_withExecutor(&executor_, std::move(task))
+        .start()
+        .via(&executor_)
+        .getVia(&executor_);
+    // Drain the test cancellation turn even if the narrow walk completed
+    // inline.
+    executor_.drain();
+    EXPECT_TRUE(callback.cancellation.isCancellationRequested());
+    auto result = callback.extractStatus();
+    EXPECT_TRUE(result.errors()->empty());
+    if (narrow) {
+      EXPECT_THAT(
+          *result.entries(),
+          UnorderedElementsAre(Pair("dir0/file", ScmFileStatus::MODIFIED)));
+    } else {
+      // Cancellation skips the queued pair; a third child runs inline.
+      const auto inlineChildren = count == 3 ? 1 : 0;
+      EXPECT_EQ(inlineChildren, result.entries()->size());
+      size_t accesses = 0;
+      for (int i = 0; i < count; ++i) {
+        for (auto* tree : {&builder, &updated}) {
+          accesses += backingStore_->getAccessCount(treeId(*tree, i));
+        }
+      }
+      EXPECT_EQ(2 * inlineChildren, accesses);
+    }
   }
 }
 

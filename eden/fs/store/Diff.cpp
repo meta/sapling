@@ -9,12 +9,14 @@
 
 #include <folly/CppAttributes.h>
 #include <folly/Portability.h>
+#include <folly/ScopeGuard.h>
 #include <folly/coro/Collect.h>
 #include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/Invoke.h>
 #include <folly/coro/Task.h>
 #include <folly/logging/xlog.h>
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -54,6 +56,9 @@ struct TreeAndId {
 };
 
 struct ChildTasks {
+  explicit ChildTasks(const bool& rescheduleTreePairs)
+      : rescheduleTreePairs{rescheduleTreePairs} {}
+
   void add(RelativePath&& path, folly::coro::movable_task<Unit>&& task) {
     paths.emplace_back(std::move(path));
     tasks.emplace_back(std::move(task));
@@ -61,6 +66,8 @@ struct ChildTasks {
 
   vector<RelativePath> paths;
   vector<folly::coro::movable_task<Unit>> tasks;
+  const bool& rescheduleTreePairs;
+  size_t treePairs{0};
 };
 
 struct ChildFutures {
@@ -374,13 +381,41 @@ folly::coro::now_task<Unit> co_diffTreesInternal(
     TreePtr wdTree,
     RootPathMatcher::State state);
 
+constexpr size_t kMinTreePairsToReschedule = 2;
+// V1 and V2 share the count, but each admits work against its own pool width.
+std::atomic<size_t> scheduledSubtreeDiffs{0};
+
+bool tryScheduleSubtreeDiff(size_t workerCount) {
+  const auto maxScheduledSubtrees = std::min(workerCount, size_t{32});
+  auto count = scheduledSubtreeDiffs.load(std::memory_order_relaxed);
+  while (count < maxScheduledSubtrees) {
+    if (scheduledSubtreeDiffs.compare_exchange_weak(
+            count, count + 1, std::memory_order_relaxed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 folly::coro::movable_task<Unit> wrap_co_diffTreesByObjectId(
     DiffContext* context,
     RelativePath path,
     ObjectId scmId,
     ObjectId wdId,
-    RootPathMatcher::State state) {
-  co_await folly::coro::co_reschedule_on_current_executor;
+    RootPathMatcher::State state,
+    const bool& reschedule) {
+  // Bound outstanding work across requests. If no permit is available, keep
+  // walking inline; a parent never waits for a permit held by its descendants.
+  const bool scheduled =
+      reschedule && tryScheduleSubtreeDiff(context->revisionDiffWorkerCount);
+  auto permit = folly::makeGuard([scheduled] {
+    if (scheduled) {
+      scheduledSubtreeDiffs.fetch_sub(1, std::memory_order_relaxed);
+    }
+  });
+  if (scheduled) {
+    co_await folly::coro::co_reschedule_on_current_executor;
+  }
   if (context->isCancelled()) {
     co_return folly::unit;
   }
@@ -428,6 +463,13 @@ void processEntry(
           scm->getObjectId(), wd->getObjectId())) {
     return;
   }
+  // Keep backing-store comparisons inside the file task so failures are
+  // attributed to the file, not the directory.
+  if (scm && wd && !scmTree && !wdTree &&
+      scm->getObjectId() == wd->getObjectId() &&
+      compareTreeEntryType(scm->getType(), wd->getType())) {
+    return;
+  }
   auto path = currentPath + name;
   // Suffixes select files, not subtrees. A file can become a directory or
   // vice versa, so keep walking the tree side even when the file is filtered.
@@ -441,8 +483,14 @@ void processEntry(
     if (included) {
       context->callback->modifiedPath(path, wd->getDtype());
     }
+    ++childTasks.treePairs;
     auto task = wrap_co_diffTreesByObjectId(
-        context, path.copy(), scm->getObjectId(), wd->getObjectId(), state);
+        context,
+        path.copy(),
+        scm->getObjectId(),
+        wd->getObjectId(),
+        state,
+        childTasks.rescheduleTreePairs);
     childTasks.add(std::move(path), std::move(task));
   } else if (scmTree) {
     if (wd && reportFile) {
@@ -523,7 +571,10 @@ folly::coro::now_task<Unit> co_diffTreesInternal(
   if (dirState.match == RootPathMatcher::Match::Skip) {
     co_return folly::unit;
   }
-  ChildTasks childTasks;
+  // Child tasks borrow this decision until the join completes. We only know
+  // the fanout after matching and pruning this directory's entries.
+  bool rescheduleTreePairs = false;
+  ChildTasks childTasks{rescheduleTreePairs};
 
   Tree::container emptyEntries{context->getCaseSensitive()};
   const auto& scm = scmTree ? scmTree->entries() : emptyEntries;
@@ -584,7 +635,10 @@ folly::coro::now_task<Unit> co_diffTreesInternal(
     }
   }
 
-  co_await co_waitOnResults(context, std::move(childTasks));
+  if (!childTasks.tasks.empty()) {
+    rescheduleTreePairs = childTasks.treePairs >= kMinTreePairsToReschedule;
+    co_await co_waitOnResults(context, std::move(childTasks));
+  }
   co_return folly::unit;
 }
 
@@ -659,18 +713,9 @@ folly::coro::now_task<Unit> co_diffTrees(
     ObjectId scmId,
     ObjectId wdId,
     RootPathMatcher::State state) {
-  auto results = co_await folly::coro::collectAll(
-      folly::coro::co_invoke(
-          [context, scmId]() -> folly::coro::movable_task<TreePtr> {
-            co_return co_await context->store->co_getTree(
-                scmId, context->getFetchContext());
-          }),
-      folly::coro::co_invoke(
-          [context, wdId]() -> folly::coro::movable_task<TreePtr> {
-            co_return co_await context->store->co_getTree(
-                wdId, context->getFetchContext());
-          }));
-  auto& [scmTree, wdTree] = results;
+  auto [scmTree, wdTree] = co_await folly::coro::collectAll(
+      context->store->co_getTree(scmId, context->getFetchContext()),
+      context->store->co_getTree(wdId, context->getFetchContext()));
 
   if (scmTree && wdTree &&
       context->store->areObjectsKnownIdentical(scmId, wdId)) {

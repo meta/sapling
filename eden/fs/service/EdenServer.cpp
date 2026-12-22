@@ -857,13 +857,6 @@ size_t getNumberPendingFuseRequests(const EdenMount* mount) {
 }
 #endif // __linux__
 
-std::shared_ptr<folly::Executor> makeDiffWorkThreads(
-    std::shared_ptr<const EdenConfig>& edenConfig) {
-  return std::make_shared<UnboundedQueueExecutor>(
-      std::max<uint64_t>(edenConfig->numDiffWorkThreads.getValue(), 1),
-      "DiffWorkThreadPool");
-}
-
 std::shared_ptr<folly::Executor> makePrefetchFilesV2Threads(
     bool usePrefetchExecutor,
     std::shared_ptr<const EdenConfig>& edenConfig) {
@@ -1283,7 +1276,11 @@ EdenServer::EdenServer(
       thriftUseResourcePools_{edenConfig->thriftUseResourcePools.getValue()},
       thriftUseSerialExecution_{
           edenConfig->thriftUseSerialExecution.getValue()},
-      diffWorkExecutor_{makeDiffWorkThreads(edenConfig)},
+      diffWorkerCount_{
+          std::max<uint64_t>(edenConfig->numDiffWorkThreads.getValue(), 1)},
+      diffWorkExecutor_{std::make_shared<UnboundedQueueExecutor>(
+          diffWorkerCount_,
+          "DiffWorkThreadPool")},
       thriftUsePrefetchExecutor_{
           edenConfig->thriftUsePrefetchExecutor.getValue()},
       prefetchFilesV2Executor_{
@@ -3731,11 +3728,14 @@ folly::SemiFuture<Unit> EdenServer::createThriftServer() {
   server_->setMaxRequests(edenConfig->thriftMaxRequests.getValue());
 
   // Set up the CPU worker threads
-  size_t thriftCpuThreads = edenConfig->thriftNumWorkers.getValue();
+  const auto thriftCpuThreads = edenConfig->thriftNumWorkers.getValue();
   if (!thriftUseResourcePools_) {
     server_->setNumCPUWorkerThreads(thriftCpuThreads);
+    // Thrift resolves zero to its default pool size.
+    thriftWorkerCount_ = server_->getNumCPUWorkerThreads();
   } else {
     server_->requireResourcePools();
+    thriftWorkerCount_ = thriftCpuThreads;
     auto executor = std::make_shared<folly::CPUThreadPoolExecutor>(
         std::make_pair(thriftCpuThreads, thriftCpuThreads),
         folly::CPUThreadPoolExecutor::makeThrottledLifoSemQueue(

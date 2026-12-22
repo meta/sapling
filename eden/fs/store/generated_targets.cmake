@@ -90,6 +90,7 @@ eden_add_library(eden_fs_store
     Folly::folly_coro_invoke
     Folly::folly_cpp_attributes
     Folly::folly_portability
+    Folly::folly_scope_guard
     eden_fs_model_git_gitignore
     eden_fs_telemetry_log_info
     eden_fs_telemetry_structured_logger

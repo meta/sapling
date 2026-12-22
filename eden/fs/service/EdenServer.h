@@ -495,6 +495,14 @@ class EdenServer : private TakeoverHandler {
     return diffWorkExecutor_.get();
   }
 
+  size_t getDiffWorkerCount() const {
+    return diffWorkerCount_;
+  }
+
+  size_t getThriftWorkerCount() const {
+    return thriftWorkerCount_;
+  }
+
   const std::shared_ptr<ServerState>& getServerState() const {
     return serverState_;
   }
@@ -1146,6 +1154,10 @@ class EdenServer : private TakeoverHandler {
    * execution. This will only take effect if thriftUseResourcePools_ is true.
    */
   bool thriftUseSerialExecution_;
+
+  // Pool widths are fixed at creation, even if the config is reloaded.
+  size_t thriftWorkerCount_{0};
+  const size_t diffWorkerCount_;
 
   /**
    * Executor for the diff work of checkout and status; see

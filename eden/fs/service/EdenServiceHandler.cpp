@@ -4939,6 +4939,7 @@ EdenServiceHandler::co_getScmStatusBetweenRevisions(
       mountHandle.getEdenMount().getCheckoutConfig()->getCaseSensitive(),
       mountHandle.getObjectStorePtr(),
       nullptr};
+  diffContext.revisionDiffWorkerCount = server_->getThriftWorkerCount();
   co_await co_diffRoots(&diffContext, oldRootId, newRootId);
   // A cancelled diff holds a partial status.
   if (requestToken.isCancellationRequested()) {
@@ -5010,6 +5011,7 @@ EdenServiceHandler::co_getScmStatusBetweenRevisionsV2(
       caseSensitive,
       mountHandle.getObjectStorePtr(),
       nullptr};
+  diffContext.revisionDiffWorkerCount = server_->getDiffWorkerCount();
   diffContext.includedSuffixes = std::move(*statusParams->includedSuffixes());
   diffContext.excludedSuffixes = std::move(*statusParams->excludedSuffixes());
   co_await co_withExecutor(

@@ -66,6 +66,9 @@ class DiffContext {
    */
   bool const listIgnored;
 
+  // Width of the executor running this revision diff (Thrift or diff pool).
+  size_t revisionDiffWorkerCount{1};
+
   // File filters for revision diffs. They never prune directories.
   std::vector<std::string> includedSuffixes;
   std::vector<std::string> excludedSuffixes;
