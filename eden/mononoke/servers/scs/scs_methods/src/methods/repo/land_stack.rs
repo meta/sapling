@@ -23,7 +23,6 @@ use mononoke_api::RepoContext;
 use pushrebase::PushrebaseConflict;
 use repo_identity::RepoIdentityRef;
 use scs_errors::LoggableError;
-use scs_errors::ServiceErrorResultExt;
 use scs_errors::Status;
 use service::RepoLandStackExn;
 use source_control as thrift;
@@ -35,37 +34,26 @@ use crate::into_response::AsyncIntoResponseWith;
 use crate::into_response::IntoResponse;
 use crate::source_control_impl::SourceControlServiceImpl;
 
-pub(crate) enum LandStackError {
-    Service(scs_errors::ServiceError),
-    PushrebaseConflicts(Vec<PushrebaseConflict>),
-    HookRejections(Vec<HookRejection>),
-}
+pub(crate) struct LandStackError(pub(crate) scs_errors::ScsError);
 
+impl From<scs_errors::ScsError> for LandStackError {
+    fn from(e: scs_errors::ScsError) -> Self {
+        Self(e)
+    }
+}
 impl From<scs_errors::ServiceError> for LandStackError {
     fn from(e: scs_errors::ServiceError) -> Self {
-        Self::Service(e)
+        Self(e.into())
     }
 }
-
 impl From<MononokeError> for LandStackError {
     fn from(e: MononokeError) -> Self {
-        match e {
-            MononokeError::HookFailure(rejections) => Self::HookRejections(rejections),
-            MononokeError::PushrebaseConflicts(conflicts) => Self::PushrebaseConflicts(conflicts),
-            e => Self::Service(e.into()),
-        }
+        Self(e.into())
     }
 }
-
-impl From<anyhow::Error> for LandStackError {
-    fn from(e: anyhow::Error) -> Self {
-        Self::Service(scs_errors::internal_error(e).into())
-    }
-}
-
 impl From<thrift::RequestError> for LandStackError {
     fn from(e: thrift::RequestError) -> Self {
-        Self::Service(e.into())
+        Self(e.into())
     }
 }
 
@@ -104,38 +92,49 @@ fn convert_rejection(rejection: HookRejection) -> thrift::HookRejection {
 
 impl From<LandStackError> for RepoLandStackExn {
     fn from(e: LandStackError) -> RepoLandStackExn {
-        match e {
-            LandStackError::Service(e) => e.into(),
-            LandStackError::HookRejections(rejections) => {
-                RepoLandStackExn::hook_rejections(thrift::HookRejectionsException {
-                    reason: reason_rejections(&rejections),
-                    rejections: rejections.into_iter().map(convert_rejection).collect(),
-                    ..Default::default()
-                })
-            }
-            LandStackError::PushrebaseConflicts(conflicts) => {
-                RepoLandStackExn::pushrebase_conflicts(thrift::PushrebaseConflictsException {
-                    reason: reason_conflicts(&conflicts),
-                    conflicts: conflicts
-                        .into_iter()
-                        .map(IntoResponse::into_response)
-                        .collect(),
-                    ..Default::default()
-                })
-            }
+        match e.0 {
+            scs_errors::ScsError::Mononoke {
+                error: MononokeError::HookFailure(rejections),
+                context: None,
+            } => RepoLandStackExn::hook_rejections(thrift::HookRejectionsException {
+                reason: reason_rejections(&rejections),
+                rejections: rejections.into_iter().map(convert_rejection).collect(),
+                ..Default::default()
+            }),
+            scs_errors::ScsError::Mononoke {
+                error: MononokeError::PushrebaseConflicts(conflicts),
+                context: None,
+            } => RepoLandStackExn::pushrebase_conflicts(thrift::PushrebaseConflictsException {
+                reason: reason_conflicts(&conflicts),
+                conflicts: conflicts
+                    .into_iter()
+                    .map(IntoResponse::into_response)
+                    .collect(),
+                ..Default::default()
+            }),
+            other => scs_errors::ServiceError::from(other).into(),
         }
     }
 }
 
 impl LoggableError for LandStackError {
     fn status_and_description(&self) -> (Status, String) {
-        match self {
-            Self::Service(svc) => svc.status_and_description(),
-            Self::HookRejections(rejections) => {
-                (Status::RequestError, reason_rejections(rejections))
-            }
-            Self::PushrebaseConflicts(conflicts) => {
-                (Status::RequestError, reason_conflicts(conflicts))
+        match &self.0 {
+            scs_errors::ScsError::Mononoke {
+                error: MononokeError::HookFailure(rejections),
+                context: None,
+            } => (Status::RequestError, reason_rejections(rejections)),
+            scs_errors::ScsError::Mononoke {
+                error: MononokeError::PushrebaseConflicts(conflicts),
+                context: None,
+            } => (Status::RequestError, reason_conflicts(conflicts)),
+            scs_errors::ScsError::Service(error) => error.status_and_description(),
+            scs_errors::ScsError::Mononoke { error, context } => {
+                let service = scs_errors::ServiceError::from(error.clone());
+                match context {
+                    Some(c) => service.context(c).status_and_description(),
+                    None => service.status_and_description(),
+                }
             }
         }
     }
@@ -230,7 +229,7 @@ impl SourceControlServiceImpl {
             PushAuthoredBy::User
         };
         let repo = self
-            .repo_for_service(ctx.clone(), &repo, params.service_identity)
+            .repo_for_service_typed(ctx.clone(), &repo, params.service_identity)
             .watched()
             .await?;
         borrowed!(params.head, params.base);
@@ -238,13 +237,13 @@ impl SourceControlServiceImpl {
             .changeset(ChangesetSpecifier::from_request(head)?)
             .watched()
             .await
-            .context("failed to resolve head commit")?
+            .map_err(|e| scs_errors::ScsError::with_context(e, "failed to resolve head commit"))?
             .ok_or_else(|| scs_errors::commit_not_found(head.to_string()))?;
         let base = repo
             .changeset(ChangesetSpecifier::from_request(base)?)
             .watched()
             .await
-            .context("failed to resolve base commit")?
+            .map_err(|e| scs_errors::ScsError::with_context(e, "failed to resolve base commit"))?
             .ok_or_else(|| scs_errors::commit_not_found(base.to_string()))?;
         let pushvars = convert_pushvars(params.pushvars);
         let bookmark_restrictions =
@@ -443,5 +442,26 @@ mod tests {
             "each landed commit with its own hg hash, keyed by the landed id, never the pre-land draft's"
         );
         Ok(())
+    }
+
+    #[mononoke::test]
+    fn coarse_land_stack_error_replies() {
+        let denied = LandStackError(scs_errors::ScsError::with_context(
+            MononokeError::AuthorizationError("denied".into()),
+            "failed to resolve head commit",
+        ));
+        assert!(
+            matches!(RepoLandStackExn::from(denied), RepoLandStackExn::request_error(e) if e.reason.contains("failed to resolve head commit"))
+        );
+        let hook = LandStackError::from(MononokeError::HookFailure(vec![]));
+        assert!(matches!(
+            RepoLandStackExn::from(hook),
+            RepoLandStackExn::hook_rejections(_)
+        ));
+        let service = LandStackError::from(scs_errors::commit_not_found("head".into()));
+        assert!(matches!(
+            RepoLandStackExn::from(service),
+            RepoLandStackExn::request_error(_)
+        ));
     }
 }

@@ -26,6 +26,63 @@ pub enum ServiceError {
     RestrictedPathsAuthorization(thrift::RestrictedPathsAuthorizationError),
 }
 
+/// Coarse SCS boundary: Mononoke failures stay matchable, everything SCS
+/// itself produces is already a service error.
+#[derive(Debug)]
+pub enum ScsError {
+    Mononoke {
+        error: MononokeError,
+        context: Option<&'static str>,
+    },
+    Service(ServiceError),
+}
+
+impl ScsError {
+    pub fn mononoke(error: MononokeError) -> Self {
+        Self::Mononoke {
+            error,
+            context: None,
+        }
+    }
+    pub fn with_context(error: MononokeError, context: &'static str) -> Self {
+        Self::Mononoke {
+            error,
+            context: Some(context),
+        }
+    }
+}
+
+impl From<MononokeError> for ScsError {
+    fn from(error: MononokeError) -> Self {
+        Self::mononoke(error)
+    }
+}
+impl From<ServiceError> for ScsError {
+    fn from(error: ServiceError) -> Self {
+        Self::Service(error)
+    }
+}
+impl From<thrift::RequestError> for ScsError {
+    fn from(error: thrift::RequestError) -> Self {
+        Self::Service(error.into())
+    }
+}
+impl From<ScsError> for ServiceError {
+    fn from(error: ScsError) -> Self {
+        match error {
+            ScsError::Mononoke {
+                error,
+                context: None,
+            } => error.into(),
+            ScsError::Mononoke {
+                error,
+                context: Some(context),
+            } => ServiceError::from(error).context(context),
+            ScsError::Service(error) => error,
+        }
+    }
+}
+
 impl From<thrift::RequestError> for ServiceError {
     fn from(e: thrift::RequestError) -> Self {
         Self::Request(e)

@@ -325,8 +325,17 @@ impl SourceControlServiceImpl {
         repo: &thrift::RepoSpecifier,
         service_name: Option<String>,
     ) -> Result<RepoContext<Repo>, scs_errors::ServiceError> {
+        Ok(self.repo_for_service_typed(ctx, repo, service_name).await?)
+    }
+
+    pub(crate) async fn repo_for_service_typed(
+        &self,
+        ctx: CoreContext,
+        repo: &thrift::RepoSpecifier,
+        service_name: Option<String>,
+    ) -> Result<RepoContext<Repo>, scs_errors::ScsError> {
         let authz = platform::service_authorization_context(&ctx, service_name)?;
-        self.repo_impl(ctx, repo, authz, |_| async { Ok(None) })
+        self.repo_impl_typed(ctx, repo, authz, |_| async { Ok(None) })
             .await
     }
 
@@ -341,13 +350,30 @@ impl SourceControlServiceImpl {
         F: FnOnce(RepoEphemeralStore) -> R,
         R: Future<Output = anyhow::Result<Option<BubbleId>>>,
     {
-        ensure_repo_requests_allowed(&repo.name)?;
+        Ok(self
+            .repo_impl_typed(ctx, repo, authz, bubble_fetcher)
+            .await?)
+    }
 
+    async fn repo_impl_typed<F, R>(
+        &self,
+        ctx: CoreContext,
+        repo: &thrift::RepoSpecifier,
+        authz: AuthorizationContext,
+        bubble_fetcher: F,
+    ) -> Result<RepoContext<Repo>, scs_errors::ScsError>
+    where
+        F: FnOnce(RepoEphemeralStore) -> R,
+        R: Future<Output = anyhow::Result<Option<BubbleId>>>,
+    {
+        ensure_repo_requests_allowed(&repo.name)?;
         let repo = self
             .mononoke
             .repo(ctx.clone(), &repo.name)
             .await?
-            .ok_or_else(|| scs_errors::repo_not_found(repo.description()))?
+            .ok_or_else(|| {
+                scs_errors::ServiceError::from(scs_errors::repo_not_found(repo.description()))
+            })?
             .with_bubble(bubble_fetcher)
             .await?
             .with_authorization_context(authz)
