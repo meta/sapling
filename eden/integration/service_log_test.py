@@ -87,6 +87,8 @@ class ServiceLogRealEdenFSTest(ServiceLogTestBase):
         )
 
     def test_real_edenfs_writes_logs_to_file_in_eden_dir(self) -> None:
+        dynamic_config = self.etc_eden_dir.resolve() / "edenfs_dynamic.rc"
+        dynamic_config.write_text("[treecache]\n")
         self.assertFalse(
             self.log_file_path.exists(),
             f"{self.log_file_path} should not exist before starting edenfs",
@@ -101,7 +103,10 @@ class ServiceLogRealEdenFSTest(ServiceLogTestBase):
         self.assertTrue(
             self.log_file_path.exists(), f"edenfs should create {self.log_file_path}"
         )
-        self.assertIn("Starting edenfs", self.log_file_path.read_text())
+        log = self.log_file_path.read_text()
+        self.assertIn("Starting edenfs", log)
+        session_log = log.partition("Starting edenfs")[2]
+        self.assertIn(f"Selected dynamic config file: {dynamic_config}", session_log)
 
     def test_eden_reopens_log_file_on_sighup(self) -> None:
         self.assertFalse(

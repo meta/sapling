@@ -101,11 +101,15 @@ class DynamicConfigSourceTest : public ::testing::Test {
   void expectEtcEdenFile(const EdenConfig& config) {
     EXPECT_EQ(kEtcEdenItems, config.inMemoryTreeCacheMinimumItems.getValue());
     EXPECT_EQ(absolutePathToThrift(etcEdenPath_), source_->getSourcePath());
+    EXPECT_EQ(
+        absolutePathToThrift(etcEdenPath_), config.getDynamicConfigPath());
   }
 
   void expectStateDirFile(const EdenConfig& config) {
     EXPECT_EQ(kStateDirItems, config.inMemoryTreeCacheMinimumItems.getValue());
     EXPECT_EQ(absolutePathToThrift(stateDirPath_), source_->getSourcePath());
+    EXPECT_EQ(
+        absolutePathToThrift(stateDirPath_), config.getDynamicConfigPath());
   }
 
   TemporaryDirectory tmp_{"dynamic_config_source_test_"};

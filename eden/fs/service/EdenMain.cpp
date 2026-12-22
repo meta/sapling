@@ -590,6 +590,11 @@ int runEdenMain(EdenMain&& main, int argc, char** argv) {
         ", session_id ",
         getSessionId());
 
+    XLOGF(
+        INFO,
+        "Selected dynamic config file: {}",
+        edenConfig->getDynamicConfigPath());
+
 #ifdef __linux__
     const auto sigbusRetryBudget = edenConfig->sigbusRetryBudget.getValue();
     if (sigbusRetryBudget != 0) {

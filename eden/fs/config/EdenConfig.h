@@ -120,6 +120,11 @@ class EdenConfig : private ConfigSettingManager {
    */
   EdenConfigData toThriftConfigData() const;
 
+  /** Returns the selected dynamic config path in Thrift format. */
+  std::string getDynamicConfigPath() const {
+    return toSourcePath(ConfigSourceType::Dynamic);
+  }
+
   /** Get the path to client certificate. */
   const std::optional<AbsolutePath> getClientCertificate() const;
 
