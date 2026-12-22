@@ -5,8 +5,8 @@
  * GNU General Public License version 2.
  */
 
-//! `get_or_load_repo` with repos the manifest does not list, defined by their
-//! entity in the `mononoke_repos` CPEntity tenant.
+//! Repos the manifest does not list, defined by their entity in the
+//! `mononoke_repos` CPEntity tenant.
 
 use metaconfig_repo_entity::RepoEntityId;
 
@@ -24,6 +24,14 @@ fn unlisted_repos_knob(on: bool) -> JustKnobsInMemory {
     )]))
 }
 
+/// The entity of `unlisted/repo`, serving this tier.
+fn unlisted_entity() -> String {
+    let mut entity: repos::RepoSpec =
+        serde_json::from_str(&spec_json(UNLISTED_REPO_ID, UNLISTED_REPO, true)).unwrap();
+    entity.tiers = vec![TIER.to_string()];
+    serde_json::to_string(&entity).unwrap()
+}
+
 /// Manifest-mode configs listing only `a`, the entity of `unlisted/repo`
 /// serving this tier, and a lazy collection over a counting loader.
 fn unlisted_fixture() -> (
@@ -34,9 +42,6 @@ fn unlisted_fixture() -> (
     let mut manifest: TierManifest =
         serde_json::from_str(&manifest_json(&[("a", git_path("a"))])).unwrap();
     manifest.repos[0].repo_id = 1;
-    let mut entity: repos::RepoSpec =
-        serde_json::from_str(&spec_json(UNLISTED_REPO_ID, UNLISTED_REPO, true)).unwrap();
-    entity.tiers = vec![TIER.to_string()];
     let source = Arc::new(TestSource::new());
     source.insert_config(
         MANIFEST_PATH,
@@ -45,7 +50,7 @@ fn unlisted_fixture() -> (
     );
     source.insert_config(
         &RepoEntityId::new(UNLISTED_REPO).config_path(),
-        &serde_json::to_string(&entity).unwrap(),
+        &unlisted_entity(),
         ModificationTime::UnixTimestamp(0),
     );
     let store = ConfigStore::new(source, Duration::from_secs(3600), None);
@@ -112,4 +117,36 @@ async fn test_get_or_load_repo_reads_no_entity_with_the_knob_off() {
         .boxed(),
     )
     .await;
+}
+
+/// The repos manager's reconcile and first-request loader over a manifest
+/// listing only `a`, with the entity of `unlisted/repo` serving this tier.
+fn unlisted_reconcile_fixture(fb: FacebookInit) -> Result<ReconcileFixture> {
+    let fx: ReconcileFixture =
+        ReconcileFixture::new(fb, true, &spec_json(1, "a", true), |inner| Arc::new(inner))?;
+    fx.source.insert_config(
+        &RepoEntityId::new(UNLISTED_REPO).config_path(),
+        &unlisted_entity(),
+        ModificationTime::UnixTimestamp(0),
+    );
+    Ok(fx)
+}
+
+// A request for a repo the manifest does not list, as the SCS, SLAPI and Git servers make one
+// through `MononokeRepos::get`, finds nothing, even with the knob on for the repo and its entity
+// serving this tier.
+// FIXME: the request should build the repo from its entity, as `get_or_load_repo` does.
+#[mononoke::fbinit_test]
+async fn test_a_request_does_not_build_an_unlisted_repo(fb: FacebookInit) -> Result<()> {
+    let fx = unlisted_reconcile_fixture(fb)?;
+    let repo = with_just_knobs_async(
+        unlisted_repos_knob(true),
+        fx.repos.get(UNLISTED_REPO).boxed(),
+    )
+    .await?;
+    assert!(
+        repo.is_none(),
+        "FIXME: the repo should be built from its entity"
+    );
+    Ok(())
 }
