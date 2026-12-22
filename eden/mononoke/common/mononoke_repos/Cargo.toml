@@ -10,6 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 arc-swap = { version = "1.9.5", features = ["weak"] }
+async-trait = "0.1.92"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 mononoke_macros = { version = "0.1.0", path = "../mononoke_macros" }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

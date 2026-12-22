@@ -133,20 +133,30 @@ fn unlisted_reconcile_fixture(fb: FacebookInit) -> Result<ReconcileFixture> {
 }
 
 // A request for a repo the manifest does not list, as the SCS, SLAPI and Git servers make one
-// through `MononokeRepos::get`, finds nothing, even with the knob on for the repo and its entity
-// serving this tier.
-// FIXME: the request should build the repo from its entity, as `get_or_load_repo` does.
+// through `MononokeRepos::get`, adds the repo's slot and builds it from its entity while the knob
+// is on for it and the entity serves this tier, under the entity's repo id. With the knob off, it
+// finds nothing and adds no slot.
 #[mononoke::fbinit_test]
-async fn test_a_request_does_not_build_an_unlisted_repo(fb: FacebookInit) -> Result<()> {
+async fn test_a_request_builds_an_unlisted_repo(fb: FacebookInit) -> Result<()> {
     let fx = unlisted_reconcile_fixture(fb)?;
-    let repo = with_just_knobs_async(
-        unlisted_repos_knob(true),
-        fx.repos.get(UNLISTED_REPO).boxed(),
-    )
-    .await?;
+    // The build reads the knob again on a task of its own, outside `with_just_knobs_async`.
+    justknobs::test_helpers::override_just_knobs(unlisted_repos_knob(true));
+    let get =
+        |on| with_just_knobs_async(unlisted_repos_knob(on), fx.repos.get(UNLISTED_REPO).boxed());
+
+    assert!(get(false).await?.is_none(), "not found with the knob off");
     assert!(
-        repo.is_none(),
-        "FIXME: the repo should be built from its entity"
+        !fx.repos.contains(UNLISTED_REPO),
+        "no slot with the knob off"
     );
+
+    let repo = get(true).await?.expect("built from its entity");
+    assert_eq!(repo.repo_config.repoid.id(), UNLISTED_REPO_ID);
+    assert!(
+        fx.repos.get_by_id(UNLISTED_REPO_ID).is_some(),
+        "the slot carries the entity's repo id"
+    );
+    let again = get(true).await?.expect("served");
+    assert!(Arc::ptr_eq(&repo, &again), "the built repo is returned");
     Ok(())
 }

@@ -21,20 +21,16 @@ use metaconfig_repo_entity::RepoEntityId;
 use super::RepoSpecHandle;
 use super::SpecSource;
 use super::serves_unlisted;
-use super::unlisted_repos_enabled;
 
 /// Subscribes to the entity of the repo called `name` in `config_store`, the
-/// Configerator store, if the knob is on for `name` and the entity serves
-/// `tier`. With the knob off for `name`, CPEntity is not read. A missing
-/// entity registers no subscription, and a rejected one unsubscribes on drop.
+/// Configerator store, if the entity serves `tier`. Callers read it only while
+/// the knob is on for `name`. A missing entity registers no subscription, and
+/// a rejected one unsubscribes on drop.
 pub(crate) fn find_unlisted(
     config_store: &ConfigStore,
     tier: &str,
     name: &str,
 ) -> Option<RepoSpecHandle> {
-    if !unlisted_repos_enabled(name) {
-        return None;
-    }
     let path = RepoEntityId::new(name).config_path();
     let handle = configerator_repo_spec_handle(&path, config_store).ok()?;
     serves_unlisted(&handle.get(), name, tier).then_some(RepoSpecHandle {

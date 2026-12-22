@@ -68,6 +68,7 @@ use crate::manifest_source::ManifestSource;
 pub use crate::receiver::ConfigUpdateReceiver;
 pub use crate::spec_provider::RepoSpecHandle;
 use crate::spec_provider::find_unlisted;
+use crate::spec_provider::unlisted_repos_enabled;
 use crate::watcher::ConfigSource;
 use crate::watcher::RepoHandleEvent;
 use crate::watcher::liveness_updater;
@@ -720,6 +721,9 @@ impl MononokeConfigs {
             else {
                 return Ok(None);
             };
+            if !unlisted_repos_enabled(name) {
+                return Ok(None);
+            }
             return Ok(find_unlisted(config_store, tier, name));
         };
         let config_store = self
@@ -732,9 +736,32 @@ impl MononokeConfigs {
     /// The config of the repo called `name`, which the manifest does not
     /// list, if a source finds it by name: the knob is on for `name` and its
     /// entity serves this tier. Subscribes to its spec if so. With the knob off
-    /// for `name`, nothing is read.
-    pub fn find_unlisted_repo(&self, name: &str) -> Result<Option<RepoConfig>> {
-        self.ensure_repo_config_handle(name)?;
+    /// for `name`, or the manifest listing it, nothing is read.
+    ///
+    /// The entity is read on a blocking thread: Configerator fetches a path on
+    /// its first read, and a missing entity keeps no subscription, so each
+    /// call for it fetches again.
+    pub async fn find_unlisted_repo(&self, name: &str) -> Result<Option<RepoConfig>> {
+        if !self.has_repo_handle(name)? {
+            let (Some(manifest), Some(config_store), Some(tier)) = (
+                self.manifest(),
+                self.config_store.clone(),
+                self.tier_name.clone(),
+            ) else {
+                return Ok(None);
+            };
+            if manifest.repo(name).is_some() || !unlisted_repos_enabled(name) {
+                return Ok(None);
+            }
+            let entity_name = name.to_owned();
+            let Some(handle) =
+                mononoke::spawn_blocking(move || find_unlisted(&config_store, &tier, &entity_name))
+                    .await?
+            else {
+                return Ok(None);
+            };
+            self.add_repo_handle(name, handle)?;
+        }
         let found = self
             .repo_handles
             .read()
@@ -753,12 +780,7 @@ impl MononokeConfigs {
     /// listed repo is the only `Err` path. Closes the gap that caused
     /// S678887.
     pub fn ensure_repo_config_handle(&self, repo_name: &str) -> Result<()> {
-        if self
-            .repo_handles
-            .read()
-            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
-            .contains_key(repo_name)
-        {
+        if self.has_repo_handle(repo_name)? {
             return Ok(());
         }
 
@@ -771,6 +793,20 @@ impl MononokeConfigs {
         else {
             return Ok(());
         };
+        self.add_repo_handle(repo_name, handle)
+    }
+
+    fn has_repo_handle(&self, repo_name: &str) -> Result<bool> {
+        Ok(self
+            .repo_handles
+            .read()
+            .map_err(|e| anyhow!("repo_handles lock poisoned: {e}"))?
+            .contains_key(repo_name))
+    }
+
+    /// Keeps `handle` as the subscription of `repo_name`, unless a concurrent
+    /// caller kept one first.
+    fn add_repo_handle(&self, repo_name: &str, handle: RepoSpecHandle) -> Result<()> {
         let watcher = handle.handle.watcher();
 
         // Check-under-write-lock: if a concurrent caller won the race,

@@ -262,6 +262,7 @@ struct FactoryRepoLoader<Repo> {
     origin: BuildOrigin,
 }
 
+#[async_trait]
 impl<Repo> RepoLoader<Repo> for FactoryRepoLoader<Repo>
 where
     Repo: for<'builder> AsyncBuildable<'builder, RepoFactoryBuilder<'builder>>
@@ -351,6 +352,18 @@ where
             result
         }
         .boxed()
+    }
+
+    /// A repo the manifest does not list that is found by name, as
+    /// `get_or_load_repo` finds it. A listed repo is served only once the
+    /// manifest or ShardManager adds it.
+    async fn find(&self, repo_name: &str) -> Result<Option<i32>> {
+        Ok(self
+            .configs
+            .find_unlisted_repo(repo_name)
+            .await?
+            .filter(|repo_config| repo_config.enabled)
+            .map(|repo_config| repo_config.repoid.id()))
     }
 }
 
@@ -842,7 +855,7 @@ where
         // A repo the manifest marks disabled is not served, so its spec isn't read.
         Some(false) => return Ok(None),
         Some(true) => configs.get_or_load_repo_config(repo_name),
-        None => match configs.find_unlisted_repo(repo_name).transpose() {
+        None => match configs.find_unlisted_repo(repo_name).await.transpose() {
             Some(repo_config) => repo_config,
             None => return Ok(None),
         },
