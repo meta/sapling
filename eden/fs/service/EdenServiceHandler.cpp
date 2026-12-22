@@ -4903,12 +4903,13 @@ EdenServiceHandler::co_getScmStatusV2(
   co_return result;
 }
 
-folly::SemiFuture<unique_ptr<ScmStatus>>
-EdenServiceHandler::semifuture_getScmStatusBetweenRevisions(
+folly::coro::Task<unique_ptr<ScmStatus>>
+EdenServiceHandler::co_getScmStatusBetweenRevisions(
+    apache::thrift::RequestParams params,
     unique_ptr<string> mountPoint,
     unique_ptr<string> oldHash,
     unique_ptr<string> newHash) {
-  auto* context = getRequestContext();
+  auto* context = params.getRequestContext();
   auto helper = INSTRUMENT_THRIFT_CALL_WITH_CANCELLATION(
       DBG2,
       true,
@@ -4919,40 +4920,31 @@ EdenServiceHandler::semifuture_getScmStatusBetweenRevisions(
   auto mountHandle = lookupMount(mountPoint);
   auto& fetchContext = helper->getFetchContext();
 
-  // parseRootId assumes that the passed in id will contain information
-  // about the active filter. This legacy code path does not respect filters,
-  // so the last active filter will always be passed in if it exists. For
-  // non-FFS repos, the last filterID will be std::nullopt.
-  std::string resolvedOldId =
-      resolveRootIdWithLastFilter(std::move(*oldHash), mountHandle);
-  std::string resolvedNewId =
-      resolveRootIdWithLastFilter(std::move(*newHash), mountHandle);
+  // Use the last active FilteredFS filter, if any, for both revisions.
+  auto& objectStore = mountHandle.getObjectStore();
+  auto oldRootId = objectStore.parseRootId(
+      resolveRootIdWithLastFilter(std::move(*oldHash), mountHandle));
+  auto newRootId = objectStore.parseRootId(
+      resolveRootIdWithLastFilter(std::move(*newHash), mountHandle));
 
-  auto callback = std::make_unique<ScmStatusDiffCallback>();
+  ScmStatusDiffCallback callback;
   auto requestToken = fetchContext->getCancellationToken();
-  auto diffFuture = diffBetweenRoots(
-      mountHandle.getObjectStore().parseRootId(resolvedOldId),
-      mountHandle.getObjectStore().parseRootId(resolvedNewId),
-      *mountHandle.getEdenMount().getCheckoutConfig(),
-      mountHandle.getObjectStorePtr(),
+  DiffContext diffContext{
+      &callback,
       folly::cancellation_token_merge(
           context->getConnectionContext()->getCancellationToken(),
           requestToken),
       fetchContext,
-      callback.get());
-  return wrapImmediateFuture(
-             std::move(helper),
-             std::move(diffFuture)
-                 .thenValue([callback = std::move(callback),
-                             requestToken = std::move(requestToken)](auto&&) {
-                   // A cancelled diff holds a partial status.
-                   if (requestToken.isCancellationRequested()) {
-                     throw folly::OperationCancelled{};
-                   }
-                   return std::make_unique<ScmStatus>(
-                       callback->extractStatus());
-                 }))
-      .semi();
+      true,
+      mountHandle.getEdenMount().getCheckoutConfig()->getCaseSensitive(),
+      mountHandle.getObjectStorePtr(),
+      nullptr};
+  co_await co_diffRoots(&diffContext, oldRootId, newRootId);
+  // A cancelled diff holds a partial status.
+  if (requestToken.isCancellationRequested()) {
+    throw folly::OperationCancelled{};
+  }
+  co_return std::make_unique<ScmStatus>(callback.extractStatus());
 }
 
 namespace {

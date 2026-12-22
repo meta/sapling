@@ -670,6 +670,15 @@ class ThriftTest(testcase.EdenRepoTest):
             },
         )
 
+    async def test_diff_revisions_same_revision(self) -> None:
+        async with self.get_async_thrift_client() as client:
+            commit = self.commit1.encode("utf-8")
+            diff = await client.getScmStatusBetweenRevisions(
+                os.fsencode(self.mount), commit, commit
+            )
+        self.assertDictEqual(dict(diff.entries), {})
+        self.assertDictEqual(dict(diff.errors), {})
+
     async def test_diff_revisions_v2_included_roots_and_suffixes(self) -> None:
         async with self.get_async_thrift_client() as client:
             by_root = await client.getScmStatusBetweenRevisionsV2(
