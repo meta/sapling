@@ -207,9 +207,6 @@ def metaedit(ui, repo, templ, *revs, **opts) -> Optional[int]:
                         for c in allctx
                     ]
                 else:
-                    if opts["batch"] and len(revs) > 1:
-                        msgmap = editmessages(repo, revs)
-
                     msgs = [head.description()]
                     jsoninputfile = opts.get("json_input_file")
                     if jsoninputfile:
@@ -251,6 +248,8 @@ def metaedit(ui, repo, templ, *revs, **opts) -> Optional[int]:
                             }
                         except TypeError:
                             raise error.Abort(_("invalid JSON input"))
+                    elif opts["batch"] and len(revs) > 1:
+                        msgmap = editmessages(repo, revs)
 
                 commitopts["message"] = "\n".join(msgs)
                 commitopts["edit"] = True
