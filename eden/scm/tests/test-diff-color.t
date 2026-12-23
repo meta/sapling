@@ -291,3 +291,51 @@ the second line should end with diff.trailingwhitespace
    this is the first line
   [diff.deleted|-][diff.deleted.unchanged|this is the second line]
   [diff.inserted|+][diff.inserted.unchanged|this is the second line][diff.trailingwhitespace| ]
+
+test that word diff aligns insertions and deletions on line, whitespace, and separator boundaries
+
+  $ newclientrepo
+
+  $ cat > paths << EOF
+  > ./a/b/identity/Cargo.toml ./a/b/linux/Cargo.toml
+  > src/a/foo.rs,src/a/bar.rs
+  > EOF
+  $ sl add paths
+  $ sl ci -m 'commit'
+
+  $ cat > paths << EOF
+  > ./a/b/identity/Cargo.toml ./a/b/jwk/Cargo.toml ./a/b/linux/Cargo.toml
+  > src/a/foo.rs,src/a/mid.rs,src/a/bar.rs
+  > EOF
+  $ sl diff --config experimental.worddiff=True --color=debug
+  [diff.diffline|diff --git a/paths b/paths]
+  [diff.file_a|--- a/paths]
+  [diff.file_b|+++ b/paths]
+  [diff.hunk|@@ -1,2 +1,2 @@]
+  [diff.deleted|-][diff.deleted.unchanged|./a/b/identity/Cargo.toml ][diff.deleted.unchanged|./a/b/linux/Cargo.toml]
+  [diff.deleted|-][diff.deleted.unchanged|src/a/foo.rs,][diff.deleted.unchanged|src/a/bar.rs]
+  [diff.inserted|+][diff.inserted.unchanged|./a/b/identity/Cargo.toml ][diff.inserted.changed|./a/b/jwk/Cargo.toml ][diff.inserted.unchanged|./a/b/linux/Cargo.toml]
+  [diff.inserted|+][diff.inserted.unchanged|src/a/foo.rs,][diff.inserted.changed|src/a/mid.rs,][diff.inserted.unchanged|src/a/bar.rs]
+
+  $ cat > indented << EOF
+  >     a(1)
+  >     b(2)
+  > EOF
+  $ sl add indented
+  $ sl ci -m 'indented'
+
+  $ cat > indented << EOF
+  >     x(1)
+  >     mid()
+  >     b(20)
+  > EOF
+  $ sl diff --config experimental.worddiff=True --color=debug indented
+  [diff.diffline|diff --git a/indented b/indented]
+  [diff.file_a|--- a/indented]
+  [diff.file_b|+++ b/indented]
+  [diff.hunk|@@ -1,2 +1,3 @@]
+  [diff.deleted|-][diff.deleted.unchanged|    ][diff.deleted.changed|a][diff.deleted.unchanged|(1)]
+  [diff.deleted|-][diff.deleted.unchanged|    b(][diff.deleted.changed|2][diff.deleted.unchanged|)]
+  [diff.inserted|+][diff.inserted.unchanged|    ][diff.inserted.changed|x][diff.inserted.unchanged|(1)]
+  [diff.inserted|+][diff.inserted.changed|    mid()]
+  [diff.inserted|+][diff.inserted.unchanged|    b(][diff.inserted.changed|20][diff.inserted.unchanged|)]

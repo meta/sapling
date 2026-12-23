@@ -27,7 +27,7 @@ import re
 import shutil
 import tempfile
 import zlib
-from typing import Optional, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from bindings import diffhelpers, identity
 
@@ -2886,6 +2886,176 @@ def diffsinglehunk(hunklines):
             yield (line[len(chompline) :], "")
 
 
+_WD_NEWLINE = 0
+_WD_SPACE = 1
+_WD_SEP = 2
+_WD_WORD = 3
+_WD_PUNCT = 4
+_WD_SEP_BYTES = frozenset(b",;:&|()[]{}")
+
+
+def _worddifftokenkind(token: bytes) -> int:
+    """Classify a worddiff token as newline, space, separator, word, or punct."""
+    if token == b"\n":
+        return _WD_NEWLINE
+    b = token[0]
+    if b in (0x20, 0x09):
+        return _WD_SPACE
+    if b in _WD_SEP_BYTES:
+        return _WD_SEP
+    if (
+        (0x61 <= b <= 0x7A)
+        or (0x41 <= b <= 0x5A)
+        or (0x30 <= b <= 0x39)
+        or b == 0x5F
+        or b >= 0x80
+    ):
+        return _WD_WORD
+    return _WD_PUNCT
+
+
+def _worddiffsliderscore(tokens: List[bytes], start: int, end: int) -> int:
+    """Score how cleanly the changed span tokens[start:end] sits on boundaries."""
+    before = _worddifftokenkind(tokens[start - 1]) if start > 0 else None
+    left_in = _worddifftokenkind(tokens[start])
+    right_in = _worddifftokenkind(tokens[end - 1])
+    after = _worddifftokenkind(tokens[end]) if end < len(tokens) else None
+
+    if before is None or before == _WD_NEWLINE:
+        left_score = 40
+    elif before == _WD_SPACE and left_in != _WD_SPACE:
+        left_score = 30
+    elif left_in == _WD_SPACE and before != _WD_SPACE:
+        left_score = 25
+    elif left_in == _WD_NEWLINE:
+        left_score = 20
+    elif before == _WD_SEP and left_in != _WD_SEP:
+        left_score = 18
+    elif left_in == _WD_SEP and before != _WD_SEP:
+        left_score = 15
+    elif before == _WD_PUNCT and left_in == _WD_WORD:
+        left_score = 10
+    elif before == _WD_WORD and left_in == _WD_PUNCT:
+        left_score = 5
+    else:
+        left_score = 0
+
+    if right_in == _WD_NEWLINE:
+        right_score = 40
+    elif after is None or after == _WD_NEWLINE:
+        right_score = 35
+    elif right_in == _WD_SPACE and after != _WD_SPACE:
+        right_score = 30
+    elif after == _WD_SPACE and right_in != _WD_SPACE:
+        right_score = 25
+    elif right_in == _WD_SEP and after != _WD_SEP:
+        right_score = 18
+    elif after == _WD_SEP and right_in != _WD_SEP:
+        right_score = 15
+    elif right_in == _WD_PUNCT and after == _WD_WORD:
+        right_score = 10
+    elif right_in == _WD_WORD and after == _WD_PUNCT:
+        right_score = 5
+    else:
+        right_score = 0
+
+    return left_score + right_score
+
+
+def _bestworddiffsliderstart(
+    tokens: List[bytes],
+    start: int,
+    end: int,
+    prev_len: int,
+    next_len: int,
+) -> int:
+    """Find the highest-scoring equivalent start index for a slidable span."""
+    max_left = 0
+    while (
+        max_left < prev_len
+        and tokens[start - 1 - max_left] == tokens[end - 1 - max_left]
+    ):
+        max_left += 1
+    max_right = 0
+    while (
+        max_right < next_len
+        and tokens[start + max_right] == tokens[end + max_right]
+    ):
+        max_right += 1
+    if max_left == 0 and max_right == 0:
+        return start
+
+    length = end - start
+    best_start = start
+    best_score = _worddiffsliderscore(tokens, start, end)
+    for cand_start in range(start - max_left, start + max_right + 1):
+        score = _worddiffsliderscore(tokens, cand_start, cand_start + length)
+        if score > best_score or (score == best_score and cand_start > best_start):
+            best_score = score
+            best_start = cand_start
+    return best_start
+
+
+def _shiftworddiffsliders(
+    al: List[bytes],
+    bl: List[bytes],
+    blocks: Iterable[Tuple[Sequence[int], str]],
+) -> List[Tuple[Sequence[int], str]]:
+    """Shift pure-insertion and pure-deletion sliders to cleaner token
+    boundaries (newlines, whitespace, separators, delimiters) without
+    changing the number of matched tokens.
+    """
+    blocklist = list(blocks)
+    matches = [
+        [a1, a2, b1, b2]
+        for (a1, a2, b1, b2), btype in blocklist
+        if btype == "=" and a1 < a2
+    ]
+    if not matches:
+        return blocklist
+
+    # Empty sentinels at both ends let start/end gaps slide uniformly.
+    sentinels = [[0, 0, 0, 0]] + matches + [[len(al), len(al), len(bl), len(bl)]]
+    for g in range(1, len(sentinels)):
+        prev = sentinels[g - 1]
+        nxt = sentinels[g]
+        a1, a2 = prev[1], nxt[0]
+        b1, b2 = prev[3], nxt[2]
+
+        if a1 == a2 and b1 < b2:
+            # Pure insertion of bl[b1:b2].
+            best = _bestworddiffsliderstart(
+                bl, b1, b2, prev[3] - prev[2], nxt[3] - nxt[2]
+            )
+            delta = best - b1
+        elif b1 == b2 and a1 < a2:
+            # Pure deletion of al[a1:a2].
+            best = _bestworddiffsliderstart(
+                al, a1, a2, prev[1] - prev[0], nxt[1] - nxt[0]
+            )
+            delta = best - a1
+        else:
+            delta = 0
+
+        if delta:
+            prev[1] += delta
+            prev[3] += delta
+            nxt[0] += delta
+            nxt[2] += delta
+
+    shifted: List[Tuple[Sequence[int], str]] = []
+    prev_a = 0
+    prev_b = 0
+    for a1, a2, b1, b2 in sentinels:
+        if prev_a < a1 or prev_b < b1:
+            shifted.append(((prev_a, a1, prev_b, b1), "!"))
+        if a1 < a2:
+            shifted.append(((a1, a2, b1, b2), "="))
+        prev_a = a2
+        prev_b = b2
+    return shifted
+
+
 def diffsinglehunkinline(hunklines):
     """yield tokens for a list of lines in a single hunk, with inline colors"""
     # prepare deleted, and inserted content
@@ -2914,7 +3084,9 @@ def diffsinglehunkinline(hunklines):
     # run the diff algorithm, prepare atokens and btokens
     atokens = []
     btokens = []
-    blocks = mdiff.allblocks(an, bn, lines1=aln, lines2=bln)
+    blocks = _shiftworddiffsliders(
+        al, bl, mdiff.allblocks(an, bn, lines1=aln, lines2=bln)
+    )
     for (a1, a2, b1, b2), btype in blocks:
         changed = btype == "!"
         for token in mdiff.splitnewlines(b"".join(al[a1:a2])):
