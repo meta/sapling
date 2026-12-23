@@ -13,6 +13,7 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -75,7 +76,7 @@ TEST(MountInfoTableTest, parsesStatmountMetadata) {
   sm.sb_dev_minor = 344;
   sm.mnt_id = 0x100000065;
   sm.mnt_id_old = 101;
-  std::memcpy(sm.str, strings, sizeof(strings));
+  std::ranges::copy(strings, sm.str);
   sm.fs_type = static_cast<uint32_t>(std::strlen(sm.str) + 1);
   sm.sb_source =
       static_cast<uint32_t>(sm.fs_type + std::strlen(sm.str + sm.fs_type) + 1);
