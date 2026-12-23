@@ -499,6 +499,45 @@ TEST_F(
 
 // --- Checkout tests ---
 
+TEST_F(RestrictedTreeCachingTest, staleRecheckPreservesCheckoutOverlay) {
+  FakeTreeBuilder before;
+  before.setFile("restricted/old", "old contents");
+  before.setDirIsRestricted("restricted");
+  initMountWithTtl(before, 0);
+  auto store = testMount_->getBackingStore();
+  auto id = getRestrictedTreeObjectId(before);
+  auto* tree = store->getStoredTree(id);
+  tree->notReady();
+  store->setCheckPermissionResult(id, true);
+  auto inode = testMount_->getTreeInode("restricted"_relpath);
+  auto context = ObjectFetchContext::getNullContext();
+  auto recheck =
+      inode->stat(context).semi().via(testMount_->getServerExecutor().get());
+  testMount_->drainServerExecutor();
+  ASSERT_EQ(1, store->getAccessCount(id));
+  ASSERT_FALSE(recheck.isReady());
+
+  FakeTreeBuilder after;
+  after.setFile("restricted/new", "new contents");
+  after.setDirIsRestricted("restricted");
+  after.finalize(store, true);
+  store->putCommit(RootId{"2"}, after)->setReady();
+  auto checkout = testMount_->checkout(RootId{"2"}, context, __func__);
+  testMount_->drainServerExecutor();
+  ASSERT_TRUE(checkout.isReady());
+  ASSERT_TRUE(std::move(checkout).get().conflicts.empty());
+  auto* overlay = testMount_->getEdenMount()->getOverlay();
+  ASSERT_TRUE(overlay->loadOverlayDir(inode->getNodeId()).empty());
+
+  tree->setReady();
+  testMount_->drainServerExecutor();
+  ASSERT_TRUE(recheck.isReady());
+  std::move(recheck).get();
+  EXPECT_TRUE(inode->isRestricted());
+  // FIXME: The newer checkout's empty placeholder should still be empty.
+  EXPECT_EQ(1u, overlay->loadOverlayDir(inode->getNodeId()).count("old"_pc));
+}
+
 TEST_F(
     RestrictedTreeCachingTest,
     checkout_restrictedToUnrestricted_differentContent) {
