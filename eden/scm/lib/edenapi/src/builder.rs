@@ -699,8 +699,10 @@ impl TryFrom<HttpClientBuilder> for Config {
         } = builder;
 
         // Check for missing required fields.
-        let repo_name = repo_name.ok_or(ConfigError::Missing("remotefilelog.reponame".into()))?;
-        let mut server_url = server_url.ok_or(ConfigError::Missing("edenapi.url".into()))?;
+        let repo_name =
+            repo_name.ok_or_else(|| ConfigError::Missing("remotefilelog.reponame".into()))?;
+        let mut server_url =
+            server_url.ok_or_else(|| ConfigError::Missing("edenapi.url".into()))?;
 
         // Ensure the base URL's path ends with a slash so that `Url::join`
         // won't strip the final path component.

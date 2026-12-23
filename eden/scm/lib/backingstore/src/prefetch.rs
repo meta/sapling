@@ -1121,7 +1121,7 @@ mod test {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use anyhow::anyhow;
+    use anyhow::Context;
     use blob::Blob;
     use manifest::FileMetadata;
     use manifest_tree::TreeManifest;
@@ -1545,7 +1545,7 @@ mod test {
             let root_hgid = self
                 .root_hgids
                 .get(commit_id)
-                .ok_or(anyhow!("no manifest for {commit_id}"))?;
+                .with_context(|| format!("no manifest for {commit_id}"))?;
             Ok(remote_tree_manifest(self.store.clone(), *root_hgid))
         }
 
