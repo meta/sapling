@@ -10,6 +10,7 @@ use std::io::BufRead;
 use std::io::Result;
 use std::io::Write;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::anyhow;
 use anyhow::bail;
@@ -239,9 +240,7 @@ impl AugmentedTree {
         reader.read_line(&mut line)?;
         let mut header = line.split(' ');
 
-        let version = header
-            .next()
-            .ok_or(anyhow!("augmented tree: missing version"))?;
+        let version = header.next().context("augmented tree: missing version")?;
         if version != "v1" {
             return Err(anyhow!("augmented tree: unsupported version"));
         }
@@ -249,13 +248,13 @@ impl AugmentedTree {
         let hg_node_id = HgId::from_hex(
             header
                 .next()
-                .ok_or(anyhow!("augmented tree: missing node id"))?
+                .context("augmented tree: missing node id")?
                 .as_ref(),
         )?;
 
         let computed_hg_node_id = header
             .next()
-            .ok_or(anyhow!("augmented tree: missing computed node id"))?;
+            .context("augmented tree: missing computed node id")?;
 
         let computed_hg_node_id = if computed_hg_node_id == "-" {
             None
@@ -263,17 +262,14 @@ impl AugmentedTree {
             Some(HgId::from_hex(computed_hg_node_id.as_ref())?)
         };
 
-        let p1 = header.next().ok_or(anyhow!("augmented tree: missing p1"))?;
+        let p1 = header.next().context("augmented tree: missing p1")?;
         let p1 = if p1 == "-" {
             None
         } else {
             Some(HgId::from_hex(p1.as_ref())?)
         };
 
-        let p2 = header
-            .next()
-            .ok_or(anyhow!("augmented tree: missing p2"))?
-            .trim();
+        let p2 = header.next().context("augmented tree: missing p2")?.trim();
         let p2 = if p2 == "-" {
             None
         } else {
@@ -289,28 +285,26 @@ impl AugmentedTree {
 
             let (path, rest) = line
                 .split_once('\0')
-                .ok_or(anyhow!("augmented tree: invalid format of a child entry"))?;
+                .context("augmented tree: invalid format of a child entry")?;
 
             let mut parts = rest.split(' ');
-            let id = parts.next().ok_or(anyhow!(
-                "augmented tree: missing id part in a child entry"
-            ))?;
+            let id = parts
+                .next()
+                .context("augmented tree: missing id part in a child entry")?;
 
             let mut id = id.to_string();
-            let flag = id.pop().ok_or(anyhow!(
-                "augmented tree: missing flag part in a child entry"
-            ))?;
+            let flag = id
+                .pop()
+                .context("augmented tree: missing flag part in a child entry")?;
             let hgid = HgId::from_hex(id.as_ref())?;
-            let blake3 = parts.next().ok_or(anyhow!(
-                "augmented tree: missing blake3 part in a child entry"
-            ))?;
+            let blake3 = parts
+                .next()
+                .context("augmented tree: missing blake3 part in a child entry")?;
             let blake3 = Blake3::from_hex(blake3.as_ref())?;
 
             let size = parts
                 .next()
-                .ok_or(anyhow!(
-                    "augmented tree: missing size part in a child entry"
-                ))?
+                .context("augmented tree: missing size part in a child entry")?
                 .trim();
             let size = size.parse::<u64>()?;
 
@@ -341,19 +335,15 @@ impl AugmentedTree {
 
                     let sha1 = parts
                         .next()
-                        .ok_or(anyhow!(
-                            "augmented tree: missing sha1 part in a child entry"
-                        ))?
+                        .context("augmented tree: missing sha1 part in a child entry")?
                         .trim();
 
                     let sha1 = Sha1::from_hex(sha1.as_ref())?;
 
                     let file_header_metadata = parts
-                    .next()
-                    .ok_or(anyhow!(
-                        "augmented tree: missing file_header_metadata part in a child entry"
-                    ))?
-                    .trim();
+                        .next()
+                        .context("augmented tree: missing file_header_metadata part in a child entry")?
+                        .trim();
 
                     let file_header_metadata = if file_header_metadata == "-" {
                         None
@@ -483,13 +473,13 @@ impl AugmentedTreeWithDigest {
         let augmented_manifest_id = Blake3::from_hex(
             header
                 .next()
-                .ok_or(anyhow!("augmented tree: missing augmented_manifest_id"))?
+                .context("augmented tree: missing augmented_manifest_id")?
                 .trim()
                 .as_ref(),
         )?;
         let augmented_manifest_size = header
             .next()
-            .ok_or(anyhow!("augmented tree: missing augmented_manifest_size"))?
+            .context("augmented tree: missing augmented_manifest_size")?
             .trim()
             .parse::<u64>()?;
         Ok(CasDigest {
