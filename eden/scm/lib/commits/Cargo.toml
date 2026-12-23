@@ -16,7 +16,7 @@ name = "commits"
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 sapling-commits-trait = { version = "0.1.0", path = "trait" }
 sapling-dag = { version = "0.2.0", path = "../dag", features = ["indexedlog-backend"] }

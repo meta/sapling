@@ -15,7 +15,7 @@ anyhow = "1.0.105"
 cmdpy = { version = "0.1.0", path = "../../cmdpy" }
 cmdutil = { version = "0.1.0", path = "../../cmdutil" }
 fail = { version = "0.5.1", features = ["failpoints"] }
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 regex = "1.13.2"
 sapling-async-runtime = { version = "0.1.0", path = "../../../async-runtime" }
 sapling-atexit = { version = "0.1.0", path = "../../../util/atexit" }

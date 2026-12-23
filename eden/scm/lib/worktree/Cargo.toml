@@ -17,7 +17,7 @@ name = "worktree"
 anyhow = "1.0.105"
 blake2 = { version = "0.11.0", features = ["zeroize"] }
 chrono = { version = "0.4.46", features = ["clock", "serde", "std"], default-features = false }
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 sapling-atomicfile = { version = "0.2.0", path = "../atomicfile" }
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-fsinfo = { version = "0.1.0", path = "../fsinfo" }

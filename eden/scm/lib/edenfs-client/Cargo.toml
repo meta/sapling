@@ -16,7 +16,7 @@ name = "edenfs_client"
 [dependencies]
 anyhow = "1.0.105"
 fbthrift_socket = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 sapling-async-runtime = { version = "0.1.0", path = "../async-runtime" }
 sapling-clientinfo = { version = "0.1.0", path = "../clientinfo" }

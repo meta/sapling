@@ -21,7 +21,7 @@ harness = false
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 blob = { version = "0.1.0", path = "../blob" }
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 git2 = { version = "0.21.0", features = ["vendored-libgit2"], default-features = false }
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-factory = { version = "0.1.0", path = "../util/factory" }

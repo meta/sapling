@@ -15,6 +15,6 @@ exclude = ["BUCK"]
 name = "atomicfile"
 
 [dependencies]
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 tempfile = "3.27.0"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }

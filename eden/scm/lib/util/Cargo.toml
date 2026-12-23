@@ -18,7 +18,7 @@ name = "util"
 anyhow = "1.0.105"
 dirs = "7.0"
 fn-error-context = "0.2"
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 rand = "0.10.3"
 sapling-atomicfile = { version = "0.2.0", path = "../atomicfile" }
 sapling-fs-no-follow = { version = "0.1.0", path = "fs-no-follow" }

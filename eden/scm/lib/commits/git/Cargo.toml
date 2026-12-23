@@ -16,7 +16,7 @@ name = "commits_git"
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 paste = "1.0.14"
 sapling-commits-trait = { version = "0.1.0", path = "../trait" }
