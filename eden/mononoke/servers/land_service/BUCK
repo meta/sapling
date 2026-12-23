@@ -8,7 +8,6 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     test_deps = [
         "//eden/mononoke/common/mononoke_macros:mononoke_macros",
-        "//eden/mononoke/common/rust/justknobs_ext:justknobs",
     ]
     + (
         []

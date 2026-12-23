@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use anyhow::Result;
 use anyhow::anyhow;
@@ -127,13 +126,6 @@ const ROOT_OPERATION_NAME: &str = "land_service_root";
 /// same whichever transport carried it.
 const LAND_ENDPOINT_LABEL: &str = "land_changesets";
 
-fn tw_job_name() -> Option<&'static str> {
-    static TW_JOB_NAME: OnceLock<Option<String>> = OnceLock::new();
-    TW_JOB_NAME
-        .get_or_init(|| std::env::var("TW_JOB_NAME").ok())
-        .as_deref()
-}
-
 /// Root an Artillery trace for a land that arrived without one.
 ///
 /// Inbound traces are continued further up by `ContextPropModule`, so a request
@@ -141,13 +133,6 @@ fn tw_job_name() -> Option<&'static str> {
 /// caller. Whether a root is actually sampled is the `mononoke_scm` policy's
 /// decision, so `None` here is the normal case rather than a failure.
 fn maybe_root_trace(fb: FacebookInit) -> Option<ArtilleryTraceGuard> {
-    if !justknobs::eval(
-        "scm/artillery:root_land_service_traces",
-        None,
-        tw_job_name(),
-    ) {
-        return None;
-    }
     if current_trace_id().is_some() {
         return None;
     }
@@ -233,19 +218,9 @@ impl LandService for LandServiceImpl {
 
 #[cfg(test)]
 mod tests {
-    use justknobs::test_helpers::JustKnobsInMemory;
-    use justknobs::test_helpers::KnobVal;
-    use justknobs::test_helpers::with_just_knobs;
     use mononoke_macros::mononoke;
 
     use super::*;
-
-    fn knobs(enabled: bool) -> JustKnobsInMemory {
-        JustKnobsInMemory::new(HashMap::from([(
-            "scm/artillery:root_land_service_traces".to_string(),
-            KnobVal::Bool(enabled),
-        )]))
-    }
 
     /// The `mononoke_scm` Luna expression selects its 1:1 land branch by
     /// matching this label against the prefix `land`. Drifting off it demotes
@@ -273,25 +248,17 @@ mod tests {
         assert_ne!(ROOT_OPERATION_NAME, "mononoke_http_request_root");
     }
 
+    /// In fbcode, this call reaches the real cxx bridge; the OSS stub returns `None`.
+    /// It asserts nothing about the outcome because the `mononoke_scm` policy
+    /// decides fbcode sampling and lives in configerator, out of reach of a
+    /// unit test.
     #[mononoke::fbinit_test]
-    fn rooting_does_nothing_while_the_killswitch_is_off(fb: FacebookInit) {
-        with_just_knobs(knobs(false), || {
-            assert!(
-                maybe_root_trace(fb).is_none(),
-                "no trace should be rooted while the knob is off"
-            );
-        });
-    }
-
-    /// With the knob on, the start path runs for real through the cxx bridge.
-    /// Asserts nothing about the outcome: sampling is the `mononoke_scm`
-    /// policy's decision and the policy lives in configerator, out of reach of
-    /// a unit test. What is checked is that the path cannot be made to panic.
-    #[mononoke::fbinit_test]
-    fn rooting_a_land_is_infallible_when_enabled(fb: FacebookInit) {
-        with_just_knobs(knobs(true), || {
-            let _ = maybe_root_trace(fb);
-        });
+    fn attempting_to_root_a_land_without_a_trace_does_not_panic(fb: FacebookInit) {
+        assert!(
+            current_trace_id().is_none(),
+            "a current trace would keep this test out of the bridge"
+        );
+        let _ = maybe_root_trace(fb);
     }
 
     /// End-to-end over the real Artillery cxx bridge: synthesise the inbound
@@ -309,23 +276,21 @@ mod tests {
         // W3C traceparent: version-traceid-spanid-sampled.
         const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-        with_just_knobs(knobs(true), || {
-            let mut inbound = tracer::parse_traceparent_to_context(TRACEPARENT)
-                .expect("a well-formed traceparent should parse");
-            tracer::add_policy_to_context(inbound.pin_mut(), "mononoke_scm");
+        let mut inbound = tracer::parse_traceparent_to_context(TRACEPARENT)
+            .expect("a well-formed traceparent should parse");
+        tracer::add_policy_to_context(inbound.pin_mut(), "mononoke_scm");
 
-            let _continued = tracer::Tracer::new(fb, "mononoke_scm")
-                .continue_managed_trace(&inbound)
-                .expect("continuation bypasses sampling, so it must succeed");
+        let _continued = tracer::Tracer::new(fb, "mononoke_scm")
+            .continue_managed_trace(&inbound)
+            .expect("continuation bypasses sampling, so it must succeed");
 
-            assert!(
-                current_trace_id().is_some(),
-                "continuing an inbound context should make a trace current"
-            );
-            assert!(
-                maybe_root_trace(fb).is_none(),
-                "a land that already carries a trace must not be re-rooted"
-            );
-        });
+        assert!(
+            current_trace_id().is_some(),
+            "continuing an inbound context should make a trace current"
+        );
+        assert!(
+            maybe_root_trace(fb).is_none(),
+            "a land that already carries a trace must not be re-rooted"
+        );
     }
 }
