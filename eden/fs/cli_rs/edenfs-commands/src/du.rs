@@ -7,6 +7,7 @@
 
 //! edenfsctl du
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fmt;
@@ -187,7 +188,7 @@ impl AggregatedUsageCounts {
 
 #[derive(Serialize, Debug)]
 struct RedirectUsageCounts {
-    path_usage: Vec<(u64, PathBuf)>,
+    path_usage: Vec<(u64, Vec<PathBuf>)>,
     total: u64,
     failed_file_checks: HashSet<PathBuf>,
 }
@@ -199,6 +200,20 @@ impl RedirectUsageCounts {
             total: 0,
             failed_file_checks: HashSet::new(),
         }
+    }
+}
+
+impl fmt::Display for RedirectUsageCounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (usage_count, sources) in &self.path_usage {
+            if let Some((first, rest)) = sources.split_first() {
+                writeln!(f, "{: >10}: {}", format_size(*usage_count), first.display())?;
+                for source in rest {
+                    writeln!(f, "{: >10}  {}", "", source.display())?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -518,9 +533,9 @@ fn get_backing_repos(checkouts: &[EdenFsCheckout]) -> HashSet<PathBuf> {
         .collect()
 }
 
-/// Get the target folder for all the redirections.
-///
-/// This returns 2 sets: the target of all redirections, and all the Buck redirections.
+/// Return `(<checkout>/<repo_path>, target)` for each redirection with a
+/// resolved target, plus the `<checkout>/<repo_path>` set of `buck-out`
+/// redirections.
 fn get_redirections(
     checkouts: &[EdenFsCheckout],
 ) -> Result<(BTreeSet<(PathBuf, PathBuf)>, HashSet<PathBuf>)> {
@@ -544,7 +559,7 @@ fn get_redirections(
                     )
                 })?
             {
-                redirections.insert((redir.repo_path(), target));
+                redirections.insert((redir.expand_repo_path(checkout), target));
             }
 
             let repo_path = redir.repo_path();
@@ -764,9 +779,16 @@ fn clear_purgeable_space(purgeable_space: String) -> Result<()> {
 fn get_redirect_usage_count(
     redirections: BTreeSet<(PathBuf, PathBuf)>,
 ) -> Result<RedirectUsageCounts> {
-    let mut redirect_usage_count = RedirectUsageCounts::new();
+    // Distinct checkouts can share one backing target (`mkscratch` derives
+    // scratch names from checkout paths and maps both `:` and `_` to `_`).
+    // Group by target so shared storage is measured, totaled, and shown once.
+    let mut target_to_sources: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for (source, target) in redirections {
-        // GET SUMMARY INFO for redirections
+        target_to_sources.entry(target).or_default().push(source);
+    }
+
+    let mut redirect_usage_count = RedirectUsageCounts::new();
+    for (target, sources) in target_to_sources {
         let (usage_count, failed_file_checks) =
             usage_for_dir(&target, None).with_context(|| {
                 format!(
@@ -778,7 +800,7 @@ fn get_redirect_usage_count(
         redirect_usage_count
             .failed_file_checks
             .extend(failed_file_checks);
-        redirect_usage_count.path_usage.push((usage_count, source));
+        redirect_usage_count.path_usage.push((usage_count, sources));
     }
     // Sort by largest usage first
     redirect_usage_count.path_usage.sort_by_key(|x| x.0);
@@ -1065,9 +1087,7 @@ impl crate::Subcommand for DiskUsageCmd {
             // PRINT DETAILS
             if !redirect_usage_count.path_usage.is_empty() {
                 write_title("Redirections Details");
-                for (usage_count, redirect) in redirect_usage_count.path_usage {
-                    println!("{: >10}: {}", format_size(usage_count), redirect.display());
-                }
+                print!("{redirect_usage_count}");
             }
 
             // Don't suggest --clean if we're already cleaning or if we're in fast mode
@@ -1211,6 +1231,44 @@ mod tests {
         for syl in symlinks {
             remove_symlink(syl.as_path()).expect("removing symlink");
         }
+    }
+
+    #[test]
+    fn test_detail_shared_target_grouped() {
+        // Two checkouts pointing at the same backing target must group into one
+        // entry with an indented continuation line, counted once in `total`.
+        let (_dir, target) = create_test_redirection(TEST_FILESIZE_BYTES).unwrap();
+        let source_a = PathBuf::from("/checkout-a/buck-out");
+        let source_b = PathBuf::from("/checkout-b/buck-out");
+        let redirections = BTreeSet::from([
+            (source_a.clone(), target.clone()),
+            (source_b.clone(), target.clone()),
+        ]);
+
+        let (expected_size, failed) =
+            usage_for_dir(&target, None).expect("measuring test target should succeed");
+        let usage_counts =
+            get_redirect_usage_count(redirections).expect("usage check should succeed");
+        remove_symlink(target.as_path()).expect("removing symlink");
+
+        assert!(failed.is_empty());
+        assert!(expected_size > 0);
+        assert_eq!(usage_counts.total, expected_size);
+        assert_eq!(
+            usage_counts.path_usage,
+            vec![(expected_size, vec![source_a.clone(), source_b.clone()])],
+        );
+        assert_eq!(
+            format!("{usage_counts}"),
+            format!(
+                "{:>10}: {}\n{:>10}  {}\n",
+                format_size(expected_size),
+                source_a.display(),
+                "",
+                source_b.display(),
+            ),
+        );
+        assert!(usage_counts.failed_file_checks.is_empty());
     }
 
     #[test]

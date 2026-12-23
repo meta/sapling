@@ -301,6 +301,28 @@ class DiskUsageTest(testcase.EdenRepoTest):
         self.assertFalse(orphan.exists())
         self.assertEqual((other_target / "payload").read_text(), "keep")
 
+    def test_du_redirections_details_disambiguates_checkouts(self) -> None:
+        """Redirections Details lists `<mount>/buck-out` for both checkouts."""
+        other_mount = Path(self.tmp_dir) / "other"
+        self.eden.clone(self.repo.path, str(other_mount))
+        for mount in (self.mount, str(other_mount)):
+            self.eden.run_cmd(
+                "redirect", "add", "--mount", mount, "buck-out", "symlink"
+            )
+
+        output = self.eden.run_cmd("du")
+
+        header = "Redirections Details\n--------------------\n"
+        self.assertIn(header, output)
+        details = output.split(header, maxsplit=1)[1].split("\n\n", maxsplit=1)[0]
+        self.assertCountEqual(
+            details.splitlines(),
+            [
+                f"{'0':>10}: {Path(self.mount) / 'buck-out'}",
+                f"{'0':>10}: {other_mount / 'buck-out'}",
+            ],
+        )
+
     # Materialized files tests
     def test_du_materialized_increases_after_file_modification(self) -> None:
         """Test that materialized size increases after modifying a tracked file."""
