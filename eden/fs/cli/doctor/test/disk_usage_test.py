@@ -37,7 +37,7 @@ class DiskUsageTest(DoctorTestBase):
             "eden.fs.cli.doctor.check_filesystems.get_mountpt"
         )
         mock_getmountpt_and_deviceid = mock_getmountpt_and_deviceid_patcher.start()
-        self.addCleanup(lambda: mock_getmountpt_and_deviceid.stop())
+        self.addCleanup(mock_getmountpt_and_deviceid_patcher.stop)
         mock_getmountpt_and_deviceid.return_value = "/"
 
     def _check_disk_usage(
