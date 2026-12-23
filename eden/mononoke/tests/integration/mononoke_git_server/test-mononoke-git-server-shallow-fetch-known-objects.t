@@ -1,0 +1,152 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# This software may be used and distributed according to the terms of the
+# GNU General Public License found in the LICENSE file in the root
+# directory of this source tree.
+
+#debugruntest-compatible
+#require git
+
+# A depth-one checkout that moves its pinned commit, as `repo sync` does for a
+# project with `clone-depth="1"`: `git fetch --depth=<n> origin <commit>` with
+# the old pin as the only `have` and as a `shallow` line.
+
+  $ monolode init deployment
+  created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
+  $ monolode create-repo repo --git
+  created repo repo (id 1)
+  $ ORIGIN="$TESTTMP/origin"
+  $ mkdir "$ORIGIN"
+  $ cd "$ORIGIN"
+  $ git init -q -b main
+  $ git config uploadpack.allowAnySHA1InWant true
+  $ printf 'content that never changes\n' > stable
+  $ mkdir -p kept/deep
+  $ printf 'kept\n' > kept/deep/file
+  $ printf 'one\n' > changing
+  $ printf 'moved\n' > before-move
+  $ printf 'dropped\n' > dropped
+  $ git add .
+  $ git commit -qm pin1
+# pin2 changes a file, adds a file and removes a file.
+  $ printf 'two\n' > changing
+  $ printf 'added\n' > added
+  $ git rm -q dropped
+  $ git add .
+  $ git commit -qm pin2
+# pin3 adds a directory, changes only the mode of a file and moves a file.
+  $ mkdir fresh
+  $ printf 'fresh\n' > fresh/file
+  $ chmod +x stable
+  $ git mv before-move after-move
+  $ printf 'three\n' > changing
+  $ git add .
+  $ git commit -qm pin3
+  $ printf 'four\n' > changing
+  $ git commit -qam pin4
+  $ printf 'five\n' > changing
+  $ git commit -qam pin5
+  $ printf 'six\n' > changing
+  $ git commit -qam pin6
+# An unrelated history that holds the same unchanged content.
+  $ git checkout -q --orphan other
+  $ git rm -rqf .
+  $ printf 'content that never changes\n' > stable
+  $ printf 'other\n' > only-here
+  $ git add .
+  $ git commit -qm other
+  $ git checkout -q main
+  $ PIN1=$(git rev-parse main~5)
+  $ PIN2=$(git rev-parse main~4)
+  $ PIN3=$(git rev-parse main~3)
+  $ PIN5=$(git rev-parse main~1)
+  $ PIN6=$(git rev-parse main)
+  $ OTHER=$(git rev-parse other)
+  $ git branch pin1 "$PIN1"
+
+  $ cd "$TESTTMP"
+  $ gitimport -R repo --log-level WARN "$ORIGIN" --generate-bookmarks full-repo
+  $ monolode start git
+  git server is up at * (pid *) (glob)
+
+# The objects in the packs of the latest fetch. Each fetch keeps its pack.
+  $ sent_objects () {
+  >   for idx in $1/.git/objects/pack/*.idx; do
+  >     if ! grep -q "^$idx\$" "$1.packs"; then git show-index < "$idx"; fi
+  >   done | grep -o -E '[0-9a-f]{40}' | sort -u
+  >   printf '%s\n' $1/.git/objects/pack/*.idx > "$1.packs"
+  > }
+  $ all_objects () {
+  >   git -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)'
+  > }
+# Hold the pinned commit in one ref and no other, as `repo` does.
+  $ pin () {
+  >   git -C "$1" update-ref refs/remotes/m/pin "$2" || return 1
+  >   git -C "$1" checkout -q -f --detach "$2" || return 1
+  > }
+  $ git clone -q --no-checkout --no-tags --depth=1 --branch pin1 "file://$ORIGIN" native
+  $ monolode clone repo mono -- --no-checkout --no-tags --depth=1 --branch pin1 2>/dev/null
+  $ for repo in native mono; do
+  >   git -C "$repo" config gc.auto 0
+  >   git -C "$repo" config maintenance.auto false
+  >   git -C "$repo" config fetch.unpackLimit 1
+  >   pin "$repo" "$PIN1"
+  >   git -C "$repo" branch -q -D pin1
+  >   git -C "$repo" update-ref -d refs/remotes/origin/pin1
+  >   git -C "$repo" for-each-ref --format="$repo: %(refname)"
+  >   touch "$repo.packs"
+  >   sent_objects "$repo" > /dev/null
+  > done
+  native: refs/remotes/m/pin
+  mono: refs/remotes/m/pin
+
+# Move the pin in the native and in the Mononoke checkout. The two must get the
+# same new objects, the same history and the same shallow boundary, and each
+# must have a complete checkout of the new pin.
+  $ move_pin () {
+  >   label="$1"
+  >   rev="$2"
+  >   shift 2
+  >   for repo in native mono; do
+  >     all_objects "$repo" > "$repo.before"
+  >     git -C "$repo" fetch -q --no-tags "$@" origin "$rev" 2>/dev/null || return 1
+  >     pin "$repo" "$rev" || return 1
+  >     sent_objects "$repo" > "$repo.sent"
+  >     all_objects "$repo" > "$repo.after"
+  >     diff -u "$repo.before" "$repo.after" | grep -o -E '^\+[0-9a-f]{40}' > "$repo.new"
+  >     git -C "$repo" fsck --strict > /dev/null 2>&1 || return 1
+  >     if git -C "$repo" status --porcelain | grep -q .; then return 1; fi
+  >     git -C "$repo" ls-tree -r HEAD > "$repo.tree"
+  >     git -C "$repo" rev-list --parents HEAD > "$repo.graph"
+  >     sort "$repo/.git/shallow" > "$repo.shallow"
+  >   done
+  >   git -C "$ORIGIN" ls-tree -r "$rev" > origin.tree
+  >   diff origin.tree mono.tree || return 1
+  >   diff native.new mono.new || return 1
+  >   diff native.graph mono.graph || return 1
+  >   diff native.shallow mono.shallow || return 1
+  >   echo "$label: $(wc -l < mono.new) new objects, Mononoke sent $(wc -l < mono.sent)"
+  > }
+
+# FIXME: in each case with one `have`, Mononoke sends all objects of the
+# boundary commit, also those that the checkout has from the old pin.
+
+# One shallow commit at the client: a changed, an added and a removed file.
+  $ move_pin "pin1 to pin2" "$PIN2" --depth=1
+  pin1 to pin2: 4 new objects, Mononoke sent 9
+
+# Two shallow commits at the client: a new directory, a mode change and a move.
+  $ move_pin "pin2 to pin3" "$PIN3" --depth=1
+  pin2 to pin3: 5 new objects, Mononoke sent 11
+
+# Depth two: the boundary commit is the parent of the new pin.
+  $ move_pin "pin3 to pin5" "$PIN5" --depth=2
+  pin3 to pin5: 6 new objects, Mononoke sent 14
+
+# The checkout now sends two `have` lines: the pin and its parent.
+  $ move_pin "pin5 to pin6" "$PIN6" --depth=1
+  pin5 to pin6: 3 new objects, Mononoke sent 11
+
+# The new pin has no common history with the old pin.
+  $ move_pin "pin6 to other" "$OTHER" --depth=1
+  pin6 to other: 3 new objects, Mononoke sent 4
