@@ -166,6 +166,21 @@ has been rewritten to the newer version `8abef7d37f3a`.  However, it is still vi
 because commit D did not get rebased.
 
 
+### Resolving conflicts
+
+If a rebase stops with merge conflicts, edit the conflicted files and then mark
+them resolved. To choose one side without opening a merge tool, pass a built-in
+tool to `sl resolve`. For example, this resolves `FILE` with the `other` side:
+
+```shell
+sl resolve --tool internal:other FILE
+```
+
+Use `sl resolve --list` to show unresolved files and `sl resolve --mark FILE`
+after resolving a file manually. When every conflict is resolved, continue the
+rebase with `sl rebase --continue`; use `sl rebase --abort` to cancel it and
+return to the state before the rebase.
+
 #### Other
 The rebase command can move multiple stacks and subtrees in a single invocation. The tree structure will be retained across the rebase. For example, one can use the `draft()` revset to rebase all of your local commits onto a newer base commit.
 
