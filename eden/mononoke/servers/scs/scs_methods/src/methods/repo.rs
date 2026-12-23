@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::str::FromStr;
 
 use anyhow::anyhow;
+use artillery_http_ext::LandOperation;
 use bookmarks::BookmarkKey;
 use chrono::DateTime;
 use chrono::FixedOffset;
@@ -49,6 +50,7 @@ use crate::from_request::FromRequest;
 use crate::from_request::check_range_and_convert;
 use crate::from_request::convert_pushvars;
 use crate::into_response::AsyncIntoResponseWith;
+use crate::methods::repo::land_stack::annotate_bookmark_failure;
 use crate::source_control_impl::SourceControlServiceImpl;
 use crate::specifiers::SpecifierExt;
 
@@ -460,7 +462,10 @@ impl SourceControlServiceImpl {
             pushvars.as_ref(),
             None,
         )
-        .await?;
+        .await
+        .inspect_err(|e| {
+            annotate_bookmark_failure(repo.ctx().fb, LandOperation::CreateBookmark, repo.name(), e);
+        })?;
         Ok(thrift::RepoCreateBookmarkResponse {
             ..Default::default()
         })
@@ -500,7 +505,10 @@ impl SourceControlServiceImpl {
             pushvars.as_ref(),
             None,
         )
-        .await?;
+        .await
+        .inspect_err(|e| {
+            annotate_bookmark_failure(repo.ctx().fb, LandOperation::MoveBookmark, repo.name(), e);
+        })?;
         Ok(thrift::RepoMoveBookmarkResponse {
             ..Default::default()
         })

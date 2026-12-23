@@ -148,6 +148,15 @@ fn annotate_land_failure(fb: FacebookInit, repo: &str, error: &scs_errors::ScsEr
     artillery_http_ext::annotate_land_failure(fb, repo, land_failure(error))
 }
 
+pub(super) fn annotate_bookmark_failure(
+    fb: FacebookInit,
+    operation: LandOperation,
+    repo: &str,
+    error: &MononokeError,
+) -> bool {
+    artillery_http_ext::annotate_land_failure(fb, repo, error.land_failure(operation))
+}
+
 /// A `MononokeError` is named by its variant, a request error by its kind.
 fn land_failure(error: &scs_errors::ScsError) -> LandFailure<'_> {
     match error {
@@ -665,6 +674,7 @@ mod tests {
             scs_errors::ScsError::mononoke(MononokeError::HookFailure(vec![rejection(
                 "limit_filesize",
             )]));
+        let bookmark_error = MononokeError::HookFailure(vec![rejection("limit_filesize")]);
         let annotate = |knob: bool| {
             with_just_knobs(
                 JustKnobsInMemory::new(hashmap! {
@@ -674,13 +684,19 @@ mod tests {
                     (
                         annotate_land_failure(fb, "repo", &repository_error),
                         annotate_land_failure(fb, "repo", &land_error),
+                        annotate_bookmark_failure(
+                            fb,
+                            LandOperation::MoveBookmark,
+                            "repo",
+                            &bookmark_error,
+                        ),
                     )
                 },
             )
         };
         assert_eq!(
             annotate(true),
-            (false, false),
+            (false, false, false),
             "an untraced request gets nothing"
         );
 
@@ -691,11 +707,15 @@ mod tests {
         let _trace = tracer::Tracer::new(fb, "mononoke_scm")
             .continue_managed_trace(&inbound)
             .expect("continuation bypasses sampling, so it must succeed");
-        assert_eq!(annotate(false), (false, false), "switch off writes nothing");
+        assert_eq!(
+            annotate(false),
+            (false, false, false),
+            "switch off writes nothing"
+        );
         assert_eq!(
             annotate(true),
-            (true, true),
-            "a traced request gets the failure, whatever the caller's custom-instrumentation flag"
+            (true, true, true),
+            "a traced land or bookmark write gets the failure, whatever the caller's custom-instrumentation flag"
         );
     }
 }
