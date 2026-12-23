@@ -22,6 +22,7 @@
   $ cd "$ORIGIN"
   $ git init -q -b main
   $ git config uploadpack.allowAnySHA1InWant true
+  $ git config uploadpack.allowFilter true
   $ printf 'content that never changes\n' > stable
   $ mkdir -p kept/deep
   $ printf 'kept\n' > kept/deep/file
@@ -182,3 +183,40 @@
   pin5 to pin6: 3 new objects, Mononoke sent 11
   $ move_pin "pin6 to other" "$OTHER" --depth=1
   pin6 to other: 3 new objects, Mononoke sent 3
+
+# A blobless client can drop its filter for one fetch without hydrating its
+# old pin. The request looks like a normal shallow fetch to the server; Git
+# can still lazily fetch omitted objects from the promisor remote.
+  $ cd "$TESTTMP"
+  $ git clone -q --no-checkout --no-tags --depth=1 --branch pin1 --filter=blob:none "file://$ORIGIN" partial-native
+  $ monolode clone repo partial-mono -- --no-checkout --no-tags --depth=1 --branch pin1 --filter=blob:none 2>/dev/null
+  $ STABLE=$(git -C "$ORIGIN" rev-parse "$PIN2:stable")
+  $ for repo in partial-native partial-mono; do
+  >   if GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "$STABLE" 2>/dev/null; then exit 1; fi
+  >   GIT_TRACE_PACKET="$TESTTMP/$repo.filtered" git -C "$repo" fetch -q --no-tags --depth=1 origin "$PIN2" 2>"$repo.stderr" || { cat "$repo.stderr"; exit 1; }
+  >   grep -q '> filter blob:none' "$repo.filtered" || exit 1
+  >   if GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "$STABLE" 2>/dev/null; then exit 1; fi
+  >   GIT_TRACE_PACKET="$TESTTMP/$repo.unfiltered" git -C "$repo" fetch -q --no-tags --depth=1 --no-filter origin "$PIN3" 2>"$repo.stderr" || { cat "$repo.stderr"; exit 1; }
+  >   test "$(grep -o -E '> have [0-9a-f]{40}' "$repo.unfiltered" | sort -u)" = "> have $PIN1" || exit 1
+  >   if grep -q '> filter ' "$repo.unfiltered"; then exit 1; fi
+  >   git -C "$repo" cat-file blob "$STABLE" 2>"$repo.stderr" || { cat "$repo.stderr"; exit 1; }
+  >   git -C "$repo" ls-tree -r FETCH_HEAD > "$repo.tree" || exit 1
+  >   git -C "$repo" rev-list --parents FETCH_HEAD > "$repo.graph" || exit 1
+  >   sort "$repo/.git/shallow" > "$repo.shallow" || exit 1
+  > done
+  content that never changes
+  content that never changes
+  $ diff partial-native.tree partial-mono.tree
+  $ diff partial-native.graph partial-mono.graph
+  $ diff partial-native.shallow partial-mono.shallow
+
+# The target is already shallow, but the clone still lacks an unchanged blob.
+# --refetch sends no haves and must not prune its already-known boundary.
+  $ KEPT=$(git -C "$ORIGIN" rev-parse "$PIN3:kept/deep/file")
+  $ if GIT_NO_LAZY_FETCH=1 git -C partial-mono cat-file -e "$KEPT" 2>/dev/null; then exit 1; fi
+  $ GIT_TRACE_PACKET="$TESTTMP/refetch.trace" git -C partial-mono fetch -q --no-tags --depth=1 --refetch --no-filter origin "$PIN3" 2>refetch.stderr || { cat refetch.stderr; exit 1; }
+  $ grep -q "> shallow $PIN3" refetch.trace
+  $ if grep -E -q '> (have|filter) ' refetch.trace; then exit 1; fi
+  $ git -C partial-mono rev-list --objects --missing=print FETCH_HEAD > refetch.objects
+  $ if grep -q '^[?]' refetch.objects; then grep '^[?]' refetch.objects; exit 1; fi
+  $ git -C partial-mono fsck --strict --no-dangling

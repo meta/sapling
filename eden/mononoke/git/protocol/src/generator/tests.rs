@@ -1367,23 +1367,19 @@ async fn boundary_pruning_absolute_depth_requires_one_shallow_have(fb: FacebookI
 }
 
 #[mononoke::fbinit_test]
-async fn boundary_pruning_absolute_depth_propagates_missing_client_commit(
+async fn boundary_pruning_absolute_depth_falls_back_when_client_commit_is_missing(
     fb: FacebookInit,
 ) -> Result<()> {
     let mut fetch = fetch_container(fb).await?;
     let missing = ObjectId::from_hex(b"3333333333333333333333333333333333333333")?;
-    let boundary = ObjectId::from_hex(b"5555555555555555555555555555555555555555")?;
+    let blob = store_boundary_blob(&fetch, b"stable").await?;
+    let tree = store_boundary_tree(&fetch, &[("100644", "stable", blob)]).await?;
+    let boundary = store_boundary_commit(&fetch, tree, "new pin").await?;
     set_boundary_commits(&mut fetch, &[boundary], &[missing]);
     let request = absolute_depth_request(&fetch, &[missing], boundary);
-    let error = absolute_depth_client_tree(&fetch, &request)
-        .await
-        .expect_err("missing client commit must fail");
-    assert!(
-        error
-            .to_string()
-            .contains("Error fetching client shallow commit")
-    );
-    Ok(())
+    fetch.boundary_client_tree = absolute_depth_client_tree(&fetch, &request).await?;
+    assert!(fetch.boundary_client_tree.is_none());
+    assert_boundary_count_and_stream(fetch, &[tree, blob]).await
 }
 
 #[mononoke::fbinit_test]
