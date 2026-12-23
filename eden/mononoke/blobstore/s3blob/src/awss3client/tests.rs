@@ -12,11 +12,6 @@ use std::sync::atomic::Ordering;
 use mononoke_macros::mononoke;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
-use tracing::Event;
-use tracing::Level;
-use tracing::Metadata;
-use tracing::Subscriber;
-use tracing::span;
 
 use super::*;
 
@@ -103,40 +98,6 @@ async fn wait_for_inner_calls(
     })
     .await?;
     Ok(())
-}
-
-/// Counts WARN events while it is the thread's default subscriber.
-#[derive(Clone, Default)]
-struct WarningCounter(Arc<AtomicUsize>);
-
-impl WarningCounter {
-    fn count(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl Subscriber for WarningCounter {
-    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _attributes: &span::Attributes<'_>) -> span::Id {
-        span::Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        if *event.metadata().level() == Level::WARN {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    fn enter(&self, _span: &span::Id) {}
-
-    fn exit(&self, _span: &span::Id) {}
 }
 
 #[mononoke::test]
@@ -266,19 +227,23 @@ async fn does_not_use_credentials_inside_expiry_margin() -> Result<()> {
 #[mononoke::test]
 async fn limits_failure_warnings_to_one_per_interval() -> Result<()> {
     tokio::time::pause();
-    let warnings = WarningCounter::default();
-    let _subscriber = tracing::subscriber::set_default(warnings.clone());
     let provider = CachingCredentialsProvider::new(
         FakeProvider::new(TimeDelta::hours(1)).failing_calls(&[0, 1, 2]),
     );
 
     assert!(provider.credentials().await.is_err());
+    assert_eq!(
+        provider.failure_warnings.load(Ordering::Relaxed),
+        1,
+        "the first failure should warn"
+    );
+
     tokio::time::advance(RETRY_AFTER_FAILURE).await;
     assert!(provider.credentials().await.is_err());
 
     assert_eq!(inner_calls(&provider), 2);
     assert_eq!(
-        warnings.count(),
+        provider.failure_warnings.load(Ordering::Relaxed),
         1,
         "a second failure within FAILURE_WARNING_INTERVAL should not warn again"
     );
@@ -288,7 +253,7 @@ async fn limits_failure_warnings_to_one_per_interval() -> Result<()> {
 
     assert_eq!(inner_calls(&provider), 3);
     assert_eq!(
-        warnings.count(),
+        provider.failure_warnings.load(Ordering::Relaxed),
         2,
         "a failure after FAILURE_WARNING_INTERVAL should warn again"
     );
