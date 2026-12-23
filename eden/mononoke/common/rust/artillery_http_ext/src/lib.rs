@@ -27,6 +27,8 @@ pub use facebook::ArtilleryTraceGuard;
 #[cfg(fbcode_build)]
 pub use facebook::LOG_TO_REQUEST_BLOCK;
 #[cfg(fbcode_build)]
+pub use facebook::PropagatedContext;
+#[cfg(fbcode_build)]
 pub use facebook::RequestBlockEnd;
 #[cfg(fbcode_build)]
 use facebook::annotate_request_block;
@@ -44,6 +46,8 @@ pub use facebook::tracing_layer;
 pub use oss::ArtilleryTraceGuard;
 #[cfg(not(fbcode_build))]
 pub use oss::LOG_TO_REQUEST_BLOCK;
+#[cfg(not(fbcode_build))]
+pub use oss::PropagatedContext;
 #[cfg(not(fbcode_build))]
 pub use oss::RequestBlockEnd;
 #[cfg(not(fbcode_build))]

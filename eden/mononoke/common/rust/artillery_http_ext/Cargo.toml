@@ -8,6 +8,7 @@ edition = "2024"
 license = "GPLv2+"
 
 [dependencies]
+cxx = { version = "1.0.194", optional = true }
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../justknobs_ext" }

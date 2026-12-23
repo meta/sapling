@@ -7,6 +7,7 @@
 
 use std::sync::OnceLock;
 
+use cxx::UniquePtr;
 use fbinit::FacebookInit;
 use permission_checker::MononokeIdentitySet;
 use trace_context::ObservabilityFlags;
@@ -16,12 +17,14 @@ use trace_objects::Block;
 use trace_objects::BlockProperties;
 use trace_objects::Properties;
 use trace_objects::Timestamp;
+use tracer::ArtilleryPropagatedContext;
 use tracer::IncomingRequestProperties;
 use tracer::ManagedTraceScopeGuard;
 use tracer::SampleValue;
 use tracer::TraceStartParams;
 use tracer::Tracer;
 use tracer::deserialize_artillery_propagated_context;
+use tracer::propagated_context_agent_id;
 use tracer::sample_key_from_name;
 use tracing::Subscriber;
 use tracing_artillery::ArtillerySubscriberBuilder;
@@ -136,24 +139,36 @@ impl Drop for RequestBlockEnd {
     }
 }
 
-/// Continue an inbound Artillery trace from the `propagated-artillery-trace-ids`
-/// HTTP header, if present. `caller_identities` are logged on the service block
-/// the continuation creates; pass `None` to log none. Returned guard MUST
-/// be held for the duration of the request.
+/// An inbound `ArtilleryPropagatedContext`, parsed once from the
+/// `propagated-artillery-trace-ids` HTTP header.
+pub struct PropagatedContext(UniquePtr<ArtilleryPropagatedContext>);
+
+impl PropagatedContext {
+    /// `None` if `bytes` are not a compact-Thrift `ArtilleryPropagatedContext`.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        deserialize_artillery_propagated_context(bytes).map(Self)
+    }
+
+    /// The agent id reported by the caller, not an authenticated identity.
+    pub fn self_reported_agent_id(&self) -> Option<&str> {
+        propagated_context_agent_id(&self.0)
+    }
+}
+
+/// Keep the returned guard for the duration of the request.
 pub fn continue_trace_from_context(
     fb: FacebookInit,
-    context_bytes: &[u8],
+    context: &PropagatedContext,
     caller_identities: Option<&MononokeIdentitySet>,
 ) -> Option<ArtilleryTraceGuard> {
-    let ctx = deserialize_artillery_propagated_context(context_bytes)?;
     let tracer = tracer(fb);
     let continuation = match caller_identities.filter(|ids| !ids.is_empty()) {
         Some(ids) => {
             let props =
                 IncomingRequestProperties::new().with_caller_identities(caller_identity_uris(ids));
-            tracer.continue_managed_trace_with_properties(&ctx, &props)
+            tracer.continue_managed_trace_with_properties(&context.0, &props)
         }
-        None => tracer.continue_managed_trace(&ctx),
+        None => tracer.continue_managed_trace(&context.0),
     };
     continuation
         .ok()

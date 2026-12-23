@@ -6,9 +6,29 @@ oncall("scm_server_infra")
 rust_library(
     name = "gotham_ext",
     srcs = glob(["src/**/*.rs"]),
+    autocargo = {
+        "cargo_toml_config": {
+            "extra_buck_dependencies": {
+                "dev-dependencies": [
+                    (None, "fbsource//third-party/rust:rusty-fork"),
+                    (None, "//thrift/lib/rust:fbthrift"),
+                ],
+            },
+        },
+    },
     test_deps = [
         "fbsource//third-party/rust:tokio",
-    ],
+    ]
+    + (
+        []
+        if rust_oss.is_oss_build()
+        else [
+            "fbsource//third-party/rust:rusty-fork",
+            "//artillery/artillery2/api/rust:tracer_test_utils",
+            "//contextprop/if:context_prop_thrift_structs-rust",
+            "//thrift/lib/rust:fbthrift",
+        ]
+    ),
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:async-compression",
@@ -64,8 +84,6 @@ rust_library(
         if rust_oss.is_oss_build()
         else [
             "//common/request/rust:request_data",
-            "//contextprop/if:context_prop_thrift_structs-rust",
-            "//thrift/lib/rust:fbthrift",
         ]
     ),
 )

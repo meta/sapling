@@ -1,3 +1,4 @@
+load("@fbcode_macros//build_defs/lib:rust_oss.bzl", "rust_oss")
 load("@fbsource//tools/build_defs:rust_library.bzl", "rust_library")
 
 oncall("scm_server_infra")
@@ -5,6 +6,11 @@ oncall("scm_server_infra")
 rust_library(
     name = "artillery_http_ext",
     srcs = glob(["src/**/*.rs"]),
+    autocargo = {
+        "cargo_toml_config": {
+            "dependencies_override": {"dependencies": {"cxx": {"optional": True}}},
+        }
+    },
     named_deps = {
         "service_tracing": "//artillery/artillery2/api/rust:service_tracing",
         "trace_context": "//artillery/artillery2/api/rust:trace_context",
@@ -23,5 +29,12 @@ rust_library(
         "//common/rust/shed/fbinit:fbinit",
         "//eden/mononoke/common/permission_checker:permission_checker",
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",
-    ],
+    ]
+    + (
+        []
+        if rust_oss.is_oss_build()
+        else [
+            "fbsource//third-party/rust:cxx",
+        ]
+    ),
 )

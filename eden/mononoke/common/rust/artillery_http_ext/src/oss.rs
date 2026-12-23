@@ -27,6 +27,18 @@ impl ArtilleryTraceGuard {
 
 pub struct RequestBlockEnd;
 
+pub struct PropagatedContext(());
+
+impl PropagatedContext {
+    pub fn parse(_bytes: &[u8]) -> Option<Self> {
+        None
+    }
+
+    pub fn self_reported_agent_id(&self) -> Option<&str> {
+        None
+    }
+}
+
 pub fn tracing_layer<S>(_fb: FacebookInit) -> Option<Box<dyn Layer<S> + Send + Sync + 'static>>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
@@ -36,7 +48,7 @@ where
 
 pub fn continue_trace_from_context(
     _fb: FacebookInit,
-    _context_bytes: &[u8],
+    _context: &PropagatedContext,
     _caller_identities: Option<&MononokeIdentitySet>,
 ) -> Option<ArtilleryTraceGuard> {
     None
@@ -69,11 +81,18 @@ mod tests {
 
     use super::*;
 
+    #[mononoke::test]
+    fn does_not_parse_a_propagated_context() {
+        // A compact-Thrift struct with no fields.
+        assert!(PropagatedContext::parse(&[0]).is_none());
+    }
+
     #[mononoke::fbinit_test]
     fn continues_nothing_even_with_caller_identities(fb: FacebookInit) {
         let identities =
             MononokeIdentitySet::from([MononokeIdentity::from_legacy_type_data("USER", "alice")]);
 
-        assert!(continue_trace_from_context(fb, b"any context", Some(&identities)).is_none());
+        let context = PropagatedContext(());
+        assert!(continue_trace_from_context(fb, &context, Some(&identities)).is_none());
     }
 }
