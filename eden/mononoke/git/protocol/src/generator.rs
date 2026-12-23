@@ -92,11 +92,15 @@ mod tag_tests;
 #[cfg(test)]
 mod tests;
 
-/// Prune only relative deepens of one existing shallow tip to one new boundary.
+/// Prune one new boundary against the tree of the client's only `have`, when that
+/// `have` is a shallow commit of the client: a relative deepen of its one shallow
+/// tip, or, when the JustKnob is on for the repo, a depth counted from the one
+/// wanted commit.
 /// External bases require both negotiated thin packs and a ref-capable writer.
 async fn boundary_client_tree(
     fetch_container: &FetchContainer,
     request: &FetchRequest,
+    repo_name: &str,
 ) -> Result<Option<GitTreeId>> {
     let ([have], [want]) = (request.bases.as_slice(), request.heads.as_slice()) else {
         return Ok(None);
@@ -104,18 +108,29 @@ async fn boundary_client_tree(
     let Some(shallow_info) = fetch_container.shallow_info.as_ref() else {
         return Ok(None);
     };
-    let ([client], [_boundary]) = (
-        shallow_info.client_shallow.as_slice(),
-        shallow_info.packfile_commits.boundary_commits.as_slice(),
-    ) else {
+    let [_boundary] = shallow_info.packfile_commits.boundary_commits.as_slice() else {
         return Ok(None);
     };
-    if have != want
-        || client.oid() != *have
+    let client_shallow = shallow_info.client_shallow.as_slice();
+    let have_is_client_shallow = match request.shallow_variant {
+        ShallowVariant::FromClientWithDepth(depth) => {
+            depth > 0 && have == want && matches!(client_shallow, [client] if client.oid() == *have)
+        }
+        ShallowVariant::FromServerWithDepth(_) => {
+            justknobs::eval(
+                "scm/mononoke:git_boundary_pruning_for_absolute_depth",
+                None,
+                Some(repo_name),
+            ) && client_shallow.iter().any(|client| client.oid() == *have)
+        }
+        ShallowVariant::None
+        | ShallowVariant::FromServerWithTime(_)
+        | ShallowVariant::FromServerExcludingRefs(_) => false,
+    };
+    if !have_is_client_shallow
         || fetch_container.filter.is_some()
         || !request.include_out_of_pack_deltas
         || request.delta_form != DeltaForm::RefAndOffset
-        || !matches!(request.shallow_variant, ShallowVariant::FromClientWithDepth(depth) if depth > 0)
     {
         return Ok(None);
     }
@@ -1117,7 +1132,12 @@ pub async fn fetch_response<'a>(
                 "Read".to_string(),
             );
     let fetch_container = FetchContainer {
-        boundary_client_tree: boundary_client_tree(&fetch_container, &request).await?,
+        boundary_client_tree: boundary_client_tree(
+            &fetch_container,
+            &request,
+            repo.repo_identity().name(),
+        )
+        .await?,
         ..fetch_container
     };
     progress_writer

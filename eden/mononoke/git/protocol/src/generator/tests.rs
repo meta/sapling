@@ -5,6 +5,7 @@
  * GNU General Public License version 2.
  */
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -47,6 +48,9 @@ use gix_object::Kind;
 use gix_pack::data::File as PackFile;
 use gix_pack::data::entry::Header as PackEntryHeader;
 use gix_pack::data::output::Entry as PackEntry;
+use justknobs::test_helpers::JustKnobsInMemory;
+use justknobs::test_helpers::KnobVal;
+use justknobs::test_helpers::with_just_knobs_async;
 use metaconfig_types::GitDeltaManifestVersion;
 use mononoke_macros::mononoke;
 use mononoke_types::BlobstoreBytes;
@@ -94,6 +98,8 @@ use crate::types::ShallowVariant;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 const CANCELLATION_TIMEOUT: Duration = Duration::from_secs(1);
 const RETAINED_BYTES: usize = 1024 * 1024;
+const REPO_NAME: &str = "repo";
+const ABSOLUTE_DEPTH_PRUNING_KNOB: &str = "scm/mononoke:git_boundary_pruning_for_absolute_depth";
 
 type Entries = Vec<Box<dyn GitDeltaManifestEntryOps + Send>>;
 
@@ -773,7 +779,7 @@ async fn boundary_client_tree(
     fetch: &FetchContainer,
     haves: &[ObjectId],
 ) -> Result<Option<GitTreeId>> {
-    select_boundary_client_tree(fetch, &boundary_request(fetch, haves)).await
+    select_boundary_client_tree(fetch, &boundary_request(fetch, haves), REPO_NAME).await
 }
 
 async fn assert_boundary_count_and_stream(
@@ -1002,7 +1008,7 @@ async fn boundary_pruning_other_request_shapes_do_not_read_client_tree(
         let mut request = boundary_request(&fetch, &[client]);
         request.shallow_variant = variant;
         assert!(
-            select_boundary_client_tree(&fetch, &request)
+            select_boundary_client_tree(&fetch, &request, REPO_NAME)
                 .await?
                 .is_none()
         );
@@ -1011,7 +1017,7 @@ async fn boundary_pruning_other_request_shapes_do_not_read_client_tree(
         let mut request = boundary_request(&fetch, &[client]);
         request.heads = heads;
         assert!(
-            select_boundary_client_tree(&fetch, &request)
+            select_boundary_client_tree(&fetch, &request, REPO_NAME)
                 .await?
                 .is_none()
         );
@@ -1025,7 +1031,7 @@ async fn boundary_pruning_other_request_shapes_do_not_read_client_tree(
         request.include_out_of_pack_deltas = thin_pack;
         request.delta_form = delta_form;
         assert!(
-            select_boundary_client_tree(&fetch, &request)
+            select_boundary_client_tree(&fetch, &request, REPO_NAME)
                 .await?
                 .is_none()
         );
@@ -1154,7 +1160,8 @@ async fn boundary_pruning_respects_writer_and_thin_pack_with_real_body_delta(
             let mut request = boundary_request(&fetch, &[client]);
             request.include_out_of_pack_deltas = thin_pack;
             request.delta_form = delta_form;
-            fetch.boundary_client_tree = select_boundary_client_tree(&fetch, &request).await?;
+            fetch.boundary_client_tree =
+                select_boundary_client_tree(&fetch, &request, REPO_NAME).await?;
             let pruned = thin_pack && delta_form == DeltaForm::RefAndOffset;
             assert_eq!(fetch.boundary_client_tree.is_some(), pruned);
             let (count, bases) =
@@ -1233,5 +1240,187 @@ async fn boundary_pruning_propagates_missing_client_commit(fb: FacebookInit) -> 
             .to_string()
             .contains("Error fetching client shallow commit")
     );
+    Ok(())
+}
+
+fn absolute_depth_request(
+    fetch: &FetchContainer,
+    haves: &[ObjectId],
+    want: ObjectId,
+) -> FetchRequest {
+    FetchRequest {
+        heads: vec![want],
+        shallow_variant: ShallowVariant::FromServerWithDepth(1),
+        ..boundary_request(fetch, haves)
+    }
+}
+
+/// The gate for `REPO_NAME`, with the JustKnob of the absolute-depth prune on for all repos.
+async fn absolute_depth_client_tree(
+    fetch: &FetchContainer,
+    request: &FetchRequest,
+) -> Result<Option<GitTreeId>> {
+    let knobs = JustKnobsInMemory::new(HashMap::from([(
+        ABSOLUTE_DEPTH_PRUNING_KNOB.to_owned(),
+        KnobVal::Bool(true),
+    )]));
+    with_just_knobs_async(
+        knobs,
+        Box::pin(select_boundary_client_tree(fetch, request, REPO_NAME)),
+    )
+    .await
+}
+
+#[mononoke::fbinit_test]
+async fn boundary_pruning_absolute_depth_skips_objects_of_shallow_have(
+    fb: FacebookInit,
+) -> Result<()> {
+    let mut fetch = fetch_container(fb).await?;
+    let stable = store_boundary_blob(&fetch, b"stable").await?;
+    let old = store_boundary_blob(&fetch, b"old").await?;
+    let new = store_boundary_blob(&fetch, b"new").await?;
+    let client_tree = store_boundary_tree(
+        &fetch,
+        &[("100644", "changed", old), ("100644", "stable", stable)],
+    )
+    .await?;
+    let boundary_tree = store_boundary_tree(
+        &fetch,
+        &[("100644", "changed", new), ("100644", "stable", stable)],
+    )
+    .await?;
+    let earlier = store_boundary_commit(&fetch, client_tree, "earlier pin").await?;
+    let client = store_boundary_commit(&fetch, client_tree, "current pin").await?;
+    let boundary = store_boundary_commit(&fetch, boundary_tree, "new pin").await?;
+    // A depth-one client keeps the shallow commits of its earlier fetches.
+    set_boundary_commits(&mut fetch, &[boundary], &[earlier, client]);
+    let request = absolute_depth_request(&fetch, &[client], boundary);
+    fetch.boundary_client_tree = absolute_depth_client_tree(&fetch, &request).await?;
+    assert_eq!(fetch.boundary_client_tree, Some(GitTreeId(client_tree)));
+    assert_boundary_count_and_stream(fetch, &[boundary_tree, new]).await
+}
+
+#[mononoke::fbinit_test]
+async fn boundary_pruning_absolute_depth_requires_one_shallow_have(fb: FacebookInit) -> Result<()> {
+    let mut fetch = fetch_container(fb).await?;
+    let client = ObjectId::from_hex(b"3333333333333333333333333333333333333333")?;
+    let other = ObjectId::from_hex(b"4444444444444444444444444444444444444444")?;
+    let boundary = ObjectId::from_hex(b"5555555555555555555555555555555555555555")?;
+    set_boundary_commits(&mut fetch, &[boundary], &[client]);
+    let reads = observe_reads(&mut fetch, None);
+    // `other` is not a shallow commit of the client; the server may not know it.
+    for haves in [vec![], vec![other], vec![client, other]] {
+        let request = absolute_depth_request(&fetch, &haves, boundary);
+        assert!(
+            absolute_depth_client_tree(&fetch, &request)
+                .await?
+                .is_none()
+        );
+    }
+    for heads in [vec![], vec![boundary, other]] {
+        let mut request = absolute_depth_request(&fetch, &[client], boundary);
+        request.heads = heads;
+        assert!(
+            absolute_depth_client_tree(&fetch, &request)
+                .await?
+                .is_none()
+        );
+    }
+    for (thin_pack, delta_form) in [
+        (false, DeltaForm::RefAndOffset),
+        (false, DeltaForm::OnlyOffset),
+        (true, DeltaForm::OnlyOffset),
+    ] {
+        let mut request = absolute_depth_request(&fetch, &[client], boundary);
+        request.include_out_of_pack_deltas = thin_pack;
+        request.delta_form = delta_form;
+        assert!(
+            absolute_depth_client_tree(&fetch, &request)
+                .await?
+                .is_none()
+        );
+    }
+    for (boundaries, shallow) in [
+        (vec![], vec![client]),
+        (vec![boundary, other], vec![client]),
+        (vec![boundary], vec![]),
+        (vec![boundary], vec![other]),
+    ] {
+        set_boundary_commits(&mut fetch, &boundaries, &shallow);
+        let request = absolute_depth_request(&fetch, &[client], boundary);
+        assert!(
+            absolute_depth_client_tree(&fetch, &request)
+                .await?
+                .is_none()
+        );
+    }
+    set_boundary_commits(&mut fetch, &[boundary], &[client]);
+    fetch.filter = filter(0, u64::MAX);
+    let request = absolute_depth_request(&fetch, &[client], boundary);
+    assert!(
+        absolute_depth_client_tree(&fetch, &request)
+            .await?
+            .is_none()
+    );
+    assert!(reads.lock().expect("read log lock").is_empty());
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn boundary_pruning_absolute_depth_propagates_missing_client_commit(
+    fb: FacebookInit,
+) -> Result<()> {
+    let mut fetch = fetch_container(fb).await?;
+    let missing = ObjectId::from_hex(b"3333333333333333333333333333333333333333")?;
+    let boundary = ObjectId::from_hex(b"5555555555555555555555555555555555555555")?;
+    set_boundary_commits(&mut fetch, &[boundary], &[missing]);
+    let request = absolute_depth_request(&fetch, &[missing], boundary);
+    let error = absolute_depth_client_tree(&fetch, &request)
+        .await
+        .expect_err("missing client commit must fail");
+    assert!(
+        error
+            .to_string()
+            .contains("Error fetching client shallow commit")
+    );
+    Ok(())
+}
+
+#[mononoke::fbinit_test]
+async fn boundary_pruning_absolute_depth_needs_knob_for_repo(fb: FacebookInit) -> Result<()> {
+    let mut fetch = fetch_container(fb).await?;
+    let blob = store_boundary_blob(&fetch, b"stable").await?;
+    let tree = store_boundary_tree(&fetch, &[("100644", "stable", blob)]).await?;
+    let client = store_boundary_commit(&fetch, tree, "current pin").await?;
+    let boundary = store_boundary_commit(&fetch, tree, "new pin").await?;
+    set_boundary_commits(&mut fetch, &[boundary], &[client]);
+    let request = absolute_depth_request(&fetch, &[client], boundary);
+    let reads = observe_reads(&mut fetch, None);
+    // The knob is off in the default test knobs: no prune, and no read of the `have`.
+    assert!(
+        select_boundary_client_tree(&fetch, &request, REPO_NAME)
+            .await?
+            .is_none()
+    );
+    assert!(reads.lock().expect("read log lock").is_empty());
+    // The repo name is the switch value of the knob.
+    let on_for_repo = JustKnobsInMemory::new(HashMap::new()).with_switch(
+        ABSOLUTE_DEPTH_PRUNING_KNOB,
+        REPO_NAME,
+        KnobVal::Bool(true),
+    );
+    let other_repo = with_just_knobs_async(
+        on_for_repo.clone(),
+        Box::pin(select_boundary_client_tree(&fetch, &request, "other")),
+    )
+    .await?;
+    assert!(other_repo.is_none());
+    assert!(reads.lock().expect("read log lock").is_empty());
+    let this_repo = with_just_knobs_async(
+        on_for_repo,
+        Box::pin(select_boundary_client_tree(&fetch, &request, REPO_NAME)),
+    )
+    .await?;
+    assert_eq!(this_repo, Some(GitTreeId(tree)));
     Ok(())
 }

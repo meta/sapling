@@ -9,7 +9,9 @@
 
 # A depth-one checkout that moves its pinned commit, as `repo sync` does for a
 # project with `clone-depth="1"`: `git fetch --depth=<n> origin <commit>` with
-# the old pin as the only `have` and as a `shallow` line.
+# the old pin as the only `have` and as a `shallow` line. The JustKnob
+# `scm/mononoke:git_boundary_pruning_for_absolute_depth` controls if Mononoke
+# leaves out the objects that the checkout has from the old pin.
 
   $ monolode init deployment
   created local deployment $TESTTMP/deployment (deployment deployment, binaries: env)
@@ -84,21 +86,25 @@
   >   git -C "$1" update-ref refs/remotes/m/pin "$2" || return 1
   >   git -C "$1" checkout -q -f --detach "$2" || return 1
   > }
-  $ git clone -q --no-checkout --no-tags --depth=1 --branch pin1 "file://$ORIGIN" native
-  $ monolode clone repo mono -- --no-checkout --no-tags --depth=1 --branch pin1 2>/dev/null
-  $ for repo in native mono; do
-  >   git -C "$repo" config gc.auto 0
-  >   git -C "$repo" config maintenance.auto false
-  >   git -C "$repo" config fetch.unpackLimit 1
-  >   pin "$repo" "$PIN1"
-  >   git -C "$repo" branch -q -D pin1
-  >   git -C "$repo" update-ref -d refs/remotes/origin/pin1
-  >   git -C "$repo" for-each-ref --format="$repo: %(refname)"
-  >   touch "$repo.packs"
-  >   sent_objects "$repo" > /dev/null
-  > done
-  native: refs/remotes/m/pin
-  mono: refs/remotes/m/pin
+# Make a native and a Mononoke checkout of pin1 in a new directory, and go there.
+  $ new_checkouts () {
+  >   cd "$TESTTMP" || return 1
+  >   mkdir "$1" || return 1
+  >   git clone -q --no-checkout --no-tags --depth=1 --branch pin1 "file://$ORIGIN" "$1/native" || return 1
+  >   monolode clone repo "$1/mono" -- --no-checkout --no-tags --depth=1 --branch pin1 2>/dev/null || return 1
+  >   cd "$1" || return 1
+  >   for repo in native mono; do
+  >     git -C "$repo" config gc.auto 0
+  >     git -C "$repo" config maintenance.auto false
+  >     git -C "$repo" config fetch.unpackLimit 1
+  >     pin "$repo" "$PIN1"
+  >     git -C "$repo" branch -q -D pin1
+  >     git -C "$repo" update-ref -d refs/remotes/origin/pin1
+  >     git -C "$repo" for-each-ref --format="$repo: %(refname)"
+  >     touch "$repo.packs"
+  >     sent_objects "$repo" > /dev/null
+  >   done
+  > }
 
 # Move the pin in the native and in the Mononoke checkout. The two must get the
 # same new objects, the same history and the same shallow boundary, and each
@@ -128,8 +134,12 @@
   >   echo "$label: $(wc -l < mono.new) new objects, Mononoke sent $(wc -l < mono.sent)"
   > }
 
-# FIXME: in each case with one `have`, Mononoke sends all objects of the
-# boundary commit, also those that the checkout has from the old pin.
+# The JustKnob is off, which is the default. In each case with one `have`,
+# Mononoke sends all objects of the boundary commit, also those that the
+# checkout has from the old pin.
+  $ new_checkouts knob-off
+  native: refs/remotes/m/pin
+  mono: refs/remotes/m/pin
 
 # One shallow commit at the client: a changed, an added and a removed file.
   $ move_pin "pin1 to pin2" "$PIN2" --depth=1
@@ -150,3 +160,25 @@
 # The new pin has no common history with the old pin.
   $ move_pin "pin6 to other" "$OTHER" --depth=1
   pin6 to other: 3 new objects, Mononoke sent 4
+
+# With the JustKnob on, Mononoke sends only the new objects in each case with
+# one `have`.
+  $ cd "$TESTTMP"
+  $ monolode knobs set scm/mononoke:git_boundary_pruning_for_absolute_depth true --wait
+  set scm/mononoke:git_boundary_pruning_for_absolute_depth (bools)
+  git: reloaded knobs
+  $ new_checkouts knob-on
+  native: refs/remotes/m/pin
+  mono: refs/remotes/m/pin
+  $ move_pin "pin1 to pin2" "$PIN2" --depth=1
+  pin1 to pin2: 4 new objects, Mononoke sent 4
+# Mononoke compares the two trees by path, so it sends the moved blob again.
+  $ move_pin "pin2 to pin3" "$PIN3" --depth=1
+  pin2 to pin3: 5 new objects, Mononoke sent 6
+  $ move_pin "pin3 to pin5" "$PIN5" --depth=2
+  pin3 to pin5: 6 new objects, Mononoke sent 6
+# Two `have` lines: Mononoke sends the full snapshot of the new pin.
+  $ move_pin "pin5 to pin6" "$PIN6" --depth=1
+  pin5 to pin6: 3 new objects, Mononoke sent 11
+  $ move_pin "pin6 to other" "$OTHER" --depth=1
+  pin6 to other: 3 new objects, Mononoke sent 3
