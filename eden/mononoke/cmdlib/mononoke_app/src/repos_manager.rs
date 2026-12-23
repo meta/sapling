@@ -80,7 +80,6 @@ use stats::prelude::*;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
-use tokio_util::task::AbortOnDropHandle;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
@@ -446,10 +445,8 @@ impl<Repo> MononokeReposManager<Repo> {
             Arc::downgrade(&repos),
         ));
         // Bounded by `REPOS_MANAGER_CONCURRENCY` rather than by the knob, so a
-        // knob set below it does not slow every restart. No collection: its
-        // builds are added only once they all succeed, so a build ending with
-        // its repo absent must keep the subscription it took.
-        let startup_loader = loader(BuildOrigin::Startup, None, Weak::new());
+        // knob set below it does not slow every restart.
+        let startup_loader = Arc::new(loader(BuildOrigin::Startup, None, Arc::downgrade(&repos)));
         let repo_names_in_tier = Arc::new(ArcSwap::from_pointee(match configs.manifest() {
             Some(manifest) => repo_names_from_manifest(&manifest),
             // Static configs, which never change.
@@ -478,7 +475,7 @@ impl<Repo> MononokeReposManager<Repo> {
             reconcile_loop_handle: None,
             config_reload: None,
         };
-        mgr.populate_repos(repo_names, &startup_loader).await?;
+        mgr.populate_repos(repo_names, startup_loader).await?;
         let update_receiver = Arc::new(MononokeConfigUpdateReceiver::new(
             repo_names_in_tier,
             Arc::downgrade(&mgr.configs),
@@ -718,7 +715,7 @@ impl<Repo> MononokeReposManager<Repo> {
     async fn populate_repos<Names>(
         &self,
         repo_names: Names,
-        startup_loader: &dyn RepoLoader<Repo>,
+        startup_loader: Arc<dyn RepoLoader<Repo>>,
     ) -> Result<()>
     where
         Names: IntoIterator<Item = String>,
@@ -728,27 +725,25 @@ impl<Repo> MononokeReposManager<Repo> {
             .into_iter()
             .unique()
             .partition(|repo_name| self.manifest_lazy_loading(repo_name) == Some(true));
-        self.repos
-            .populate(build_startup_repos(&self.configs, eager_names, startup_loader).await?);
-        // `populate` replaces the collection, so lazy repos join after it.
         for repo_name in &lazy_names {
             self.add_lazy_repo(repo_name)?;
         }
-        Ok(())
+        build_startup_repos(&self.repos, &self.configs, eager_names, startup_loader).await
     }
 }
 
-/// Builds the repos a manager starts with, with `loader`. Resolves every config
-/// first, so one that does not resolve fails the startup before any build, then
-/// builds `REPOS_MANAGER_CONCURRENCY` at a time. A build that fails stops the
-/// builds still running.
+/// Adds the repos a manager starts with to `repos` and builds them through
+/// their slots with `loader`. Resolves every config first, so one that does not
+/// resolve fails the startup before any build, then builds
+/// `REPOS_MANAGER_CONCURRENCY` at a time.
 async fn build_startup_repos<Repo>(
+    repos: &MononokeRepos<Repo>,
     configs: &MononokeConfigs,
     repo_names: impl IntoIterator<Item = String>,
-    loader: &dyn RepoLoader<Repo>,
-) -> Result<Vec<(i32, String, Repo)>>
+    loader: Arc<dyn RepoLoader<Repo>>,
+) -> Result<()>
 where
-    Repo: Send + 'static,
+    Repo: Send + Sync + 'static,
 {
     let repo_ids = repo_names
         .into_iter()
@@ -760,16 +755,17 @@ where
         })
         .collect::<Result<Vec<_>>>()?;
     let total = repo_ids.len();
-    let completed = Arc::new(AtomicUsize::new(0));
+    let completed = AtomicUsize::new(0);
     stream::iter(repo_ids)
         .map(|(repo_id, repo_name)| {
-            let build = loader.load(repo_name.clone());
-            let completed = completed.clone();
-            AbortOnDropHandle::new(mononoke::spawn_task(async move {
+            let loader = loader.clone();
+            let completed = &completed;
+            async move {
                 #[cfg(fbcode_build)]
                 let start = Instant::now();
                 info!("Initializing repo: {}", &repo_name);
-                let repo = build
+                repos
+                    .add_eager_repo(&repo_name, repo_id, loader)
                     .await
                     .with_context(|| format!("Failed to initialize repo '{repo_name}'"))?;
                 let n = completed.fetch_add(1, Ordering::Relaxed) + 1;
@@ -783,11 +779,10 @@ where
                     ..Default::default()
                 });
 
-                anyhow::Ok((repo_id, repo_name, repo))
-            }))
+                anyhow::Ok(())
+            }
         })
         .buffer_unordered(REPOS_MANAGER_CONCURRENCY)
-        .map(|r| anyhow::Ok(r??))
         .try_collect()
         .await
 }

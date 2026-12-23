@@ -66,7 +66,6 @@ use repos::RawRedactionConfig;
 use repos::RawStorageConfig;
 use repos::TierManifest;
 use repos::TierRepoEntry;
-use scopeguard::ScopeGuard;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 
@@ -2558,12 +2557,11 @@ async fn test_a_failed_add_repo(fb: FacebookInit) -> Result<()> {
 }
 
 /// Fails `a`'s build at once, and holds `b`'s until released, telling the test
-/// whether it finished or was dropped unfinished.
+/// when it finished.
 #[derive(Default)]
 struct StartupLoader {
     release: Arc<Notify>,
     finished: Arc<Notify>,
-    dropped: Arc<Notify>,
 }
 
 impl RepoLoader<i32> for StartupLoader {
@@ -2571,12 +2569,9 @@ impl RepoLoader<i32> for StartupLoader {
         if repo_name == "a" {
             return async { anyhow::bail!("Repo a does not build") }.boxed();
         }
-        let dropped = self.dropped.clone();
-        let unfinished = scopeguard::guard((), move |()| dropped.notify_one());
         let (release, finished) = (self.release.clone(), self.finished.clone());
         async move {
             release.notified().await;
-            ScopeGuard::into_inner(unfinished);
             finished.notify_one();
             Ok(2)
         }
@@ -2584,23 +2579,50 @@ impl RepoLoader<i32> for StartupLoader {
     }
 }
 
+// The manager starts with two repos.
+#[mononoke::test]
+async fn test_a_startup() -> Result<()> {
+    let (repos, loader, configs, _store) =
+        on_demand_fixture(&["a", "b"], &[("a", true), ("b", true)]);
+
+    let names = ["a".to_string(), "b".to_string()];
+    build_startup_repos(&repos, &configs, names, loader.clone()).await?;
+    assert_eq!(
+        loader.loads.load(Ordering::SeqCst),
+        2,
+        "each repo builds once"
+    );
+    assert!(repos.get_by_name("a").is_some() && repos.get_by_name("b").is_some());
+    assert!(
+        !repos.unload_if_idle(
+            "a",
+            Duration::ZERO,
+            Instant::now() + Duration::from_secs(3600)
+        ),
+        "a startup repo is eager, so it stays built however long it is idle"
+    );
+    Ok(())
+}
+
 // One repo fails to build as the manager starts, while another still builds.
 #[mononoke::test]
 async fn test_a_failed_startup() {
-    let (_repos, _loader, configs, _store) =
+    let (repos, _loader, configs, _store) =
         on_demand_fixture(&["a", "b"], &[("a", true), ("b", true)]);
     let loader = StartupLoader::default();
+    let (release, finished) = (loader.release.clone(), loader.finished.clone());
 
     let names = ["a".to_string(), "b".to_string()];
-    let Err(err) = build_startup_repos(&configs, names, &loader).await else {
+    let Err(err) = build_startup_repos(&repos, &configs, names, Arc::new(loader)).await else {
         panic!("a startup with a repo that does not build fails");
     };
     assert!(
         format!("{err:#}").contains("Failed to initialize repo 'a'"),
         "{err:#}"
     );
-    // The failed startup stops the other build.
-    loader.dropped.notified().await;
+    // Like any slot's build, the other build outlives the startup.
+    release.notify_one();
+    bounded(finished.notified()).await;
 }
 
 #[cfg(fbcode_build)]
