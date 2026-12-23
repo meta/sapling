@@ -26,12 +26,22 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod primitive;
 pub mod protocol;
 pub mod small_map;
 pub mod value;
 
 use thiserror::Error;
 
+pub use crate::primitive::BinaryPatch;
+pub use crate::primitive::BoolPatch;
+pub use crate::primitive::BytePatch;
+pub use crate::primitive::DoublePatch;
+pub use crate::primitive::FloatPatch;
+pub use crate::primitive::I16Patch;
+pub use crate::primitive::I32Patch;
+pub use crate::primitive::I64Patch;
+pub use crate::primitive::StringPatch;
 pub use crate::protocol::CompactPatchOutput;
 pub use crate::protocol::CompactReader;
 pub use crate::protocol::CompactWriter;
