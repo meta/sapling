@@ -1,0 +1,140 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@fbcode_macros//build_defs:cpp_binary.bzl", "cpp_binary")
+load("@fbcode_macros//build_defs:thrift_library.bzl", "thrift_library")
+load("@fbsource//tools/build_defs:fbsource_utils.bzl", "is_fbcode")
+load("@fbsource//tools/build_defs:rust_binary.bzl", "rust_binary")
+load("@fbsource//xplat/thrift:defs.bzl", "thrift_rust_unittest")
+
+oncall("rust_thrift")
+
+thrift_library(
+    name = "safe_patch_included",
+    gen_patch_rust_api = True,
+    languages = [
+        "cpp2",
+        "rust",
+    ],
+    no_plugin_deps = [
+        "//thrift/annotation:rust",
+        "//thrift/lib/thrift:patch",
+    ],
+    rust_allow_oss_build = False,
+    rust_autocargo = {"ignore_rule": True},
+    thrift_srcs = {"SafePatchIncluded.thrift": []},
+)
+
+thrift_library(
+    name = "safe_patch_root",
+    gen_patch_rust_api = True,
+    languages = [
+        "cpp2",
+        "rust",
+    ],
+    no_plugin_deps = [
+        "//thrift/annotation:cpp",
+        "//thrift/annotation:rust",
+        "//thrift/annotation:thrift",
+        "//thrift/lib/thrift:patch",
+    ],
+    rust_allow_oss_build = False,
+    rust_autocargo = {"ignore_rule": True},
+    thrift_srcs = {"SafePatchRoot.thrift": []},
+    deps = [
+        ":safe_patch_included",
+    ],
+)
+
+thrift_library(
+    name = "safe_patch_multi",
+    gen_patch_rust_api = True,
+    languages = ["rust"],
+    rust_allow_oss_build = False,
+    rust_autocargo = {"ignore_rule": True},
+    thrift_srcs = {
+        "SafePatchMultiA.thrift": [],
+        "SafePatchMultiB.thrift": [],
+    },
+)
+
+# buildifier: disable=no-effect
+cpp_binary(
+    name = "cpp_interop_oracle",
+    srcs = ["cpp_interop_oracle.cpp"],
+    deps = [
+        "fbsource//xplat/folly:file_util",
+        "fbsource//xplat/folly/io:iobuf",
+        "fbsource//xplat/folly/lang:hint",
+        ":gen_safe_patch_safe_patch_root-cpp2-types",
+        ":safe_patch_root-cpp2-types",
+        "//thrift/lib/cpp:thrift-core",
+        "//thrift/lib/cpp2:field_ref",
+        "//thrift/lib/cpp2:thrift-core",
+        "//thrift/lib/cpp2/patch:dynamic_patch",
+        "//thrift/lib/cpp2/protocol:object",
+        "//thrift/lib/cpp2/protocol:protocol",
+        "//thrift/lib/cpp2/type:any",
+        "//thrift/lib/cpp2/type:protocol",
+        "//thrift/lib/cpp2/type:tag",
+        "//thrift/lib/cpp2/type:type",
+        "//thrift/lib/thrift:any-cpp2-types",
+        "//thrift/lib/thrift:any-rep-cpp2-types",
+        "//thrift/lib/thrift:patch-cpp2-types",
+        "//thrift/lib/thrift:protocol-cpp2-types",
+        "//thrift/lib/thrift:protocol_detail-cpp2-types",
+        "//thrift/lib/thrift:standard-cpp2-types",
+        "//thrift/lib/thrift:type-cpp2-types",
+    ],
+) if is_fbcode() else None
+
+# buildifier: disable=no-effect
+rust_binary(
+    name = "safe_patch_bench",
+    srcs = ["safe_patch_bench.rs"],
+    allow_oss_build = False,
+    autocargo = {"ignore_rule": True},
+    crate_root = "safe_patch_bench.rs",
+    deps = [
+        ":safe_patch_included-rust",
+        ":safe_patch_root-rust",
+        ":safe_patch_root-rust_patch",
+        "//thrift/lib/rust:fbthrift",
+        "//thrift/lib/rust/patch:fbthrift_patch",
+    ],
+) if is_fbcode() else None
+
+thrift_rust_unittest(
+    name = "rust_safe_patch_e2e_test",
+    srcs = ["rust_safe_patch_e2e_test.rs"],
+    allow_oss_build = False,
+    autocargo = {"ignore_rule": True},
+    crate_root = "rust_safe_patch_e2e_test.rs",
+    named_deps = {
+        "thrift_any": "//thrift/lib/thrift:any-rust",
+    },
+    run_env = {
+        "CPP_INTEROP_ORACLE": "$(location :cpp_interop_oracle)",
+    },
+    deps = [
+        ":safe_patch_included-rust",
+        ":safe_patch_multi-rust",
+        ":safe_patch_multi-rust_patch",
+        ":safe_patch_root-rust",
+        ":safe_patch_root-rust_patch",
+        "//thrift/lib/rust:fbthrift",
+        "//thrift/lib/rust/patch:fbthrift_patch",
+        "//thrift/lib/rust/patch/fbthrift:fbthrift_safe_patch",
+    ],
+)
