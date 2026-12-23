@@ -18,7 +18,7 @@
 //!
 //! Implements the canonical Thrift `PatchOp` wire format (`xplat/thrift/lib/thrift/patch_op.thrift`),
 //! SafePatch v1/v2 version negotiation (`MAX_SAFE_PATCH_VERSION = 2`), strict envelope validation,
-//! associative patch composition (`merge`), schema-less dynamic patching, and direct serialized
+//! associative patch composition (`merge`), schema-less [`DynamicPatch`], and direct serialized
 //! Compact/Binary application that preserves unknown fields verbatim — with zero `unsafe` code
 //! and zero C++ dependencies.
 
@@ -26,13 +26,29 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod any_patch;
+pub mod container;
+pub mod dynamic;
 pub mod primitive;
 pub mod protocol;
 pub mod small_map;
+pub mod structured;
 pub mod value;
+
+#[cfg(test)]
+mod integration_tests;
 
 use thiserror::Error;
 
+pub use crate::any_patch::AnyPatch;
+pub use crate::any_patch::SafePatchAny;
+pub use crate::any_patch::SafePatchEnvelope;
+pub use crate::any_patch::from_safe_patch_uri;
+pub use crate::any_patch::to_safe_patch_uri;
+pub use crate::container::ListPatch;
+pub use crate::container::MapPatch;
+pub use crate::container::SetPatch;
+pub use crate::dynamic::DynamicPatch;
 pub use crate::primitive::BinaryPatch;
 pub use crate::primitive::BoolPatch;
 pub use crate::primitive::BytePatch;
@@ -48,6 +64,8 @@ pub use crate::protocol::CompactWriter;
 pub use crate::protocol::Protocol;
 pub use crate::small_map::SmallFieldMap;
 pub use crate::small_map::SmallFieldSet;
+pub use crate::structured::StructPatch;
+pub use crate::structured::UnionPatch;
 pub use crate::value::OrderedF32;
 pub use crate::value::OrderedF64;
 pub use crate::value::ProtocolList;

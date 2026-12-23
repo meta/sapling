@@ -600,6 +600,47 @@ impl<'a> CompactReader<'a> {
     }
 }
 
+/// Bitset tracking seen ensured fields without heap allocation for up to 64 ensured fields.
+struct SeenEnsured {
+    bits: u64,
+    overflow: Vec<bool>,
+}
+
+impl SeenEnsured {
+    #[inline]
+    fn new(len: usize) -> Self {
+        if len <= 64 {
+            Self {
+                bits: 0,
+                overflow: Vec::new(),
+            }
+        } else {
+            Self {
+                bits: 0,
+                overflow: vec![false; len],
+            }
+        }
+    }
+
+    #[inline]
+    fn mark(&mut self, idx: usize) {
+        if self.overflow.is_empty() {
+            self.bits |= 1_u64 << idx;
+        } else if let Some(slot) = self.overflow.get_mut(idx) {
+            *slot = true;
+        }
+    }
+
+    #[inline]
+    fn is_marked(&self, idx: usize) -> bool {
+        if self.overflow.is_empty() {
+            (self.bits & (1_u64 << idx)) != 0
+        } else {
+            self.overflow.get(idx).copied().unwrap_or(false)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cursor
 // ---------------------------------------------------------------------------
@@ -1417,6 +1458,168 @@ fn compact_struct_has_field(bytes: &[u8], target_id: i16) -> Result<bool, PatchE
         if !matches!(ctype, CT_BOOL_TRUE | CT_BOOL_FALSE) {
             let ttype = compact_to_ttype(ctype)?;
             skip_compact_value(&mut cursor, ttype, 1)?;
+        }
+    }
+}
+
+/// Applies a structured patch directly to Compact-encoded struct bytes by copying
+/// untouched fields (including large unknown fields) as raw slices without decoding them.
+#[expect(clippy::too_many_arguments, reason = "streaming struct patch context")]
+pub(crate) fn apply_compact_struct_streaming(
+    bytes: &[u8],
+    is_union: bool,
+    assign: Option<&ProtocolObject>,
+    clear: bool,
+    remove: &crate::SmallFieldSet,
+    ensure: &crate::SmallFieldMap<ProtocolValue>,
+    patch_prior: &crate::SmallFieldMap<crate::DynamicPatch>,
+    patch_after: &crate::SmallFieldMap<crate::DynamicPatch>,
+) -> Result<Vec<u8>, PatchError> {
+    let mut cursor = Cursor::new(bytes);
+
+    if let Some(assigned) = assign {
+        skip_compact_object(&mut cursor, 0)?;
+        if !cursor.is_at_end() {
+            return Err(PatchError::TrailingData {
+                remaining: cursor.remaining(),
+            });
+        }
+        return Ok(encode_compact_object(assigned));
+    }
+
+    if clear {
+        skip_compact_object(&mut cursor, 0)?;
+        if !cursor.is_at_end() {
+            return Err(PatchError::TrailingData {
+                remaining: cursor.remaining(),
+            });
+        }
+        let mut out_obj = ProtocolObject::new();
+        for (id, default_val) in ensure.iter() {
+            let mut val = default_val.clone();
+            if let Some(sub) = patch_after.get(id) {
+                sub.apply(&mut val)?;
+            }
+            out_obj.insert(id, val);
+        }
+        return Ok(encode_compact_object(&out_obj));
+    }
+
+    let mut out = Vec::with_capacity(bytes.len() + 32);
+    let mut in_last_id: i16 = 0;
+    let mut out_last_id: i16 = 0;
+    let mut seen_ensured = SeenEnsured::new(ensure.len());
+    let union_switch_to = if is_union
+        && let Some(uid) = ensure.first_key()
+        && (remove.contains(uid) || !compact_struct_has_field(bytes, uid)?)
+    {
+        Some(uid)
+    } else {
+        None
+    };
+
+    loop {
+        let header = cursor.read_u8()?;
+        if header == CT_STOP {
+            break;
+        }
+        let ctype = header & 0x0f;
+        if ctype == CT_STOP {
+            return Err(err_invalid_wire_type(0));
+        }
+        let delta = (header >> 4) & 0x0f;
+        let field_id = if delta == 0 {
+            cursor.read_zigzag_i16()?
+        } else {
+            in_last_id.checked_add(i16::from(delta)).ok_or_else(|| {
+                PatchError::MalformedWireData {
+                    detail: "compact field id delta overflow".to_owned(),
+                }
+            })?
+        };
+        in_last_id = field_id;
+
+        let switching_union_arm = union_switch_to.is_some_and(|uid| uid != field_id);
+        let removed = remove.contains(field_id) || switching_union_arm;
+        let prior_patch = patch_prior.get(field_id);
+        let after_patch = patch_after.get(field_id);
+        if !removed && !ensure.is_empty() {
+            for (idx, (eid, _)) in ensure.iter().enumerate() {
+                if eid == field_id {
+                    seen_ensured.mark(idx);
+                    break;
+                }
+            }
+        }
+
+        if removed {
+            if !matches!(ctype, CT_BOOL_TRUE | CT_BOOL_FALSE) {
+                let ttype = compact_to_ttype(ctype)?;
+                skip_compact_value(&mut cursor, ttype, 1)?;
+            }
+            continue;
+        }
+
+        if prior_patch.is_none() && after_patch.is_none() {
+            // Fast zero-copy raw slice forward!
+            if matches!(ctype, CT_BOOL_TRUE | CT_BOOL_FALSE) {
+                write_compact_field_header(&mut out_last_id, field_id, ctype, &mut out);
+            } else {
+                let ttype = compact_to_ttype(ctype)?;
+                let val_start = cursor.pos;
+                skip_compact_value(&mut cursor, ttype, 1)?;
+                let raw_slice = &bytes[val_start..cursor.pos];
+                write_compact_field_header(&mut out_last_id, field_id, ctype, &mut out);
+                out.extend_from_slice(raw_slice);
+            }
+            continue;
+        }
+
+        let mut val = match ctype {
+            CT_BOOL_TRUE => ProtocolValue::Bool(true),
+            CT_BOOL_FALSE => ProtocolValue::Bool(false),
+            other => {
+                let ttype = compact_to_ttype(other)?;
+                read_compact_value(&mut cursor, ttype, 1)?
+            }
+        };
+        if let Some(sub) = prior_patch {
+            sub.apply(&mut val)?;
+        }
+        if let Some(sub) = after_patch {
+            sub.apply(&mut val)?;
+        }
+        write_compact_field(&mut out_last_id, field_id, &val, &mut out);
+    }
+
+    if !cursor.is_at_end() {
+        return Err(PatchError::TrailingData {
+            remaining: cursor.remaining(),
+        });
+    }
+
+    for (idx, (id, default_val)) in ensure.iter().enumerate() {
+        if !seen_ensured.is_marked(idx) {
+            let mut val = default_val.clone();
+            if let Some(sub) = patch_after.get(id) {
+                sub.apply(&mut val)?;
+            }
+            write_compact_field(&mut out_last_id, id, &val, &mut out);
+        }
+    }
+    out.push(CT_STOP);
+    Ok(out)
+}
+
+fn write_compact_field(last_id: &mut i16, field_id: i16, val: &ProtocolValue, out: &mut Vec<u8>) {
+    match val {
+        ProtocolValue::Bool(b) => {
+            let ctype = if *b { CT_BOOL_TRUE } else { CT_BOOL_FALSE };
+            write_compact_field_header(last_id, field_id, ctype, out);
+        }
+        other => {
+            write_compact_field_header(last_id, field_id, ttype_to_compact(other.ttype()), out);
+            write_compact_value(other, out);
         }
     }
 }
