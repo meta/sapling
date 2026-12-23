@@ -13,7 +13,6 @@
     "scm/mononoke:diff_service_thriftcache_nocache_for_path_acls": true,
     "scm/artillery:attach_http_caller_identities": false,
     "scm/artillery:handle_http_requests_with_rctx": true,
-    "scm/artillery:root_scs_traces": false,
     "scm/artillery:log_land_trace_id": false,
     "scm/artillery:log_landed_commit_hash": false,
     "scm/artillery:request_block_covers_response": false,

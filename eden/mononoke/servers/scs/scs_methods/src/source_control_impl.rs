@@ -1048,11 +1048,9 @@ const ROOT_OPERATION_NAME: &str = "scs_method_root";
 /// transport it arrived on.
 const LAND_ENDPOINT_LABEL: &str = "land_stack";
 
-/// Bookmark moves get their own label rather than sharing SLAPI's
-/// `set_bookmark`, which the policy rates as a land. 93% of `repo_move_bookmark`
-/// arrives from `client_entry_point = scs` — service-to-service automation
-/// rather than user lands — at 6.4/s, which at the 1:1 land rate would take half
-/// the policy's whole trace budget.
+/// Bookmark creates, moves and deletes get their own label rather than sharing SLAPI's
+/// `set_bookmark`, so the `mononoke_scm` policy selects a branch separate
+/// from lands.
 const BOOKMARK_ENDPOINT_LABEL: &str = "bookmark_move";
 
 const OTHER_ENDPOINT_LABEL: &str = "other";
@@ -1065,13 +1063,6 @@ fn root_trace_endpoint(method: &str) -> &'static str {
         }
         _ => OTHER_ENDPOINT_LABEL,
     }
-}
-
-fn tw_job_name() -> Option<&'static str> {
-    static TW_JOB_NAME: OnceLock<Option<String>> = OnceLock::new();
-    TW_JOB_NAME
-        .get_or_init(|| std::env::var("TW_JOB_NAME").ok())
-        .as_deref()
 }
 
 /// Name the request on Mononoke's own service block.
@@ -1102,9 +1093,6 @@ fn annotate_method_block(
 /// caller. Whether a root is actually sampled is the `mononoke_scm` policy's
 /// decision, so `None` here is the normal case rather than a failure.
 fn maybe_root_trace(fb: FacebookInit, method: &str) -> Option<ArtilleryTraceGuard> {
-    if !justknobs::eval("scm/artillery:root_scs_traces", None, tw_job_name()) {
-        return None;
-    }
     if current_trace_id().is_some() {
         return None;
     }
@@ -2182,53 +2170,32 @@ mod tests {
         }
     }
 
-    /// The `mononoke_scm` Luna expression selects its 1:1 land branch by
-    /// matching these labels against the prefixes `land` and `set_bookmark`, and
-    /// its 1:100 branch against `bookmark_move`. A label that drifts off those
-    /// prefixes either demotes lands to the thin catch-all rate or promotes SCS
-    /// bookmark automation to the land rate, so they are asserted here rather
-    /// than left to the policy.
+    /// The `mononoke_scm` policy selects branches by matching these labels
+    /// against the prefixes `land` and `set_bookmark`, and against
+    /// `bookmark_move`. A drifting label would take the wrong branch, so the
+    /// labels are asserted here rather than left to the policy.
     #[mononoke::test]
     fn land_labels_match_the_policy_prefixes() {
         assert!(LAND_ENDPOINT_LABEL.starts_with("land"));
         assert!(!OTHER_ENDPOINT_LABEL.starts_with("land"));
         assert!(!OTHER_ENDPOINT_LABEL.starts_with("set_bookmark"));
 
-        // Must reach the policy's own 1:100 branch, not either land prefix.
         assert_eq!(BOOKMARK_ENDPOINT_LABEL, "bookmark_move");
         assert!(!BOOKMARK_ENDPOINT_LABEL.starts_with("land"));
         assert!(!BOOKMARK_ENDPOINT_LABEL.starts_with("set_bookmark"));
     }
 
-    #[mononoke::fbinit_test]
-    fn rooting_does_nothing_while_the_killswitch_is_off(fb: FacebookInit) {
-        with_just_knobs(
-            JustKnobsInMemory::new(hashmap![
-                "scm/artillery:root_scs_traces".to_string() => KnobVal::Bool(false)
-            ]),
-            || {
-                assert!(
-                    maybe_root_trace(fb, "repo_land_stack").is_none(),
-                    "no trace should be rooted while the knob is off"
-                );
-            },
-        );
-    }
-
-    /// With the knob on, the start path runs for real through the cxx bridge.
+    /// This call reaches the real cxx bridge.
     /// Asserts nothing about the outcome: sampling is the `mononoke_scm`
     /// policy's decision and the policy lives in configerator, out of reach of
-    /// a unit test. What is checked is that the path cannot be made to panic.
+    /// a unit test.
     #[mononoke::fbinit_test]
-    fn rooting_a_land_is_infallible_when_enabled(fb: FacebookInit) {
-        with_just_knobs(
-            JustKnobsInMemory::new(hashmap![
-                "scm/artillery:root_scs_traces".to_string() => KnobVal::Bool(true)
-            ]),
-            || {
-                let _ = maybe_root_trace(fb, "repo_land_stack");
-            },
+    fn attempting_to_root_a_land_without_a_trace_does_not_panic(fb: FacebookInit) {
+        assert!(
+            current_trace_id().is_none(),
+            "a current trace would keep this test out of the bridge"
         );
+        let _ = maybe_root_trace(fb, "repo_land_stack");
     }
 
     /// End-to-end over the real Artillery cxx bridge: synthesise the inbound
@@ -2245,28 +2212,21 @@ mod tests {
         // W3C traceparent: version-traceid-spanid-sampled.
         const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-        with_just_knobs(
-            JustKnobsInMemory::new(hashmap![
-                "scm/artillery:root_scs_traces".to_string() => KnobVal::Bool(true)
-            ]),
-            || {
-                let mut inbound = tracer::parse_traceparent_to_context(TRACEPARENT)
-                    .expect("a well-formed traceparent should parse");
-                tracer::add_policy_to_context(inbound.pin_mut(), "mononoke_scm");
+        let mut inbound = tracer::parse_traceparent_to_context(TRACEPARENT)
+            .expect("a well-formed traceparent should parse");
+        tracer::add_policy_to_context(inbound.pin_mut(), "mononoke_scm");
 
-                let _continued = tracer::Tracer::new(fb, "mononoke_scm")
-                    .continue_managed_trace(&inbound)
-                    .expect("continuation bypasses sampling, so it must succeed");
+        let _continued = tracer::Tracer::new(fb, "mononoke_scm")
+            .continue_managed_trace(&inbound)
+            .expect("continuation bypasses sampling, so it must succeed");
 
-                assert!(
-                    current_trace_id().is_some(),
-                    "continuing an inbound context should make a trace current"
-                );
-                assert!(
-                    maybe_root_trace(fb, "repo_land_stack").is_none(),
-                    "a request that already carries a trace must not be re-rooted"
-                );
-            },
+        assert!(
+            current_trace_id().is_some(),
+            "continuing an inbound context should make a trace current"
+        );
+        assert!(
+            maybe_root_trace(fb, "repo_land_stack").is_none(),
+            "a request that already carries a trace must not be re-rooted"
         );
     }
 }
