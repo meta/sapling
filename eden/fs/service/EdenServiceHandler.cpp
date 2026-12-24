@@ -5014,9 +5014,12 @@ EdenServiceHandler::co_getScmStatusBetweenRevisionsV2(
   diffContext.revisionDiffWorkerCount = server_->getDiffWorkerCount();
   diffContext.includedSuffixes = std::move(*statusParams->includedSuffixes());
   diffContext.excludedSuffixes = std::move(*statusParams->excludedSuffixes());
-  co_await co_withExecutor(
-      server_->getDiffWorkExecutor(),
-      co_diffRoots(&diffContext, oldRootId, newRootId, rootMatcher.lookup({})));
+  auto diffBody = [&]() -> folly::coro::movable_task<Unit> {
+    co_return co_await co_diffRoots(
+        &diffContext, oldRootId, newRootId, rootMatcher.lookup({}));
+  };
+  co_await folly::coro::co_withExecutor(
+      server_->getDiffWorkExecutor(), diffBody());
   // A cancelled diff holds a partial status.
   if (cancellation.isCancellationRequested()) {
     throw folly::OperationCancelled{};
