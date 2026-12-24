@@ -24,7 +24,7 @@ regions = { version = "0.1.0", path = "../sharding/regions" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_derive = "1.0.230"
 sharding = { version = "0.1.0", path = "../sharding/sharding" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 thrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 
 [build-dependencies]

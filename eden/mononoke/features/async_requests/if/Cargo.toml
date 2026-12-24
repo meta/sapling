@@ -23,7 +23,7 @@ mononoke_types_serialization = { version = "0.1.0", path = "../../../mononoke_ty
 ref-cast = "1.0.27"
 rust = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 source_control = { version = "0.1.0", path = "../../../scs/if" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 thrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 
 [build-dependencies]

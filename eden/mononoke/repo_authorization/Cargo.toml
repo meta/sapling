@@ -21,7 +21,7 @@ permission_checker = { version = "0.1.0", path = "../common/permission_checker" 
 repo_bookmark_attrs = { version = "0.1.0", path = "../repo_attributes/repo_bookmark_attrs" }
 repo_identity = { version = "0.1.0", path = "../repo_attributes/repo_identity" }
 repo_permission_checker = { version = "0.1.0", path = "../repo_attributes/repo_permission_checker" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 async-trait = "0.1.92"

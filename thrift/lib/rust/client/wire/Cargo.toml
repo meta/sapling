@@ -13,4 +13,4 @@ publish = false
 bytes = { version = "1.12.2", features = ["serde"] }
 fbthrift = { version = "0.0.1", path = "../.." }
 rpc_metadata = { package = "fbthrift-bindings-rpc-metadata", path = "../../bindings/generated/RpcMetadata" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"

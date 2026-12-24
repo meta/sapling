@@ -21,7 +21,7 @@ harness = false
 byteorder = "1.5.1"
 libc = "0.2.192"
 lz4-sys = "1.9.4"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 quickcheck = "1.1"

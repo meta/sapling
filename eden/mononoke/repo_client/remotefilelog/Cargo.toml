@@ -21,7 +21,7 @@ mercurial_types = { version = "0.1.0", path = "../../mercurial/types" }
 redactedblobstore = { version = "0.1.0", path = "../../blobstore/redactedblobstore" }
 repo_blobstore = { version = "0.1.0", path = "../../repo_attributes/repo_blobstore" }
 sapling-revisionstore_types = { version = "0.1.0", path = "../../../scm/lib/revisionstore/types" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 assert_matches = "1.5"

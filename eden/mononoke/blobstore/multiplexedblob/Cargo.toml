@@ -21,7 +21,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
 strum = { version = "0.28.0", features = ["derive"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 twox-hash = "2.1.5"

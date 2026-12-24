@@ -66,7 +66,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.3"
 slex = { version = "0.1.0", path = "../slex" }
 smallvec = { version = "1.16.7", default-features = false }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tokio-stream = { version = "0.1.19", features = ["fs", "io-util", "net", "signal", "sync", "time"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }

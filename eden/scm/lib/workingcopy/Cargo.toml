@@ -51,7 +51,7 @@ sapling-vfs = { version = "0.1.0", path = "../vfs" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 slex = { version = "0.1.0", path = "../slex" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 watchman_client = { version = "0.9.0", git = "https://github.com/facebook/watchman.git", branch = "main" }

@@ -27,7 +27,7 @@ mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 rendezvous = { version = "0.1.0", path = "../../common/rendezvous" }
 sql_construct = { version = "0.1.0", path = "../../common/sql_construct" }
 sql_ext = { version = "0.1.0", path = "../../common/rust/sql_ext" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

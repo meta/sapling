@@ -14,7 +14,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 mercurial_bundles = { version = "0.1.0", path = "../../mercurial/bundles" }
 mercurial_revlog = { version = "0.1.0", path = "../../mercurial/revlog" }
 mercurial_types = { version = "0.1.0", path = "../../mercurial/types" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 maplit = "1.0"

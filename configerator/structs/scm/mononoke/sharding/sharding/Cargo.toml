@@ -25,7 +25,7 @@ regions = { version = "0.1.0", path = "../regions" }
 rust = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_derive = "1.0.230"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 thrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 
 [build-dependencies]

@@ -14,4 +14,4 @@ exclude = ["BUCK"]
 name = "hgrc_parser"
 
 [dependencies]
-thiserror = "2.0.21"
+thiserror = "2.0.24"

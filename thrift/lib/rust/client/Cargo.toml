@@ -31,7 +31,7 @@ rustls = { version = "0.23.49", features = ["ring"] }
 rustls-native-certs = { version = "0.8.3", optional = true }
 rustls-pemfile = "2.2.0"
 standard = { package = "fbthrift-bindings-standard", path = "../bindings/generated/standard" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tokio-rustls = { version = "0.26.6", features = ["logging", "ring", "tls12"], default-features = false }
 tokio-util = { version = "0.7.20", features = ["full"] }

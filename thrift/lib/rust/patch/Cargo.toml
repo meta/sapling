@@ -10,4 +10,4 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-thiserror = "2.0.21"
+thiserror = "2.0.24"

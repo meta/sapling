@@ -24,7 +24,7 @@ manifest = { version = "0.1.0", path = "../../manifest" }
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 smallvec = { version = "1.16.7", features = ["const_generics", "impl_bincode", "serde", "specialization", "union", "write"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 unodes = { version = "0.1.0", path = "../unodes" }
 
 [dev-dependencies]

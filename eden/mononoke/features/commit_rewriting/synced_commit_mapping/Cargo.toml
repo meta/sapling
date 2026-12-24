@@ -36,7 +36,7 @@ sql_construct = { version = "0.1.0", path = "../../../common/sql_construct" }
 sql_ext = { version = "0.1.0", path = "../../../common/rust/sql_ext" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 synced_commit_mapping_thrift = { version = "0.1.0", path = "if" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

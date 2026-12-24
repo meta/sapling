@@ -22,7 +22,7 @@ memmap2 = "0.9.12"
 mercurial_types = { version = "0.1.0", path = "../types" }
 nom = "8"
 sapling-lz4-pyframe = { version = "0.1.0", path = "../../../scm/lib/lz4-pyframe" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 assert_matches = "1.5"

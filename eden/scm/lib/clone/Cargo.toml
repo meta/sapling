@@ -30,7 +30,7 @@ sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 shlex = "2.0.1"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 toml = { version = "1.2.1", features = ["preserve_order"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 

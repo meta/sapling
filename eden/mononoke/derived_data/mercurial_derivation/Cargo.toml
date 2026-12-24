@@ -44,7 +44,7 @@ restricted_paths_common = { version = "0.1.0", path = "../../repo_attributes/res
 smallvec = { version = "1.16.7", features = ["const_generics", "impl_bincode", "serde", "specialization", "union", "write"] }
 sorted_vector_map = { version = "0.2.1", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 thrift_convert = { version = "0.1.0", path = "../../common/thrift_convert" }
 tokio-util = { version = "0.7.20", features = ["full"] }
 topo_sort = { version = "0.1.0", path = "../../common/topo_sort" }

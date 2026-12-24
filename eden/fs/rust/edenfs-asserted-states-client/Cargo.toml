@@ -12,5 +12,5 @@ anyhow = "1.0.105"
 fs-err = { version = "3.3.3", features = ["tokio"] }
 sapling-util = { version = "0.2.0", path = "../../../scm/lib/util" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }

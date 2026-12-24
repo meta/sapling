@@ -19,7 +19,7 @@ cpython = { version = "0.7.2", features = ["python3-sys"], optional = true, defa
 indexmap = "2.15.0"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 shlex = "2.0.1"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [features]
 default = []

@@ -40,7 +40,7 @@ repo_update_logger = { version = "0.1.0", path = "../../repo_update_logger" }
 scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
 sql_ext = { version = "0.1.0", path = "../../../common/rust/sql_ext" }
 sql_query_config = { version = "0.1.0", path = "../../../repo_attributes/sql_query_config" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 wireproto_handler = { version = "0.1.0", path = "../../../servers/slapi/wireproto_handler" }

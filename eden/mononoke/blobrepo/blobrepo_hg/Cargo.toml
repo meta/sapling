@@ -35,7 +35,7 @@ restricted_paths_common = { version = "0.1.0", path = "../../repo_attributes/res
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
 sorted_vector_map = { version = "0.2.1", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 uuid = { version = "1.30.0", features = ["rng-getrandom", "serde", "v4", "v5", "v6", "v7", "v8"] }
 

@@ -12,7 +12,7 @@ anyhow = "1.0.105"
 async-trait = "0.1.92"
 bytes = { version = "1.12.2", features = ["serde"] }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }

@@ -22,7 +22,7 @@ pin-project = "1.2.0"
 rustc-hash = "2.1.5"
 sha1 = "0.11.0"
 sha1-checked = { version = "0.10.0", features = ["zeroize"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 weight_observer = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 

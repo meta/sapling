@@ -42,7 +42,7 @@ sapling-storemodel = { version = "0.1.0", path = "../storemodel" }
 sapling-win32-8dot3 = { version = "0.1.0", path = "../util/win32-8dot3" }
 sapling-zstore = { version = "0.1.0", path = "../zstore" }
 sha1 = "0.11.0"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

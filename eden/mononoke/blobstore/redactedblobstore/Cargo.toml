@@ -22,7 +22,7 @@ redaction_set = { version = "0.1.0", path = "../../../../configerator/structs/sc
 reloader = { version = "0.1.0", path = "../../common/reloader" }
 scuba_ext = { version = "0.1.0", path = "../../common/scuba_ext" }
 sha2 = "0.11.3"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

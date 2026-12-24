@@ -49,7 +49,7 @@ scuba = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust
 scuba_ext = { version = "0.1.0", path = "../../../common/scuba_ext" }
 skeleton_manifest = { version = "0.1.0", path = "../../../derived_data/skeleton_manifest" }
 strum = { version = "0.28.0", features = ["derive"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 unodes = { version = "0.1.0", path = "../../../derived_data/unodes" }
 

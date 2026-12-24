@@ -15,4 +15,4 @@ sapling-cpython-ext = { version = "0.1.0", path = "../../../../lib/cpython-ext" 
 sapling-mutationstore = { version = "0.1.0", path = "../../../../lib/mutationstore" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
 sapling-vlqencoding = { version = "0.2.0", path = "../../../../lib/vlqencoding" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"

@@ -25,7 +25,7 @@ sapling-minibytes = { version = "0.2.0", path = "../minibytes" }
 sapling-nonblocking = { version = "0.2.0", path = "../nonblocking" }
 sapling-radixbuf = { version = "0.1.0", path = "../radixbuf" }
 sapling-util = { version = "0.2.0", path = "../util" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 anyhow = "1.0.105"

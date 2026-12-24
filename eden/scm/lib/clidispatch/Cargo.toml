@@ -43,7 +43,7 @@ sapling-thrift-types = { version = "0.1.0", path = "../thrift-types", optional =
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 sapling-workingcopy = { version = "0.1.0", path = "../workingcopy" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

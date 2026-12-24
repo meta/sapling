@@ -38,7 +38,7 @@ sapling-try-once-lock = { version = "0.1.0", path = "../util/try-once-lock" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_cbor = "0.11.2"
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tokio-util = { version = "0.7.20", features = ["full"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }

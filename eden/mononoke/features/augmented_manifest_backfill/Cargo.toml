@@ -22,7 +22,7 @@ mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 mutable_counters = { version = "0.1.0", path = "../../repo_attributes/mutable_counters" }
 repo_blobstore = { version = "0.1.0", path = "../../repo_attributes/repo_blobstore" }
 sql_commit_graph_storage = { version = "0.1.0", path = "../../repo_attributes/commit_graph/sql_commit_graph_storage" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 throttledblob = { version = "0.1.0", path = "../../blobstore/throttledblob" }
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tokio-util = { version = "0.7.20", features = ["full"] }

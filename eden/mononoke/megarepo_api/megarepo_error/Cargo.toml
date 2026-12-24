@@ -12,7 +12,7 @@ anyhow = "1.0.105"
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 derived_data_manager = { version = "0.1.0", path = "../../derived_data/manager" }
 source_control = { version = "0.1.0", path = "../../scs/if" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [lints]
 workspace = true

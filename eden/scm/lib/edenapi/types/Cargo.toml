@@ -33,7 +33,7 @@ sapling-type_macros = { version = "0.1.0", path = "proc_macros" }
 sapling-types = { version = "0.1.0", path = "../../types" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_derive = "1.0.230"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 quickcheck_macros = "1.2.0"

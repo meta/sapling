@@ -21,7 +21,7 @@ scuba_ext = { version = "0.1.0", path = "../scuba_ext" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 strum = { version = "0.28.0", features = ["derive"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 
 [dev-dependencies]

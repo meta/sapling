@@ -25,5 +25,5 @@ sapling-http-client = { version = "0.1.0", path = "../../http-client" }
 sapling-minibytes = { version = "0.2.0", path = "../../minibytes" }
 sapling-types = { version = "0.1.0", path = "../../types" }
 serde_cbor = "0.11.2"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 url = "2.5.8"

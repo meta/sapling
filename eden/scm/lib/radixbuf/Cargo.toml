@@ -19,7 +19,7 @@ harness = false
 
 [dependencies]
 sapling-vlqencoding = { version = "0.2.0", path = "../vlqencoding" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 quickcheck = "1.1"

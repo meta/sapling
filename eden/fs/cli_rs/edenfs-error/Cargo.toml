@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 sapling-thrift-types = { version = "0.1.0", path = "../../../scm/lib/thrift-types" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 thrift_clients = { version = "0.1.0", path = "../../service/clients" }
 thrift_streaming_clients = { version = "0.1.0", path = "../../service/thrift_streaming/clients" }
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }

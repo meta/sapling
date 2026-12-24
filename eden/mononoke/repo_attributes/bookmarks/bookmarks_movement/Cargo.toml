@@ -47,7 +47,7 @@ repo_lock = { version = "0.1.0", path = "../../repo_lock/repo_lock" }
 repo_permission_checker = { version = "0.1.0", path = "../../repo_permission_checker" }
 repo_update_logger = { version = "0.1.0", path = "../../../features/repo_update_logger" }
 skeleton_manifest = { version = "0.1.0", path = "../../../derived_data/skeleton_manifest" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 facet = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main", features = ["impl_never_type"] }

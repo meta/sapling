@@ -20,7 +20,7 @@ sapling-hg-metrics = { version = "0.1.0", path = "../hg-metrics" }
 sapling-progress-model = { version = "0.1.0", path = "../progress/model" }
 sapling-sysutil = { version = "0.1.0", path = "../util/sysutil" }
 sapling-util = { version = "0.2.0", path = "../util" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

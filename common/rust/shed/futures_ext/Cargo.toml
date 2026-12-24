@@ -15,7 +15,7 @@ anyhow = "1.0.105"
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 pin-project = "1.2.0"
 shared_error = { version = "0.1.0", path = "../shared_error" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 
 [dev-dependencies]

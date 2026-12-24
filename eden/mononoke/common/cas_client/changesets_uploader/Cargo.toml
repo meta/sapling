@@ -30,7 +30,7 @@ repo_identity = { version = "0.1.0", path = "../../../repo_attributes/repo_ident
 restricted_paths = { version = "0.1.0", path = "../../../repo_attributes/restricted_paths" }
 scm_client = { version = "0.1.0", path = "../scm_client" }
 stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]

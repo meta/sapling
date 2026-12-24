@@ -17,7 +17,7 @@ name = "rcutil"
 sapling-atomicfile = { version = "0.2.0", path = "../../atomicfile" }
 sapling-hgrc-parser = { version = "0.1.0", path = "../hgrc-parser" }
 sapling-util = { version = "0.2.0", path = "../../util" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [dev-dependencies]
 tempfile = "3.27.0"
