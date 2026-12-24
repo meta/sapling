@@ -99,7 +99,7 @@ sapling-worktree-registry = { version = "0.1.0", path = "../worktree" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.24", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
-zstd = { version = "0.14.5", features = ["experimental", "zstdmt"] }
+zstd = { version = "0.14.6", features = ["experimental", "zstdmt"] }
 
 [features]
 cas = []

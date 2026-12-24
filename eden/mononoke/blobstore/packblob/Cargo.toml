@@ -20,7 +20,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 packblob_thrift = { version = "0.1.0", path = "if" }
-zstd = { version = "0.14.5", features = ["experimental", "zstdmt"] }
+zstd = { version = "0.14.6", features = ["experimental", "zstdmt"] }
 
 [dev-dependencies]
 borrowed = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }

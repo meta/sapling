@@ -14,7 +14,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 metadata = { version = "0.1.0", path = "../../common/metadata" }
 netstring = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 tokio-util = { version = "0.7.20", features = ["full"] }
-zstd = { version = "0.14.5", features = ["experimental", "zstdmt"] }
+zstd = { version = "0.14.6", features = ["experimental", "zstdmt"] }
 zstd-safe = { version = "8.5.0", features = ["std"] }
 
 [dev-dependencies]

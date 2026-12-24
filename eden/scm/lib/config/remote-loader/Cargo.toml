@@ -26,7 +26,7 @@ serde_urlencoded = { version = "0.7", optional = true }
 sha2 = { version = "0.11.3", optional = true }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"], optional = true }
 url = { version = "2.5.8", optional = true }
-zstd = { version = "0.14.5", features = ["experimental", "zstdmt"], optional = true }
+zstd = { version = "0.14.6", features = ["experimental", "zstdmt"], optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
