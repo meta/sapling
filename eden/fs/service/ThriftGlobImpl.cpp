@@ -213,16 +213,6 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
     t.throwUnlessValue();
   }
 
-  // Post-process: sort and dedup results
-  std::vector<GlobResult> sortedResults;
-  if (!suppressFileList) {
-    std::swap(sortedResults, *globResults->wlock());
-    std::sort(sortedResults.begin(), sortedResults.end());
-    auto resultsNewEnd =
-        std::unique(sortedResults.begin(), sortedResults.end());
-    sortedResults.erase(resultsNewEnd, sortedResults.end());
-  }
-
   // Deduplicate files as an optimization. The BackingStore does not
   // necessarily dedupe fetches (although SaplingBackingStore does
   // in the scmstore::FileStore, per batch).
@@ -244,10 +234,16 @@ folly::coro::now_task<std::unique_ptr<Glob>> ThriftGlobImpl::glob(
     }
   }
 
-  // Build the output
   auto out = std::make_unique<Glob>();
-
   if (!suppressFileList) {
+    // Release the match buffer before waiting for blob prefetch.
+    std::vector<GlobResult> sortedResults;
+    std::swap(sortedResults, *globResults->wlock());
+    std::sort(sortedResults.begin(), sortedResults.end());
+    auto resultsNewEnd =
+        std::unique(sortedResults.begin(), sortedResults.end());
+    sortedResults.erase(resultsNewEnd, sortedResults.end());
+
     for (auto& entry : sortedResults) {
       if (!listOnlyFiles || entry.dtype != dtype_t::Dir) {
         out->matchingFiles()->emplace_back(std::move(entry.name));
