@@ -28,7 +28,7 @@ sha2 = "0.11.3"
 thiserror = "2.0.21"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 twox-hash = { version = "2.1.5", features = ["std", "xxhash64"], default-features = false }
-uuid = { version = "1.29.3", features = ["rng-getrandom", "serde", "v4", "v5", "v6", "v7", "v8"] }
+uuid = { version = "1.30.0", features = ["rng-getrandom", "serde", "v4", "v5", "v6", "v7", "v8"] }
 
 [dev-dependencies]
 itertools = "0.16.0"
