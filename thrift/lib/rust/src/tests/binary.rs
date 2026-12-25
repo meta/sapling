@@ -40,6 +40,40 @@ use crate::thrift_protocol::MessageType;
 use crate::ttype::TType;
 
 #[test]
+fn skip_requires_a_wire_value_in_nonempty_collections() {
+    let list = serialize!(BinaryProtocol, |p| { p.write_list_begin(TType::Void, 1) });
+    let set = serialize!(BinaryProtocol, |p| { p.write_set_begin(TType::Void, 1) });
+    let map = serialize!(BinaryProtocol, |p| {
+        p.write_map_begin(TType::Void, TType::Void, 1)
+    });
+    for (ty, buf) in [(TType::List, list), (TType::Set, set), (TType::Map, map)] {
+        let mut de = <BinaryProtocol>::deserializer(Cursor::new(buf));
+        let error = de.skip(ty).expect_err("elements must consume input");
+        assert_eq!(
+            error.downcast_ref::<ProtocolError>(),
+            Some(&ProtocolError::VoidCollectionElement)
+        );
+    }
+}
+
+#[test]
+fn skip_accepts_empty_and_mixed_width_collections() {
+    let buf = serialize!(BinaryProtocol, |p| {
+        p.write_list_begin(TType::Void, 0);
+        p.write_set_begin(TType::Void, 0);
+        p.write_map_begin(TType::Void, TType::Void, 0);
+        p.write_map_begin(TType::I16, TType::Void, 1);
+        p.write_i16(7);
+        p.write_i16(8);
+    });
+    let mut de = <BinaryProtocol>::deserializer(Cursor::new(buf));
+    for ty in [TType::List, TType::Set, TType::Map, TType::Map] {
+        de.skip(ty).expect("valid skip");
+    }
+    assert_eq!(de.read_i16().expect("sentinel after the skipped data"), 8);
+}
+
+#[test]
 fn read_write_bool_list() {
     let thetype = TType::Bool;
     let thelen = BOOL_VALUES.len();

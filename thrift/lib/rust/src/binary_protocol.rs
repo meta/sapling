@@ -241,6 +241,10 @@ impl<B: BufExt> BinaryProtocolDeserializer<B> {
                                 .read_i32()?
                                 .try_into()
                                 .map_err(|_| ProtocolError::InvalidDataLength)?;
+                            ensure_err!(
+                                elem_len == 0 || elem_type != TType::Void,
+                                ProtocolError::VoidCollectionElement
+                            );
                             let per_elem_size = *TYPE_FIXED_SIZE
                                 .get(elem_type as usize)
                                 .expect("unexpect ttype");
@@ -261,6 +265,10 @@ impl<B: BufExt> BinaryProtocolDeserializer<B> {
                                 .read_i32()?
                                 .try_into()
                                 .map_err(|_| ProtocolError::InvalidDataLength)?;
+                            ensure_err!(
+                                elem_len == 0 || key_type != TType::Void || val_type != TType::Void,
+                                ProtocolError::VoidCollectionElement
+                            );
 
                             let per_key_size = *TYPE_FIXED_SIZE
                                 .get(key_type as usize)
