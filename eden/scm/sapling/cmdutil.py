@@ -108,7 +108,7 @@ commitopts = [
 
 commitopts2 = [
     ("d", "date", "", _("record the specified date as commit date"), _("DATE")),
-    ("u", "user", "", _("record the specified user as committer"), _("USER")),
+    ("u", "user", "", _("record the specified user as author"), _("USER")),
 ]
 
 messagefieldopts = [

@@ -4,7 +4,7 @@ sidebar_position: 24
 
 ## metaedit | meta | me
 <!--
-  @generated SignedSource<<4e45797360094c6ddaf344324bf6aca3>>
+  @generated SignedSource<<988e8f3058876a52d11d35f14c2c5761>>
   Run `./scripts/generate-command-markdown.py` to regenerate.
 -->
 
@@ -68,4 +68,4 @@ sl metaedit --user 'New User <new-email@example.com>'
 | `-m`| `--message`| | use text as commit message|
 | `-l`| `--logfile`| | read commit message from file|
 | `-d`| `--date`| | record the specified date as commit date|
-| `-u`| `--user`| | record the specified user as committer|
+| `-u`| `--user`| | record the specified user as author|

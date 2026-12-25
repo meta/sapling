@@ -4,7 +4,7 @@ sidebar_position: 5
 
 ## backout
 <!--
-  @generated SignedSource<<9afd5051d11c6d14fd3334dc8c149510>>
+  @generated SignedSource<<a13defa85af8a9aacaad4afc5d18bb0a>>
   Run `./scripts/generate-command-markdown.py` to regenerate.
 -->
 
@@ -73,4 +73,4 @@ files.
 | `-m`| `--message`| | use text as commit message|
 | `-l`| `--logfile`| | read commit message from file|
 | `-d`| `--date`| | record the specified date as commit date|
-| `-u`| `--user`| | record the specified user as committer|
+| `-u`| `--user`| | record the specified user as author|

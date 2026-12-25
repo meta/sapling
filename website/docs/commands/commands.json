@@ -241,7 +241,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       },
       {
         "shortname": "",
@@ -455,7 +455,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       }
     ],
     "subcommands": null
@@ -828,7 +828,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       },
       {
         "shortname": "",
@@ -1143,7 +1143,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       },
       {
         "shortname": "T",
@@ -1304,7 +1304,7 @@
         "shortname": "U",
         "fullname": "currentuser",
         "default": false,
-        "description": "record the current user as committer"
+        "description": "record the current user as author"
       },
       {
         "shortname": "m",
@@ -1328,7 +1328,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       },
       {
         "shortname": "",
@@ -1785,7 +1785,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       },
       {
         "shortname": "",
@@ -2740,7 +2740,7 @@
         "shortname": "u",
         "fullname": "user",
         "default": "",
-        "description": "record the specified user as committer"
+        "description": "record the specified user as author"
       }
     ],
     "subcommands": null

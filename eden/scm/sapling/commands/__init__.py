@@ -2629,7 +2629,7 @@ def forget(ui, repo, *pats, **opts):
             "U",
             "currentuser",
             False,
-            _("record the current user as committer"),
+            _("record the current user as author"),
         ),
     ]
     + commitopts
