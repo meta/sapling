@@ -104,7 +104,7 @@ sl_rust_library(
         "fbsource//third-party/rust:log",
         "fbsource//third-party/rust:parking_lot",
         "fbsource//third-party/rust:serde_json",
-        "fbsource//third-party/rust:smallvec-1",
+        "fbsource//third-party/rust:smallvec",
         "fbsource//third-party/rust:tracing",
         "fbsource//third-party/rust:tracing-subscriber",
         "//common/rust/folly:iobuf",

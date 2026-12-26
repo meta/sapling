@@ -760,7 +760,7 @@ where
 }
 
 fn handle_keyed_fetch_error<OutputType, F>(
-    key_to_index: &mut HashMap<Key, SmallVec<[usize; 1]>>,
+    key_to_index: &mut HashMap<Key, SmallVec<usize, 1>>,
     resolve: &F,
     err: anyhow::Error,
 ) -> std::result::Result<(), anyhow::Error>
@@ -927,7 +927,7 @@ impl std::error::Error for ErrorCollection {
 }
 
 /// Index &[Key] so they can be converted back to the index(es).
-fn indexed_keys(keys: &[Key]) -> HashMap<Key, SmallVec<[usize; 1]>> {
+fn indexed_keys(keys: &[Key]) -> HashMap<Key, SmallVec<usize, 1>> {
     keys.iter()
         .enumerate()
         .fold(HashMap::with_capacity(keys.len()), |mut map, (i, k)| {
@@ -956,6 +956,19 @@ mod tests {
     use types::fetch_mode::FetchMode;
 
     use super::*;
+
+    #[test]
+    fn indexed_keys_preserve_duplicate_positions() -> Result<()> {
+        let id = HgId::from_hex(b"1111111111111111111111111111111111111111")?;
+        let repeated = Key::new(RepoPathBuf::from_string("repeated".to_string())?, id);
+        let single = Key::new(RepoPathBuf::from_string("single".to_string())?, id);
+        let indices = indexed_keys(&[repeated.clone(), single.clone(), repeated.clone()]);
+        assert_eq!(indices[&repeated].as_slice(), &[0, 2]);
+        assert_eq!(indices[&single].as_slice(), &[1]);
+        assert!(indices[&repeated].spilled());
+        assert!(!indices[&single].spilled());
+        Ok(())
+    }
 
     #[test]
     fn test_blob_read_reload_check_interval() -> Result<()> {
