@@ -60,7 +60,7 @@ sl_rust_library(
         "fbsource//third-party/rust:regex",
         "fbsource//third-party/rust:scopeguard",
         "fbsource//third-party/rust:serde",
-        "fbsource//third-party/rust:smallvec-1",
+        "fbsource//third-party/rust:smallvec",
         "fbsource//third-party/rust:terminfo",
         "fbsource//third-party/rust:termwiz",
         "fbsource//third-party/rust:thiserror",

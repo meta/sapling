@@ -190,13 +190,13 @@ enum Span {
     /// An unprintable unicode grapheme cluster.
     Unprintable(String),
     /// A sequence of SGR escape codes.
-    SgrSequence(SmallVec<[Sgr; 5]>),
+    SgrSequence(SmallVec<Sgr, 5>),
     /// A hyperlink escape code.
     Hyperlink(Option<Arc<Hyperlink>>),
     /// A DEC line drawing mode escape code.
     LineDrawing(bool),
     /// Data that should be ignored.
-    Ignore(SmallVec<[u8; 20]>),
+    Ignore(SmallVec<u8, 20>),
     /// A tab control character.
     Tab,
     /// A terminating CRLF sequence.
@@ -525,7 +525,7 @@ fn parse_spans(data: &[u8], match_index: Option<usize>) -> Vec<Span> {
                             skip_to = Some(index + len);
                         }
                         Some(Action::CSI(CSI::Cursor(_))) | Some(Action::CSI(CSI::Edit(_))) => {
-                            span = Some(Span::Ignore(SmallVec::from_slice(
+                            span = Some(Span::Ignore(SmallVec::from(
                                 &bytes[index..index + len],
                             )));
                             skip_to = Some(index + len);
