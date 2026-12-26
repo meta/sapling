@@ -9,7 +9,7 @@ rust_library(
         "schemas/**/*.sql",
     ]),
     test_deps = [
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "//common/rust/shed/fbinit:fbinit",
         "//common/rust/shed/fbinit:fbinit-tokio",
     ],

@@ -12,7 +12,7 @@ thrift_library(
         "fbsource//third-party/rust:bytes",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_derive",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
     ],
     thrift_srcs = {
         "derivation_queue.thrift": [],

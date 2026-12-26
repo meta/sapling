@@ -72,7 +72,7 @@ rust_binary(
         "fbsource//third-party/rust:regex-syntax",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_json",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "fbsource//third-party/rust:strum",
         "fbsource//third-party/rust:thiserror",
         "fbsource//third-party/rust:tokio",

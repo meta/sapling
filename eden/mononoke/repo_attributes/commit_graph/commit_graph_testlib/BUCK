@@ -17,7 +17,7 @@ rust_library(
         "fbsource//third-party/rust:itertools",
         "fbsource//third-party/rust:maplit",
         "fbsource//third-party/rust:rand",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "fbsource//third-party/rust:vec1",
         "//common/rust/shed/cloned:cloned",
         "//eden/mononoke/common/rust/justknobs_ext:justknobs",

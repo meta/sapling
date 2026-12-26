@@ -33,7 +33,7 @@ sl_rust_library(
     crate_root = "src/lib.rs",
     deps = [
         "fbsource//third-party/rust:parking_lot",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "//eden/scm/lib/vlqencoding:vlqencoding",
         "//eden/scm/lib/zstdelta:zstdelta",
     ],

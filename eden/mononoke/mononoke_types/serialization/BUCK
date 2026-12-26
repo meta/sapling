@@ -12,7 +12,7 @@ thrift_library(
     py3_namespace = "eden.mononoke.mononoke_types.serialization",
     rust_deps = [
         "fbsource//third-party/rust:bytes",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "//common/rust/shed/sorted_vector_map:sorted_vector_map",
     ],
     thrift_srcs = {thrift_file: [] for thrift_file in glob(["*.thrift"])},

@@ -25,7 +25,7 @@ rust_library(
         "fbsource//third-party/rust:nonzero_ext",
         "fbsource//third-party/rust:serde",
         "fbsource//third-party/rust:serde_derive",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "fbsource//third-party/rust:tokio",
         "fbsource//third-party/rust:tokio-util",
         "//common/rust/shed/borrowed:borrowed",

@@ -10,7 +10,7 @@ thrift_library(
     ],
     rust_deps = [
         "fbsource//third-party/rust:bytes",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
     ],
     thrift_rust_options = ["default_enum_zero"],
     thrift_srcs = {"git_types_thrift.thrift": []},

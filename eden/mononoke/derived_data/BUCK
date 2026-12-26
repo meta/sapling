@@ -416,7 +416,7 @@ rust_library(
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:async-trait",
         "fbsource//third-party/rust:bytes",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "fbsource//third-party/rust:unicode-segmentation",
         ":derived_data_manager",
         "//common/rust/shed/sorted_vector_map:sorted_vector_map",

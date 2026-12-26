@@ -9,7 +9,7 @@ thrift_library(
         "rust",
     ],
     rust_deps = [
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
     ],
     rust_gen_metadata = True,
     thrift_rust_options = ["default_enum_zero"],

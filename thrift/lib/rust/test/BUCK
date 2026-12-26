@@ -13,7 +13,7 @@ thrift_library(
     languages = ["rust"],
     rust_deps = [
         "fbsource//third-party/rust:indexmap",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
     ],
     thrift_srcs = {
         "if.thrift": [],
@@ -33,7 +33,7 @@ thrift_rust_unittest(
     deps = [
         "fbsource//third-party/rust:bytes",
         "fbsource//third-party/rust:indexmap",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         ":if-rust",
         "//thrift/lib/rust:fbthrift",
     ],

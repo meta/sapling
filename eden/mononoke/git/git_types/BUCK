@@ -44,7 +44,7 @@ rust_library(
         "fbsource//third-party/rust:quickcheck",
         "fbsource//third-party/rust:regex",
         "fbsource//third-party/rust:sha1",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "fbsource//third-party/rust:thiserror",
         "fbsource//third-party/rust:tokio",
         "fbsource//third-party/rust:tracing",

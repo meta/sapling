@@ -25,7 +25,7 @@ rust_library(
         "fbsource//third-party/rust:bytes",
         "fbsource//third-party/rust:either",
         "fbsource//third-party/rust:futures",
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
         "fbsource//third-party/rust:thiserror",
         "fbsource//third-party/rust:tokio-util",
         "fbsource//third-party/rust:tracing",

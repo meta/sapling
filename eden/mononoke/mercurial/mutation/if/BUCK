@@ -8,7 +8,7 @@ thrift_library(
         "rust",
     ],
     rust_deps = [
-        "fbsource//third-party/rust:smallvec",
+        "fbsource//third-party/rust:smallvec-1",
     ],
     thrift_srcs = {
         "hg_mutation_entry.thrift": [],
