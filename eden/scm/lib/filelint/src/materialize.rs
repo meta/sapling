@@ -64,7 +64,7 @@ impl ContentFingerprint {
     }
 }
 
-type Destinations = SmallVec<[(UpdateFlag, RepoPathBuf); 1]>;
+type Destinations = SmallVec<(UpdateFlag, RepoPathBuf), 1>;
 type DestinationMap = HashMap<Key, Destinations>;
 
 /// Fetch explicit file nodes and write them to their requested destinations,

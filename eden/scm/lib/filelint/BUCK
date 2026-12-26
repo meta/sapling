@@ -21,7 +21,7 @@ sl_rust_library(
     ],
     deps = [
         "fbsource//third-party/rust:anyhow",
-        "fbsource//third-party/rust:smallvec-1",
+        "fbsource//third-party/rust:smallvec",
         "fbsource//third-party/rust:tracing",
         "//eden/scm/lib/blob:blob",
         "//eden/scm/lib/config/model:configmodel",

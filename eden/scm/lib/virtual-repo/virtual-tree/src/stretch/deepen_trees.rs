@@ -49,7 +49,7 @@ impl VirtualTreeProvider for DeepenTrees {
             let items = self
                 .original
                 .read_tree(original_tree_id)
-                .collect::<SmallVec<[_; 16]>>();
+                .collect::<SmallVec<_, 16>>();
             let should_create_subtree = {
                 items.iter().any(|(name_id, content_id)| {
                     matches!(TypedContentId::from(*content_id), TypedContentId::File(..))
