@@ -68,6 +68,48 @@ fn test_typedef_nondefault_types_1() {
     });
 }
 
+#[test]
+fn test_smallvec_fixture_wire_compatibility() {
+    // Wire bytes from the v1 fixture with all collection fields empty.
+    const COMPACT_PREFIX: &[u8] =
+        b"\xaa\x08\x1a\x08\x1a\x08\x1a\x08\x1a\x08\x1a\x06\x5b\0\x1b\0\x1b\0\x1b\0\x1b\0\x1b\0\x58";
+    const BINARY_PREFIX: &[u8] = b"\
+        \x0e\0\x0a\x0b\0\0\0\0\x0e\0\x0b\x0b\0\0\0\0\
+        \x0e\0\x0c\x0b\0\0\0\0\x0e\0\x0d\x0b\0\0\0\0\
+        \x0e\0\x0e\x0b\0\0\0\0\x0e\0\x0f\x0a\0\0\0\0\
+        \x0d\0\x14\x0b\x0b\0\0\0\0\x0d\0\x15\x0b\x0b\0\0\0\0\
+        \x0d\0\x16\x0b\x0b\0\0\0\0\x0d\0\x17\x0b\x0b\0\0\0\0\
+        \x0d\0\x18\x0b\x0b\0\0\0\0\x0d\0\x19\x0b\x0a\0\0\0\0\
+        \x0b\0\x1e";
+    let payload = [0xa5; 33];
+    for len in [0u8, 32, 33] {
+        let data = &payload[..usize::from(len)];
+        let value = TypedefNondefaultTypes {
+            bin_smallvec: SmallVec::from(data),
+            ..Default::default()
+        };
+        assert_eq!(value.bin_smallvec.spilled(), len > 32);
+
+        let compact = [COMPACT_PREFIX, &[len], data, b"\x18\0\0"].concat();
+        assert_eq!(fbthrift::compact_protocol::serialize_ref(&value), compact);
+        let decoded: TypedefNondefaultTypes =
+            fbthrift::compact_protocol::deserialize(compact).unwrap();
+        assert_eq!(decoded, value);
+
+        let binary = [
+            BINARY_PREFIX,
+            &u32::from(len).to_be_bytes(),
+            data,
+            b"\x0b\0\x1f\0\0\0\0\0",
+        ]
+        .concat();
+        assert_eq!(fbthrift::binary_protocol::serialize_ref(&value), binary);
+        let decoded: TypedefNondefaultTypes =
+            fbthrift::binary_protocol::deserialize(binary).unwrap();
+        assert_eq!(decoded, value);
+    }
+}
+
 fn make_btreeset() -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     set.insert("btreeset".to_owned());

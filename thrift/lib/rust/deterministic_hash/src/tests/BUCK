@@ -11,7 +11,6 @@ thrift_library(
     ],
     rust_deps = [
         "fbsource//third-party/rust:indexmap",
-        "fbsource//third-party/rust:smallvec-1",
     ],
     thrift_srcs = {
         "test_structs.thrift": [],

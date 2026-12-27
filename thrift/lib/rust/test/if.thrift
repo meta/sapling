@@ -106,7 +106,7 @@ struct TestBytesShared {
 
 @rust.Type{name = "Bytes"}
 typedef binary binary_1562
-@rust.Type{name = "smallvec::SmallVec<[u8; 32]>"}
+@rust.Type{name = "smallvec::SmallVec<u8, 32>"}
 typedef binary binary_459
 @rust.Type{name = "indexmap::IndexMap"}
 typedef map<string, i64> map_string_i64_1188
