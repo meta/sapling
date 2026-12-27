@@ -36,7 +36,7 @@ use mononoke_types::ChangesetId;
 use mononoke_types::FIRST_GENERATION;
 use mononoke_types::Generation;
 use smallvec::SmallVec;
-use smallvec::smallvec;
+use smallvec_v1::smallvec;
 use tracing::debug;
 
 use crate::CommitGraphOps;
@@ -819,10 +819,10 @@ impl<E: EdgeType> CommitGraphOps<E> {
 
         for (segment_num, segment) in difference_segments.iter().rev().enumerate() {
             let parents = self.changeset_parents(ctx, segment.base).await?;
-            let segment_parents: SmallVec<[ChangesetId; 1]> =
+            let segment_parents: SmallVec<ChangesetId, 1> =
                 segment.parents.iter().map(|parent| parent.cs_id).collect();
 
-            if segment_parents != parents {
+            if segment_parents.as_slice() != parents.as_slice() {
                 return Err(anyhow!(
                     "Incorrect segment parents, expected {:?} found {:?} for segment base {}",
                     segment_parents,

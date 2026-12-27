@@ -21,7 +21,7 @@ use commit_graph_types::storage::Prefetch;
 use context::CoreContext;
 use mononoke_types::ChangesetId;
 use smallvec::SmallVec;
-use smallvec::ToSmallVec;
+use smallvec_v1::ToSmallVec;
 use vec1::Vec1;
 
 use crate::CommitGraph;
@@ -61,7 +61,7 @@ impl CommitGraph {
             // We don't need to look up:
             //  * changesets we already have in edges_map
             //  * changesets that are part of changesets set (as they'll be inserted anyway)
-            let parents_to_fetch: SmallVec<[ChangesetId; 1]> = parents
+            let parents_to_fetch: SmallVec<ChangesetId, 1> = parents
                 .into_iter()
                 .chain(subtree_sources)
                 .filter(|cs_id| !edges_map.contains_key(cs_id) && !changesets_set.contains(cs_id))

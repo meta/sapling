@@ -58,7 +58,7 @@ use mononoke_types::ChangesetIdPrefix;
 use mononoke_types::ChangesetIdsResolvedFromPrefix;
 use mononoke_types::FIRST_GENERATION;
 use mononoke_types::Generation;
-use smallvec::smallvec;
+use smallvec_v1::smallvec;
 use vec1::Vec1;
 
 pub use crate::ancestors_stream::AncestorsStreamBuilder;
