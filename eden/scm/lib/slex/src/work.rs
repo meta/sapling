@@ -1824,7 +1824,7 @@ where
         Some(batch)
     }
 
-    fn take_output_events(&mut self) -> smallvec::SmallVec<[Result<Vec<Out>, E>; 1]> {
+    fn take_output_events(&mut self) -> smallvec::SmallVec<Result<Vec<Out>, E>, 1> {
         self.output.take_events()
     }
 

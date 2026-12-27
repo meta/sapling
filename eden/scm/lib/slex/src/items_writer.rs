@@ -67,7 +67,7 @@ enum ItemsWriterBackend<T: Send + 'static, E: Send + 'static> {
 /// events as the final ready result. Streaming writers flush those events to a crossfire-backed
 /// channel.
 pub struct ItemsWriter<T: Send + 'static, E: Send + 'static = Infallible> {
-    output_events: SmallVec<[Result<Vec<T>, E>; 1]>,
+    output_events: SmallVec<Result<Vec<T>, E>, 1>,
     batch_items: usize,
     disconnected: bool,
     backend: ItemsWriterBackend<T, E>,
@@ -255,7 +255,7 @@ impl<T: Send + 'static, E: Send + 'static> ItemsWriter<T, E> {
         }
     }
 
-    pub(crate) fn take_events(&mut self) -> SmallVec<[Result<Vec<T>, E>; 1]> {
+    pub(crate) fn take_events(&mut self) -> SmallVec<Result<Vec<T>, E>, 1> {
         std::mem::take(&mut self.output_events)
     }
 }
