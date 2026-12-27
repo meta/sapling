@@ -210,10 +210,6 @@ pub(crate) mod ffi {
 
         #[cxx_name = "close"]
         fn local_close(self: Pin<&mut FfiLocalPipelineContext>);
-        #[cxx_name = "awaitWriteReady"]
-        fn local_await_write_ready(self: Pin<&mut FfiLocalPipelineContext>);
-        #[cxx_name = "cancelWriteReady"]
-        fn local_cancel_write_ready(self: Pin<&mut FfiLocalPipelineContext>);
         #[cxx_name = "isClosed"]
         fn local_is_closed(self: &FfiLocalPipelineContext) -> bool;
 

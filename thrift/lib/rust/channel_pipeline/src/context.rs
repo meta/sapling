@@ -99,14 +99,6 @@ impl LocalPipelineContext {
         self.inner.pin_mut()
     }
 
-    pub fn await_write_ready(&mut self) {
-        self.inner.pin_mut().local_await_write_ready();
-    }
-
-    pub fn cancel_write_ready(&mut self) {
-        self.inner.pin_mut().local_cancel_write_ready();
-    }
-
     /// Close the pipeline and consume this connection-scoped handle.
     ///
     /// Native code detaches the pipeline context before teardown can invoke
