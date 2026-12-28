@@ -24,6 +24,7 @@ cpp_unittest(
         "//eden/common/utils:file_utils",
         "//eden/common/utils:path",
         "//eden/fs/config:config",
+        "//eden/fs/config:config_thrift-cpp2-types",
         "//eden/fs/model/git:gitignore",
     ],
     external_deps = [

@@ -31,6 +31,7 @@ eden_add_test(eden_fs_config_test
     Folly::folly_test_util
     Folly::folly_testing_test_util
     Folly::folly_testing_test_utils
+    eden_config_thrift_cpp
     eden_fs_config
     eden_fs_model_git_gitignore
     edencommon::edencommon_utils

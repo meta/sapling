@@ -8,12 +8,15 @@
 #include "eden/fs/config/DynamicConfigSource.h"
 
 #include <cstdio>
+#include <filesystem>
+#include <future>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <fmt/format.h>
+#include <folly/Range.h>
 #include <folly/logging/LogCategory.h>
 #include <folly/logging/LogHandler.h>
 #include <folly/logging/LogMessage.h>
@@ -24,7 +27,13 @@
 
 #include "eden/common/utils/FileUtils.h"
 #include "eden/common/utils/PathFuncs.h"
+#include "eden/fs/config/ConfigSource.h"
+#include "eden/fs/config/ConfigVariables.h"
 #include "eden/fs/config/EdenConfig.h"
+#include "eden/fs/config/FileChangeMonitor.h"
+#include "eden/fs/config/ReloadableConfig.h"
+#include "eden/fs/config/TomlFileConfigSource.h"
+#include "eden/fs/config/gen-cpp2/eden_config_types.h"
 
 using folly::test::TemporaryDirectory;
 using namespace facebook::eden;
@@ -84,6 +93,41 @@ class LogCapture {
   folly::LogCategory* rootCategory_{folly::LoggerDB::get().getCategory("")};
   std::vector<std::shared_ptr<folly::LogHandler>> previousHandlers_{
       rootCategory_->getHandlers()};
+};
+
+/** Starts a second reload after the system file updates the first snapshot. */
+class PausingSystemSource final : public ConfigSource {
+ public:
+  explicit PausingSystemSource(AbsolutePath path)
+      : file_{std::move(path), ConfigSourceType::SystemConfig} {}
+
+  ConfigSourceType getSourceType() override {
+    return file_.getSourceType();
+  }
+
+  std::string getSourcePath() override {
+    return file_.getSourcePath();
+  }
+
+  FileChangeReason shouldReload() override {
+    return file_.shouldReload();
+  }
+
+  void reload(const ConfigVariables& vars, ConfigSettingMap& map) override {
+    file_.reload(vars, map);
+    if (auto* config = std::exchange(onNextRead, nullptr)) {
+      second =
+          std::async(std::launch::async, [config] { config->maybeReload(); });
+      // FIXME: Stop waiting for completion when reloads share a mutex.
+      second.wait();
+    }
+  }
+
+  ReloadableConfig* onNextRead{nullptr};
+  std::future<void> second;
+
+ private:
+  TomlFileConfigSource file_;
 };
 
 class DynamicConfigSourceTest : public ::testing::Test {
@@ -382,4 +426,40 @@ TEST_F(DynamicConfigSourceTest, logsNoPathWhenBothFilesHaveTheSamePath) {
   ASSERT_NE(nullptr, reloaded);
   expectStateDirFile(*reloaded);
   EXPECT_EQ(std::vector<std::string>{}, log.selectedPaths());
+}
+
+TEST_F(DynamicConfigSourceTest, concurrentReloadKeepsBothUpdates) {
+  const auto system = etcEdenDir_ + "edenfs.rc"_pc;
+  const auto setSwitch = [&](bool enabled) {
+    writeFile(
+        system,
+        folly::StringPiece{fmt::format(
+            "[config]\nedenconfig-read-state-dir = {}\n"
+            "enable-config-manager = true\nconfig-manager-dry-run = false\n",
+            enabled)})
+        .value();
+  };
+  setSwitch(true);
+  writeFile(
+      etcEdenPath_, folly::StringPiece{"[treecache]\nminimum-items = \"32\"\n"})
+      .value();
+  writeStateDirFile();
+  auto config = std::make_shared<EdenConfig>(*makeConfig());
+  auto sys = std::make_shared<PausingSystemSource>(system);
+  config->replaceSource(sys);
+  ReloadableConfig current{config};
+  expectStateDirFile(*current.getEdenConfig());
+
+  setSwitch(false);
+  sys->onNextRead = &current;
+  current.maybeReload();
+  ASSERT_TRUE(sys->second.valid());
+  sys->second.get();
+  const auto snapshot = current.getEdenConfig();
+  EXPECT_FALSE(snapshot->edenConfigReadStateDir.getValue());
+  EXPECT_EQ(absolutePathToThrift(etcEdenPath_), source_->getSourcePath());
+  // FIXME: Expect kEtcEdenItems after both reloads.
+  EXPECT_EQ(kStateDirItems, snapshot->inMemoryTreeCacheMinimumItems.getValue());
+  current.maybeReload();
+  EXPECT_EQ(snapshot.get(), current.getEdenConfig().get());
 }
