@@ -23,9 +23,9 @@ $ ./sl --version  # should show the latest version
 See <https://sapling-scm.com/> for detailed installation instructions,
 platform-specific notes, and Sapling user information.
 
-# Thrift enabled getdeps CLI build for use with Mononoke or EdenFS
+# Thrift enabled getdeps CLI build for use with Mononoke
 
-Mononoke and EdenFS need the thrift enabled sapling CLI built via getdeps. Check github actions to see current OS version the Sapling CLI Getdeps CI runs with.
+Mononoke needs the thrift enabled sapling CLI built via getdeps. Check github actions to see current OS version the Sapling CLI Getdeps CI runs with.
 
 This build also provides a way to run the sapling .t tests in github CI and locally.
 
