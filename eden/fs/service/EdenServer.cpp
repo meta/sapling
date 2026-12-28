@@ -4505,33 +4505,38 @@ void EdenServer::scheduleConfigManagerRun() {
       [state] { state->inFlight.store(false, std::memory_order_release); });
 
   // migration only, will be removed after cutoff
-  const auto current = serverState_->getEdenConfig();
-  const auto probe = current->getConfigManagerProbe();
-  const auto& policy = probe ? *probe : *current;
+  auto current = serverState_->getEdenConfig();
+  auto probe = current->getConfigManagerProbe();
   getConfigManagerThreadPool()->add(
       [state,
+       current = std::move(current),
+       probe = std::move(probe),
        injector = serverState_->getSharedFaultInjector(),
-       options =
-           ConfigManagerRunOptions{
-               .edenDir = getEdenDir().copy(),
-               .username = serverState_->getUserInfo().getUsername(),
-               .localCfgrRoot = policy.configManagerLocalCfgrRoot.getValue(),
-               .dryRun = policy.configManagerDryRun.getValue(),
-               .successLoggingDenominator =
-                   policy.configManagerSuccessLoggingDenominator.getValue(),
-               .slowRunThreshold =
-                   policy.configManagerSlowRunThreshold.getValue(),
-           },
+       edenDir = getEdenDir().copy(),
+       username = serverState_->getUserInfo().getUsername(),
        stats = serverState_->getStats().copy(),
        eventsLogger = serverState_->getEdenFsEventsLogger(),
-       releaseInFlight = std::move(releaseInFlight)] {
+       releaseInFlight = std::move(releaseInFlight)]() mutable {
         injector->check("configManager", "beforePolicy");
+        const auto& policy = probe ? *probe : *current;
         if (!state->enabled.load(std::memory_order_acquire)) {
           injector->check("configManager", "skipped");
           return;
         }
         injector->check("configManager", "afterPolicy");
-        runConfigManagerAndRecord(options, *stats, *eventsLogger);
+        runConfigManagerAndRecord(
+            ConfigManagerRunOptions{
+                .edenDir = std::move(edenDir),
+                .username = std::move(username),
+                .localCfgrRoot = policy.configManagerLocalCfgrRoot.getValue(),
+                .dryRun = policy.configManagerDryRun.getValue(),
+                .successLoggingDenominator =
+                    policy.configManagerSuccessLoggingDenominator.getValue(),
+                .slowRunThreshold =
+                    policy.configManagerSlowRunThreshold.getValue(),
+            },
+            *stats,
+            *eventsLogger);
       });
 }
 #endif
