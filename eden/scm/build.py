@@ -18,6 +18,7 @@ import argparse
 import datetime
 import glob
 import hashlib
+import json
 import os
 import shutil
 import struct
@@ -469,6 +470,88 @@ def cargo_env(args):
     return env
 
 
+def fbthrift_source(paths, env):
+    """Use the same fbthrift checkout for the compiler and the Rust runtime."""
+    cmd = [paths["cargo"], "metadata", "--format-version=1"]
+    cmd += ["--manifest-path", HGMAIN_MANIFEST]
+    metadata = subprocess.check_output(cmd, cwd=ROOT, env=env)
+    for package in json.loads(metadata)["packages"]:
+        if package["name"] == "fbthrift" and package["source"]:
+            # <checkout>/thrift/lib/rust/Cargo.toml
+            return Path(package["manifest_path"]).parents[3]
+    raise RuntimeError("fbthrift missing from Cargo metadata. Set THRIFT to thrift1.")
+
+
+def build_thrift1(args, paths, env):
+    source = fbthrift_source(paths, env)
+    build_dir = CARGO_TARGET / "thrift1" / source.name
+    thrift = build_dir / "bin" / ("thrift.exe" if os.name == "nt" else "thrift")
+    if thrift.exists():
+        return thrift, source
+
+    # An existing Cargo.lock keeps the fbthrift revision it was created with.
+    if "THRIFT_CPP" not in (source / "CMakeLists.txt").read_text(encoding="utf-8"):
+        raise RuntimeError(
+            "Cargo.lock has an fbthrift that is too old to build thrift1. Run "
+            f"`cargo update` in {ROOT}, or set THRIFT to fbthrift's thrift1 "
+            "compiler."
+        )
+
+    path = env_path(env)
+    cmake = shutil.which("cmake", path=path)
+    ninja = shutil.which("ninja", path=path)
+    if not cmake or (os.name == "nt" and not ninja):
+        raise RuntimeError(
+            "thrift1 not found. Set THRIFT to fbthrift's thrift1 compiler, or "
+            "install cmake, a C++ compiler and (on Windows) ninja so that "
+            "build.py can build it."
+        )
+
+    status(args, "Building thrift1")
+    build = [
+        cmake,
+        f"-DFBTHRIFT:PATH={source}",
+        f"-DBUILD_DIR:PATH={build_dir}",
+        f"-DCOMPILER={thrift.name}",
+        "-DGENERATOR=" + ("Ninja" if ninja else "Unix Makefiles"),
+        "-P",
+        ROOT / "contrib" / "thrift1" / "build.cmake",
+    ]
+    if "CMAKE_BUILD_PARALLEL_LEVEL" not in env:
+        jobs = (
+            len(os.sched_getaffinity(0))
+            if hasattr(os, "sched_getaffinity")
+            else os.cpu_count() or 1
+        )
+        env = dict(env, CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
+    run(build, env=env, quiet=args.quiet)
+    return thrift, source
+
+
+def thrift_env(args, paths, env):
+    """Point the thrift crates' build scripts at a thrift1 compiler and at
+    fbthrift's annotation files."""
+    override = env.get("THRIFT")
+    thrift = shutil.which(override or "thrift1", path=env_path(env))
+    source = None
+    if thrift:
+        # Cargo runs each build script in its crate's directory.
+        thrift = os.path.abspath(thrift)
+    elif override:
+        thrift = override
+    else:
+        thrift, source = build_thrift1(args, paths, env)
+    env["THRIFT"] = str(thrift)
+
+    # Older CMake-built compilers don't embed the annotations fb303 includes.
+    installed = Path(thrift).resolve().parent.parent / "include"
+    for root in (source, installed, ROOT.parent.parent):
+        if root and (root / "thrift" / "annotation" / "scope.thrift").exists():
+            include_path = [env.get("THRIFT_INCLUDE_PATH"), str(root)]
+            env["THRIFT_INCLUDE_PATH"] = os.pathsep.join(filter(None, include_path))
+            break
+
+
 def cargo_output_path(args):
     parts = [CARGO_TARGET]
     if args.rust_target:
@@ -599,8 +682,13 @@ def build_sl_with_cargo(args):
     eden_prefetch_fbsource(
         args, "third-party/rust/vendor", "Prefetching vendored Rust crates"
     )
+    env = cargo_env(args)
+    # In fbsource the thrift crates' build scripts find a thrift1 on their own,
+    # and getdeps provides one.
+    if args.mode == "oss" and args.eden and FBSOURCE is None:
+        thrift_env(args, paths, env)
     status(args, "Building sl")
-    run(cmd, env=cargo_env(args), quiet=args.quiet)
+    run(cmd, env=env, quiet=args.quiet)
 
     src = cargo_output_path(args)
     if os.name == "nt":
@@ -725,7 +813,8 @@ def add_common_options(parser):
         action="store_true",
         help=(
             "Build EdenFS support in oss mode, which the other modes always "
-            "build. Needs fbthrift's thrift1 compiler, from THRIFT or PATH."
+            "build. Uses fbthrift's thrift1 compiler from THRIFT or PATH, and "
+            "builds it with cmake when there is none."
         ),
     )
     parser.add_argument(
