@@ -2000,13 +2000,14 @@ void EdenServer::updatePeriodicTaskIntervals(const EdenConfig& config) {
 #endif
 
 #ifdef EDEN_HAVE_CONFIG_MANAGER
-  const auto enableConfigManager = config.enableConfigManager.getValue();
+  // migration only, will be removed after cutoff
+  const auto enableConfigManager = policy.enableConfigManager.getValue();
   configManagerState_->enabled.store(
       enableConfigManager, std::memory_order_release);
   if (enableConfigManager) {
     configManagerTask_.updateInterval(
         std::chrono::duration_cast<std::chrono::milliseconds>(
-            config.configManagerInterval.getValue()));
+            policy.configManagerInterval.getValue()));
   } else {
     configManagerTask_.updateInterval(0s);
   }
@@ -4503,19 +4504,22 @@ void EdenServer::scheduleConfigManagerRun() {
   auto releaseInFlight = folly::makeGuard(
       [state] { state->inFlight.store(false, std::memory_order_release); });
 
-  const auto config = serverState_->getEdenConfig();
+  // migration only, will be removed after cutoff
+  const auto current = serverState_->getEdenConfig();
+  const auto probe = current->getConfigManagerProbe();
+  const auto& policy = probe ? *probe : *current;
   getConfigManagerThreadPool()->add(
       [state,
        options =
            ConfigManagerRunOptions{
                .edenDir = getEdenDir().copy(),
                .username = serverState_->getUserInfo().getUsername(),
-               .localCfgrRoot = config->configManagerLocalCfgrRoot.getValue(),
-               .dryRun = config->configManagerDryRun.getValue(),
+               .localCfgrRoot = policy.configManagerLocalCfgrRoot.getValue(),
+               .dryRun = policy.configManagerDryRun.getValue(),
                .successLoggingDenominator =
-                   config->configManagerSuccessLoggingDenominator.getValue(),
+                   policy.configManagerSuccessLoggingDenominator.getValue(),
                .slowRunThreshold =
-                   config->configManagerSlowRunThreshold.getValue(),
+                   policy.configManagerSlowRunThreshold.getValue(),
            },
        stats = serverState_->getStats().copy(),
        eventsLogger = serverState_->getEdenFsEventsLogger(),
