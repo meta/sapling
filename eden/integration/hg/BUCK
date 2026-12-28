@@ -453,6 +453,17 @@ python_unittest(
 )
 
 python_unittest(
+    name = "unfetchable_file",
+    srcs = ["unfetchable_file_test.py"],
+    env = artifacts["env"],
+    network_access = network_access_utils.all(),
+    supports_static_listing = False,
+    deps = [
+        "//eden/integration/lib:lib",
+    ],
+)
+
+python_unittest(
     name = "update",
     srcs = ["update_test.py"],
     env = artifacts["env"],

@@ -74,6 +74,15 @@ fuse_entry_out entryWithFsReference(
   return entry;
 }
 
+// The entry stays cached so the file can still be unlinked or renamed, but its
+// attributes don't: stat, open and read ask again and get the error.
+fuse_entry_out entryForUnfetchableInode(const InodeBase& inode) {
+  auto entry = computeEntryParam(
+      FuseDispatcher::Attr{inode.getStatForCorruptOverlay(), 0});
+  entry.entry_valid = kBrokenInodeCacheSeconds;
+  return entry;
+}
+
 bool isRestrictedTreeStat(const struct stat& st) {
   return S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0;
 }
@@ -313,12 +322,24 @@ ImmediateFuture<fuse_entry_out> FuseDispatcherImpl::lookup(
                     // not require the child inode number, the kernel does not
                     // appear to send a FUSE_UNLINK request to us if it could
                     // not get the child inode number first.)
+                    //
+                    // When the file isn't materialized, the failure came from
+                    // fetching it from the backing store, often because the
+                    // network is down. Caching the fallback attributes would
+                    // show it as an empty file instead of an error, so they
+                    // aren't cached then.
                     XLOGF(
                         WARN,
                         "error getting attributes for inode {} ({}): {}",
                         inode->getNodeId(),
                         inode->getLogPath(),
                         maybeStat.exception().what());
+                    if (!inode->isMaterialized() &&
+                        !mount_->getEdenConfig()
+                             ->fuseCacheUnfetchableFileAttrs.getValue()) {
+                      return entryWithFsReference(
+                          *inode, *context, entryForUnfetchableInode(*inode));
+                    }
                     return entryWithFsReference(
                         *inode,
                         *context,

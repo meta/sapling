@@ -684,6 +684,7 @@ TEST(RawEdenDispatcherTest, lookup_returns_valid_inode_for_bad_file) {
               0, kRootNodeId, "bad"_pc, ObjectFetchContext::getNullContext())
           .semi()
           .via(mount.getServerExecutor().get());
+  mount.drainServerExecutor();
   builder.getStoredBlob("bad"_relpath)
       ->triggerError(std::runtime_error("failed to load"));
   builder.setAllReady();
@@ -692,6 +693,11 @@ TEST(RawEdenDispatcherTest, lookup_returns_valid_inode_for_bad_file) {
   EXPECT_NE(0, entry.nodeid);
   EXPECT_NE(0, entry.attr.ino);
   EXPECT_EQ(entry.nodeid, entry.attr.ino);
+  // The kernel must not cache the fallback attributes of a file that failed to
+  // load, or it would show the file as empty.
+  EXPECT_EQ(0, entry.attr_valid);
+  EXPECT_EQ(0, entry.attr_valid_nsec);
+  EXPECT_GT(entry.entry_valid, 0);
 }
 
 #endif

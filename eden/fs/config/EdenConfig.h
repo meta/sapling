@@ -975,6 +975,17 @@ class EdenConfig : private ConfigSettingManager {
       this};
 
   /**
+   * Let the kernel cache the placeholder attributes (size 0, mode 0000) that a
+   * FUSE lookup returns for a file that failed to load from the backing store.
+   * Off by default, so stat, open and read of such a file fail with EIO until
+   * it can be fetched, instead of showing an empty file.
+   */
+  ConfigSetting<bool> fuseCacheUnfetchableFileAttrs{
+      "fuse:cache-unfetchable-file-attrs",
+      false,
+      this};
+
+  /**
    * Maximum GC cutoff duration (seconds), used at lowest pressure.
    * Inodes not accessed within this duration are candidates for GC.
    */
