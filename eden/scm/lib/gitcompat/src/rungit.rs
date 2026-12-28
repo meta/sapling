@@ -319,8 +319,9 @@ fn git_cmd_impl(
         cmd.arg(c);
     }
 
-    // --git-dir=...
     if let Some(git_dir) = git_dir {
+        // Git for Windows rejects `\\?\` paths in `--git-dir`.
+        let git_dir = dunce::simplified(git_dir);
         cmd.arg(format!("--git-dir={}", git_dir.display()));
         if git_dir.file_name().unwrap_or_default() == ".git" {
             // Run `git` from the repo root. This avoids issues like `git status` being over smart

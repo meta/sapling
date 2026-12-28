@@ -15,6 +15,7 @@ name = "gitcompat"
 
 [dependencies]
 anyhow = "1.0.105"
+dunce = "1.0.5"
 fs-err = "3.3.3"
 sapling-configmodel = { version = "0.2.0", path = "../config/model" }
 sapling-distributed-tracing = { version = "0.1.0", path = "../distributed-tracing" }

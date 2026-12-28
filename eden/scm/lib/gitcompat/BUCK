@@ -12,6 +12,7 @@ sl_rust_library(
     ],
     deps = [
         "fbsource//third-party/rust:anyhow",
+        "fbsource//third-party/rust:dunce",
         "fbsource//third-party/rust:fs-err",
         "fbsource//third-party/rust:tracing",
         "//eden/scm/lib/config/hgrc-parser:hgrc-parser",
