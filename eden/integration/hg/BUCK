@@ -168,6 +168,17 @@ python_unittest(
 )
 
 python_unittest(
+    name = "git_lazy_fetch",
+    srcs = ["git_lazy_fetch_test.py"],
+    env = artifacts["env"],
+    network_access = network_access_utils.all(),
+    supports_static_listing = False,
+    deps = [
+        "//eden/integration/lib:lib",
+    ],
+)
+
+python_unittest(
     name = "graft",
     srcs = ["graft_test.py"],
     env = artifacts["env"],
