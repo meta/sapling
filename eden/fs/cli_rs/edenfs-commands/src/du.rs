@@ -45,6 +45,7 @@ use edenfs_client::types::RootIdOptions;
 use edenfs_utils::get_buck_command;
 use edenfs_utils::get_env_with_buck_version;
 use edenfs_utils::get_environment_suitable_for_subprocess;
+use edenfs_utils::get_sapling_command;
 use edenfs_utils::path_from_bytes;
 use edenfs_utils::trace_env;
 use hg_util::no_follow::NoFollowRoot;
@@ -386,7 +387,8 @@ async fn ignored_usage_counts_for_mount(checkout: &EdenFsCheckout) -> Result<u64
 }
 
 fn get_hg_cache_path() -> Result<PathBuf> {
-    let output = Exec::cmd("hg")
+    let binary = get_sapling_command();
+    let output = Exec::cmd(&binary)
         .args(["config", "remotefilelog.cachepath"])
         .stdout(SubprocessRedirection::Pipe)
         .stderr(SubprocessRedirection::Pipe)
@@ -402,7 +404,8 @@ fn get_hg_cache_path() -> Result<PathBuf> {
         Ok(PathBuf::from(raw_path))
     } else {
         Err(anyhow!(
-            "Failed to execute `hg config remotefilelog.cachepath`, stderr: {}, exit status: {:?}",
+            "Failed to execute `{} config remotefilelog.cachepath`, stderr: {}, exit status: {:?}",
+            binary.display(),
             output.stderr_str(),
             output.exit_status,
         ))

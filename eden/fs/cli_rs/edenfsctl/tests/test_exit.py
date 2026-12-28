@@ -6,6 +6,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -48,6 +49,26 @@ class EdenfsctlExitTest(unittest.TestCase):
         done = self.run_eden("list", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), {})
+
+    @unittest.skipIf(sys.platform == "win32", "the fake `sl` is a shell script")
+    def test_du_uses_eden_hg_binary(self) -> None:
+        os.mkdir(os.path.join(self.config_dir, "logs"))
+        binary = os.path.join(self.dir.name, "sl")
+        with open(binary, "w") as f:
+            f.write(
+                '#!/bin/sh\n[ "$*" = "config remotefilelog.cachepath" ] && echo /test-cache\n'
+            )
+        os.chmod(binary, 0o755)
+        # `du` measures every redirection in the scratch directory.
+        scratch_config = os.path.join(self.dir.name, "scratch.toml")
+        with open(scratch_config, "w") as f:
+            f.write(f'template = "{self.dir.name}/scratch"\noverrides = {{}}\n')
+        done = self.run_eden(
+            "du",
+            env={"EDEN_HG_BINARY": binary, "SCRATCH_CONFIG_PATH": scratch_config},
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("/test-cache", done.stdout)
 
     def test_error_prints_the_error_and_exits_one(self) -> None:
         with open(os.path.join(self.config_dir, "config.json"), "w") as f:

@@ -133,6 +133,14 @@ pub fn get_buck_command() -> String {
     "buck2".to_string()
 }
 
+/// The Sapling executable to use for subprocesses. Open-source builds install only `sl`.
+pub fn get_sapling_command() -> OsString {
+    let default = if cfg!(fbcode_build) { "hg" } else { "sl" };
+    std::env::var_os("EDEN_HG_BINARY")
+        .filter(|binary| !binary.is_empty())
+        .unwrap_or_else(|| default.into())
+}
+
 /// Buck is sensitive to many environment variables, so we need to set them up
 /// properly before calling into buck
 pub fn get_env_with_buck_version(path: &Path) -> Result<Vec<(OsString, OsString)>> {
