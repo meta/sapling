@@ -107,8 +107,6 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 # Configuration options
-set(ENABLE_EDENSCM AUTO CACHE STRING "Enable support for Eden SCM repositories")
-set_property(CACHE ENABLE_EDENSCM PROPERTY STRINGS AUTO ON OFF)
 set(ENABLE_THRIFT_PYTHON AUTO CACHE STRING
   "Build the Python CLI, which needs thrift-python")
 set_property(CACHE ENABLE_THRIFT_PYTHON PROPERTY STRINGS AUTO ON OFF)

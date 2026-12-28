@@ -16,13 +16,13 @@ interface surface:
 sl config --user ui.debug true
 ```
 
-The `tracing`-based logging can be configured with the `EDENSCM_LOG`
+The `tracing`-based logging can be configured with the `SL_LOG`
 environment variable. It follows the
 [format of tracing-subscriber](https://docs.rs/tracing-subscriber/0.3.16/tracing_subscriber/struct.EnvFilter.html).
 
 Some examples include:
-- `EDENSCM_LOG=debug` to get debug logs for every component.
-- `EDENSCM_LOG=warn,configparser=debug` to log `configparser` at debug level,
+- `SL_LOG=debug` to get debug logs for every component.
+- `SL_LOG=warn,configparser=debug` to log `configparser` at debug level,
   and everything else at the warning level.
 
 ## Editing Python code

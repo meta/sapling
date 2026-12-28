@@ -17,7 +17,7 @@ The term backing store is sometimes used to refer to the underlying data source
 used to fetch source control object information. This term comes from the
 [`BackingStore`](../store/BackingStore.h) class which provides an API for
 fetching data from source control. This is an abstract API which can, in theory,
-support multiple different source control types, such as EdenSCM, Mercurial, or
+support multiple different source control types, such as Sapling, Mercurial, or
 Git.
 
 Fetching data from the backing store is generally expected to be an expensive

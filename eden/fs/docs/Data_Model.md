@@ -9,15 +9,15 @@ checkout.
 # Source Control Model
 
 EdenFS's model of source control state mimics the model used by
-[Git](https://git-scm.com/) and EdenSCM. The source control repository is viewed
-as an object storage system with 3 main object types: commits, trees (aka
-directories), and blobs (aka files).
+[Git](https://git-scm.com/) and [Sapling](https://sapling-scm.com/). The source
+control repository is viewed as an object storage system with 3 main object
+types: commits, trees (aka directories), and blobs (aka files).
 
 The Git documentation has an
 [in-depth overview of the object model](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects).
 
 EdenFS expects to be able to look up objects by ID, where an object ID is an
-opaque 20-byte key. In practice, both Git and EdenSCM are content-addressed
+opaque 20-byte key. In practice, both Git and Sapling are content-addressed
 object stores, where the object IDs are computed from the object contents.
 However, EdenFS does not strictly care about this property, and simply requires
 being able to look up an object from its ID.
@@ -47,8 +47,7 @@ Additionally, tree entry objects can also contain information about the file
 size and hashes of the file contents. This allows EdenFS to efficiently respond
 to file attribute requests without having to fetch the entire blob data from
 source control. Note that these fields are not present in Git's object model,
-but are available when the underlying data is fetched from an EdenSCM Mononoke
-server.
+but are available when the underlying data is fetched from a Mononoke server.
 
 ![Example Tree Object](img/tree_object.svg)
 
