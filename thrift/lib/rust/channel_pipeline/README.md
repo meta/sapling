@@ -277,6 +277,7 @@ Not available:
 | `src/adapter.rs` | `RustMessageAdapter` trait and the `BytesPtr` adapter |
 | `src/erased.rs` | `RustTypeErasedBox`, `ErasedCheck` |
 | `src/ffi.rs` | CXX bridge declarations, each with a `SAFETY` contract |
+| `src/tail_ffi.rs` | Functions that the bridge exports for tail endpoints |
 | `src/integration_test.rs` | End-to-end tests against a real C++ pipeline |
 | `src/bench.rs` | Benchmark driver for the C++ harness |
 

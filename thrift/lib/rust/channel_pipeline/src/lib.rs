@@ -258,6 +258,7 @@ mod event_base;
 pub mod ffi;
 pub mod handler;
 mod tail;
+mod tail_ffi;
 
 #[cfg(test)]
 mod context_test;
