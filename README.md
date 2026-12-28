@@ -76,7 +76,7 @@ Pass `-DFB_FETCH_AS_OF=OFF` to use those pins in a checkout too.
 On Ubuntu 24.04, install the remaining libraries with `apt-get`.
 
 ```
-sudo apt-get install -y libclang-dev libcurl4-openssl-dev libevent-dev libgflags-dev libre2-dev libsodium-dev libssl-dev libxxhash-dev libzstd-dev ninja-build pkg-config zlib1g-dev
+sudo apt-get install -y g++-14 libclang-dev libcurl4-openssl-dev libevent-dev libgflags-dev libre2-dev libsodium-dev libssl-dev libxxhash-dev libzstd-dev ninja-build pkg-config zlib1g-dev
 ```
 
 For the Python CLI and tests, install the fbthrift-python wheel and the
