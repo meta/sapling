@@ -975,9 +975,6 @@ struct FSKitStats : StatsGroup<FSKitStats> {
   // How long a task waited in the RPC dispatch queue for a thread: a request,
   // or a step of one that waited on a fetch.
   Counter rpcQueueWait{"fskit.rpc.queue_us"};
-  // Times the RPC reader stopped reading because the request limit was
-  // reached (fschannel:max-inflight-requests).
-  Counter rpcInflightLimitWaits{"fskit.rpc.inflight_limit_waits"};
   // RPC requests whose result was ready when their handler returned, and
   // those whose result was not.
   Counter rpcDispatchImmediate{"fskit.rpc.dispatch_immediate"};

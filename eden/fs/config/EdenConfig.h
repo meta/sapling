@@ -1805,11 +1805,9 @@ class EdenConfig : private ConfigSettingManager {
    * available, NFS returns NFS3ERR_JUKEBOX causing the client to retry.
    * This value is also used as the threshold for logging high request counts.
    * When set to 0, no limit is enforced and no logging will occur.
+   * FSKit doesn't use this setting. It has a fixed limit.
    * Defaults to 10× CPU count on macOS (~100 on typical Macs), 0 (disabled)
    * on other platforms.
-   * FSKit stops reading requests at the limit, as FUSE does, and always has
-   * one: a value under 80, zero included, means 80, because a session that
-   * stops reading also stops reading the acknowledgements of invalidations.
    */
   ConfigSetting<uint64_t> maxFsChannelInflightRequests{
       "fschannel:max-inflight-requests",

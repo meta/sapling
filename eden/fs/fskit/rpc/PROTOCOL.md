@@ -65,13 +65,18 @@ three size limits. The mount fails when this exchange cannot complete.
 
 `FSKitRpcChannel` owns one connected stream socket, a single framing reader,
 and `fskit:num-dispatcher-threads` dispatch workers (16 by default, as for
-FUSE). Once
-`fschannel:max-inflight-requests` requests (80 or more) are unanswered, it
-holds the next request it reads and reads nothing behind it until one of them
-finishes. A request that waits on a fetch holds no worker. Its reply is
-written from a continuation. Replies are written under one lock and may
-complete out of request order. A valid opcode that the channel does not serve
-returns `EOPNOTSUPP`. Malformed frames close the session.
+FUSE). The channel admits at most 128 filesystem operations at once, including
+queued requests. At capacity it
+consumes the whole frame and replies with `EBUSY` without executing the
+operation. The reader continues to process one-way frames, acknowledgements
+included. A refused operation counts as outstanding until its reply is written,
+and the channel disconnects a peer that has more than 256 outstanding.
+
+A request that waits on a fetch holds no worker. Its reply is written from a
+continuation. Replies are
+written under one lock and may complete out of request order. A valid opcode
+that the channel does not serve returns `EOPNOTSUPP`. Malformed frames close
+the session.
 
 The Swift `FSKitRpcClient` performs the Hello exchange during connection,
 matches replies by request ID, uses a 120-second default timeout, and wakes all

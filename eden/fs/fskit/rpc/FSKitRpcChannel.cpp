@@ -49,15 +49,13 @@
 namespace facebook::eden {
 namespace {
 
-// The smallest limit on requests in flight. The extension keeps a few dozen
-// requests outstanding when its background queues are full, and each request
-// it timed out still counts here. Below that the reader would stop on a
-// healthy extension, and a reader that has stopped reads no acknowledgement
-// either.
-constexpr size_t kMinimumRequestsInFlight = 80;
 // Refuse peers that negotiate frames too small to carry a readdir page or an
 // invalidation batch.
 constexpr uint32_t kMinimumNegotiatedFrameBytes = 64 << 10;
+// The extension normally keeps a few dozen requests outstanding. Each
+// stalled write can retain another 1 MiB until it finishes.
+constexpr size_t kHighRetainedRequests = 80;
+constexpr size_t kMaxRetainedRequests = 128;
 // What a fence fails with once the session is being handed over: the
 // acknowledgement it waits for goes to the channel that gets the socket.
 constexpr const char* kHandedOver = "FSKit RPC session is being handed over";
@@ -847,7 +845,6 @@ FSKitRpcChannel::FSKitRpcChannel(
     std::shared_ptr<ProcessInfoCache> processInfoCache,
     std::chrono::nanoseconds peerTimeout,
     size_t numDispatchThreads,
-    size_t maximumInFlightRequests,
     std::optional<TakeoverState> takeoverState)
     : socket_{std::move(socket)},
       dispatcher_{std::move(dispatcher)},
@@ -857,11 +854,6 @@ FSKitRpcChannel::FSKitRpcChannel(
       takeoverState_{std::move(takeoverState)},
       dispatchThreadCount_{numDispatchThreads} {
   XCHECK_GE(dispatchThreadCount_, 1ul);
-  // FSKit always has a limit: the dispatch queue is unbounded, so nothing
-  // else bounds the requests that were read and not answered. The session
-  // end also waits for those requests.
-  maximumRequestsInFlight_ =
-      std::max(maximumInFlightRequests, kMinimumRequestsInFlight);
 #ifdef SO_NOSIGPIPE
   int enabled = 1;
   setsockopt(socket_.fd(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
@@ -892,6 +884,9 @@ FSKitRpcChannel::~FSKitRpcChannel() {
   if (sessionThread_.joinable()) {
     sessionThread_.join();
   }
+  // A refusal on it still uses the members below after it has given its count
+  // back.
+  replyWriter_.reset();
 }
 
 void FSKitRpcChannel::destroy() {
@@ -960,6 +955,11 @@ folly::Future<FsChannel::StopFuture> FSKitRpcChannel::initialize() {
     dispatchPool_->addTaskObserver(
         std::make_unique<QueueWaitObserver>(dispatcher_->getStats().copy()));
   }
+  replyWriter_ = std::make_unique<folly::CPUThreadPoolExecutor>(
+      1,
+      std::make_shared<folly::InitThreadFactory>(
+          std::make_shared<folly::NamedThreadFactory>("FSKitRpcReply"),
+          [] { markServiceThread(); }));
   invalidationFlushThread_ = std::thread([this] {
     markServiceThread();
     invalidationFlushLoop();
@@ -1004,25 +1004,11 @@ bool FSKitRpcChannel::canTakeover(uint64_t protocolCapabilities) const {
 
 void FSKitRpcChannel::InFlightFinished::operator()(
     FSKitRpcChannel* channel) const noexcept {
-  channel->requestsInFlight_.fetch_sub(1, std::memory_order_seq_cst);
-  if (channel->inFlightWaiter_.load(std::memory_order_seq_cst)) {
+  if (channel->requestsInFlight_.fetch_sub(1, std::memory_order_seq_cst) == 1 &&
+      channel->inFlightWaiter_.load(std::memory_order_seq_cst)) {
     std::lock_guard guard{channel->inFlightMutex_};
     channel->inFlightCondition_.notify_one();
   }
-}
-
-/**
- * Returns once at most `count` requests are in flight. A request that
- * finishes after the check below has seen the count sees the flag, because
- * all four operations are sequentially consistent, and wakes this thread.
- */
-void FSKitRpcChannel::waitForRequestsInFlight(size_t count) {
-  inFlightWaiter_.store(true, std::memory_order_seq_cst);
-  std::unique_lock lock{inFlightMutex_};
-  inFlightCondition_.wait(lock, [&] {
-    return requestsInFlight_.load(std::memory_order_seq_cst) <= count;
-  });
-  inFlightWaiter_.store(false, std::memory_order_relaxed);
 }
 
 const std::shared_ptr<ProcessAccessLog>&
@@ -1257,7 +1243,7 @@ void FSKitRpcChannel::processSession() {
         request.raw.resize(decoded.header.rawLength);
         reader_->readFully(request.raw, false);
       }
-      // These run on this thread and don't count against the request limit.
+      // These run on this thread and aren't counted in requestsInFlight_.
       // On the dispatch pool they would wait behind unrelated slow requests.
       // They are mostly in-memory work, but a reclaim that returns the last
       // reference to an unlinked inode can destroy the inode and remove its
@@ -1276,20 +1262,31 @@ void FSKitRpcChannel::processSession() {
         dispatchRequest(std::move(request));
         continue;
       }
-      const auto inFlight =
-          requestsInFlight_.fetch_add(1, std::memory_order_acq_rel);
+      // Only the reader admits requests.
+      const auto retained =
+          requestsInFlight_.fetch_add(1, std::memory_order_acq_rel) + 1;
       request.inFlight.reset(this);
-      if (inFlight >= maximumRequestsInFlight_) {
-        // At the limit this reader stops reading. Frames behind it, writes
-        // and acknowledgements included, are unread until a request
-        // finishes.
-        dispatcher_->getStats()->increment(&FSKitStats::rpcInflightLimitWaits);
+      if (retained >= kHighRetainedRequests) {
         XLOGF_EVERY_MS(
             WARN,
             60000,
-            "FSKit RPC reader is waiting: {} requests are in flight",
-            maximumRequestsInFlight_);
-        waitForRequestsInFlight(maximumRequestsInFlight_);
+            "FSKit RPC channel has {} requests that have not finished",
+            retained);
+      }
+      // A stalled writer can also retain control requests such as Ping.
+      if (retained > 2 * kMaxRetainedRequests) {
+        throw std::system_error(
+            ENOBUFS,
+            std::generic_category(),
+            "too many pending FSKit requests");
+      }
+      if (retained > kMaxRetainedRequests &&
+          returnsReply(request.header.opcode)) {
+        rejectRequest(
+            Request{
+                .inFlight = std::move(request.inFlight),
+                .header = request.header});
+        continue;
       }
       dispatchPool_->add(
           [this,
@@ -1336,10 +1333,27 @@ void FSKitRpcChannel::processSession() {
   finishSession(handOver);
 }
 
+void FSKitRpcChannel::rejectRequest(Request request) {
+  // Keep reading ACKs and reclaims even if the writer is blocked.
+  const auto retained = requestsInFlight_.load(std::memory_order_relaxed);
+  XLOGF_EVERY_MS(
+      WARN,
+      60000,
+      "Refusing FSKit requests with EBUSY, {} have not finished",
+      retained);
+  replyWriter_->add([this, request = std::move(request)] {
+    // On macOS 27.3 a write refused with EAGAIN can report all its bytes
+    // written even though it never reached the dispatcher.
+    finishRequest(request, folly::Try<Reply>{Reply{.error = EBUSY}});
+  });
+}
+
 /**
  * Returns once no request is left. Each one counts in requestsInFlight_ from
  * the read of its frame until it is destroyed, and only this thread reads
- * frames.
+ * frames. The last request to finish after the check below has seen the count
+ * sees the flag, because all four operations are sequentially consistent, and
+ * wakes this thread.
  */
 void FSKitRpcChannel::waitForRequests() {
   const auto inFlight = requestsInFlight_.load(std::memory_order_acquire);
@@ -1348,7 +1362,12 @@ void FSKitRpcChannel::waitForRequests() {
   }
   XLOGF(
       INFO, "FSKit RPC session is waiting for {} requests to finish", inFlight);
-  waitForRequestsInFlight(0);
+  inFlightWaiter_.store(true, std::memory_order_seq_cst);
+  std::unique_lock lock{inFlightMutex_};
+  inFlightCondition_.wait(lock, [&] {
+    return requestsInFlight_.load(std::memory_order_seq_cst) == 0;
+  });
+  inFlightWaiter_.store(false, std::memory_order_relaxed);
 }
 
 void FSKitRpcChannel::serveRequest(std::unique_ptr<Request> request) {

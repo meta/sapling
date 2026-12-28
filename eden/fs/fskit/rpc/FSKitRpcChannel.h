@@ -54,18 +54,12 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
     FSKitRpcLimits limits{};
   };
 
-  /**
-   * At maximumInFlightRequests (at least 80), the reader still handles
-   * acknowledgements and one-way reclaims. It holds the next ordinary
-   * request and reads nothing behind it until an outstanding request finishes.
-   */
   FSKitRpcChannel(
       folly::File socket,
       std::unique_ptr<FSKitDispatcher> dispatcher,
       std::shared_ptr<ProcessInfoCache> processInfoCache,
       std::chrono::nanoseconds peerTimeout,
       size_t numDispatchThreads,
-      size_t maximumInFlightRequests,
       std::optional<TakeoverState> takeoverState = std::nullopt);
 
   void destroy() override;
@@ -152,8 +146,8 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   };
 
   void processSession();
+  void rejectRequest(Request request);
   void waitForRequests();
-  void waitForRequestsInFlight(size_t count);
   void serveRequest(std::unique_ptr<Request> request);
   ImmediateFuture<Reply> handleOperation(Request& request);
   void finishRequest(const Request& request, folly::Try<Reply> result) noexcept;
@@ -221,16 +215,15 @@ class FSKitRpcChannel final : public FsChannel, public FsInvalidationChannel {
   bool invalidationFlushWake_{false};
   bool invalidationFlushStop_{false};
   std::unique_ptr<folly::CPUThreadPoolExecutor> dispatchPool_;
+  // Writes overload refusals, so that a blocked write doesn't stop the reader.
+  std::unique_ptr<folly::CPUThreadPoolExecutor> replyWriter_;
   // Created by initialize() before the threads start. The session thread
   // reads through it, and takeoverStop() interrupts it.
   std::unique_ptr<SessionReader> reader_;
-  // Requests read and not yet destroyed, and the limit on them. The count is
-  // over the limit only while the reader waits with a request in hand.
-  // TODO: use FsChannel's limiter instead to share code with FUSE and NFS.
+  // Requests read and not yet destroyed. The session end waits for them.
   std::atomic<size_t> requestsInFlight_{0};
-  size_t maximumRequestsInFlight_{0};
   const size_t dispatchThreadCount_;
-  // Set while the session thread waits in waitForRequestsInFlight().
+  // Set while the session thread waits in waitForRequests().
   std::atomic<bool> inFlightWaiter_{false};
   std::mutex inFlightMutex_;
   std::condition_variable inFlightCondition_;

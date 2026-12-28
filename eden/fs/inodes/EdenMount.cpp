@@ -3127,7 +3127,6 @@ folly::Future<folly::Unit> EdenMount::takeoverFsKit(
             serverState_->getProcessInfoCache(),
             getEdenConfig()->fskitRpcPeerTimeout.getValue(),
             getEdenConfig()->fskitNumDispatcherThreads.getValue(),
-            getEdenConfig()->maxFsChannelInflightRequests.getValue(),
             FSKitRpcChannel::TakeoverState{
                 takeoverData.protocolVersion,
                 takeoverData.features,
