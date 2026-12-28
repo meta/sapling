@@ -7,6 +7,7 @@
 
 #include "eden/fs/config/DynamicConfigSource.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <future>
@@ -116,10 +117,17 @@ class PausingSystemSource final : public ConfigSource {
   void reload(const ConfigVariables& vars, ConfigSettingMap& map) override {
     file_.reload(vars, map);
     if (auto* config = std::exchange(onNextRead, nullptr)) {
-      second =
-          std::async(std::launch::async, [config] { config->maybeReload(); });
-      // FIXME: Stop waiting for completion when reloads share a mutex.
-      second.wait();
+      std::promise<void> started;
+      auto ready = started.get_future();
+      second = std::async(
+          std::launch::async, [config, signal = std::move(started)]() mutable {
+            signal.set_value();
+            config->maybeReload();
+          });
+      ready.wait();
+      // Let the second reload finish first if it can. A serialized reload
+      // must wait for this call to return.
+      second.wait_for(std::chrono::seconds(1));
     }
   }
 
@@ -458,8 +466,7 @@ TEST_F(DynamicConfigSourceTest, concurrentReloadKeepsBothUpdates) {
   const auto snapshot = current.getEdenConfig();
   EXPECT_FALSE(snapshot->edenConfigReadStateDir.getValue());
   EXPECT_EQ(absolutePathToThrift(etcEdenPath_), source_->getSourcePath());
-  // FIXME: Expect kEtcEdenItems after both reloads.
-  EXPECT_EQ(kStateDirItems, snapshot->inMemoryTreeCacheMinimumItems.getValue());
+  EXPECT_EQ(kEtcEdenItems, snapshot->inMemoryTreeCacheMinimumItems.getValue());
   current.maybeReload();
   EXPECT_EQ(snapshot.get(), current.getEdenConfig().get());
 }

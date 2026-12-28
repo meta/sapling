@@ -16,6 +16,7 @@ ReloadableConfig::ReloadableConfig(std::shared_ptr<const EdenConfig> config)
 ReloadableConfig::~ReloadableConfig() = default;
 
 void ReloadableConfig::maybeReload() {
+  std::lock_guard lock{reloadMutex_};
   auto config = getEdenConfig();
   if (auto newConfig = config->maybeReload()) {
     state_ = newConfig;

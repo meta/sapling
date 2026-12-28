@@ -8,6 +8,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include <folly/concurrency/memory/AtomicReadMostlyMainPtr.h>
 
@@ -46,6 +47,7 @@ class ReloadableConfig {
   void maybeReload();
 
  private:
+  std::mutex reloadMutex_;
   folly::AtomicReadMostlyMainPtr<const EdenConfig> state_;
 };
 
