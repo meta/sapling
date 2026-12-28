@@ -16,10 +16,12 @@ import typing
 from pathlib import Path
 from typing import BinaryIO, Dict, List, Optional, Tuple
 
+import eden.config
 import eden.dirstate
 from eden.fs.cli.util import (
     create_legacy_filter_id,
     get_environment_suitable_for_subprocess,
+    get_hg_binary,
     print_stderr,
 )
 
@@ -71,7 +73,7 @@ def get_filter_warning(
     backing_repo_path: Path,
 ) -> str:
     args = [
-        os.environ.get("EDEN_HG_BINARY", "hg"),
+        get_hg_binary(),
         "config",
         "sparse.filter-warning",
         "-Tjson",
@@ -98,9 +100,8 @@ def get_filter_id(
     filter_paths: List[str],
     backing_repo_path: Path,
 ) -> Optional[bytes]:
-    # TODO: Add a helper for determining whether "hg" or "sl" should be used
     args = [
-        os.environ.get("EDEN_HG_BINARY", "hg"),
+        get_hg_binary(),
         "debugfilterid",
         "-r",
         commit_id,
@@ -313,4 +314,4 @@ def sniff_dot_dir(repo_root: Path) -> str:
     if env_ident in {"hg", "sl"}:
         return "." + env_ident
 
-    return _possible_dot_dirs[0]
+    return eden.config.DEFAULT_DOT_DIR

@@ -40,6 +40,7 @@ from typing import (
     TypeVar,
 )
 
+import eden.config
 from eden.fs.service.eden.thrift_types import TreeInodeDebugInfo
 from eden.thrift.client import EdenNotRunningError
 from fb303_core.thrift_types import fb303_status
@@ -507,6 +508,10 @@ class Repo(abc.ABC):
         pass
 
 
+def get_hg_binary() -> str:
+    return os.environ.get("EDEN_HG_BINARY") or eden.config.DEFAULT_HG_BINARY
+
+
 class HgRepo(Repo):
     HEAD = "."
 
@@ -524,18 +529,14 @@ class HgRepo(Repo):
         # pyre-fixme[4]: Attribute must be annotated.
         self._env = os.environ.copy()
         self._env["HGPLAIN"] = "1"
+        self._env["SL_AUTOMATION"] = "1"
 
         # These are set by the par machinery and interfere with Mercurial's
         # own dynamic library loading.
         self._env.pop("DYLD_INSERT_LIBRARIES", None)
         self._env.pop("DYLD_LIBRARY_PATH", None)
 
-        # Find the path to hg.
-        # The EDEN_HG_BINARY environment variable is normally set when running
-        # Eden's integration tests.  Just find 'hg' from the path when it is
-        # not set.
-        # pyre-fixme[4]: Attribute must be annotated.
-        self._hg_binary = os.environ.get("EDEN_HG_BINARY", "hg")
+        self._hg_binary = get_hg_binary()
 
     def __repr__(self) -> str:
         return f"HgRepo(source={self.source!r}, working_dir={self.working_dir!r})"
@@ -863,7 +864,7 @@ def get_environment_suitable_for_subprocess() -> Dict[str, str]:
 
 def x2p_enabled() -> bool:
     result = subprocess.run(
-        ["hg", "config", "auth_proxy.x2pagentd"],
+        [get_hg_binary(), "config", "auth_proxy.x2pagentd"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -907,8 +908,8 @@ def get_protocol(nfs: bool) -> str:
 
 def get_tip_commit_hash(repo: Path) -> bytes:
     # Try to get the tip commit ID.  If that fails, use the null commit ID.
-    args = ["hg", "log", "-T", "{node}", "-r", "tip"]
-    env = dict(os.environ, HGPLAIN="1")
+    args = [get_hg_binary(), "log", "-T", "{node}", "-r", "tip"]
+    env = dict(os.environ, HGPLAIN="1", SL_AUTOMATION="1")
     result = subprocess.run(
         args,
         env=env,

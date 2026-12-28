@@ -1052,7 +1052,7 @@ Do you want to run `eden mount %s` instead?"""
 
             subprocess.check_call(
                 [
-                    os.environ.get("EDEN_HG_BINARY", "hg"),
+                    util.get_hg_binary(),
                     "debugedenrunpostupdatehook",
                     "-R",
                     str(checkout.path),
@@ -1068,7 +1068,7 @@ Do you want to run `eden mount %s` instead?"""
                 args = [f"{k}={v}" for k, v in configs.items()]
                 subprocess.check_call(
                     [
-                        os.environ.get("EDEN_HG_BINARY", "hg"),
+                        util.get_hg_binary(),
                         "config",
                         "--local",
                         *args,

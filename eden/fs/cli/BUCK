@@ -208,6 +208,7 @@ python_library(
         "//eden/fs/cli/facebook:hostcaps",
         "//eden/fs/cli/facebook:rage",
         "//eden/fs/inodes/overlay:serialization-python-types",
+        "//eden/fs/py/eden:config",
         "//eden/fs/py/eden:dirstate",
         "//eden/fs/py/eden/thrift:client",
         "//eden/fs/py/eden/thrift:legacy",

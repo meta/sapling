@@ -32,6 +32,7 @@ from eden.fs.cli.doctor.problem import (
 from eden.fs.cli.doctor.util import CheckoutInfo, get_mount_inode_info
 from eden.fs.cli.filesystem import FsUtil
 from eden.fs.cli.prjfs import PRJ_FILE_STATE
+from eden.fs.cli.util import get_hg_binary
 from eden.fs.service.eden.thrift_types import (
     DebugInvalidateRequest,
     DebugInvalidateResponse,
@@ -201,13 +202,9 @@ def get_mount_pts_set(
 
         try:
             proc = subprocess.run(
-                [
-                    os.environ.get("EDEN_HG_BINARY", "hg"),
-                    "config",
-                    "remotefilelog.cachepath",
-                ],
+                [get_hg_binary(), "config", "remotefilelog.cachepath"],
                 cwd=mount_path,
-                env=dict(os.environ, HGPLAIN="1"),
+                env=dict(os.environ, HGPLAIN="1", SL_AUTOMATION="1"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
@@ -1058,7 +1055,7 @@ def get_hg_diff(checkout: EdenCheckout, modified_files: List[str]) -> Set[Path]:
     if not modified_files:
         return set()
 
-    hg = os.environ.get("EDEN_HG_BINARY", "hg")
+    hg = get_hg_binary()
     # An unscoped `hg diff` reads every modified and added file in the working
     # copy. Only modified files can mismatch with status, so scope the diff to
     # them. The patterns are passed on stdin rather than in argv as there may be
@@ -1078,7 +1075,7 @@ def get_hg_diff(checkout: EdenCheckout, modified_files: List[str]) -> Set[Path]:
             "--reason=eden-doctor",
             "listfile0:-",
         ],
-        env=dict(os.environ, HGPLAIN="1"),
+        env=dict(os.environ, HGPLAIN="1", SL_AUTOMATION="1"),
         input=patterns,
         stdout=subprocess.PIPE,
         cwd=checkout.path,

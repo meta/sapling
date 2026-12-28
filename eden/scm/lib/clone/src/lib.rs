@@ -166,8 +166,8 @@ pub fn eden_clone(
         working_copy.as_os_str(),
     ]);
 
-    // The EdenFS CLI names a new checkout's dot dir from this variable, and
-    // `.hg` without it, which an open source `sl` can't open.
+    // The EdenFS CLI names a new checkout's dot dir from this variable. Without
+    // it, the name depends on how the CLI was built, not on the backing repo.
     if config.get_or_default::<bool>("edenfs", "match-backing-repo-dot-dir")? {
         clone_command.env(
             "SL_REPO_IDENTITY",

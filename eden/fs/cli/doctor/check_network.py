@@ -6,14 +6,13 @@
 
 # pyre-strict
 
-import os
 import re
 import subprocess
 from pathlib import Path
 from typing import List
 
 from eden.fs.cli.doctor.problem import Problem, ProblemSeverity, ProblemTracker
-from eden.fs.cli.util import get_environment_suitable_for_subprocess
+from eden.fs.cli.util import get_environment_suitable_for_subprocess, get_hg_binary
 
 try:
     from .facebook.internal_consts import get_netinfo_link
@@ -107,6 +106,7 @@ class NetworkChecker:
     ) -> subprocess.CompletedProcess[str]:
         env = get_environment_suitable_for_subprocess()
         env["HGPLAIN"] = "1"
+        env["SL_AUTOMATION"] = "1"
         return subprocess.run(
             args,
             env=env,
@@ -128,7 +128,7 @@ class NetworkChecker:
         if str(checkout_backing_repo) in checked_network_backing_repos:
             return
         checked_network_backing_repos.add(str(checkout_backing_repo))
-        hg = os.environ.get("EDEN_HG_BINARY", "hg")
+        hg = get_hg_binary()
         try:
             self.run_command([hg, "debugnetworkdoctor"], checkout_backing_repo)
         except subprocess.CalledProcessError as ex:

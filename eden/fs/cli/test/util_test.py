@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from eden.fs.service.eden.thrift_types import (
     DaemonInfo,
@@ -29,13 +29,42 @@ from thrift.python.exceptions import (
     TransportErrorType,
 )
 
-from .. import util
+from .. import hg_util, util
 
 if sys.platform != "win32":
     import fcntl
 
 
 class UtilTest(unittest.TestCase):
+    @patch.dict(os.environ, clear=True)
+    def test_sapling_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual("hg", util.get_hg_binary())
+            self.assertEqual(".hg", hg_util.sniff_dot_dir(root))
+
+            with patch.multiple(
+                "eden.config", DEFAULT_HG_BINARY="sl", DEFAULT_DOT_DIR=".sl"
+            ):
+                self.assertEqual("sl", util.get_hg_binary())
+                self.assertEqual(".sl", hg_util.sniff_dot_dir(root))
+                (root / ".hg").mkdir()
+                self.assertEqual(".hg", hg_util.sniff_dot_dir(root))
+
+    @patch.dict(os.environ, {"EDEN_HG_BINARY": "/bin/sl", "SL_REPO_IDENTITY": "sl"})
+    def test_sapling_overrides(self) -> None:
+        self.assertEqual("/bin/sl", util.get_hg_binary())
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(".sl", hg_util.sniff_dot_dir(Path(tmp)))
+
+    @patch.dict(os.environ, clear=True)
+    def test_get_commit_hash_ignores_user_aliases(self) -> None:
+        # Open-source Sapling reads only `SL_AUTOMATION`.
+        with patch("subprocess.check_output", return_value=b"") as check_output:
+            util.HgRepo("/repo").get_commit_hash(".")
+        env = check_output.call_args.kwargs["env"]
+        self.assertEqual({"HGPLAIN": "1", "SL_AUTOMATION": "1"}, env)
+
     def test_is_edenfs_mount(self) -> None:
         self.assertTrue(util.is_edenfs_mount(b"edenfs:", b"nfs"))
         self.assertTrue(util.is_edenfs_mount(b"edenfs:", b"edenfs:"))

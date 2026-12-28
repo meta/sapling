@@ -15,6 +15,7 @@ import logging
 import os
 import shutil
 import sys
+from contextlib import suppress
 from typing import Any, Callable, Dict, Generic, List, Optional, Tuple, Type, TypeVar
 
 import eden.config
@@ -78,6 +79,10 @@ class FindExeClass:
     def get_edenfsctl_env(self) -> Tuple[str, Dict[str, str]]:
         """Get path to edenfsctl and environmental variable required to run it."""
         env = os.environ.copy()
+        # Service tests can run without Sapling installed.
+        if not env.get("EDEN_HG_BINARY"):
+            with suppress(FileNotFoundError):
+                env["EDEN_HG_BINARY"] = self.HG
         for name in ("EDEN_HG_BINARY", "HG_REAL_BIN", "HG_ETC_MERCURIAL"):
             path = env.get(name)
             if path:
@@ -235,7 +240,7 @@ class FindExeClass:
         if hg_real_bin:
             return hg_real_bin
 
-        raise Exception("No hg binary found!")
+        raise FileNotFoundError("No hg binary found!")
 
     def _find_exe(
         self,

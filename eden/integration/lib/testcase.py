@@ -395,6 +395,8 @@ class EdenTestCase(EdenTestCaseBase):
             temp_mgr=self.temp_mgr,
             filtered=filtered,
         )
+        # The tests expect `.hg` checkouts, but CMake builds create `.sl` by default.
+        self.setenv("SL_REPO_IDENTITY", "hg")
         repo.init(hgrc=hgrc, init_configs=init_configs)
 
         return repo
