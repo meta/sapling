@@ -487,8 +487,7 @@ TEST_F(DynamicConfigSourceTest, oldSnapshotKeepsTheDynamicPath) {
   writeEtcEdenFile({.readStateDir = false});
   auto next = old->maybeReload();
   ASSERT_NE(nullptr, next);
-  // FIXME: Expect stateDirPath_ for the old snapshot.
-  check(*old, kStateDirItems, etcEdenPath_);
+  check(*old, kStateDirItems, stateDirPath_);
   check(*next, kEtcEdenItems, etcEdenPath_);
   check(EdenConfig{*next}, kEtcEdenItems, etcEdenPath_);
 }

@@ -9,6 +9,7 @@
 
 #include <folly/Portability.h>
 #include <folly/system/HardwareConcurrency.h>
+#include <array>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -188,6 +189,8 @@ class EdenConfig : private ConfigSettingManager {
    */
   std::string toSourcePath(ConfigSourceType cs) const;
 
+  void reloadSource(ConfigSource& source);
+
   void parseAndApplyConfigFile(
       int configFd,
       AbsolutePathPiece configPath,
@@ -210,6 +213,7 @@ class EdenConfig : private ConfigSettingManager {
    */
   std::array<std::shared_ptr<ConfigSource>, kConfigSourceLastIndex + 1>
       configSources_;
+  std::array<std::string, kConfigSourceLastIndex + 1> sourcePaths_;
 
   /**
    * The daemon sometimes needs to invoke the CLI. In doing so, it needs to pass

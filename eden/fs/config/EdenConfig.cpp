@@ -89,11 +89,7 @@ std::string EdenConfig::toString(ConfigSourceType cs) const {
     case ConfigSourceType::Dynamic:
     case ConfigSourceType::SystemConfig:
     case ConfigSourceType::UserConfig:
-      if (const auto& source = configSources_[ConfigSettingBase::getIdx(cs)]) {
-        return source->getSourcePath();
-      } else {
-        return "";
-      }
+      return toSourcePath(cs);
     case ConfigSourceType::CommandLine:
       return "command-line";
   }
@@ -116,11 +112,7 @@ EdenConfigData EdenConfig::toThriftConfigData() const {
 }
 
 std::string EdenConfig::toSourcePath(ConfigSourceType cs) const {
-  if (const auto& source = configSources_[ConfigSettingBase::getIdx(cs)]) {
-    return source->getSourcePath();
-  } else {
-    return {};
-  }
+  return sourcePaths_[ConfigSettingBase::getIdx(cs)];
 }
 
 EdenConfig::EdenConfig(
@@ -159,6 +151,7 @@ EdenConfig::EdenConfig(const EdenConfig& source)
     : systemConfigDir_{source.systemConfigDir_} {
   substitutions_ = source.substitutions_;
   configSources_ = source.configSources_;
+  sourcePaths_ = source.sourcePaths_;
 
   // Copy each ConfigSetting from source.
   for (const auto& [section, sectionMap] : source.configMap_) {
@@ -181,10 +174,16 @@ std::optional<std::string> EdenConfig::getValueByFullKey(
   return std::nullopt;
 }
 
+void EdenConfig::reloadSource(ConfigSource& source) {
+  source.reload(*substitutions_, configMap_);
+  sourcePaths_[ConfigSettingBase::getIdx(source.getSourceType())] =
+      source.getSourcePath();
+}
+
 void EdenConfig::reload() {
   for (const auto& source : configSources_) {
     if (source) {
-      source->reload(*substitutions_, configMap_);
+      reloadSource(*source);
     }
   }
 }
@@ -194,7 +193,7 @@ void EdenConfig::replaceSource(std::shared_ptr<ConfigSource> source) {
   XCHECK_NE(ConfigSourceType::Default, type)
       << "May not provide a ConfigSource of type Default. Default is prepopulated.";
   clearAll(type);
-  source->reload(*substitutions_, configMap_);
+  reloadSource(*source);
   configSources_[ConfigSettingBase::getIdx(type)] = std::move(source);
 }
 
@@ -210,7 +209,7 @@ std::shared_ptr<const EdenConfig> EdenConfig::maybeReload() const {
           newConfig = std::make_shared<EdenConfig>(*this);
         }
         newConfig->clearAll(source->getSourceType());
-        source->reload(*newConfig->substitutions_, newConfig->configMap_);
+        newConfig->reloadSource(*source);
       }
     }
   }
