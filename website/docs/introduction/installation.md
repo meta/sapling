@@ -74,13 +74,12 @@ Expand-Archive ~/Downloads/{windowsAsset.name} 'C:\Program Files'{'\n'}
 This will create `C:\Program Files\Sapling`, which you likely want to add to your `%PATH%` environment variable. In the same Administrator PowerShell, run:
 
 ```powershell
-$envKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-$machinePath = (Get-Item -Path $envKey).GetValue(
-  'Path', '', 'DoNotExpandEnvironmentNames')
-if (($machinePath -split ';') -notcontains 'C:\Program Files\Sapling') {
-  New-ItemProperty -Path $envKey -Name Path `
-    -Value ($machinePath.TrimEnd(';') + ';C:\Program Files\Sapling') `
-    -PropertyType ExpandString -Force | Out-Null
+$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+$sapling = 'C:\Program Files\Sapling'
+$path = (Get-Item $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+
+if (($path -split ';') -notcontains $sapling) {
+  Set-ItemProperty $key -Name Path -Value ($path.TrimEnd(';') + ";$sapling") -Type ExpandString
 }
 ```
 
