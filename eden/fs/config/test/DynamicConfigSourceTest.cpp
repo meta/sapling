@@ -454,6 +454,10 @@ TEST_F(DynamicConfigSourceTest, writerFollowsUserOverridesAndEtcDeletion) {
   expectEtcEdenFile(*next);
   EXPECT_TRUE(next->getConfigManagerProbe()->configManagerDryRun.getValue());
   EXPECT_FALSE(original->configManagerDryRun.getValue());
+  const auto data = next->toThriftConfigData();
+  EXPECT_EQ(
+      absolutePathToThrift(userConfigPath_),
+      *data.values()->at("config:config-manager-dry-run").sourcePath());
   ASSERT_EQ(0, std::remove(userConfigPath_.c_str()));
   config = next->maybeReload();
   ASSERT_NE(nullptr, config);

@@ -108,13 +108,16 @@ std::shared_ptr<const EdenConfig> EdenConfig::getConfigManagerProbe() const {
 
 EdenConfigData EdenConfig::toThriftConfigData() const {
   EdenConfigData result;
+  const auto probe = getConfigManagerProbe();
   for (const auto& [sectionName, section] : configMap_) {
-    for (const auto& [key, setting] : section) {
+    // migration only, will be removed after cutoff
+    const auto& owner = probe && sectionName == "config" ? *probe : *this;
+    for (const auto& [key, setting] : owner.configMap_.at(sectionName)) {
       auto keyName = fmt::format("{}:{}", sectionName, key);
       auto& configValue = result.values()[keyName];
       configValue.parsedValue() = setting->getStringValue();
       configValue.sourceType() = setting->getSourceType();
-      configValue.sourcePath() = toSourcePath(setting->getSourceType());
+      configValue.sourcePath() = owner.toSourcePath(setting->getSourceType());
     }
   }
   return result;
