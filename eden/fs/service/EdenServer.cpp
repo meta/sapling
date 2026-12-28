@@ -1953,9 +1953,13 @@ void EdenServer::updatePeriodicTaskIntervals(const EdenConfig& config) {
       PeriodicTask::InitialDelay::SplayWithinInterval);
 #endif
 
+  // migration only, will be removed after cutoff
+  // The state file must not stop the reloads that control the writer.
+  const auto probe = config.getConfigManagerProbe();
+  const auto& policy = probe ? *probe : config;
   reloadConfigTask_.updateInterval(
       std::chrono::duration_cast<std::chrono::milliseconds>(
-          config.configReloadInterval.getValue()));
+          policy.configReloadInterval.getValue()));
 
   // The checkValidityTask_ isn't really needed on Windows, since the lock file
   // cannot be removed while we are holding it.
