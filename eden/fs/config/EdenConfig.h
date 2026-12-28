@@ -126,6 +126,9 @@ class EdenConfig : private ConfigSettingManager {
     return toSourcePath(ConfigSourceType::Dynamic);
   }
 
+  // migration only, will be removed after cutoff
+  /** Returns the probe for the [config] section, or null for a fixed source. */
+  std::shared_ptr<const EdenConfig> getConfigManagerProbe() const;
   /** Get the path to client certificate. */
   const std::optional<AbsolutePath> getClientCertificate() const;
 

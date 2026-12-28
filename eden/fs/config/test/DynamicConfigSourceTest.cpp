@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <future>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -371,6 +372,129 @@ TEST_F(DynamicConfigSourceTest, etcEdenChangeWithTheSameChoiceGivesNoReload) {
 
   EXPECT_EQ(nullptr, config->maybeReload());
   EXPECT_EQ(absolutePathToThrift(stateDirPath_), source_->getSourcePath());
+}
+
+// migration only, will be removed after cutoff
+TEST_F(DynamicConfigSourceTest, writerFollowsEveryProbeTransition) {
+  const auto settings = [](unsigned bits) {
+    return EtcEdenSettings{
+        .readStateDir = bool(bits & 4),
+        .enableConfigManager = bool(bits & 2),
+        .dryRun = bool(bits & 1)};
+  };
+  for (unsigned before = 0; before < 8; ++before) {
+    for (unsigned after = 0; after < 8; ++after) {
+      for (bool stateFirst : {false, true}) {
+        SCOPED_TRACE(
+            fmt::format(
+                "{} -> {}, state first: {}", before, after, stateFirst));
+        writeEtcEdenFile(settings(before));
+        writeStateDirFile();
+        auto config = makeConfig();
+        auto check = [&](EtcEdenSettings expected) {
+          if (auto next = config->maybeReload()) {
+            config = std::move(next);
+          }
+          auto probe = config->getConfigManagerProbe();
+          ASSERT_NE(nullptr, probe);
+          EXPECT_EQ(
+              expected.enableConfigManager,
+              probe->enableConfigManager.getValue());
+          EXPECT_EQ(expected.dryRun, probe->configManagerDryRun.getValue());
+          EXPECT_EQ(
+              expected.readStateDir, probe->edenConfigReadStateDir.getValue());
+          if (expected.readStateDir && expected.enableConfigManager &&
+              !expected.dryRun) {
+            expectStateDirFile(*config);
+          } else {
+            expectEtcEdenFile(*config);
+          }
+        };
+        check(settings(before));
+        for (bool updateState : {stateFirst, !stateFirst}) {
+          if (updateState) {
+            writeFile(
+                stateDirPath_,
+                folly::StringPiece{fmt::format(
+                    "[config]\nenable-config-manager = {}\nconfig-manager-dry-run = {}\n"
+                    "[treecache]\nminimum-items = \"{}\"\n",
+                    !settings(after).enableConfigManager,
+                    !settings(after).dryRun,
+                    kStateDirItems)})
+                .value();
+          } else {
+            const std::filesystem::path etcFile{etcEdenPath_.value()};
+            const auto beforeMtime = std::filesystem::last_write_time(etcFile);
+            writeEtcEdenFile(settings(after));
+            // Windows reload checks use whole seconds.
+            std::filesystem::last_write_time(
+                etcFile, beforeMtime + std::chrono::seconds{2});
+          }
+          check(settings(updateState && stateFirst ? before : after));
+        }
+        config = makeConfig();
+        check(settings(after));
+      }
+    }
+  }
+}
+
+TEST_F(DynamicConfigSourceTest, writerFollowsUserOverridesAndEtcDeletion) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+  const auto original = config->getConfigManagerProbe();
+  ASSERT_NE(nullptr, original);
+  writeFile(
+      userConfigPath_,
+      folly::StringPiece{"[config]\nconfig-manager-dry-run = true\n"})
+      .value();
+  auto next = config->maybeReload();
+  ASSERT_NE(nullptr, next);
+  expectEtcEdenFile(*next);
+  EXPECT_TRUE(next->getConfigManagerProbe()->configManagerDryRun.getValue());
+  EXPECT_FALSE(original->configManagerDryRun.getValue());
+  ASSERT_EQ(0, std::remove(userConfigPath_.c_str()));
+  config = next->maybeReload();
+  ASSERT_NE(nullptr, config);
+  expectStateDirFile(*config);
+  ASSERT_EQ(0, std::remove(etcEdenPath_.c_str()));
+  next = config->maybeReload();
+  ASSERT_NE(nullptr, next);
+  EXPECT_FALSE(next->getConfigManagerProbe()->enableConfigManager.getValue());
+  writeEtcEdenFile({});
+  config = next->maybeReload();
+  ASSERT_NE(nullptr, config);
+  expectStateDirFile(*config);
+  EXPECT_TRUE(config->getConfigManagerProbe()->enableConfigManager.getValue());
+}
+
+TEST_F(DynamicConfigSourceTest, probeUpdatesWithoutReplacingTheReader) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto config = makeConfig();
+  auto previous = config->getConfigManagerProbe();
+  ASSERT_NE(nullptr, previous);
+  writeFile(
+      etcEdenPath_,
+      folly::StringPiece{
+          "[config]\nedenconfig-read-state-dir = true\nenable-config-manager = true\n"
+          "config-manager-dry-run = false\nconfig-manager-interval = \"2s\"\n"
+          "config-manager-local-cfgr-root = \"new-root\"\n"})
+      .value();
+  EXPECT_EQ(nullptr, config->maybeReload());
+  auto current = config->getConfigManagerProbe();
+  ASSERT_NE(nullptr, current);
+  EXPECT_NE(previous, current);
+  EXPECT_EQ(std::chrono::seconds(2), current->configManagerInterval.getValue());
+  EXPECT_EQ("new-root", current->configManagerLocalCfgrRoot.getValue());
+  EXPECT_TRUE(previous->configManagerLocalCfgrRoot.getValue().empty());
+  expectStateDirFile(*config);
+}
+
+TEST_F(DynamicConfigSourceTest, fixedSourceHasNoProbe) {
+  EXPECT_EQ(
+      nullptr, EdenConfig::createTestEdenConfig()->getConfigManagerProbe());
 }
 
 TEST_F(DynamicConfigSourceTest, keepsTheStateDirFileThatDoesNotParse) {

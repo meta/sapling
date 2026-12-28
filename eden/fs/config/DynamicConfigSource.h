@@ -63,6 +63,12 @@ class DynamicConfigSource final : public ConfigSource {
    */
   std::string getSourcePath() override;
 
+  // migration only, will be removed after cutoff
+  /** Returns the latest system, etc and user config snapshot. */
+  std::shared_ptr<const EdenConfig> getProbe() const {
+    return state_.rlock()->probe;
+  }
+
   FileChangeReason shouldReload() override;
 
   void reload(const ConfigVariables& substitutions, ConfigSettingMap& map)

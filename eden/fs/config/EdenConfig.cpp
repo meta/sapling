@@ -17,6 +17,7 @@
 
 #include "eden/common/utils/Bug.h"
 #include "eden/common/utils/EnumValue.h"
+#include "eden/fs/config/DynamicConfigSource.h"
 
 namespace facebook::eden {
 
@@ -95,6 +96,14 @@ std::string EdenConfig::toString(ConfigSourceType cs) const {
   }
   throwf<std::invalid_argument>(
       "invalid config source value: {}", enumValue(cs));
+}
+
+// migration only, will be removed after cutoff
+std::shared_ptr<const EdenConfig> EdenConfig::getConfigManagerProbe() const {
+  const auto& source =
+      configSources_[ConfigSettingBase::getIdx(ConfigSourceType::Dynamic)];
+  auto* dynamic = dynamic_cast<DynamicConfigSource*>(source.get());
+  return dynamic ? dynamic->getProbe() : nullptr;
 }
 
 EdenConfigData EdenConfig::toThriftConfigData() const {
