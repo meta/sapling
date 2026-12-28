@@ -7,7 +7,7 @@ authors = ["Meta Source Control Team <sourcecontrol-dev@meta.com>"]
 edition = "2024"
 description = "File operations that do not follow symlinks below a root directory."
 homepage = "https://sapling-scm.com/"
-repository = "https://github.com/facebook/sapling"
+repository = "https://github.com/meta/sapling"
 license = "MIT"
 
 [lib]

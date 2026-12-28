@@ -42,7 +42,7 @@ _RUST_PACKAGE_DEFAULTS = {
     "authors": ["Meta Source Control Team <sourcecontrol-dev@meta.com>"],
     "homepage": "https://sapling-scm.com/",
     "license": "MIT",
-    "repository": "https://github.com/facebook/sapling",
+    "repository": "https://github.com/meta/sapling",
 }
 
 _RUST_PACKAGE_VERSIONS = {

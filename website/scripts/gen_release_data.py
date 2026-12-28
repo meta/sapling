@@ -21,7 +21,7 @@ def main():
         metavar="[HOST/]OWNER/REPO",
         help="GitHub repository",
         type=str,
-        default="facebook/sapling",
+        default="meta/sapling",
     )
     parser.add_argument(
         "--out",

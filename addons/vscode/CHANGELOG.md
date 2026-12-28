@@ -316,11 +316,11 @@
 - Some visual fixes for new commit rendering
 - Improve keyboard shortcuts on windows by using ctrl instead of meta
 - Thanks to [@alex-statsig](https://github.com/alex-statsig) for several contributions in this release:
-  - Add file decorations ([#717](https://github.com/facebook/sapling/issues/717))
-  - Don't auto-close drawer when window isn't loaded ([#768](https://github.com/facebook/sapling/issues/768))
-  - Add "open in code review" context menu action ([#816](https://github.com/facebook/sapling/issues/816))
-  - Show blame by default ([#817](https://github.com/facebook/sapling/issues/817))
-  - Fix commit template loading ([#821](https://github.com/facebook/sapling/issues/821))
+  - Add file decorations ([#717](https://github.com/meta/sapling/issues/717))
+  - Don't auto-close drawer when window isn't loaded ([#768](https://github.com/meta/sapling/issues/768))
+  - Add "open in code review" context menu action ([#816](https://github.com/meta/sapling/issues/816))
+  - Show blame by default ([#817](https://github.com/meta/sapling/issues/817))
+  - Fix commit template loading ([#821](https://github.com/meta/sapling/issues/821))
 
 ## 0.1.39
 
@@ -412,8 +412,8 @@
 - Commit titles are no longer directly focusable, so the UI doesn't show conflicting highlights. Buttons have better Aria labels to compensate.
 - Use more consistent focus colors
 - Fix "Temporary Commit" appearing in commit title by default
-- [#781](https://github.com/facebook/sapling/pull/781): Increase width of split column on large screens
-- [#782](https://github.com/facebook/sapling/pull/782): Reduces number of PRs fetched from GitHub to improve performance
+- [#781](https://github.com/meta/sapling/pull/781): Increase width of split column on large screens
+- [#782](https://github.com/meta/sapling/pull/782): Reduces number of PRs fetched from GitHub to improve performance
 
 ## 0.1.31
 
@@ -599,10 +599,10 @@
 - Add dropdown to pull a specific commit from remote
 - Experimental partial commit UI hidden behind `isl.experimental-features` config
 - Thanks to [@alex-statsig](https://github.com/alex-statsig) for several contributions in this release:
-  - [Experimental inline blame annotations, disabled in settings by default](https://github.com/facebook/sapling/pull/640)
-  - [Fix diff views being backwards](https://github.com/facebook/sapling/pull/637)
-  - [Fix missing data until first poll](https://github.com/facebook/sapling/pull/638)
-  - [Fix github CI status check](https://github.com/facebook/sapling/pull/651)
+  - [Experimental inline blame annotations, disabled in settings by default](https://github.com/meta/sapling/pull/640)
+  - [Fix diff views being backwards](https://github.com/meta/sapling/pull/637)
+  - [Fix missing data until first poll](https://github.com/meta/sapling/pull/638)
+  - [Fix github CI status check](https://github.com/meta/sapling/pull/651)
 
 ## 0.1.16
 
@@ -708,23 +708,23 @@
 
 ### Feb 09 2023
 
-- ISL no longer crashes when a language other than English is selected in VS Code: <https://github.com/facebook/sapling/issues/362>.
-- Added an ISL menu button to the source control panel: <https://github.com/facebook/sapling/commit/538c6fba11ddfdae9de93bf77cffa688b13458c0>.
-- Updated the Sapling icon: <https://github.com/facebook/sapling/commit/2f7873e32208d4cd153b7c1c1e27afe19e815cf0>.
+- ISL no longer crashes when a language other than English is selected in VS Code: <https://github.com/meta/sapling/issues/362>.
+- Added an ISL menu button to the source control panel: <https://github.com/meta/sapling/commit/538c6fba11ddfdae9de93bf77cffa688b13458c0>.
+- Updated the Sapling icon: <https://github.com/meta/sapling/commit/2f7873e32208d4cd153b7c1c1e27afe19e815cf0>.
 
 ## 0.1.7
 
 ### Dec 12 2022
 
-- Fixed an issue where we were stripping the trailing newline in the output to `sl cat`, which caused the VS Code extension to constantly report that the user had modified a file by adding a newline to the end: <https://github.com/facebook/sapling/commit/f65f499ba95a742444b61cb181adb39d2a3af4c2>.
+- Fixed an issue where we were stripping the trailing newline in the output to `sl cat`, which caused the VS Code extension to constantly report that the user had modified a file by adding a newline to the end: <https://github.com/meta/sapling/commit/f65f499ba95a742444b61cb181adb39d2a3af4c2>.
 
 ## 0.1.6
 
 ### Dec 09 2022
 
-- Fixed an issue with path normalization that was preventing extension commands from working on Windows because files were not recognized as part of a Sapling repository: <https://github.com/facebook/sapling/commit/206c7fbf6bc94e7e5940630b812fba7dcd55140e>.
-- Cleaned up the instructions on how to use the extension in the README: <https://github.com/facebook/sapling/commit/4ee418ca7aab519b1b4f96edd0991311e8c6b03f>
-- Fixed an issue where the **See installation docs** button in ISL failed to open the installation docs: <https://github.com/facebook/sapling/issues/282>.
+- Fixed an issue with path normalization that was preventing extension commands from working on Windows because files were not recognized as part of a Sapling repository: <https://github.com/meta/sapling/commit/206c7fbf6bc94e7e5940630b812fba7dcd55140e>.
+- Cleaned up the instructions on how to use the extension in the README: <https://github.com/meta/sapling/commit/4ee418ca7aab519b1b4f96edd0991311e8c6b03f>
+- Fixed an issue where the **See installation docs** button in ISL failed to open the installation docs: <https://github.com/meta/sapling/issues/282>.
 
 ## 0.1.5
 

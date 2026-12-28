@@ -49,7 +49,7 @@ async def _make_request(
     # https://cli.github.com/manual/gh_help_environment documents support for
     # CLICOLOR and CLICOLOR_FORCE. Note that a user unknowingly had
     # CLICOLOR_FORCE=1 set in a zsh script somewhere and got a very confusing
-    # error as reported on https://github.com/facebook/sapling/issues/146
+    # error as reported on https://github.com/meta/sapling/issues/146
     # because the output of gh could not be parsed via json.loads(), so we
     # explicitly disable ANSI colors in our piped output.
     env = os.environ.copy()

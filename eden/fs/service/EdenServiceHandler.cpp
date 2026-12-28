@@ -6095,7 +6095,7 @@ EdenServiceHandler::co_getFileContent(
       } else {
         // Return error if the binary size exceeds 2GB limit.
         // Enforced by CompactProtocolWriter in the Thrift
-        // https://github.com/facebook/fbthrift/blob/main/thrift/lib/cpp2/protocol/CompactProtocol-inl.h
+        // https://github.com/meta/fbthrift/blob/main/thrift/lib/cpp2/protocol/CompactProtocol-inl.h
         const auto blobSize = blobTry.value().size();
         if (blobSize > std::numeric_limits<int32_t>::max()) {
           blobOrError.error() = newEdenError(

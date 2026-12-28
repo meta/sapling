@@ -520,7 +520,7 @@ large bugs patched in PrjFS symlink handling.
 [PRJ_NOTIFICATION_CB]:
   https://docs.microsoft.com/en-us/windows/win32/api/projectedfslib/nc-projectedfslib-prj_notification_cb
 [Buck]: https://buck.build
-[Watchman]: https://facebook.github.io/watchman/
+[Watchman]: https://meta.github.io/watchman/
 [PrjDeleteFile]:
   https://docs.microsoft.com/en-us/windows/win32/api/projectedfslib/nf-projectedfslib-prjdeletefile
 [PrjUpdateFileIfNeeded]:

@@ -101,5 +101,5 @@ are recorded when Sapling fulfills a {xxx} (file | tree) request from CAS.
 - {yyy} = `hedwig` : Total number of queries to the CAS Hedwig backend
 
 **Note:** This
-[commit](https://github.com/facebook/sapling/commit/d5392b1e72f0443a2cb0f4e76d19a58d615cb27b)
+[commit](https://github.com/meta/sapling/commit/d5392b1e72f0443a2cb0f4e76d19a58d615cb27b)
 is a good examples of how to add counters to Sapling.

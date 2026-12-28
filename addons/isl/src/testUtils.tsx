@@ -391,7 +391,7 @@ export function expectCheckedOutElsewherePointAt(hash: string, worktreeName: str
  * We can ignore these during the select tests that test error boundaries.
  * This should be done only when needed, to prevent filtering out useful
  * console.error statements.
- * See also: https://github.com/facebook/react/issues/11098#issuecomment-412682721
+ * See also: https://github.com/react/react/issues/11098#issuecomment-412682721
  */
 export function suppressReactErrorBoundaryErrorMessages() {
   beforeAll(() => {

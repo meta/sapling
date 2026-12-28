@@ -10,7 +10,7 @@
 //! If you're modifying configs that apply to both internal and external [1],
 //! update `../builtin_static/` instead.
 //!
-//! [1]: https://github.com/facebook/sapling
+//! [1]: https://github.com/meta/sapling
 
 /// Modify this module for dynamic (conditional) system config.
 pub(crate) mod dynamic_system;

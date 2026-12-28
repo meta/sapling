@@ -666,7 +666,7 @@ def parse_pushvars(pushvars_strs: Optional[List[str]]) -> Dict[str, str]:
 
 def check_mutation_metadata(repo, to_node):
     """Check if the given commits have mutation metadata. If so, abort."""
-    # context: https://github.com/facebook/sapling/blob/fb09c14ae6d1a134259f66d9997d1af21c605c07/eden/mononoke/repo_client/unbundle/src/resolver.rs#L616
+    # context: https://github.com/meta/sapling/blob/fb09c14ae6d1a134259f66d9997d1af21c605c07/eden/mononoke/repo_client/unbundle/src/resolver.rs#L616
     # this logic is probably not be needed nowadays (disabled by default), but we
     # keep it here just in case.
     if not repo.ui.configbool("push", "check-mutation"):

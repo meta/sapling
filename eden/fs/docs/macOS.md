@@ -315,14 +315,14 @@ how a socket server and client work:
 
 The NFS servers uses folly's primitives for creating a socket server. The
 "server socket" - the one that the server listens on for connections, uses
-[AsyncServerSocket](https://github.com/facebook/sapling/blob/main/eden/fs/nfs/rpc/RpcServer.h#L396).
+[AsyncServerSocket](https://github.com/meta/sapling/blob/main/eden/fs/nfs/rpc/RpcServer.h#L396).
 
 The "connected socket" used to talk to the client uses
-[AsyncSocket](https://github.com/facebook/sapling/blob/main/eden/fs/nfs/rpc/RpcServer.h#L217).
+[AsyncSocket](https://github.com/meta/sapling/blob/main/eden/fs/nfs/rpc/RpcServer.h#L217).
 
 A lot of the machinery of accepting, reading, and writing to the socket is
 designed around folly's
-[Async library](https://github.com/facebook/folly/blob/main/folly/io/async/README.md).
+[Async library](https://github.com/meta/folly/blob/main/folly/io/async/README.md).
 This is all callback/handler based. ![folly Async Server](img/async_server.svg)
 
 - internal link: https://www.internalfb.com/excalidraw/EX297360

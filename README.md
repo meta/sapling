@@ -94,7 +94,7 @@ ctest --test-dir _build --output-on-failure -E 'integration_tests\.egg::'
 
 ## Getting in Contact
 
-You can [Report an Issue on GitHub](https://github.com/facebook/sapling/issues) or
+You can [Report an Issue on GitHub](https://github.com/meta/sapling/issues) or
 [Join the Discord](https://discord.gg/X6baZ94Vzh)
 
 # License

@@ -97,7 +97,7 @@ basic idea is to break the problem into two steps:
 - Examine `C3`, find what path `P1` was renamed to. If that path exists in `C2`,
   then we’re done. Otherwise recursively trace renames in the `C3` to `C2` range.
 
-The efficient bisect is based on the [Segmented Changelog](https://github.com/facebook/sapling/blob/main/eden/scm/slides/201904-segmented-changelog/segmented-changelog.pdf) we developed for lazy commit graph downloading and improving DAG operations,
+The efficient bisect is based on the [Segmented Changelog](https://github.com/meta/sapling/blob/main/eden/scm/slides/201904-segmented-changelog/segmented-changelog.pdf) we developed for lazy commit graph downloading and improving DAG operations,
 please check [this blog post](https://engineering.fb.com/2022/11/15/open-source/sapling-source-control-scalable/)
 to learn more about Segmented Changelog.
 

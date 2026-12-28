@@ -7,8 +7,8 @@
 """Script to build Sapling (sl) and ISL
 
 Currently support:
-- facebook/sapling (github) cargo build (with edenfs, requires fbthrift).
-- facebook/sapling (github) getdeps cargo build (with edenfs, requires fbthrift).
+- meta/sapling (github) cargo build (with edenfs, requires fbthrift).
+- meta/sapling (github) getdeps cargo build (with edenfs, requires fbthrift).
 - fbsource (monorepo) cargo build with fb-internal features.
 - fbsource (monorepo) cargo build without fb-internal features (--oss).
 """

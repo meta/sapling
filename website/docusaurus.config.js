@@ -18,7 +18,7 @@ const {gitHubRepo, gitHubRepoName} = require('./constants');
 // Footer URLS
 const twitter = 'https://twitter.com/MetaOpenSource';
 const openSourceWebsite = 'https://opensource.fb.com/';
-const watchmanRepo = 'https://github.com/facebook/watchman';
+const watchmanRepo = 'https://github.com/meta/watchman';
 const ghstackRepo = 'https://github.com/ezyang/ghstack';
 const vsCodeRepo = 'https://github.com/facebookexperimental/fb-vscode';
 const discord = 'https://discord.gg/X6baZ94Vzh';
@@ -39,7 +39,7 @@ const config = {
 
   // GitHub pages deployment config.
   // If you aren't using GitHub pages, you don't need these.
-  organizationName: 'facebook',
+  organizationName: 'meta',
   projectName: gitHubRepoName,
 
   presets: [
@@ -52,10 +52,10 @@ const config = {
           editUrl: fbContent({
             internal: 'https://www.internalfb.com/code/fbsource/fbcode/eden/website/',
             // This does not exist yet...
-            external: 'https://github.com/facebook/sapling/tree/main/website',
+            external: 'https://github.com/meta/sapling/tree/main/website',
           }),
           remarkPlugins: [
-            [require('remark-github').default, {repository: 'facebook/sapling'}],
+            [require('remark-github').default, {repository: 'meta/sapling'}],
             require('sapling-output-plugin'),
           ],
         },

@@ -17,7 +17,7 @@ disabled when 'eden' is in repo.requirements.)
 
 Note that hg.update state changes must be published to Watchman in order for it
 to support SCM-aware subscriptions:
-https://facebook.github.io/watchman/docs/scm-query.html.
+https://meta.github.io/watchman/docs/scm-query.html.
 """
 
 import contextlib
@@ -134,7 +134,7 @@ def reposetup(ui, repo):
 # Bracket working copy updates with calls to the watchman state-enter
 # and state-leave commands.  This allows clients to perform more intelligent
 # settling during bulk file change scenarios
-# https://facebook.github.io/watchman/docs/cmd/subscribe.html#advanced-settling
+# https://meta.github.io/watchman/docs/cmd/subscribe.html#advanced-settling
 def wrapmerge(
     orig,
     to_repo,

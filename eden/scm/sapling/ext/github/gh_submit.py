@@ -247,7 +247,7 @@ async def create_pull_request(
     """Creates a new pull request using the specified parameters.
 
     The caller is responsible for ensuring that a non-zero set of commits exists
-    between `base` and `head`. See https://github.com/facebook/sapling/issues/384.
+    between `base` and `head`. See https://github.com/meta/sapling/issues/384.
     """
     endpoint = f"repos/{owner}/{name}/pulls"
     params: Dict[str, _Params] = {
@@ -290,7 +290,7 @@ async def create_pull_request_from_placeholder_issue(
     """Creates a new pull request by converting an existing issue into a PR.
 
     The caller is responsible for ensuring that a non-zero set of commits exists
-    between `base` and `head`. See https://github.com/facebook/sapling/issues/384.
+    between `base` and `head`. See https://github.com/meta/sapling/issues/384.
 
     Note that `title` and `issue` are mutually exclusive fields when creating a
     pull request.
@@ -311,7 +311,7 @@ async def create_pull_request_from_placeholder_issue(
     422 If the endpoint has been spammed, then it seems unlikely that making
         *another* request to the endpoint to close the issue will succeed.
 
-    Though https://github.com/facebook/sapling/issues/371 revealed that some
+    Though https://github.com/meta/sapling/issues/371 revealed that some
     repos opt to disable GitHub issues. Enabling issues should not be a
     requirement for creating pull requests, so the "placeholder issue" scheme is
     a non-starter for such repos.

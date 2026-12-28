@@ -217,7 +217,7 @@ export function analyseFileStack(
   diffLines(oldLines, newLines).forEach(([a1, a2, b1, b2]) => {
     // a1, a2: line numbers in the `oldRev`.
     // b1, b2: line numbers in `newText`.
-    // See also [`_analysediffchunk`](https://github.com/facebook/sapling/blob/6f29531e83daa62d9bd3bc58b712755d34f41493/eden/scm/sapling/ext/absorb/__init__.py#L346)
+    // See also [`_analysediffchunk`](https://github.com/meta/sapling/blob/6f29531e83daa62d9bd3bc58b712755d34f41493/eden/scm/sapling/ext/absorb/__init__.py#L346)
     let involvedLineInfos = oldLineInfos.slice(a1, a2);
     if (involvedLineInfos.length === 0 && oldLineInfos.length > 0) {
       // This is an insertion. Check the surrounding lines, excluding lines from the public commit.

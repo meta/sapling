@@ -115,7 +115,7 @@ enum RequestStage {
    also does not send us notifications when a file is closed. Thus EdenFS can
    not easily tell when all handles to a file have been closed. More details on
    the summary of this
-   [commit](https://github.com/facebook/sapling/commit/ffa558bf847c5be4adc82899a793f3996619f332)
+   [commit](https://github.com/meta/sapling/commit/ffa558bf847c5be4adc82899a793f3996619f332)
 
 ## Journal Dynamic counters
 

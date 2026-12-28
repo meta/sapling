@@ -12,7 +12,7 @@
 
 const gitHubRepoName = 'sapling';
 
-const gitHubRepo = `https://github.com/facebook/${gitHubRepoName}`;
+const gitHubRepo = `https://github.com/meta/${gitHubRepoName}`;
 
 /**
  * Note that `path` should not start with a slash.

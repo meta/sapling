@@ -7,7 +7,7 @@ authors = ["Meta Source Control Team <sourcecontrol-dev@meta.com>"]
 edition = "2024"
 description = "Parse an ASCII DAG into graph edges."
 homepage = "https://sapling-scm.com/docs/dev/internals/drawdag"
-repository = "https://github.com/facebook/sapling"
+repository = "https://github.com/meta/sapling"
 license = "MIT"
 exclude = ["BUCK"]
 

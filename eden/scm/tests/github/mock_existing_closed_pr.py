@@ -22,7 +22,7 @@ def setup_mock_github_server(ui) -> MockGitHubServer:
 
     github_server.expect_get_username_request().and_respond()
 
-    head = "782e8bee814295e5a3d41eee2e9d823ea83a7c13"
+    head = "0a11ba79e640dd78338dc059c13c58d62be09e09"
     github_server.expect_merge_into_branch(head).and_respond()
 
     return github_server

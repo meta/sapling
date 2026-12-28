@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 /// Whether to use `--no-optional-locks` for `git status` calls.
 ///
 /// - Using this flag, git can become very slow over time,
-///   e.g. https://github.com/facebook/sapling/issues/929
+///   e.g. https://github.com/meta/sapling/issues/929
 /// - Not using this flag, frequent command calls (e.g. by some problematic
 ///   automation) can starve legit user commands in terminal (e.g. checkout).
 ///   If the frequency is too high, the user commands can have >50% chances

@@ -435,7 +435,7 @@ fn infer_python_home() -> Option<String> {
         // fbsource
         "fbcode/eden/scm"
     } else {
-        // github: facebook/sapling
+        // github: meta/sapling
         "eden/scm"
     };
     let mut path: &Path = exe_path.as_path();

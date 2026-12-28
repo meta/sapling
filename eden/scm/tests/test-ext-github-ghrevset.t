@@ -1,7 +1,7 @@
 #require git no-windows no-eden
 
   $ . $TESTDIR/git.sh
-  $ export SL_TEST_GH_URL=https://github.com/facebook/test_github_repo.git
+  $ export SL_TEST_GH_URL=https://github.com/meta/test_github_repo.git
   $ setconfig ghrevset.autopull=True
   $ enable smartlog amend github ghstack
   $ setconfig extensions.mock_ghrevset=$TESTDIR/github/mock_ghrevset.py

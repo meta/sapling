@@ -126,7 +126,7 @@ A living document tracking long-term engineering improvements and technical debt
 
 **Code:**
 - Mononoke codebase: `fbcode/eden/mononoke/`
-- Open source: [Sapling on GitHub](https://github.com/facebook/sapling)
+- Open source: [Sapling on GitHub](https://github.com/meta/sapling)
 
 **Related Projects:**
 - EdenFS: `fbcode/eden/fs/` - Virtual filesystem

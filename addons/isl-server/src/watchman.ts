@@ -29,7 +29,7 @@ export type WatchmanSubscription = {
   /**
    * The relative path from subscriptionRoot to subscriptionPath.
    * This is the 'relative_path' as described at
-   * https://facebook.github.io/watchman/docs/cmd/watch-project.html#using-watch-project.
+   * https://meta.github.io/watchman/docs/cmd/watch-project.html#using-watch-project.
    * Notably, this value should be undefined if subscriptionRoot is the same as
    * subscriptionPath.
    */

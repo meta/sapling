@@ -14,7 +14,7 @@ import {getDiffBlameHoverMarkup} from '../blameHover';
 describe('blame hover', () => {
   const mockRepo = {
     codeReviewProvider: new GitHubCodeReviewProvider(
-      {type: 'github', owner: 'facebook', repo: 'sapling', hostname: 'github.com'},
+      {type: 'github', owner: 'meta', repo: 'sapling', hostname: 'github.com'},
       mockLogger,
     ),
   } as unknown as Repository;
@@ -34,7 +34,7 @@ describe('blame hover', () => {
       } as unknown as CommitInfo),
     ).toEqual(
       `\
-**person** - [#1234](https://github.com/facebook/sapling/pull/1234) (just now)
+**person** - [#1234](https://github.com/meta/sapling/pull/1234) (just now)
 
 **My cool PR**
 
@@ -51,7 +51,7 @@ added some stuff`,
       } as unknown as CommitInfo),
     ).toEqual(
       `\
-**person** - [#1234](https://github.com/facebook/sapling/pull/1234) (just now)
+**person** - [#1234](https://github.com/meta/sapling/pull/1234) (just now)
 
 **My cool PR**
 
@@ -68,7 +68,7 @@ added some stuff in #1234`,
       } as unknown as CommitInfo),
     ).toEqual(
       `\
-**person** - [\`a1b2c3d4e5f6\`](https://github.com/facebook/sapling/commit/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2) (just now)
+**person** - [\`a1b2c3d4e5f6\`](https://github.com/meta/sapling/commit/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2) (just now)
 
 **My cool PR**
 

@@ -43,8 +43,8 @@ def _parse_pull_request_arg_as_url(arg: str) -> Optional[PullRequestId]:
     """Supports the case where the user copy/pastes the pull request URL from
     the location bar in the browser.
 
-    >>> _parse_pull_request_arg_as_url("https://github.com/facebook/sapling/pull/321")
-    PullRequestId(hostname='github.com', owner='facebook', name='sapling', number=321)
+    >>> _parse_pull_request_arg_as_url("https://github.com/meta/sapling/pull/321")
+    PullRequestId(hostname='github.com', owner='meta', name='sapling', number=321)
     >>> _parse_pull_request_arg_as_url("https://example.org/facebook/sapling/pull/321")
     PullRequestId(hostname='example.org', owner='facebook', name='sapling', number=321)
     """

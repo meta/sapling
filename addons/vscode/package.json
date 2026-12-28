@@ -28,11 +28,11 @@
   "icon": "resources/extensionIcon.png",
   "homepage": "https://sapling-scm.com/",
   "bugs": {
-    "url": "https://github.com/facebook/sapling/issues"
+    "url": "https://github.com/meta/sapling/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/facebook/sapling"
+    "url": "https://github.com/meta/sapling"
   },
   "contributes": {
     "configuration": {

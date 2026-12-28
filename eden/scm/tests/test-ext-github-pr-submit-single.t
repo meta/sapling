@@ -2,7 +2,7 @@
 
   $ eagerepo
   $ enable github
-  $ export SL_TEST_GH_URL=https://github.com/facebook/test_github_repo.git
+  $ export SL_TEST_GH_URL=https://github.com/meta/test_github_repo.git
   $ . $TESTDIR/git.sh
   $ configure github.pr-workflow=single
 
@@ -21,8 +21,8 @@ confirm it is a 'github_repo'
 
 test sending pr
   $ sl pr submit --config extensions.pr_submit=$TESTDIR/github/mock_create_prs.py
-  pushing 2 to https://github.com/facebook/test_github_repo.git
-  created new pull request: https://github.com/facebook/test_github_repo/pull/42
-  created new pull request: https://github.com/facebook/test_github_repo/pull/43
-  updated body for https://github.com/facebook/test_github_repo/pull/43
-  updated body for https://github.com/facebook/test_github_repo/pull/42
+  pushing 2 to https://github.com/meta/test_github_repo.git
+  created new pull request: https://github.com/meta/test_github_repo/pull/42
+  created new pull request: https://github.com/meta/test_github_repo/pull/43
+  updated body for https://github.com/meta/test_github_repo/pull/43
+  updated body for https://github.com/meta/test_github_repo/pull/42

@@ -4128,7 +4128,7 @@ msgstr ""
 msgid ""
 "fsmonitor requires no configuration -- it will tell Watchman about your\n"
 "repository as necessary. You'll need to install Watchman from\n"
-"https://facebook.github.io/watchman/ and make sure it is in your PATH."
+"https://meta.github.io/watchman/ and make sure it is in your PATH."
 msgstr ""
 
 msgid "The following configuration options exist:"

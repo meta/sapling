@@ -114,7 +114,7 @@ def get_deprecated_subtree_metadata_keys(ui) -> Set[str]:
 #         "from_commit": "1c9ffab8a5868369895cbdd5d42cf2b34361c5ae",
 #         "from_path": "",
 #         "to_path": "foo/sapling",
-#         "url": "https://github.com/facebook/sapling.git"
+#         "url": "https://github.com/meta/sapling.git"
 #       }
 #     ],
 #     "v": 1
@@ -125,7 +125,7 @@ def get_deprecated_subtree_metadata_keys(ui) -> Set[str]:
 #         "from_commit": "1c9ffab8a5868369895cbdd5d42cf2b34361c5ae",
 #         "from_path": "",
 #         "to_path": "foo/sapling",
-#         "url": "https://github.com/facebook/sapling.git"
+#         "url": "https://github.com/meta/sapling.git"
 #       }
 #     ],
 #     "v": 1

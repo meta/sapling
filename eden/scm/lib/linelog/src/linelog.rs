@@ -597,7 +597,7 @@ impl<T: Default + PartialEq, M> AbstractLineLog<T, M> {
         // See also https://sapling-scm.com/docs/internals/linelog/#editing-linelog
         //
         // Ported from
-        // https://github.com/facebook/sapling/blob/9f55ce6e/addons/isl/src/linelog.ts
+        // https://github.com/meta/sapling/blob/9f55ce6e/addons/isl/src/linelog.ts
         //
         // # Before             # After
         // # (pc): Instruction  # (pc): Instruction

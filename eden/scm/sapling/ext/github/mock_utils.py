@@ -22,7 +22,7 @@ This is defined to be used with `extensions.wrapfunction` to replace the real
 GitHub requests in tests.
 """
 
-OWNER = "facebook"
+OWNER = "meta"
 OWNER_ID = "facebook_id"
 REPO_NAME = "test_github_repo"
 REPO_ID = "R_test_github_repo"

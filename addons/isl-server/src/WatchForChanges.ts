@@ -545,7 +545,7 @@ export class WatchForChanges {
       return;
     }
     const gitIgnorePath = path.join(repoRoot, outerDotDir, 'info', 'exclude');
-    // https://github.com/facebook/watchman/blob/76bd924b1169dae9cb9f5371845ab44ea1f836bf/watchman/Cookie.h#L15
+    // https://github.com/meta/watchman/blob/76bd924b1169dae9cb9f5371845ab44ea1f836bf/watchman/Cookie.h#L15
     const rule = '/.watchman-cookie-*';
     try {
       const gitIgnoreContent = await fs.readFile(gitIgnorePath, 'utf8');

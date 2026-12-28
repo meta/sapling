@@ -222,7 +222,7 @@ async def update_commits_in_stack(
     # reordered in the stack, GitHub may see that a PR's commits already exist
     # in its (old) base branch and auto-close the PR as "merged".
     #
-    # See https://github.com/facebook/sapling/issues/1275
+    # See https://github.com/meta/sapling/issues/1275
     if workflow == SubmitWorkflow.SINGLE:
         existing_prs = [
             p for p in partitions if p[0].pr and p[0].pr.state == PullRequestState.OPEN

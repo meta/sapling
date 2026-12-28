@@ -118,7 +118,7 @@ describe('track', () => {
   it('allows setting repository', () => {
     // No need to call the actual command lines to test tracking
     setConfigOverrideForTests([
-      ['path.default', 'https://github.com/facebook/sapling.git'],
+      ['path.default', 'https://github.com/meta/sapling.git'],
       ['github.pull_request_domain', 'github.com'],
     ]);
     const ejecaSpy = mockEjeca([
@@ -138,7 +138,7 @@ describe('track', () => {
         codeReviewSystem: {
           type: 'github',
           repo: 'sapling',
-          owner: 'facebook',
+          owner: 'meta',
           hostname: 'github.com',
         },
         command: 'sl',
@@ -153,7 +153,7 @@ describe('track', () => {
     tracker.track('ClickedRefresh');
     expect(mockSendData).toHaveBeenCalledWith(
       expect.objectContaining({
-        repo: 'github:github.com/facebook/sapling',
+        repo: 'github:github.com/meta/sapling',
       }),
       mockLogger,
     );

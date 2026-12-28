@@ -132,7 +132,7 @@ def pull_cmd(ui, repo, *args, **opts):
     """import a pull request into your working copy
 
     The PULL_REQUEST can be specified as either a URL:
-    `https://github.com/facebook/sapling/pull/321`
+    `https://github.com/meta/sapling/pull/321`
     or just the PR number within the GitHub repository identified by
     `sl config paths.default`.
     """
@@ -150,7 +150,7 @@ def link_cmd(ui, repo, *args, **opts):
 
     A PULL_REQUEST can be specified in a number of formats:
 
-    - GitHub URL to the PR: https://github.com/facebook/react/pull/42
+    - GitHub URL to the PR: https://github.com/react/react/pull/42
 
     - Integer: Number for the PR. Uses 'paths.upstream' as the target repo,
         if specified; otherwise, falls back to 'paths.default'.

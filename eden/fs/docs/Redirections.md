@@ -62,7 +62,7 @@ avoiding going through EdenFS.
 
 Note that this does mean that all write operations inside the `buck-out`
 subdirectory also bypass the EdenFS journal, and therefore cannot be reported to
-subscribers through [Watchman](https://facebook.github.io/watchman/). However,
+subscribers through [Watchman](https://meta.github.io/watchman/). However,
 in most situations this is generally desirable: there is a high amount of write
 I/O traffic to the build output directory during builds, and most filesystem
 subscribers are not interested in these update events and want to avoid the

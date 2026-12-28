@@ -248,7 +248,7 @@ export function Tooltip({
     }
   }, [visible, setVisible]);
 
-  // Using onMouseLeave directly on the div is unreliable if the component rerenders: https://github.com/facebook/react/issues/4492
+  // Using onMouseLeave directly on the div is unreliable if the component rerenders: https://github.com/react/react/issues/4492
   // Use a manually managed subscription instead.
   useLayoutEffect(() => {
     const needHover = trigger === 'hover' || (trigger === 'click' && title != null);

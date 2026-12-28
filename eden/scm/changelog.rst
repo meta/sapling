@@ -7,4 +7,4 @@ Features:
 
 Bug fixes
 ---------
-* Fix AttributeError.name issue for Python < 3.10 ([issue 825](https://github.com/facebook/sapling/issues/825)).
+* Fix AttributeError.name issue for Python < 3.10 ([issue 825](https://github.com/meta/sapling/issues/825)).

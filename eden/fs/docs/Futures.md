@@ -2,7 +2,7 @@
 
 This document assumes some working knowledge of folly::Future and
 folly::SemiFuture. Please read the
-[Future overview](https://github.com/facebook/folly/blob/master/folly/docs/Futures.md)
+[Future overview](https://github.com/meta/folly/blob/master/folly/docs/Futures.md)
 first.
 
 ## Why Future?

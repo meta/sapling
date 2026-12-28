@@ -9,7 +9,7 @@
 
 # Test that `sl pull --rebase` works when the default branch is "master"
 # and selectivepulldefault lists "main" first.
-# Regression test for https://github.com/facebook/sapling/issues/1116
+# Regression test for https://github.com/meta/sapling/issues/1116
 
   $ export HGIDENTITY=sl
   $ cat >> $HGRCPATH << 'EOF'

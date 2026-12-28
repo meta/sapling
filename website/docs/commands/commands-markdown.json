@@ -1915,7 +1915,7 @@
       {
         "name": "pull",
         "aliases": [],
-        "doc": "\n&#x69;mport a pull request into your working copy\n\nThe PULL_REQUEST can be specified as either a URL:\n`https://github.com/facebook/sapling/pull/321`\nor just the PR number within the GitHub repository identified by\n`sl config paths.default`.\n",
+        "doc": "\n&#x69;mport a pull request into your working copy\n\nThe PULL_REQUEST can be specified as either a URL:\n`https://github.com/meta/sapling/pull/321`\nor just the PR number within the GitHub repository identified by\n`sl config paths.default`.\n",
         "args": [
           {
             "shortname": "g",
@@ -1929,7 +1929,7 @@
       {
         "name": "link",
         "aliases": [],
-        "doc": "\nidentify a commit as the head of a GitHub pull request\n\nA PULL_REQUEST can be specified in a number of formats:\n\n- GitHub URL to the PR: https://github.com/facebook/react/pull/42\n\n- Integer: Number for the PR. Uses 'paths.upstream' as the target repo,    if specified; otherwise, falls back to 'paths.default'.\n",
+        "doc": "\nidentify a commit as the head of a GitHub pull request\n\nA PULL_REQUEST can be specified in a number of formats:\n\n- GitHub URL to the PR: https://github.com/react/react/pull/42\n\n- Integer: Number for the PR. Uses 'paths.upstream' as the target repo,    if specified; otherwise, falls back to 'paths.default'.\n",
         "args": [
           {
             "shortname": "r",

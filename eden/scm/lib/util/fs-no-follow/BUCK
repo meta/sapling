@@ -22,7 +22,7 @@ rust_library(
                 "homepage": "https://sapling-scm.com/",
                 "license": "MIT",
                 "name": "sapling-fs-no-follow",
-                "repository": "https://github.com/facebook/sapling",
+                "repository": "https://github.com/meta/sapling",
             },
         },
     },

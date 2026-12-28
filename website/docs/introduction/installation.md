@@ -177,7 +177,7 @@ gmake oss
 `}
 </pre>
 
-The Windows build has some additional dependencies and a separate build script. From the [GitHub Action used to build the Windows release](https://github.com/facebook/sapling/blob/main/.github/workflows/sapling-cli-windows-amd64-release.yml), perform the steps that use [`vcpkg`](https://vcpkg.io/) on your local machine to install the additional dependencies. Building `thrift1` on Windows also needs [Ninja](https://ninja-build.org/) and a recent version of Visual Studio 2022. Then you can build and run Sapling on Windows as follows:
+The Windows build has some additional dependencies and a separate build script. From the [GitHub Action used to build the Windows release](https://github.com/meta/sapling/blob/main/.github/workflows/sapling-cli-windows-amd64-release.yml), perform the steps that use [`vcpkg`](https://vcpkg.io/) on your local machine to install the additional dependencies. Building `thrift1` on Windows also needs [Ninja](https://ninja-build.org/) and a recent version of Visual Studio 2022. Then you can build and run Sapling on Windows as follows:
 
 <pre>{`\
 git clone ${gitHubRepo}

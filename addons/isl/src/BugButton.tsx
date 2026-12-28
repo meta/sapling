@@ -133,7 +133,7 @@ function OSSFileABug() {
       <Button
         className={css.centered}
         onClick={() => {
-          platform.openExternalLink('https://github.com/facebook/sapling/issues');
+          platform.openExternalLink('https://github.com/meta/sapling/issues');
         }}>
         <Icon icon="bug" slot="start" />
         <T>Report an Issue on GitHub</T>

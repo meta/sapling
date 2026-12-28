@@ -20,7 +20,7 @@ import {
 } from '../absorb';
 import {FileStackState} from '../fileStackState';
 
-// See also [test-fb-ext-absorb-filefixupstate.py](https://github.com/facebook/sapling/blob/eb3d35d/eden/scm/tests/test-fb-ext-absorb-filefixupstate.py#L75)
+// See also [test-fb-ext-absorb-filefixupstate.py](https://github.com/meta/sapling/blob/eb3d35d/eden/scm/tests/test-fb-ext-absorb-filefixupstate.py#L75)
 describe('analyseFileStack', () => {
   it('edits an empty file', () => {
     // Public: empty.

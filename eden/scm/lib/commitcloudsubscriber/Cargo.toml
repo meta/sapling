@@ -18,7 +18,7 @@ description = """
         this logic should be in sync with `hg cloud auth` command.
 """
 homepage = "https://sapling-scm.com/"
-repository = "https://github.com/facebook/sapling"
+repository = "https://github.com/meta/sapling"
 license = "MIT"
 exclude = ["BUCK"]
 

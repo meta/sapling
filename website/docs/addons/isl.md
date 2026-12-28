@@ -157,9 +157,9 @@ The comparison view is currently *read-only*.
 
 ## Speeding up change detection with Watchman
 In order to detect when files have changed in your repository, ISL must occasionally run `sl` commands to check for changes.
-To reduce resource usage and speed up how quickly changes are detected, ISL can optionally use [Watchman](https://facebook.github.io/watchman/), a file watching service.
+To reduce resource usage and speed up how quickly changes are detected, ISL can optionally use [Watchman](https://meta.github.io/watchman/), a file watching service.
 If Watchman is installed on your path, it will automatically be used.
-Note that your repository must also have a [`.watchmanconfig`](https://facebook.github.io/watchman/docs/config.html) in the root directory to make use of this feature.
+Note that your repository must also have a [`.watchmanconfig`](https://meta.github.io/watchman/docs/config.html) in the root directory to make use of this feature.
 
 
 ## Connecting to ISL running on another machine
