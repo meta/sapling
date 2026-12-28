@@ -4504,13 +4504,9 @@ void EdenServer::scheduleConfigManagerRun() {
   auto releaseInFlight = folly::makeGuard(
       [state] { state->inFlight.store(false, std::memory_order_release); });
 
-  // migration only, will be removed after cutoff
-  auto current = serverState_->getEdenConfig();
-  auto probe = current->getConfigManagerProbe();
   getConfigManagerThreadPool()->add(
       [state,
-       current = std::move(current),
-       probe = std::move(probe),
+       config = config_,
        injector = serverState_->getSharedFaultInjector(),
        edenDir = getEdenDir().copy(),
        username = serverState_->getUserInfo().getUsername(),
@@ -4518,8 +4514,14 @@ void EdenServer::scheduleConfigManagerRun() {
        eventsLogger = serverState_->getEdenFsEventsLogger(),
        releaseInFlight = std::move(releaseInFlight)]() mutable {
         injector->check("configManager", "beforePolicy");
+        // migration only, will be removed after cutoff
+        // A rollback can change the policy while this run waits in the queue.
+        const auto current = config->getEdenConfig();
+        const auto probe = current->getConfigManagerProbe();
         const auto& policy = probe ? *probe : *current;
-        if (!state->enabled.load(std::memory_order_acquire)) {
+        if (!state->enabled.load(std::memory_order_acquire) ||
+            !policy.enableConfigManager.getValue() ||
+            policy.configManagerInterval.getValue() < 1ms) {
           injector->check("configManager", "skipped");
           return;
         }
