@@ -7,8 +7,7 @@
 """Script to build Sapling (sl) and ISL
 
 Currently support:
-- facebook/sapling (github) cargo build (with edenfs only with --eden, which
-  requires fbthrift).
+- facebook/sapling (github) cargo build (with edenfs, requires fbthrift).
 - facebook/sapling (github) getdeps cargo build (with edenfs, requires fbthrift).
 - fbsource (monorepo) cargo build with fb-internal features.
 - fbsource (monorepo) cargo build without fb-internal features (--oss).
@@ -386,15 +385,13 @@ def link_config_file(cargo_dir, config_path):
         shutil.copy2(config_path, link_path)
 
 
-def cargo_features(mode, eden):
+def cargo_features(mode):
     # sl_oss: disable ".hg" support
     # eden: edenfs related features, requires Thrift
     # fb: (fbsource-only) fb-only features
     features = []
     if mode == "oss":
-        features.append("sl_oss")
-        if eden:
-            features.append("eden")
+        features.extend(["eden", "sl_oss"])
     elif mode == "fbsource":
         features.extend(["fb", "eden"])
     elif mode == "getdeps":
@@ -675,7 +672,7 @@ def build_sl_with_cargo(args):
         cmd.append(f"--target={args.rust_target}")
     if not args.debug:
         cmd.append("--release")
-    features = cargo_features(args.mode, args.eden)
+    features = cargo_features(args.mode)
     if features:
         cmd.extend(["--features", features])
 
@@ -685,7 +682,7 @@ def build_sl_with_cargo(args):
     env = cargo_env(args)
     # In fbsource the thrift crates' build scripts find a thrift1 on their own,
     # and getdeps provides one.
-    if args.mode == "oss" and args.eden and FBSOURCE is None:
+    if args.mode == "oss" and FBSOURCE is None:
         thrift_env(args, paths, env)
     status(args, "Building sl")
     run(cmd, env=env, quiet=args.quiet)
@@ -807,15 +804,6 @@ def add_common_options(parser):
         "--getdeps",
         action="store_true",
         help="Shortcut for --mode getdeps.",
-    )
-    parser.add_argument(
-        "--eden",
-        action="store_true",
-        help=(
-            "Build EdenFS support in oss mode, which the other modes always "
-            "build. Uses fbthrift's thrift1 compiler from THRIFT or PATH, and "
-            "builds it with cmake when there is none."
-        ),
     )
     parser.add_argument(
         "--rust-build-tool",

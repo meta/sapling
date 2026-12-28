@@ -290,7 +290,7 @@ pub fn edenfs_checkout(
         .config
         .get_or_default("checkout", "progress.eden-enabled")?
     {
-        let topic = if cfg!(feature = "eden") {
+        let topic = if repo.requirements.contains("eden") {
             "EdenFS update"
         } else {
             "Git update"

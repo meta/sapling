@@ -138,6 +138,7 @@ In order to build from source, you need at least the following tools available i
 
 - Make
 - `g++`
+- [CMake](https://cmake.org/download/) 3.24 or newer to build fbthrift's `thrift1` compiler. If you already have `thrift1`, put it on `PATH` or set `THRIFT` to its path.
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Node.js](https://nodejs.org)
 - [Yarn](https://yarnpkg.com/getting-started/install)
@@ -166,7 +167,7 @@ gmake oss
 `}
 </pre>
 
-The Windows build has some additional dependencies and a separate build script. From the [GitHub Action used to build the Windows release](https://github.com/facebook/sapling/blob/main/.github/workflows/sapling-cli-windows-amd64-release.yml), perform the steps that use [`vcpkg`](https://vcpkg.io/) on your local machine to install the additional dependencies. Then you can build and run Sapling on Windows as follows:
+The Windows build has some additional dependencies and a separate build script. From the [GitHub Action used to build the Windows release](https://github.com/facebook/sapling/blob/main/.github/workflows/sapling-cli-windows-amd64-release.yml), perform the steps that use [`vcpkg`](https://vcpkg.io/) on your local machine to install the additional dependencies. Building `thrift1` on Windows also needs [Ninja](https://ninja-build.org/) and a recent version of Visual Studio 2022. Then you can build and run Sapling on Windows as follows:
 
 <pre>{`\
 git clone ${gitHubRepo}
