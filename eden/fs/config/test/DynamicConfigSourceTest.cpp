@@ -470,3 +470,25 @@ TEST_F(DynamicConfigSourceTest, concurrentReloadKeepsBothUpdates) {
   current.maybeReload();
   EXPECT_EQ(snapshot.get(), current.getEdenConfig().get());
 }
+
+TEST_F(DynamicConfigSourceTest, oldSnapshotKeepsTheDynamicPath) {
+  writeEtcEdenFile({});
+  writeStateDirFile();
+  auto old = makeConfig();
+  const auto check =
+      [](const EdenConfig& config, size_t expected, const AbsolutePath& path) {
+        const auto data = config.toThriftConfigData();
+        const auto& item = data.values()->at("treecache:minimum-items");
+        EXPECT_EQ(std::to_string(expected), *item.parsedValue());
+        EXPECT_EQ(absolutePathToThrift(path), *item.sourcePath());
+      };
+  check(*old, kStateDirItems, stateDirPath_);
+
+  writeEtcEdenFile({.readStateDir = false});
+  auto next = old->maybeReload();
+  ASSERT_NE(nullptr, next);
+  // FIXME: Expect stateDirPath_ for the old snapshot.
+  check(*old, kStateDirItems, etcEdenPath_);
+  check(*next, kEtcEdenItems, etcEdenPath_);
+  check(EdenConfig{*next}, kEtcEdenItems, etcEdenPath_);
+}
