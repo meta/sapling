@@ -71,11 +71,21 @@ After downloading the Windows ZIP from the <a href={latestReleasePage}>latest re
 Expand-Archive ~/Downloads/{windowsAsset.name} 'C:\Program Files'{'\n'}
 </CodeBlock>
 
-This will create `C:\Program Files\Sapling`, which you likely want to add to your `%PATH%` environment variable using:
+This will create `C:\Program Files\Sapling`, which you likely want to add to your `%PATH%` environment variable. In the same Administrator PowerShell, run:
 
+```powershell
+$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+$sapling = 'C:\Program Files\Sapling'
+$path = (Get-Item $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+
+if (($path -split ';') -notcontains $sapling) {
+  Set-ItemProperty $key -Name Path -Value ($path.TrimEnd(';') + ";$sapling") -Type ExpandString
+}
 ```
-setx PATH "$env:PATH;C:\Program Files\Sapling" -m
-```
+
+This appends to the machine `PATH` only, without expanding existing
+`%VARIABLE%` references in it. Sign out and back in afterwards so the updated
+`PATH` takes effect.
 
 Note the following tools must be installed to leverage Sapling's full feature set:
 
