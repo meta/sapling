@@ -4510,6 +4510,7 @@ void EdenServer::scheduleConfigManagerRun() {
   const auto& policy = probe ? *probe : *current;
   getConfigManagerThreadPool()->add(
       [state,
+       injector = serverState_->getSharedFaultInjector(),
        options =
            ConfigManagerRunOptions{
                .edenDir = getEdenDir().copy(),
@@ -4524,9 +4525,12 @@ void EdenServer::scheduleConfigManagerRun() {
        stats = serverState_->getStats().copy(),
        eventsLogger = serverState_->getEdenFsEventsLogger(),
        releaseInFlight = std::move(releaseInFlight)] {
+        injector->check("configManager", "beforePolicy");
         if (!state->enabled.load(std::memory_order_acquire)) {
+          injector->check("configManager", "skipped");
           return;
         }
+        injector->check("configManager", "afterPolicy");
         runConfigManagerAndRecord(options, *stats, *eventsLogger);
       });
 }
