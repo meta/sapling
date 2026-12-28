@@ -12,7 +12,7 @@ set(system_libraries "")
 if (APPLE)
   set(system_libraries
     objc
-    iconv
+    ${Iconv_LIBRARIES}
     "-framework CoreFoundation"
     "-framework Foundation"
     "-framework IOKit"

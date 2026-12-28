@@ -223,6 +223,15 @@ if (NOT WIN32)
   endif()
 endif()
 
+if (APPLE)
+  # libgit2-sys compiles libgit2 with the include directory of the zlib that
+  # pkg-config finds. With MacPorts, that has GNU libiconv's iconv.h, which
+  # renames iconv_open to libiconv_open, so the link needs the library from the
+  # same prefix. FindIconv finds it through CMAKE_PREFIX_PATH, which must name
+  # the prefix pkg-config uses.
+  find_package(Iconv REQUIRED)
+endif()
+
 if (WIN32)
   find_package(Prjfs MODULE REQUIRED)
 endif()
