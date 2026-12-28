@@ -7,9 +7,10 @@
 # pyre-strict
 
 
+import os
 import typing
 from typing import List, Optional
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import eden.fs.cli.doctor as doctor
 from eden.fs.cli.config import EdenInstance
@@ -95,6 +96,22 @@ class DiskUsageTest(DoctorTestBase):
         self._mock_disk_usage(blocks=100000000, avail=50000000)
         problems = self._check_disk_usage()
         self.assertEqual(len(problems), 0)
+
+    @patch.dict(os.environ, {"EDEN_HG_BINARY": "sl"})
+    @patch(
+        "eden.fs.cli.doctor.check_filesystems.read_shared_path",
+        return_value="/backing-repo",
+    )
+    @patch("eden.fs.cli.doctor.check_filesystems.subprocess.run")
+    def test_cache_path_lookup_uses_eden_hg_binary(
+        self, mock_run: MagicMock, _mock_read_shared_path: MagicMock
+    ) -> None:
+        self._mock_disk_usage(blocks=100000000, avail=50000000)
+        mock_run.return_value.stdout = b"/cache\n"
+        self._check_disk_usage()
+        self.assertEqual(
+            ["sl", "config", "remotefilelog.cachepath"], mock_run.call_args.args[0]
+        )
 
     def test_issue_includes_custom_message_from_config(self) -> None:
         self._mock_disk_usage(blocks=100000000, avail=500000)

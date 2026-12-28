@@ -201,7 +201,11 @@ def get_mount_pts_set(
 
         try:
             proc = subprocess.run(
-                ["hg", "config", "remotefilelog.cachepath"],
+                [
+                    os.environ.get("EDEN_HG_BINARY", "hg"),
+                    "config",
+                    "remotefilelog.cachepath",
+                ],
                 cwd=mount_path,
                 env=dict(os.environ, HGPLAIN="1"),
                 stdout=subprocess.PIPE,
