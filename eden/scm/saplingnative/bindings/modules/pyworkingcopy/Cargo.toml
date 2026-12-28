@@ -22,7 +22,3 @@ sapling-sparse = { version = "0.1.0", path = "../../../../lib/sparse" }
 sapling-types = { version = "0.1.0", path = "../../../../lib/types" }
 sapling-vfs = { version = "0.1.0", path = "../../../../lib/vfs" }
 sapling-workingcopy = { version = "0.1.0", path = "../../../../lib/workingcopy" }
-
-[features]
-default = []
-eden = ["pyworkingcopyclient/eden"]

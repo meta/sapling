@@ -14,12 +14,8 @@ exclude = ["BUCK"]
 anyhow = "1.0.105"
 cmdutil = { version = "0.1.0", path = "../../cmdutil" }
 sapling-clidispatch = { version = "0.1.0", path = "../../../clidispatch" }
-sapling-edenfs-client = { version = "0.1.0", path = "../../../edenfs-client", optional = true }
+sapling-edenfs-client = { version = "0.1.0", path = "../../../edenfs-client" }
 sapling-repo = { version = "0.1.0", path = "../../../repo" }
 sapling-treestate = { version = "0.1.0", path = "../../../treestate" }
 sapling-workingcopy = { version = "0.1.0", path = "../../../workingcopy" }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
-
-[features]
-default = []
-eden = ["sapling-edenfs-client", "sapling-workingcopy/eden"]

@@ -13,7 +13,6 @@ use anyhow::bail;
 use configmodel::Config;
 use gitcompat::GitCmd;
 use gitcompat::rungit::RepoGit;
-#[cfg(feature = "eden")]
 use pathmatcher::AlwaysMatcher;
 use types::HgId;
 use types::RepoPathBuf;
@@ -57,7 +56,6 @@ pub trait WorkingCopyClient: Any + Send + Sync {
     ) -> Result<Vec<CheckoutConflict>>;
 }
 
-#[cfg(feature = "eden")]
 impl WorkingCopyClient for edenfs_client::EdenFsClient {
     fn get_status(
         &self,

@@ -23,7 +23,7 @@ regex = "1.13.2"
 sapling-async-runtime = { version = "0.1.0", path = "../async-runtime" }
 sapling-configmodel = { version = "0.2.0", path = "../config/model", features = ["convert-path"] }
 sapling-context = { version = "0.1.0", path = "../context" }
-sapling-edenfs-client = { version = "0.1.0", path = "../edenfs-client", optional = true }
+sapling-edenfs-client = { version = "0.1.0", path = "../edenfs-client" }
 sapling-format-util = { version = "0.1.0", path = "../util/format-util" }
 sapling-gitcompat = { version = "0.1.0", path = "../gitcompat" }
 sapling-grepocompat = { version = "0.1.0", path = "../grepocompat" }
@@ -62,6 +62,3 @@ async-trait = "0.1.92"
 blob = { version = "0.1.0", path = "../blob" }
 sapling-io = { version = "0.1.0", path = "../io" }
 tempfile = "3.27.0"
-
-[features]
-eden = ["sapling-edenfs-client"]

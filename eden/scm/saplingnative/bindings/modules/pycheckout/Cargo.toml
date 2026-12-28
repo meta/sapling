@@ -16,7 +16,7 @@ pytreestate = { version = "0.1.0", path = "../pytreestate" }
 sapling-checkout = { version = "0.1.0", path = "../../../../lib/checkout" }
 sapling-configmodel = { version = "0.2.0", path = "../../../../lib/config/model" }
 sapling-cpython-ext = { version = "0.1.0", path = "../../../../lib/cpython-ext" }
-sapling-io = { version = "0.1.0", path = "../../../../lib/io", optional = true }
+sapling-io = { version = "0.1.0", path = "../../../../lib/io" }
 sapling-manifest = { version = "0.1.0", path = "../../../../lib/manifest" }
 sapling-manifest-tree = { version = "0.1.0", path = "../../../../lib/manifest-tree" }
 sapling-pathmatcher = { version = "0.1.0", path = "../../../../lib/pathmatcher" }
@@ -24,8 +24,4 @@ sapling-progress-model = { version = "0.1.0", path = "../../../../lib/progress/m
 sapling-storemodel = { version = "0.1.0", path = "../../../../lib/storemodel" }
 sapling-termlogger = { version = "0.1.0", path = "../../../../lib/io/term/logger" }
 sapling-vfs = { version = "0.1.0", path = "../../../../lib/vfs" }
-sapling-workingcopy = { version = "0.1.0", path = "../../../../lib/workingcopy", optional = true }
-
-[features]
-default = []
-eden = ["sapling-checkout/eden", "sapling-io", "sapling-workingcopy"]
+sapling-workingcopy = { version = "0.1.0", path = "../../../../lib/workingcopy" }

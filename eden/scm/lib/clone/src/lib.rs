@@ -106,7 +106,6 @@ pub fn init_working_copy(
     Ok(())
 }
 
-#[cfg(feature = "eden")]
 #[derive(Debug, thiserror::Error)]
 pub enum EdenCloneError {
     #[error("Failed cloning eden checkout\n Stdout: '{0}'\n Stderr: '{1}'")]
@@ -115,7 +114,6 @@ pub enum EdenCloneError {
     MissingCommandConfig(),
 }
 
-#[cfg(feature = "eden")]
 #[tracing::instrument]
 fn run_eden_clone_command(clone_command: &mut Command) -> Result<()> {
     let output = clone_command.output().with_context(|| {
@@ -147,7 +145,6 @@ fn run_eden_clone_command(clone_command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "eden")]
 #[instrument(err)]
 pub fn eden_clone(
     repo: &Repo,
@@ -233,7 +230,6 @@ pub fn eden_clone(
 ///
 /// Returning the raw TOML lets callers read source state under a short-lived lock and
 /// apply it later after the destination checkout has been created.
-#[cfg(feature = "eden")]
 pub fn snapshot_eden_user_config(source_client_dir: &Path) -> Result<Option<String>> {
     let source_config_path = source_client_dir.join("config.toml");
     let source_content = fs::read_to_string(&source_config_path)
@@ -259,7 +255,6 @@ pub fn snapshot_eden_user_config(source_client_dir: &Path) -> Result<Option<Stri
 /// NOTE: If `eden redirect fixup` proves unreliable, an alternative approach
 /// would be to call `eden redirect add` for each redirection individually
 /// instead of writing config.toml and running `eden redirect fixup`.
-#[cfg(feature = "eden")]
 pub fn apply_eden_user_config_snapshot(
     config: &dyn Config,
     source_content: &str,
@@ -273,7 +268,6 @@ pub fn apply_eden_user_config_snapshot(
 
 /// Return whether the parsed Eden client config contains any user-specific state we
 /// should carry over to a new checkout.
-#[cfg(feature = "eden")]
 fn has_copyable_eden_user_config(source_table: &toml::Table) -> bool {
     let source_redirections = source_table.get("redirections").and_then(|v| v.as_table());
     let source_profiles = source_table.get("profiles").and_then(|v| v.as_table());
@@ -284,7 +278,6 @@ fn has_copyable_eden_user_config(source_table: &toml::Table) -> bool {
 
 /// Apply the copyable user-specific portions of a parsed Eden client config to the
 /// destination checkout.
-#[cfg(feature = "eden")]
 fn apply_eden_user_config_table(
     config: &dyn Config,
     source_table: &toml::Table,

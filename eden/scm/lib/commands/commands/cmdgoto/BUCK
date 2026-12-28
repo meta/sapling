@@ -8,10 +8,6 @@ sl_rust_library(
     autocargo = {
         "cargo_toml_config": {
             "dependencies_override": {"dependencies": {"sapling-repo": {"features": ["wdir"]}}},
-            "features": {
-                "default": [],
-                "eden": ["sapling-checkout/eden"],
-            },
             "package": {
                 "license": "GPL-2.0-only",
                 "name": "cmdgoto",

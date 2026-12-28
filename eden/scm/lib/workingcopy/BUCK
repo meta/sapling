@@ -10,16 +10,11 @@ sl_rust_library(
             "dependencies_override": {
                 "dependencies": {
                     "sapling-configmodel": {"features": ["convert-path"]},
-                    "sapling-edenfs-client": {"optional": True},
                 },
             },
-            "features": {"eden": ["sapling-edenfs-client"]},
         },
     },
     crate_root = "src/lib.rs",
-    features = [
-        "eden",
-    ],
     test_deps = [
         "fbsource//third-party/rust:async-trait",
         "fbsource//third-party/rust:serde_json",

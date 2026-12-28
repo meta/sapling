@@ -11,7 +11,6 @@ use cliparser::parser::ParseError;
 use configmodel::Config;
 use configmodel::ConfigExt;
 use thiserror::Error;
-#[cfg(feature = "eden")]
 use thrift_types::edenfs_clients as eden_clients;
 
 /// A network failure the network doctor could explain. Displays as the
@@ -118,13 +117,10 @@ pub fn print_error(
             let _ = io.write_err(format!("     {possibility}\n"));
         }
     } else {
-        #[cfg(feature = "eden")]
-        {
-            if let Some(eden_clients::errors::GetScmStatusV2Error::ex(e)) = err.downcast_ref() {
-                let _ = io.write_err(format!("abort: {}\n", e.message));
-                let _ = io.flush();
-                return;
-            }
+        if let Some(eden_clients::errors::GetScmStatusV2Error::ex(e)) = err.downcast_ref() {
+            let _ = io.write_err(format!("abort: {}\n", e.message));
+            let _ = io.flush();
+            return;
         }
 
         // Ideally we'd identify expected errors and unexpected errors and print the full {:?}
@@ -209,12 +205,11 @@ pub fn triage_error(
     }
 }
 
-#[cfg(all(test, feature = "eden"))]
+#[cfg(test)]
 mod tests {
     use std::any::Any;
     use std::io::Cursor;
 
-    #[cfg(feature = "eden")]
     use thrift_types::edenfs as eden;
 
     use super::*;

@@ -387,15 +387,14 @@ def link_config_file(cargo_dir, config_path):
 
 def cargo_features(mode):
     # sl_oss: disable ".hg" support
-    # eden: edenfs related features, requires Thrift
     # fb: (fbsource-only) fb-only features
     features = []
     if mode == "oss":
-        features.extend(["eden", "sl_oss"])
+        features.append("sl_oss")
     elif mode == "fbsource":
-        features.extend(["fb", "eden"])
+        features.append("fb")
     elif mode == "getdeps":
-        features.extend(["eden", "sl_oss"])
+        features.append("sl_oss")
     else:
         raise RuntimeError(f"unknown build mode: {mode}")
     return " ".join(features)

@@ -66,10 +66,9 @@ impl WatchmanStateChange {
             ))?;
 
             let mut lock = None;
-            if cfg!(feature = "eden")
-                && wc
-                    .config()
-                    .get_or("experimental", "enable-edenfs-asserted-states", || false)?
+            if wc
+                .config()
+                .get_or("experimental", "enable-edenfs-asserted-states", || false)?
                 && wc.file_system_type == FileSystemType::Eden
             {
                 let asserted_states_client = AssertedStatesClient::new(wc.vfs().root())?;

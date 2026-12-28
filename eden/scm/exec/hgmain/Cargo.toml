@@ -31,7 +31,6 @@ winapi = { version = "0.3", features = ["everything", "std"] }
 
 [features]
 default = []
-eden = ["commands/eden", "sapling-clidispatch/eden"]
 fb = ["commands/fb"]
 sl_oss = ["commands/sl_oss", "sapling-clidispatch/sl_oss"]
 

@@ -22,7 +22,7 @@ sapling-async-runtime = { version = "0.1.0", path = "../../../async-runtime", op
 sapling-clidispatch = { version = "0.1.0", path = "../../../clidispatch" }
 sapling-clone = { version = "0.1.0", path = "../../../clone" }
 sapling-configmodel = { version = "0.2.0", path = "../../../config/model" }
-sapling-edenfs-client = { version = "0.1.0", path = "../../../edenfs-client", optional = true }
+sapling-edenfs-client = { version = "0.1.0", path = "../../../edenfs-client" }
 sapling-encoding = { version = "0.1.0", path = "../../../encoding" }
 sapling-filters = { version = "0.1.0", path = "../../../filters" }
 sapling-formatter = { version = "0.1.0", path = "../../../formatter" }
@@ -45,6 +45,5 @@ slex = { version = "0.1.0", path = "../../../slex" }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [features]
-default = []
+default = ["direct-removal"]
 direct-removal = ["edenfs-core", "edenfs-remove", "sapling-async-runtime"]
-eden = ["direct-removal", "sapling-clone/eden", "sapling-edenfs-client"]

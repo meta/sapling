@@ -18,9 +18,7 @@ pub use grepo::GrepoFileSystem;
 pub use physicalfs::PhysicalFileSystem;
 pub use watchmanfs::WatchmanFileSystem;
 
-#[cfg(feature = "eden")]
 pub mod edenfs;
-#[cfg(feature = "eden")]
 pub use edenfs::EdenFileSystem;
 
 #[derive(Clone, PartialEq)]

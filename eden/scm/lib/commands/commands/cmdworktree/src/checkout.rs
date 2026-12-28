@@ -5,9 +5,8 @@
  * GNU General Public License version 2.
  */
 
-#[cfg(all(feature = "eden", feature = "direct-removal"))]
+#[cfg(feature = "direct-removal")]
 mod direct;
-#[cfg(feature = "eden")]
 mod eden;
 mod git;
 
@@ -24,21 +23,18 @@ use crate::WorktreeOpts;
 
 /// Creates and removes checkouts with EdenFS or Git, whichever backs the repo.
 pub(crate) enum Checkouts<'a> {
-    #[cfg(feature = "eden")]
     Eden(eden::EdenCheckouts<'a>),
     Git(git::GitCheckouts<'a>),
 }
 
 /// Clone options captured before the pre-add hooks run.
 pub(crate) enum AddSource<'a> {
-    #[cfg(feature = "eden")]
     Eden(eden::AddSource<'a>),
     Git(git::GitCheckouts<'a>),
 }
 
 /// Source state needed to materialize a new checkout.
 pub(crate) enum PreparedAdd<'a> {
-    #[cfg(feature = "eden")]
     Eden(eden::PreparedAdd<'a>),
     Git(git::PreparedAdd<'a>),
 }
@@ -48,20 +44,12 @@ impl<'a> Checkouts<'a> {
         if let Some(git) = worktrees.git() {
             return Ok(Self::Git(git::GitCheckouts::new(repo, git)));
         }
-        #[cfg(feature = "eden")]
-        {
-            Ok(Self::Eden(eden::EdenCheckouts::new(repo)))
-        }
-        #[cfg(not(feature = "eden"))]
-        {
-            clidispatch::abort!("EdenFS worktrees are not supported in this build");
-        }
+        Ok(Self::Eden(eden::EdenCheckouts::new(repo)))
     }
 
     /// Whether `add --snapshot` can carry working copy changes into a new checkout.
     pub(crate) fn supports_snapshot(&self) -> bool {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(_) => true,
             Self::Git(_) => false,
         }
@@ -69,10 +57,8 @@ impl<'a> Checkouts<'a> {
 
     /// The command that cleans up what a failed add left at `dest`, if the
     /// error doesn't already say.
-    #[cfg_attr(not(feature = "eden"), allow(unused_variables))]
     pub(crate) fn cleanup_command(&self, dest: &Path) -> Option<String> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(_) => Some(format!("eden rm {}", dest.display())),
             Self::Git(_) => None,
         }
@@ -83,10 +69,8 @@ impl<'a> Checkouts<'a> {
     /// Returns `true` when the backend performed removal, including EdenFS state
     /// cleanup for a missing folder. Returns `false` only when the backend skipped
     /// a missing EdenFS checkout.
-    #[cfg_attr(not(feature = "eden"), allow(unused_variables))]
     pub(crate) fn remove(&self, logger: &TermLogger, path: &Path, force: bool) -> Result<bool> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(eden) => eden.remove(logger, path),
             Self::Git(git) => {
                 git.remove(path, force)?;
@@ -96,10 +80,8 @@ impl<'a> Checkouts<'a> {
     }
 
     /// Whether the checkout at `path` has modified or untracked files.
-    #[cfg_attr(not(feature = "eden"), allow(unused_variables))]
     pub(crate) fn has_changes(&self, ctx: &ReqCtx<WorktreeOpts>, path: &Path) -> Result<bool> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(eden) => eden.has_changes(ctx, path),
             Self::Git(git) => git.has_changes(path),
         }
@@ -108,7 +90,6 @@ impl<'a> Checkouts<'a> {
     /// Whether the checkout at `path` has shelved changes.
     pub(crate) fn has_shelves(&self, path: &Path) -> Result<bool> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(eden) => eden.has_shelves(path),
             Self::Git(git) => git.has_shelves(path),
         }
@@ -116,7 +97,6 @@ impl<'a> Checkouts<'a> {
 
     pub(crate) fn add_source(&self) -> Result<AddSource<'a>> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(eden) => Ok(AddSource::Eden(eden.add_source()?)),
             Self::Git(git) => Ok(AddSource::Git(*git)),
         }
@@ -127,7 +107,6 @@ impl<'a> AddSource<'a> {
     /// Capture the source checkout state. The caller holds the source path lock.
     pub(crate) fn capture(self, requested_target: Option<HgId>) -> Result<PreparedAdd<'a>> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(source) => Ok(PreparedAdd::Eden(source.capture(requested_target)?)),
             Self::Git(git) => Ok(PreparedAdd::Git(git.capture(requested_target)?)),
         }
@@ -138,7 +117,6 @@ impl PreparedAdd<'_> {
     /// Create and configure the checkout. The caller holds the destination path lock.
     pub(crate) fn create(self, dest: &Path) -> Result<()> {
         match self {
-            #[cfg(feature = "eden")]
             Self::Eden(prepared) => prepared.create(dest),
             Self::Git(prepared) => prepared.create(dest),
         }

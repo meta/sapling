@@ -10,14 +10,9 @@ sl_rust_library(
             "dependencies_override": {
                 "dependencies": {
                     "sapling-repo": {"features": ["wdir"]},
-                    "sapling-thrift-types": {"optional": True},
                 },
             },
             "features": {
-                "eden": [
-                    "sapling-workingcopy/eden",
-                    "sapling-thrift-types",
-                ],
                 "sl_oss": [
                     "sapling-configloader/sl_oss",
                     "sapling-identity/sl_oss",
@@ -25,9 +20,6 @@ sl_rust_library(
             },
         },
     },
-    features = [
-        "eden",
-    ],
     test_deps = [
         "//eden/scm/lib/config/set:configset",
     ],

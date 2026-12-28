@@ -7,13 +7,6 @@ sl_rust_library(
     srcs = glob(["src/**/*.rs"]),
     autocargo = {
         "cargo_toml_config": {
-            "features": {
-                "default": [],
-                "eden": [
-                    "sapling-edenfs-client",
-                    "sapling-workingcopy/eden",
-                ],
-            },
             "package": {
                 "license": "GPL-2.0-only",
                 "name": "cmddebugwait",
@@ -21,7 +14,6 @@ sl_rust_library(
         },
     },
     crate_root = "src/lib.rs",
-    features = ["eden"],
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:tracing",

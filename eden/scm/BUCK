@@ -161,10 +161,6 @@ hg_binary(
             },
             "features": {
                 "default": [],
-                "eden": [
-                    "sapling-clidispatch/eden",
-                    "commands/eden",
-                ],
                 "fb": ["commands/fb"],
                 "sl_oss": [
                     "sapling-clidispatch/sl_oss",

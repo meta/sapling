@@ -39,7 +39,7 @@ sapling-repourl = { version = "0.1.0", path = "../repo/url" }
 sapling-sampling = { version = "0.1.0", path = "../sampling" }
 sapling-termlogger = { version = "0.1.0", path = "../io/term/logger" }
 sapling-termstyle = { version = "0.1.0", path = "../io/term/style" }
-sapling-thrift-types = { version = "0.1.0", path = "../thrift-types", optional = true }
+sapling-thrift-types = { version = "0.1.0", path = "../thrift-types" }
 sapling-types = { version = "0.1.0", path = "../types" }
 sapling-util = { version = "0.2.0", path = "../util" }
 sapling-workingcopy = { version = "0.1.0", path = "../workingcopy" }
@@ -50,5 +50,4 @@ tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 sapling-configset = { version = "0.1.0", path = "../config/set" }
 
 [features]
-eden = ["sapling-thrift-types", "sapling-workingcopy/eden"]
 sl_oss = ["sapling-configloader/sl_oss", "sapling-identity/sl_oss"]

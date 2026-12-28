@@ -23,7 +23,6 @@ pub fn init_module(py: Python, package: &str) -> PyResult<PyModule> {
     let name = [package, "workingcopyclient"].join(".");
     let m = PyModule::new(py, &name)?;
     m.add_class::<WorkingCopyClient>(py)?;
-    #[cfg(feature = "eden")]
     feature_eden::populate_module(py, &m)?;
     Ok(m)
 }
@@ -57,5 +56,4 @@ py_class!(pub class WorkingCopyClient |py| {
     }
 });
 
-#[cfg(feature = "eden")]
 pub mod feature_eden;

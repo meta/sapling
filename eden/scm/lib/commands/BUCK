@@ -14,7 +14,7 @@ sl_rust_library(
                     "sapling-repo": {"features": ["wdir"]},
                 },
             },
-            # Cargo feature deps: "pycheckout/eden" etc. require these declared.
+            # Cargo feature deps: "sapling-indexedlog/metrics" requires indexedlog declared.
             "extra_buck_dependencies": {
                 "dependencies": [
                     (
@@ -22,25 +22,12 @@ sl_rust_library(
                         "//eden/scm/lib/commands/debugcommands/facebook/cmddebugcas:cmddebugcas",
                     ),
                     "//eden/scm/lib/indexedlog:indexedlog",
-                    "//eden/scm/saplingnative/bindings/modules/pycheckout:pycheckout",
-                    "//eden/scm/saplingnative/bindings/modules/pyworkingcopyclient:pyworkingcopyclient",
-                    "//eden/scm/saplingnative/bindings/modules/pyworkingcopy:pyworkingcopy",
                 ],
             },
             "features": {
                 "cas": [],
                 "debugcas": [],
                 "default": [],
-                "eden": [
-                    "sapling-clidispatch/eden",
-                    "pycheckout/eden",
-                    "pyworkingcopyclient/eden",
-                    "pyworkingcopy/eden",
-                    "cmdclone/eden",
-                    "cmdgoto/eden",
-                    "cmddebugwait/eden",
-                    "cmdworktree/eden",
-                ],
                 "fb": [
                     "cmddebugdumpinternalconfig/fb",
                     "cmddebugrefreshconfig/fb",
@@ -59,7 +46,6 @@ sl_rust_library(
     },
     crate_root = "src/lib.rs",
     features = [
-        "eden",
         "fb",
     ]
     + (["debugcas"] if debugcas_enabled() else [])

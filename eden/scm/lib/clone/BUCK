@@ -13,13 +13,9 @@ sl_rust_library(
                     "sapling-repo": {"features": ["wdir"]},
                 },
             },
-            "features": {"eden": ["sapling-edenfs-client"]},
         },
     },
     crate_root = "src/lib.rs",
-    features = [
-        "eden",
-    ],
     test_deps = [
         "fbsource//third-party/rust:tempfile",
     ],

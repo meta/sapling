@@ -59,10 +59,7 @@ flate2 = { version = "1.1.11", features = ["rust_backend"], default-features = f
 hostname = "0.4.2"
 libc = "0.2.192"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
-pycheckout = { version = "0.1.0", path = "../../saplingnative/bindings/modules/pycheckout" }
 pytracing = { version = "0.1.0", path = "../../saplingnative/bindings/modules/pytracing", default-features = false }
-pyworkingcopy = { version = "0.1.0", path = "../../saplingnative/bindings/modules/pyworkingcopy" }
-pyworkingcopyclient = { version = "0.1.0", path = "../../saplingnative/bindings/modules/pyworkingcopyclient" }
 sapling-atexit = { version = "0.1.0", path = "../util/atexit" }
 sapling-backtrace-python = { version = "0.1.0", path = "../backtrace-python" }
 sapling-blackbox = { version = "0.1.0", path = "../blackbox" }
@@ -105,6 +102,5 @@ zstd = { version = "0.14.6", features = ["experimental", "zstdmt"] }
 cas = []
 debugcas = []
 default = []
-eden = ["cmdclone/eden", "cmddebugwait/eden", "cmdgoto/eden", "cmdworktree/eden", "pycheckout/eden", "pyworkingcopy/eden", "pyworkingcopyclient/eden", "sapling-clidispatch/eden"]
 fb = ["cmddebugdumpinternalconfig/fb", "cmddebugrefreshconfig/fb", "cmdpy/fb", "cmdversion/fb", "sapling-identity/fb", "sapling-indexedlog/metrics"]
 sl_oss = []

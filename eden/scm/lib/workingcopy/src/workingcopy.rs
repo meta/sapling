@@ -19,7 +19,6 @@ use anyhow::anyhow;
 use configmodel::Config;
 use configmodel::ConfigExt;
 use context::CoreContext;
-#[cfg(feature = "eden")]
 use edenfs_client::EdenFsClient;
 use identity::Identity;
 use journal::Journal;
@@ -60,7 +59,6 @@ use vfs::VFS;
 use crate::client::WorkingCopyClient;
 use crate::errors;
 use crate::filesystem::DotGitFileSystem;
-#[cfg(feature = "eden")]
 use crate::filesystem::EdenFileSystem;
 use crate::filesystem::FileSystem;
 use crate::filesystem::FileSystemType;
@@ -318,26 +316,18 @@ impl WorkingCopy {
                 watchman_client,
             )?),
             FileSystemType::Eden => {
-                #[cfg(not(feature = "eden"))]
-                {
-                    let _ = shared_dot_dir;
-                    anyhow::bail!("this checkout uses EdenFS, which this build doesn't support");
-                }
-                #[cfg(feature = "eden")]
-                {
-                    let client = Arc::new(EdenFsClient::from_wdir(
-                        vfs.root(),
-                        shared_dot_dir,
-                        config.clone(),
-                    )?);
-                    Box::new(EdenFileSystem::new(
-                        config.clone(),
-                        client,
-                        vfs.clone(),
-                        dot_dir,
-                        store.clone(),
-                    )?)
-                }
+                let client = Arc::new(EdenFsClient::from_wdir(
+                    vfs.root(),
+                    shared_dot_dir,
+                    config.clone(),
+                )?);
+                Box::new(EdenFileSystem::new(
+                    config.clone(),
+                    client,
+                    vfs.clone(),
+                    dot_dir,
+                    store.clone(),
+                )?)
             }
             FileSystemType::DotGit => {
                 // This is the working-copy `.git` entry. For a linked worktree or submodule it can

@@ -23,7 +23,7 @@ sapling-context = { version = "0.1.0", path = "../context" }
 sapling-dag = { version = "0.2.0", path = "../dag" }
 sapling-edenapi = { version = "0.1.0", path = "../edenapi" }
 sapling-edenapi_types = { version = "0.1.0", path = "../edenapi/types" }
-sapling-edenfs-client = { version = "0.1.0", path = "../edenfs-client", optional = true }
+sapling-edenfs-client = { version = "0.1.0", path = "../edenfs-client" }
 sapling-progress-model = { version = "0.1.0", path = "../progress/model" }
 sapling-repo = { version = "0.1.0", path = "../repo", features = ["wdir"] }
 sapling-types = { version = "0.1.0", path = "../types" }
@@ -36,6 +36,3 @@ tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-
-[features]
-eden = ["sapling-edenfs-client"]

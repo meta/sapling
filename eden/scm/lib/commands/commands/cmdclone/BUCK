@@ -17,7 +17,6 @@ sl_rust_library(
                     },
                 },
             },
-            "features": {"eden": ["sapling-clone/eden"]},
             "package": {
                 "license": "GPL-2.0-only",
                 "name": "cmdclone",
@@ -25,7 +24,6 @@ sl_rust_library(
         },
     },
     crate_root = "src/lib.rs",
-    features = ["eden"],
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:fail",

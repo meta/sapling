@@ -5,16 +5,8 @@ oncall("sapling")
 rust_python_library(
     name = "pyworkingcopy",
     srcs = glob(["src/**/*.rs"]),
-    autocargo = {
-        "cargo_toml_config": {
-            "features": {
-                "default": [],
-                "eden": ["pyworkingcopyclient/eden"],
-            },
-        },
-    },
+    autocargo = {},
     crate_root = "src/lib.rs",
-    features = ["eden"],
     deps = [
         "fbsource//third-party/rust:anyhow",
         "fbsource//third-party/rust:fs-err",

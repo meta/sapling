@@ -5,15 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#[cfg(feature = "eden")]
 use std::any::Any;
 use std::collections::HashMap;
-#[cfg(feature = "eden")]
 use std::fs::read_to_string;
 use std::io::Write;
-#[cfg(all(feature = "eden", unix))]
+#[cfg(unix)]
 use std::os::unix::prelude::MetadataExt;
-#[cfg(feature = "eden")]
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -31,15 +28,12 @@ use pathmatcher::AlwaysMatcher;
 use progress_model::ProgressBar;
 use progress_model::Registry;
 use repo::repo::Repo;
-#[cfg(feature = "eden")]
 use spawn_ext::CommandExt;
 use status::Status;
 use status::StatusBuilder;
-#[cfg(feature = "eden")]
 use termlogger::TermLogger;
 use treestate::filestate::StateFlags;
 use types::HgId;
-#[cfg(feature = "eden")]
 use types::RepoPath;
 use types::errors::PermissionDenied;
 use types::workingcopy_client::CheckoutConflict;
@@ -342,7 +336,6 @@ pub fn edenfs_checkout(
     let updatestate_path = wc.dot_hg_path().join("updatestate");
     util::file::unlink_if_exists(updatestate_path)?;
 
-    #[cfg(feature = "eden")]
     if repo.requirements.contains("eden") {
         // Run EdenFS specific "hooks"
         edenfs_redirect_fixup(&ctx.logger, repo.config(), wc)?;
@@ -552,7 +545,6 @@ fn clear_edenfs_dirstate(wc: &LockedWorkingCopy) -> anyhow::Result<()> {
 ///
 /// Otherwise, run in foreground. This is needed for automation that relies
 /// on `checkout HASH` to setup critical repo redirections.
-#[cfg(feature = "eden")]
 pub fn edenfs_redirect_fixup(
     lgr: &TermLogger,
     config: &dyn Config,
@@ -596,7 +588,6 @@ pub fn edenfs_redirect_fixup(
 }
 
 /// Whether the edenfs redirect directories look okay, or None if redirect is unnecessary.
-#[cfg(feature = "eden")]
 fn is_edenfs_redirect_okay(wc: &WorkingCopy) -> anyhow::Result<Option<bool>> {
     let vfs = wc.vfs();
     let mut redirections = HashMap::new();
@@ -662,7 +653,6 @@ fn is_edenfs_redirect_okay(wc: &WorkingCopy) -> anyhow::Result<Option<bool>> {
 }
 
 /// abort if there is a ConflictType.ERROR type of conflicts
-#[cfg(feature = "eden")]
 pub fn abort_on_eden_conflict_error(
     config: &dyn Config,
     conflicts: &[CheckoutConflict],
@@ -684,15 +674,5 @@ pub fn abort_on_eden_conflict_error(
             }
         }
     }
-    Ok(())
-}
-
-// Dot-git doesn't currently return any conflicts so just leave empty for now.
-#[cfg(not(feature = "eden"))]
-pub fn abort_on_eden_conflict_error(
-    config: &dyn Config,
-    conflicts: &[CheckoutConflict],
-) -> Result<(), EdenConflictError> {
-    let (_, _) = (config, conflicts);
     Ok(())
 }
