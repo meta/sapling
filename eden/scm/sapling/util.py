@@ -4570,9 +4570,9 @@ def recordtracebacks(target=None, name=None, level=tracing.LEVEL_TRACE):
     Tracebacks will be collected to _recordedtracebacks.
 
     This is a no-op by default. To enable printing the callsites, set
-    EDENSCM_LOG to enable "trace" level logging. For example:
+    SL_LOG to enable "trace" level logging. For example:
 
-        EDENSCM_LOG=sapling::mercurial=trace ./hg log -r .
+        SL_LOG=sapling::mercurial=trace ./hg log -r .
     """
     if not tracing.isenabled(level=level, name=name, target=target):
         return lambda f: f

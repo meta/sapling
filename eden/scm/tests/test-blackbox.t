@@ -129,9 +129,9 @@ blackbox can log without a ui object using util.log
 blackbox writes Request ID if HGREQUESTID is set
 (This is not implemented in the new blackbox.  Maybe it is not that important nowadays?)
 
-Test EDENSCM_BLACKBOX_TAGS
+Test SL_BLACKBOX_TAGS
 
-  $ EDENSCM_BLACKBOX_TAGS='foo bar' sl root
+  $ SL_BLACKBOX_TAGS='foo bar' sl root
   $TESTTMP/repo1
   $ sl blackbox -p '{"tags": "_"}'
   [tags] foo, bar

@@ -325,8 +325,7 @@ class lock:
         path = self.vfs.join(self.f)
         if (
             util.istest()
-            and self.f
-            in encoding.environ.get("EDENSCM_TEST_PRETEND_LOCKED", "").split()
+            and self.f in encoding.environ.get("SL_TEST_PRETEND_LOCKED", "").split()
         ):
             raise error.LockHeld(errno.EAGAIN, path, self.desc, None)
 

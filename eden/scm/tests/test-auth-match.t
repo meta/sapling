@@ -3,7 +3,7 @@
 
 
   $ newclientrepo repo
-  $ export EDENSCM_LOG=auth=debug
+  $ export SL_LOG=auth=debug
 
 No credentials
 

@@ -194,7 +194,7 @@ def enable(config: Optional[str] = None) -> None:
       submodules.
     - "*": Attempt to trace everything.
 
-    If config is not specified, it's read from `os.getenv("EDENSCM_TRACE_PY")`.
+    If config is not specified, it's read from `os.getenv("SL_TRACE_PY")`.
 
     If 'printatexit' is True, print a ASCII graph at the end of program
     (for quick-adhoc performance analysis).
@@ -202,7 +202,8 @@ def enable(config: Optional[str] = None) -> None:
     if config is None:
         import os
 
-        config = os.getenv("EDENSCM_TRACE_PY")
+        # The `trace` alias still sets the old name.
+        config = os.getenv("SL_TRACE_PY") or os.getenv("EDENSCM_TRACE_PY")
     if config in {None, ""}:
         return
 

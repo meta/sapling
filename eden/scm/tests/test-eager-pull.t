@@ -180,7 +180,7 @@ Fast path can still be used with stale remotenames:
   DEBUG dag::protocol: resolve names [9d37022187178c68e8fe8dff17c9c57fb62b9ea5, a194cadd16930608adaa649035ad4c16930cbd0f] remotely
   imported commit graph for 5 commits (3 segments)
 
-  $ EDENSCM_DISABLE_REMOTE_RESOLVE=0000000000000000000000000000000000000000 LOG=dag::protocol=debug sl log -Gr 'all()' -T '{desc} {remotenames}'
+  $ SL_DISABLE_REMOTE_RESOLVE=0000000000000000000000000000000000000000 LOG=dag::protocol=debug sl log -Gr 'all()' -T '{desc} {remotenames}'
   DEBUG dag::protocol: resolve ids [1] remotely
   o    H remote/master
   ├─╮

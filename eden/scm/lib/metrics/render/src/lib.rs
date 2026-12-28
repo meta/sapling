@@ -22,7 +22,7 @@ use progress_model::TimeSeriesMode;
 use tracing::error;
 
 /// Initializes metrics reporting while guard is not dropped.
-/// Configuration is read from env variable EDENSCM_METRICS.
+/// Configuration is read from env variable SL_METRICS.
 /// This variable holds coma separated list of reporting parameters in form Filter:Reporter.
 ///
 /// Filter is the name of the metric, either full name, or a prefix (crate name without '.').
@@ -32,7 +32,7 @@ use tracing::error;
 /// p | progress = render interactively using progress crate.
 /// l | log = periodically print available counters. This best works for non-interactive executions like when debugging performance inside EdenFS
 pub fn init_from_env(guard: Weak<()>) {
-    if let Ok(config) = env::var("EDENSCM_METRICS") {
+    if let Ok(config) = env::var("SL_METRICS") {
         init(&config, guard)
     }
 }

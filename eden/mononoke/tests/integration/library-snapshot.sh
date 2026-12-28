@@ -67,7 +67,7 @@ function base_commit_and_snapshot {
     hg addremove -q
     hg commit -m "Add base files"
     BASE_SNAPSHOT_COMMIT=$(hg log -T "{node}" -r .)
-    EDENSCM_LOG=edenapi::client=error hg cloud upload -q
+    SL_LOG=edenapi::client=error hg cloud upload -q
     # Create snapshot
     echo b > modified_file
     echo b > untracked_file

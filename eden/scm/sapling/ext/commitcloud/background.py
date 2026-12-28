@@ -28,7 +28,7 @@ import stat
 import time
 
 import bindings
-from sapling import dispatch, error, extensions, util
+from sapling import dispatch, encoding, error, extensions, util
 from sapling.i18n import _
 
 from . import service, util as ccutil, workspace
@@ -223,7 +223,7 @@ def backgroundbackup(repo, reason=None):
         background_cmd[1:]
     ).avoidinherithandles().newsession().stdin(Stdio.null()).stdout(out).stderr(
         out
-    ).env("EDENSCM_LOG", "clienttelemetry=info").envs(
+    ).env("SL_LOG", encoding.environ.get("SL_LOG", "clienttelemetry=info")).envs(
         bindings.clientinfo.outgoing_trace_env()
     ).spawn()
 

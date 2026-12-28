@@ -1163,11 +1163,10 @@ def get_edenfs_environment(
         "THRIFT_TLS_CL_KEY_PATH",
         # This helps with rust debugging
         "MISSING_FILES",
-        "EDENSCM_LOG",
-        "EDENSCM_EDENAPI",
+        "EDENSCM_LOG",  # old name for SL_LOG
         "RUST_BACKTRACE",
         "RUST_LIB_BACKTRACE",
-        "SL_LOG",  # alias for EDENSCM_LOG
+        "SL_LOG",
         # Useful for environments that look like prod, but are actually corp
         "CONFIGERATOR_PRETEND_NOT_PROD",
         # Ensure EdenFS respects redirecting which cache directory to write to

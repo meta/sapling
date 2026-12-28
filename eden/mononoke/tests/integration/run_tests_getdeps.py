@@ -137,8 +137,7 @@ def prepare_manifest_deps(install_dir, mononoke_repo_root):
     manifest_deps_path = join(script_dir(), "manifest_deps")
 
     exec(
-        "global OSS_DEPS; global MONONOKE_BINS; global EDENSCM_BINS; "
-        + open(manifest_deps_path, "r").read()
+        "global OSS_DEPS; global MONONOKE_BINS; " + open(manifest_deps_path, "r").read()
     )
 
     py3exe = os.environ.get("PYTHON_SYS_EXECUTABLE", "python3")

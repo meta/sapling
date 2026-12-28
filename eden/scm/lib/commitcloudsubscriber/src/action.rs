@@ -40,7 +40,10 @@ impl CloudSyncTrigger {
             command
                 .current_dir(&path)
                 .env(identity::default().env_name("PLAIN").as_ref(), "hint")
-                .env("EDENSCM_LOG", "clienttelemetry=info")
+                .env(
+                    "SL_LOG",
+                    std::env::var_os("SL_LOG").unwrap_or_else(|| "clienttelemetry=info".into()),
+                )
                 .env("SAPLING_CLIENT_ENTRY_POINT", "scm_daemon")
                 .args(vec!["cloud", "sync"])
                 .arg("--check-autosync-enabled")

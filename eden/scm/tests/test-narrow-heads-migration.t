@@ -28,7 +28,7 @@ Migrate down.
   $ setconfig experimental.narrow-heads=false
 
  (Test if the repo is locked, the auto migration is skipped)
-  $ EDENSCM_TEST_PRETEND_LOCKED=lock sl phase $B
+  $ SL_TEST_PRETEND_LOCKED=lock sl phase $B
   112478962961147124edd43549aedd1a335e44bf: public
 
   $ sl phase $B

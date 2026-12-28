@@ -262,7 +262,7 @@ check 'status -q' and some combinations
 
 test unknown color
 
-  $ EDENSCM_LOG=termstyle=warn sl --config color.status.modified=periwinkle status
+  $ SL_LOG=termstyle=warn sl --config color.status.modified=periwinkle status
    WARN termstyle::effects: unknown style effect effect="periwinkle"
    WARN termstyle::effects: couldn't apply style spec spec="periwinkle"
   M modified

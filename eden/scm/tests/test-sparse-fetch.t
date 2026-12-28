@@ -26,7 +26,7 @@ Python utilities:
         d = tracing.tracingdata()
     
         with d:
-            sheval(f"EDENSCM_LOG=manifest_tree=debug {command} 2>/dev/null")
+            sheval(f"SL_LOG=manifest_tree=debug {command} 2>/dev/null")
 
         ids = []
         for spans in d.treespans().values():

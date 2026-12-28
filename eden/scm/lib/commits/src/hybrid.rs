@@ -65,24 +65,24 @@ pub struct HybridCommits {
     lazy_hash_desc: String,
 }
 
-const EDENSCM_DISABLE_REMOTE_RESOLVE: &str = "EDENSCM_DISABLE_REMOTE_RESOLVE";
-const EDENSCM_REMOTE_ID_THRESHOLD: &str = "EDENSCM_REMOTE_ID_THRESHOLD";
-const EDENSCM_REMOTE_NAME_THRESHOLD: &str = "EDENSCM_REMOTE_NAME_THRESHOLD";
+const SL_DISABLE_REMOTE_RESOLVE: &str = "SL_DISABLE_REMOTE_RESOLVE";
+const SL_REMOTE_ID_THRESHOLD: &str = "SL_REMOTE_ID_THRESHOLD";
+const SL_REMOTE_NAME_THRESHOLD: &str = "SL_REMOTE_NAME_THRESHOLD";
 
 struct SaplingRemoteApiProtocol {
     client: Arc<dyn SaplingRemoteApi>,
 
-    /// Manually disabled names defined by `EDENSCM_DISABLE_REMOTE_RESOLVE`
+    /// Manually disabled names defined by `SL_DISABLE_REMOTE_RESOLVE`
     /// in the form `hex1,hex2,...`.
     disabled_names: HashSet<Vertex>,
 
     /// Manually disabled ID resolution after `N` entries.
-    /// Set by `EDENSCM_REMOTE_ID_THRESHOLD=N`.
+    /// Set by `SL_REMOTE_ID_THRESHOLD=N`.
     remote_id_threshold: Option<usize>,
     remote_id_current: AtomicUsize,
 
     /// Manually disabled name resolution after `N` entries.
-    /// Set by `EDENSCM_REMOTE_NAME_THRESHOLD=N`.
+    /// Set by `SL_REMOTE_NAME_THRESHOLD=N`.
     remote_name_threshold: Option<usize>,
     remote_name_current: AtomicUsize,
 }
@@ -107,9 +107,8 @@ impl RemoteIdConvertProtocol for SaplingRemoteApiProtocol {
             let mut hgids = Vec::with_capacity(names.len());
             for name in names {
                 if self.disabled_names.contains(&name) {
-                    let msg = format!(
-                        "Resolving {name:?} is disabled via {EDENSCM_DISABLE_REMOTE_RESOLVE}"
-                    );
+                    let msg =
+                        format!("Resolving {name:?} is disabled via {SL_DISABLE_REMOTE_RESOLVE}");
                     return Err(dag::errors::BackendError::Generic(msg).into());
                 }
                 if name.as_ref() == Id20::wdir_id().as_ref()
@@ -123,7 +122,7 @@ impl RemoteIdConvertProtocol for SaplingRemoteApiProtocol {
                     let current = self.remote_name_current.fetch_add(1, SeqCst);
                     if current >= threshold {
                         let msg = format!(
-                            "Resolving name {name:?} exceeds threshold {threshold} set by {EDENSCM_REMOTE_NAME_THRESHOLD}"
+                            "Resolving name {name:?} exceeds threshold {threshold} set by {SL_REMOTE_NAME_THRESHOLD}"
                         );
                         return Err(dag::errors::BackendError::Generic(msg).into());
                     }
@@ -161,7 +160,7 @@ impl RemoteIdConvertProtocol for SaplingRemoteApiProtocol {
             let current = self.remote_id_current.fetch_add(1, SeqCst);
             if current >= threshold {
                 let msg = format!(
-                    "Resolving id exceeds threshold {threshold} set by {EDENSCM_REMOTE_ID_THRESHOLD}"
+                    "Resolving id exceeds threshold {threshold} set by {SL_REMOTE_ID_THRESHOLD}"
                 );
                 return Err(dag::errors::BackendError::Generic(msg).into());
             }
@@ -236,19 +235,19 @@ impl HybridCommits {
     /// Enable fetching commit hashes lazily via SaplingRemoteAPI.
     pub fn enable_lazy_commit_hashes(&mut self) {
         let mut disabled_names: HashSet<Vertex> = Default::default();
-        if let Ok(env) = std::env::var(EDENSCM_DISABLE_REMOTE_RESOLVE) {
+        if let Ok(env) = std::env::var(SL_DISABLE_REMOTE_RESOLVE) {
             for hex in env.split(',') {
                 if let Ok(name) = Vertex::from_hex(hex.as_ref()) {
                     disabled_names.insert(name);
                 }
             }
         }
-        let remote_id_threshold = if let Ok(env) = std::env::var(EDENSCM_REMOTE_ID_THRESHOLD) {
+        let remote_id_threshold = if let Ok(env) = std::env::var(SL_REMOTE_ID_THRESHOLD) {
             env.parse::<usize>().ok()
         } else {
             None
         };
-        let remote_name_threshold = if let Ok(env) = std::env::var(EDENSCM_REMOTE_NAME_THRESHOLD) {
+        let remote_name_threshold = if let Ok(env) = std::env::var(SL_REMOTE_NAME_THRESHOLD) {
             env.parse::<usize>().ok()
         } else {
             None

@@ -95,7 +95,7 @@ This test also checks file content deduplication. We upload 1 file content and 1
   abort: unknown revision '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9'!
   [255]
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud upload
+  $ SL_LOG="edenapi::client=info" hg cloud upload
    INFO edenapi::client: Requesting lookup for 1 item(s)
    INFO edenapi::client: Requesting lookup for 1 item(s)
   commitcloud: head '3d7f9ea6fd5c' hasn't been uploaded yet
@@ -115,7 +115,7 @@ This test also checks file content deduplication. We upload 1 file content and 1
    INFO edenapi::client: Requesting changesets upload for 1 item(s)
   edenapi: uploaded 1 changeset
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9   # no remote check
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9   # no remote check
    INFO edenapi::client: Requesting commit hash to location (batch size = 1)
   pulling '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
@@ -126,7 +126,7 @@ This test also checks file content deduplication. We upload 1 file content and 1
   abort: unknown revision '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9'!
   [255]
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9 --json  # no remote check (json)
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9 --json  # no remote check (json)
    INFO edenapi::client: Requesting commit hash to location (batch size = 1)
   pulling '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
@@ -137,7 +137,7 @@ This test also checks file content deduplication. We upload 1 file content and 1
   abort: unknown revision '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9'!
   [255]
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9 --remote  # remote check
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9 --remote  # remote check
    INFO edenapi::client: Requesting commit hash to location (batch size = 1)
   pulling '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
@@ -148,7 +148,7 @@ This test also checks file content deduplication. We upload 1 file content and 1
   abort: unknown revision '536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9'!
   [255]
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9 --remote --json 2>/dev/null # remote check (json)
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 536d3fb3929eab4b01e63ab7fc9b25a5c8a08bc9 --remote --json 2>/dev/null # remote check (json)
   [255]
 
 
@@ -166,7 +166,7 @@ The files of the second commit are identical to the files of the first commit, s
   abort: unknown revision '65289540f44d80cecffca8a3fd655c0ca6243cd9'!
   [255]
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud upload
+  $ SL_LOG="edenapi::client=info" hg cloud upload
    INFO edenapi::client: Requesting lookup for 1 item(s)
   commitcloud: head '93cb4628f89b' hasn't been uploaded yet
   edenapi: queue 1 commit for upload
@@ -178,11 +178,11 @@ The files of the second commit are identical to the files of the first commit, s
    INFO edenapi::client: Requesting changesets upload for 1 item(s)
   edenapi: uploaded 1 changeset
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud upload
+  $ SL_LOG="edenapi::client=info" hg cloud upload
   commitcloud: nothing to upload
 
 The eden api version performs a remote lookup with the `--remote` option only
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 65289540f44d80cecffca8a3fd655c0ca6243cd9
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 65289540f44d80cecffca8a3fd655c0ca6243cd9
    INFO edenapi::client: Requesting commit hash to location (batch size = 1)
   pulling '65289540f44d80cecffca8a3fd655c0ca6243cd9' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
@@ -193,7 +193,7 @@ The eden api version performs a remote lookup with the `--remote` option only
   abort: unknown revision '65289540f44d80cecffca8a3fd655c0ca6243cd9'!
   [255]
  
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 65289540f44d80cecffca8a3fd655c0ca6243cd9 --remote
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 65289540f44d80cecffca8a3fd655c0ca6243cd9 --remote
    INFO edenapi::client: Requesting commit hash to location (batch size = 1)
   pulling '65289540f44d80cecffca8a3fd655c0ca6243cd9' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
@@ -215,7 +215,7 @@ Try pull an uploaded commit from another client
   $ tglogm
   @  f9a681734f73 'A'
   
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 65289540f44d  # pull doesn't update backup state
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 65289540f44d  # pull doesn't update backup state
   pulling '65289540f44d' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
    INFO edenapi::client: Requesting full hashes for 1 prefix(es)
@@ -224,13 +224,13 @@ Try pull an uploaded commit from another client
   abort: unknown revision '65289540f44d'!
   [255]
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud upload
+  $ SL_LOG="edenapi::client=info" hg cloud upload
   commitcloud: nothing to upload
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud upload # upload does, no remote calls for the second call
+  $ SL_LOG="edenapi::client=info" hg cloud upload # upload does, no remote calls for the second call
   commitcloud: nothing to upload
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud check -r 65289540f44d --debug # upload does, no remote calls
+  $ SL_LOG="edenapi::client=info" hg cloud check -r 65289540f44d --debug # upload does, no remote calls
   pulling '65289540f44d' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
   sending hello command
@@ -270,7 +270,7 @@ Also, check that upload will not reupload file contents again.
 
 Try `cloud sync` now. Expected that nothing new is either uploaded or pulled.
 Remote lookup is expected because `hg pull` command doesn't update backup state.
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud sync
+  $ SL_LOG="edenapi::client=info" hg cloud sync
   commitcloud: synchronizing 'repo' with 'user/test/default'
   commitcloud: nothing to upload
    INFO edenapi::client: Requesting commit hash to location (batch size = 2)
@@ -285,7 +285,7 @@ Remote lookup is expected because `hg pull` command doesn't update backup state.
 
 
 Check that the second run doesn't perform remote lookup because the previous command should update local backed up state.
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud sync
+  $ SL_LOG="edenapi::client=info" hg cloud sync
   commitcloud: synchronizing 'repo' with 'user/test/default'
   commitcloud: nothing to upload
   commitcloud: commits synchronized
@@ -304,7 +304,7 @@ Also, dedup for file contents is expected to work (see queue 100 files but only 
   [255]
   $ hg commit -m "New files Dir3 moved from Dir2" -q
   [1]
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud sync
+  $ SL_LOG="edenapi::client=info" hg cloud sync
   commitcloud: synchronizing 'repo' with 'user/test/default'
   commitcloud: nothing to upload
   commitcloud: commits synchronized
@@ -360,7 +360,7 @@ So, this information is expected to be preserved on the client1.
 
 
 Check both ways to specify a commit to back up work - even though we're going through a compat alias
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud backup c8b3ca487837
+  $ SL_LOG="edenapi::client=info" hg cloud backup c8b3ca487837
   pulling 'c8b3ca487837' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
    INFO edenapi::client: Requesting full hashes for 1 prefix(es)
@@ -369,7 +369,7 @@ Check both ways to specify a commit to back up work - even though we're going th
   abort: unknown revision 'c8b3ca487837'!
   [255]
  
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud backup -r c8b3ca487837
+  $ SL_LOG="edenapi::client=info" hg cloud backup -r c8b3ca487837
   pulling 'c8b3ca487837' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
    INFO edenapi::client: Requesting full hashes for 1 prefix(es)
@@ -379,7 +379,7 @@ Check both ways to specify a commit to back up work - even though we're going th
   [255]
 
 Check the force flag for backup. Local cache checks must be ignoree
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud backup -r c8b3ca487837 --force
+  $ SL_LOG="edenapi::client=info" hg cloud backup -r c8b3ca487837 --force
   pulling 'c8b3ca487837' from 'mono:repo'
    INFO edenapi::client: Requesting 1 bookmarks
    INFO edenapi::client: Requesting full hashes for 1 prefix(es)
@@ -391,7 +391,7 @@ Check the force flag for backup. Local cache checks must be ignoree
 Remove the local cache, check that the sync operation will restore the cache and that remote checks will be performed
   $ rm -rf .hg/commitcloud/backedupheads*
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud sync
+  $ SL_LOG="edenapi::client=info" hg cloud sync
   commitcloud: synchronizing 'repo' with 'user/test/default'
    INFO edenapi::client: Requesting lookup for 2 item(s)
   commitcloud: nothing to upload
@@ -404,7 +404,7 @@ Remove the local cache, check that the sync operation will restore the cache and
 Remove the local cache, check that the upload operation will restore the cache and that remote checks will be performed
   $ rm -rf .hg/commitcloud/backedupheads*
 
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud upload
+  $ SL_LOG="edenapi::client=info" hg cloud upload
    INFO edenapi::client: Requesting lookup for 2 item(s)
   commitcloud: nothing to upload
 
@@ -414,7 +414,7 @@ Remove the local cache, check that the upload operation will restore the cache a
 
 Check that `hg cloud sync` command can self recover from corrupted local backed up state
   $ echo "trash" > .hg/commitcloud/backedupheads*
-  $ EDENSCM_LOG="edenapi::client=info" hg cloud sync --debug
+  $ SL_LOG="edenapi::client=info" hg cloud sync --debug
   commitcloud: synchronizing 'repo' with 'user/test/default'
   unrecognized backedupheads version 'trash', ignoring
    INFO edenapi::client: Requesting lookup for 2 item(s)

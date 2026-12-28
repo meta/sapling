@@ -44,7 +44,7 @@ Example::
         # skip: do not log specified args
 """
 
-if os.getenv("EDENSCM_NO_PYTHON_INSTRUMENT"):
+if os.getenv("SL_NO_PYTHON_INSTRUMENT"):
 
     def instrument(func=None, **kwargs):
         return func or instrument

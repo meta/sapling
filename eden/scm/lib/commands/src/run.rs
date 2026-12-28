@@ -142,7 +142,7 @@ pub fn run_command(args: Vec<String>, io: &IO) -> i32 {
     // relatively accurately.
     let span = log_start(args.clone(), start_time);
 
-    // Ad-hoc environment variable: EDENSCM_TRACE_OUTPUT. A more standard way
+    // Ad-hoc environment variable: SL_TRACE_OUTPUT. A more standard way
     // to access the data is via the blackbox interface.
     let trace_output_path = match identity::debug_env_var("TRACE_OUTPUT") {
         Some((var_name, var_value)) => {

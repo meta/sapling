@@ -841,6 +841,7 @@ pub fn try_env_var(var_suffix: &str) -> Result<String, VarError> {
 }
 
 pub fn debug_env_var(name: &str) -> Option<(String, String)> {
+    // Some scripts still set the old EDENSCM_ names.
     for maybe_name in [format!("SL_{name}"), format!("EDENSCM_{name}")] {
         if let Ok(val) = std::env::var(&maybe_name) {
             return Some((maybe_name, val));

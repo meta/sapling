@@ -1623,6 +1623,7 @@ class Test(unittest.TestCase):
             + "HGPLAIN HGPLAINEXCEPT SL_AUTOMATION SL_AUTOMATION_EXCEPT "
             + "EDITOR VISUAL PAGER "
             + "HTTP_PROXY HTTPS_PROXY NO_PROXY RUST_BACKTRACE RUST_LIB_BACKTRACE "
+            + " SL_TRACE_LEVEL SL_TRACE_OUTPUT SL_TRACE_PY SL_LOG"
             + " EDENSCM_TRACE_LEVEL EDENSCM_TRACE_OUTPUT"
             + " EDENSCM_TRACE_PY TRACING_DATA_FAKE_CLOCK"
             + " EDENSCM_LOG LOG FAILPOINTS"
@@ -1831,8 +1832,8 @@ class PythonTest(Test):
             comment = "# tracing-level: %s" % level
             if comment in code:
                 env = env.copy()
-                env["EDENSCM_TRACE_LEVEL"] = level
-                vlog("# EDENSCM_TRACE_LEVEL=%s" % level)
+                env["SL_TRACE_LEVEL"] = level
+                vlog("# SL_TRACE_LEVEL=%s" % level)
                 break
         env["HG"] = self._hgcommand
         result = self._runcommand(cmd, env, normalizenewlines=normalizenewlines)

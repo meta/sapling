@@ -156,7 +156,7 @@ Check backup status with an unbacked up changeset that is disjoint from existing
 Test template keyword for when a backup is in progress
   $ sl log -T '{if(backingup,"Yes","No")}\n' -r .
   No
-  $ EDENSCM_TEST_PRETEND_LOCKED=infinitepushbackup.lock sl log -T '{if(backingup,"Yes","No")}\n' -r .
+  $ SL_TEST_PRETEND_LOCKED=infinitepushbackup.lock sl log -T '{if(backingup,"Yes","No")}\n' -r .
   Yes
 
 Test for infinitepushbackup disable
