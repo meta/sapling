@@ -85,7 +85,7 @@ if (($machinePath -split ';') -notcontains 'C:\Program Files\Sapling') {
 ```
 
 This appends to the machine `PATH` only, without expanding existing
-`%VARIABLE%` references in it. Open a new terminal afterwards so the updated
+`%VARIABLE%` references in it. Sign out and back in afterwards so the updated
 `PATH` takes effect.
 
 Note the following tools must be installed to leverage Sapling's full feature set:
