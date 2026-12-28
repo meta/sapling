@@ -11,6 +11,7 @@
 
 #include "eden/common/utils/PathFuncs.h"
 #include "eden/common/utils/UserInfo.h"
+#include "eden/fs/config/DynamicConfigSource.h"
 #include "eden/fs/config/EdenConfig.h"
 #include "eden/fs/config/TomlFileConfigSource.h"
 #include "eden/fs/eden-config.h"
@@ -163,8 +164,16 @@ std::unique_ptr<EdenConfig> getEdenConfig(UserInfo& identity) {
   // `core:edenDirectory` value in that file does not change the state
   // directory.
   edenConfig->replaceSource(
-      std::make_shared<TomlFileConfigSource>(
-          dynamicConfigPath, ConfigSourceType::Dynamic));
+      std::make_shared<DynamicConfigSource>(
+          getUserConfigVariables(identity),
+          identity.getHomeDirectory(),
+          systemConfigDir,
+          DynamicConfigSource::Paths{
+              .systemConfig = systemConfigPath,
+              .etcEdenDynamicConfig = dynamicConfigPath,
+              .userConfig = userConfigPath,
+              .stateDirDynamicConfig = edenConfig->edenDir.getValue() +
+                  kStateDirDynamicConfigPath}));
 
   return edenConfig;
 }

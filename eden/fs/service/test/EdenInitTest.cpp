@@ -25,6 +25,12 @@ using namespace facebook::eden::path_literals;
 
 namespace {
 
+constexpr std::string_view kSwitchOn =
+    "[config]\n"
+    "edenconfig-read-state-dir = true\n"
+    "enable-config-manager = true\n"
+    "config-manager-dry-run = false\n";
+
 class EdenInitTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -36,6 +42,22 @@ class EdenInitTest : public ::testing::Test {
 
   void writeConfig(AbsolutePathPiece path, std::string_view content) {
     writeFile(path, folly::StringPiece{content}).value();
+  }
+
+  /**
+   * Writes the state-directory file with `treecache:minimum-items = "64"`.
+   * Checks that `getEdenConfig()` reads this value from that file.
+   */
+  void expectStateDirConfig() {
+    const auto path = stateDir_ + kStateDirDynamicConfigPath;
+    ensureDirectoryExists(path.dirname());
+    writeConfig(path, "[treecache]\nminimum-items = \"64\"\n");
+
+    const auto data = getConfig()->toThriftConfigData();
+
+    const auto& value = data.values()->at("treecache:minimum-items");
+    EXPECT_EQ("64", *value.parsedValue());
+    EXPECT_EQ(absolutePathToThrift(path), *value.sourcePath());
   }
 
   std::unique_ptr<EdenConfig> getConfig() {
@@ -95,4 +117,21 @@ TEST_F(EdenInitTest, dynamicConfigSetsOtherValues) {
   const auto& value = data.values()->at("treecache:minimum-items");
   EXPECT_EQ("32", *value.parsedValue());
   EXPECT_EQ(absolutePathToThrift(path), *value.sourcePath());
+}
+
+TEST_F(EdenInitTest, dynamicConfigComesFromTheStateDirWhenTheSwitchIsOn) {
+  writeConfig(
+      etcEdenDir_ + "edenfs_dynamic.rc"_pc,
+      fmt::format("{}[treecache]\nminimum-items = \"32\"\n", kSwitchOn));
+
+  expectStateDirConfig();
+}
+
+TEST_F(EdenInitTest, switchInTheSystemConfigCounts) {
+  writeConfig(etcEdenDir_ + "edenfs.rc"_pc, kSwitchOn);
+  writeConfig(
+      etcEdenDir_ + "edenfs_dynamic.rc"_pc,
+      "[treecache]\nminimum-items = \"32\"\n");
+
+  expectStateDirConfig();
 }
