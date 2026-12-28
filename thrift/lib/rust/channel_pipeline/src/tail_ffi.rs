@@ -21,14 +21,13 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use crate::BytesPtr;
-use crate::context::CallbackContext;
+use crate::context::TailContext;
 use crate::erased::RustTypeErasedBox;
 use crate::ffi::ffi;
 use crate::ffi::ffi::TypeErasedBox;
 use crate::handler::HandlerResult;
 use crate::tail::EchoTestTail;
 use crate::tail::LegacyWriteBenchTail;
-use crate::tail::QueuedTestTail;
 use crate::tail::ReadOutcomeTestTail;
 use crate::tail::ReturnedWriteBenchTail;
 use crate::tail::RustTailEndpoint;
@@ -42,10 +41,6 @@ static TAIL_LIFECYCLE_CALLBACK_PANICS: AtomicU64 = AtomicU64::new(0);
 
 pub fn rust_tail_endpoint_new_echo_test() -> Box<RustTailEndpointOpaque> {
     crate::tail::box_tail_endpoint(EchoTestTail)
-}
-
-pub fn rust_tail_endpoint_new_queued_test() -> Box<RustTailEndpointOpaque> {
-    crate::tail::box_tail_endpoint(QueuedTestTail::default())
 }
 
 pub fn rust_tail_endpoint_new_lifecycle_write_test(
@@ -193,23 +188,18 @@ pub fn rust_tail_endpoint_read_outcome_test_counts() -> Vec<u64> {
     crate::tail::read_outcome_test_counts().to_vec()
 }
 
-pub fn rust_tail_endpoint_queued_test_completions() -> u32 {
-    crate::tail::queued_test_completions()
-}
-
 pub fn rust_tail_endpoint_on_read(
     endpoint: &mut RustTailEndpointOpaque,
-    context: std::pin::Pin<&mut ffi::FfiCallbackContext>,
+    pipeline: std::pin::Pin<&mut ffi::PipelineImpl>,
     msg: std::pin::Pin<&mut TypeErasedBox>,
 ) -> ffi::FfiTailOutcome {
     if ffi::rust_teb_is_empty(msg.as_ref().get_ref()) {
         return ffi_tail_outcome(HandlerResult::Error, None, None);
     }
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        endpoint.inner.on_read_outcome(
-            &mut CallbackContext::new(context),
-            RustTypeErasedBox::new(msg),
-        )
+        endpoint
+            .inner
+            .on_read_outcome(&mut TailContext::new(pipeline), RustTypeErasedBox::new(msg))
     }))
     .unwrap_or_else(|_| TailReadOutcome::new(HandlerResult::Error));
     let (result, write, feedback) = outcome.into_parts();

@@ -135,8 +135,31 @@ a deferred result, call `DeferredRead::restore_owned` followed by `resume`; to r
 `DeferredRead::fire_write` through `OutboundMessageAdapter`. Unlike `spawn`, `spawn_deferred_read` accepts
 EventBase-confined futures without a `Send` bound.
 
-For reusable EventBase-local endpoint state, call `CallbackContext::local_pipeline_context()` and drop the returned
-`LocalPipelineContext` from the endpoint's `handler_removed` callback.
+## Tail endpoints
+
+A tail is the last element of the pipeline, and it consumes the reads. It implements [`RustTailEndpoint`]. Its read
+callbacks get a [`TailContext`] in place of a `CallbackContext`:
+
+- `fire_write` sends a buffer through the handlers to the head before it returns.
+- `fire_exception` sends an error through the pipeline before it returns. If no handler keeps the error, it comes back
+  to the tail, whose `on_exception` runs after the current callback returns.
+- `spawn_local_registered(future, register, complete)` runs the future as a task on the EventBase and passes its output
+  to your `complete` closure. The task keeps the pipeline alive until it completes or is cancelled. Your `register`
+  closure gets a `LocalTaskHandle` before the first poll:
+  - Store the handle in the endpoint, because a dropped handle cancels a task that still waits.
+  - Keep one handle for each task. If the endpoint has room for only one, the next read replaces the handle, and this
+    cancels the task that still waits.
+  - Drop a handle as soon as its task has completed, because the handle keeps the memory of the task. Drop all other
+    handles in `handler_removed`, because a task that still waits keeps the pipeline alive.
+- `local_pipeline_context` returns a `LocalPipelineContext`, with which the endpoint writes or closes later. The
+  `complete` closure of a task writes with it too, because the closure gets no `TailContext`. The object does not keep
+  the pipeline alive, and the pipeline may be gone after `handler_removed`. So drop the object in `handler_removed` at
+  the latest.
+
+`TailContext` has no `fire_read` and no `forward_read`, because no element comes after the tail. It also has no methods
+that wait for readiness: the pipeline calls `on_write_ready` by itself, and a tail has no callback for read-ready. A tail
+that calls one of these methods does not compile.
+
 To close the pipeline from the endpoint itself, consume the handle with `LocalPipelineContext::close()`
 — it takes `self`, so teardown's `handler_removed` has no handle left to drop.
 
@@ -271,13 +294,16 @@ Not available:
 |------|----------|
 | `src/lib.rs` | Crate root, public re-exports, full API documentation |
 | `src/handler.rs` | `RustHandler` trait, `HandlerResult`, `NoopHandler` |
-| `src/context.rs` | `CallbackContext`, `ContextHandle`, `PipelineError`, `spawn` |
+| `src/context.rs` | `CallbackContext`, `TailContext`, `ContextHandle`, `PipelineError`, `spawn` |
+| `src/tail.rs` | `RustTailEndpoint` trait and the results that its callbacks return |
+| `src/tail_compile_fail_test.rs` | Checks that a tail cannot make a handler's calls |
 | `src/coro_handler.rs` | `Coro{Read,Write,Exception}Handle` async adapters |
 | `src/event_base.rs` | Future-to-EventBase task bridge; the Pin contract lives here |
 | `src/adapter.rs` | `RustMessageAdapter` trait and the `BytesPtr` adapter |
 | `src/erased.rs` | `RustTypeErasedBox`, `ErasedCheck` |
 | `src/ffi.rs` | CXX bridge declarations, each with a `SAFETY` contract |
 | `src/tail_ffi.rs` | Functions that the bridge exports for tail endpoints |
+| `src/tail_test.rs` | Tail endpoints for the C++ tests of `TailContext` |
 | `src/integration_test.rs` | End-to-end tests against a real C++ pipeline |
 | `src/bench.rs` | Benchmark driver for the C++ harness |
 
@@ -292,10 +318,12 @@ EventBase enqueue), `RustMessageAdapter.h`, and the test and benchmark harnesses
 # Library
 buck2 build fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline
 
-# Unit tests, end-to-end tests against a real C++ pipeline, and the C++ shim tests
-buck2 test fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline-unittest \
+# Doctests, unit tests, end-to-end tests against a real C++ pipeline, and the C++ shim tests
+buck2 test fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline \
+           fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline-unittest \
            fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline_integration_test \
-           fbcode//thrift/lib/cpp2/fast_thrift/channel_pipeline/rust:adapter_test
+           fbcode//thrift/lib/cpp2/fast_thrift/channel_pipeline/rust:adapter_test \
+           fbcode//thrift/lib/cpp2/fast_thrift/channel_pipeline/rust:rust_tail_endpoint_test
 
 # Benchmark (see the cost ladder above)
 buck2 run @//mode/opt-clang-lto \
@@ -326,6 +354,8 @@ EventBase layouts never cross the boundary.
 [`DeferredRead`]: src/context.rs
 [`HandlerResult`]: src/handler.rs
 [`RustMessageAdapter`]: src/adapter.rs
+[`RustTailEndpoint`]: src/tail.rs
+[`TailContext`]: src/context.rs
 [`CoroReadHandle`]: src/coro_handler.rs
 [`CoroWriteHandle`]: src/coro_handler.rs
 [`CoroExceptionHandle`]: src/coro_handler.rs

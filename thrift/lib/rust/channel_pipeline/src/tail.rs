@@ -23,18 +23,17 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use crate::BytesPtr;
-use crate::CallbackContext;
-use crate::ContextHandle;
 use crate::HandlerResult;
 use crate::LocalPipelineContext;
 use crate::RustTypeErasedBox;
+use crate::TailContext;
 
 /// A Rust-backed terminal endpoint for one channel pipeline.
 ///
 /// Unlike [`crate::RustHandler`], a tail has no next inbound handler. Its
 /// `on_read` implementation must consume the message and either write a
-/// response through `context` or retain an owned continuation for asynchronous
-/// completion.
+/// response through `context` or keep what
+/// [`TailContext::local_pipeline_context`] returns to answer later.
 ///
 /// Endpoint instances need not be `Send`: they are constructed, invoked, and
 /// destroyed on their pipeline's EventBase. Futures spawned from `on_read`
@@ -48,13 +47,13 @@ use crate::RustTypeErasedBox;
 pub trait RustTailEndpoint: 'static {
     fn on_read(
         &mut self,
-        context: &mut CallbackContext<'_>,
+        context: &mut TailContext<'_>,
         message: RustTypeErasedBox<'_>,
     ) -> HandlerResult;
 
     fn on_read_outcome(
         &mut self,
-        context: &mut CallbackContext<'_>,
+        context: &mut TailContext<'_>,
         message: RustTypeErasedBox<'_>,
     ) -> TailReadOutcome {
         TailReadOutcome::new(self.on_read(context, message))
@@ -223,7 +222,6 @@ static TEST_ADDED: AtomicU32 = AtomicU32::new(0);
 static TEST_ACTIVE: AtomicU32 = AtomicU32::new(0);
 static TEST_INACTIVE: AtomicU32 = AtomicU32::new(0);
 static TEST_REMOVED: AtomicU32 = AtomicU32::new(0);
-static TEST_QUEUED_COMPLETIONS: AtomicU32 = AtomicU32::new(0);
 static WRITE_TEST_EXCEPTIONS: AtomicU32 = AtomicU32::new(0);
 static WRITE_TEST_INACTIVE: AtomicU32 = AtomicU32::new(0);
 static WRITE_TEST_REMOVED: AtomicU32 = AtomicU32::new(0);
@@ -251,11 +249,6 @@ static OUTCOME_TEST_ACTIVE_ORDER: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) struct EchoTestTail;
 
-#[derive(Default)]
-pub(crate) struct QueuedTestTail {
-    task: Option<crate::LocalTaskHandle>,
-}
-
 pub(crate) struct LifecycleWriteTestTail {
     write: Option<TailWrite>,
     on_activation: bool,
@@ -277,7 +270,7 @@ pub(crate) struct ReadOutcomeTestTail {
     read_feedback: Option<TailWriteFeedbackToken>,
     ready_outcomes: VecDeque<TailWriteOutcome>,
     lifecycle_context: Option<LocalPipelineContext>,
-    feedback_context: Option<ContextHandle>,
+    feedback_context: Option<LocalPipelineContext>,
     feedback_write: Option<BytesPtr>,
     activation_write: Option<TailWrite>,
     activation_armed: bool,
@@ -361,7 +354,7 @@ impl LifecycleWriteTestTail {
 impl RustTailEndpoint for EchoTestTail {
     fn on_read(
         &mut self,
-        context: &mut CallbackContext<'_>,
+        context: &mut TailContext<'_>,
         mut message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
         TEST_READS.fetch_add(1, Ordering::Relaxed);
@@ -393,29 +386,10 @@ impl RustTailEndpoint for EchoTestTail {
     }
 }
 
-impl RustTailEndpoint for QueuedTestTail {
-    fn on_read(
-        &mut self,
-        context: &mut CallbackContext<'_>,
-        message: RustTypeErasedBox<'_>,
-    ) -> HandlerResult {
-        match context.spawn_deferred_read_queued(message, std::future::ready(()), |deferred, ()| {
-            drop(deferred);
-            TEST_QUEUED_COMPLETIONS.fetch_add(1, Ordering::Relaxed);
-        }) {
-            Ok(handle) => {
-                self.task = Some(handle);
-                HandlerResult::Success
-            }
-            Err(result) => result,
-        }
-    }
-}
-
 impl RustTailEndpoint for LifecycleWriteTestTail {
     fn on_read(
         &mut self,
-        _context: &mut CallbackContext<'_>,
+        _context: &mut TailContext<'_>,
         _message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
         HandlerResult::Success
@@ -445,7 +419,7 @@ impl RustTailEndpoint for LifecycleWriteTestTail {
 impl RustTailEndpoint for PanickingLifecycleWriteTestTail {
     fn on_read(
         &mut self,
-        _context: &mut CallbackContext<'_>,
+        _context: &mut TailContext<'_>,
         _message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
         HandlerResult::Success
@@ -465,7 +439,7 @@ impl RustTailEndpoint for PanickingLifecycleWriteTestTail {
 impl RustTailEndpoint for ReadOutcomeTestTail {
     fn on_read(
         &mut self,
-        _context: &mut CallbackContext<'_>,
+        _context: &mut TailContext<'_>,
         _message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
         HandlerResult::Error
@@ -473,7 +447,7 @@ impl RustTailEndpoint for ReadOutcomeTestTail {
 
     fn on_read_outcome(
         &mut self,
-        context: &mut CallbackContext<'_>,
+        context: &mut TailContext<'_>,
         _message: RustTypeErasedBox<'_>,
     ) -> TailReadOutcome {
         self.enter_callback();
@@ -485,7 +459,7 @@ impl RustTailEndpoint for ReadOutcomeTestTail {
                 self.lifecycle_context = Some(context.local_pipeline_context());
             }
             if self.feedback_write.is_some() {
-                self.feedback_context = Some(context.context_handle());
+                self.feedback_context = Some(context.local_pipeline_context());
             }
             self.activation_armed = self.activation_write.is_some();
         }
@@ -541,10 +515,10 @@ impl RustTailEndpoint for ReadOutcomeTestTail {
             record_outcome_order(order);
         }
         OUTCOME_TEST_LAST_TOKEN.store(token.get(), Ordering::Relaxed);
-        if let (Some(context), Some(write)) =
+        if let (Some(mut context), Some(write)) =
             (self.feedback_context.take(), self.feedback_write.take())
         {
-            context.fire_write(write);
+            let _ = context.fire_write(write);
         }
         if let Some(context) = self.lifecycle_context.take() {
             context.close();
@@ -590,7 +564,7 @@ impl RustTailEndpoint for ReadOutcomeTestTail {
 impl RustTailEndpoint for ReturnedWriteBenchTail {
     fn on_read(
         &mut self,
-        _context: &mut CallbackContext<'_>,
+        _context: &mut TailContext<'_>,
         _message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
         HandlerResult::Error
@@ -598,7 +572,7 @@ impl RustTailEndpoint for ReturnedWriteBenchTail {
 
     fn on_read_outcome(
         &mut self,
-        _context: &mut CallbackContext<'_>,
+        _context: &mut TailContext<'_>,
         mut message: RustTypeErasedBox<'_>,
     ) -> TailReadOutcome {
         let write = TailWrite::try_new(message.take::<BytesPtr>())
@@ -612,7 +586,7 @@ impl RustTailEndpoint for ReturnedWriteBenchTail {
 impl RustTailEndpoint for LegacyWriteBenchTail {
     fn on_read(
         &mut self,
-        context: &mut CallbackContext<'_>,
+        context: &mut TailContext<'_>,
         mut message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
         context.fire_write(message.take::<BytesPtr>())
@@ -631,7 +605,6 @@ pub(crate) fn reset_test_counts() {
     ] {
         counter.store(0, Ordering::Relaxed);
     }
-    TEST_QUEUED_COMPLETIONS.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn test_counts() -> [u32; 7] {
@@ -644,10 +617,6 @@ pub(crate) fn test_counts() -> [u32; 7] {
         TEST_INACTIVE.load(Ordering::Relaxed),
         TEST_REMOVED.load(Ordering::Relaxed),
     ]
-}
-
-pub(crate) fn queued_test_completions() -> u32 {
-    TEST_QUEUED_COMPLETIONS.load(Ordering::Relaxed)
 }
 
 pub(crate) fn reset_lifecycle_write_test_counts() {

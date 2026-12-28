@@ -25,6 +25,7 @@ use channel_pipeline::HandlerResult;
 use channel_pipeline::RustHandler;
 use channel_pipeline::RustHandlerOpaque;
 use channel_pipeline::RustTypeErasedBox;
+use channel_pipeline::TailContext;
 use channel_pipeline::box_handler;
 
 static NATIVE_DESTRUCTION_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -745,6 +746,11 @@ fn native_context_handle_token_traits_match_rust_abi() {
             std::mem::align_of::<*mut ()>()
         );
     });
+}
+
+#[test]
+fn tail_context_is_not_send_or_sync() {
+    static_assertions::assert_not_impl_any!(TailContext<'static>: Send, Sync);
 }
 
 fn assert_final_teardown_once(result: &ffi::ContextHandleTestResult) {

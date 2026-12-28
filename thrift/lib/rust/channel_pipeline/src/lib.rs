@@ -29,8 +29,12 @@
 //! This crate provides a pay-for-use, opt-in Rust integration for the
 //! `channel_pipeline` framework. It lets you write a pipeline handler in Rust
 //! that participates in a C++ pipeline, either synchronously or as a coroutine.
-//! All callbacks arrive on the pipeline's EventBase thread with a borrowed,
-//! non-escapable [`CallbackContext`] that is structurally `!Send`/`!Sync`.
+//! You can also write the tail endpoint of a pipeline in Rust.
+//!
+//! All callbacks arrive on the pipeline's EventBase thread. The callbacks of a
+//! handler get a borrowed, non-escapable [`CallbackContext`], and the read
+//! callbacks of a tail get a [`TailContext`]. Both types are structurally
+//! `!Send`/`!Sync`.
 //!
 //! # Scope
 //!
@@ -146,6 +150,7 @@
 //! | [`RustHandler`] | Trait to implement for your handler |
 //! | [`box_handler`] | Type-erases a handler for a downstream CXX factory |
 //! | [`CallbackContext`] | Borrowed pipeline context — `!Send`, `!Sync`, non-escapable |
+//! | [`TailContext`] | Borrowed pipeline access of a tail endpoint — `!Send`, `!Sync`, non-escapable |
 //! | [`ContextHandle`] | Move-only captured pipeline position; consuming `fire_read`/`fire_write`/`fire_exception` |
 //! | [`DeferredRead`] | Move-only suspended inbound message plus its exact pipeline continuation |
 //! | [`RustTypeErasedBox`] | Borrowed, type-erased message box; recover the value with `take::<T>()` |
@@ -259,20 +264,22 @@ pub mod ffi;
 pub mod handler;
 mod tail;
 mod tail_ffi;
+mod tail_test;
 
 #[cfg(test)]
 mod context_test;
+#[cfg(doctest)]
+mod tail_compile_fail_test;
 
 pub use adapter::BytesPtr;
 pub use adapter::RustMessageAdapter;
 pub use context::CallbackContext;
 pub use context::ContextHandle;
 pub use context::DeferredRead;
-pub use context::LocalContextHandle;
-pub use context::LocalContextOutboundMessageAdapter;
 pub use context::LocalPipelineContext;
 pub use context::OutboundMessageAdapter;
 pub use context::PipelineError;
+pub use context::TailContext;
 pub use coro_handler::ContextReadMessage;
 pub use coro_handler::ContextWriteMessage;
 pub use coro_handler::CoroExceptionHandle;

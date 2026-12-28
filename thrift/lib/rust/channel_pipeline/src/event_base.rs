@@ -791,30 +791,6 @@ impl EventBaseTask {
         }
     }
 
-    pub(crate) fn enqueue_local<T, Fut, Complete>(
-        event_base: *mut ffi::EventBase,
-        future: Fut,
-        complete: Complete,
-    ) -> LocalTaskHandle
-    where
-        T: 'static,
-        Fut: Future<Output = T> + 'static,
-        Complete: FnOnce(T) + 'static,
-    {
-        Self::check_event_base(event_base);
-        let task = TaskCell::create(
-            EventBaseScheduler {
-                event_base: event_base as usize,
-            },
-            EventBaseLocalFuture(async move { (complete, future.await) }),
-            |(), EventBaseLocalOutput((complete, output))| complete(output),
-        );
-        let handle = LocalTaskHandle::new(&task);
-        task.notify();
-        TaskCell::arm(task, ());
-        handle
-    }
-
     pub(crate) fn start_local_registered<T, Fut, Register, Complete>(
         event_base: *mut ffi::EventBase,
         future: Fut,

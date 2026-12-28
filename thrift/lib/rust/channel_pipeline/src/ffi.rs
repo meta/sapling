@@ -107,7 +107,16 @@ pub(crate) mod ffi {
         fn rust_handler_state_machine_stage_count() -> u32;
 
         fn rust_tail_endpoint_new_echo_test() -> Box<RustTailEndpointOpaque>;
-        fn rust_tail_endpoint_new_queued_test() -> Box<RustTailEndpointOpaque>;
+        fn rust_tail_endpoint_new_two_writes_test(
+            second: UniquePtr<IOBuf>,
+        ) -> Box<RustTailEndpointOpaque>;
+        fn rust_tail_endpoint_new_write_after_close_test() -> Box<RustTailEndpointOpaque>;
+        fn rust_tail_endpoint_new_write_before_take_test(
+            answer: UniquePtr<IOBuf>,
+        ) -> Box<RustTailEndpointOpaque>;
+        fn rust_tail_endpoint_last_write_test_result() -> i32;
+        fn rust_tail_endpoint_new_waiting_task_test() -> Box<RustTailEndpointOpaque>;
+        fn rust_tail_endpoint_wake_waiting_task_test();
         fn rust_tail_endpoint_new_lifecycle_write_test(
             message: UniquePtr<IOBuf>,
             on_activation: bool,
@@ -128,10 +137,9 @@ pub(crate) mod ffi {
         fn rust_tail_endpoint_lifecycle_write_test_counts() -> Vec<u32>;
         fn rust_tail_endpoint_lifecycle_callback_panic_count() -> u64;
         fn rust_tail_endpoint_read_outcome_test_counts() -> Vec<u64>;
-        fn rust_tail_endpoint_queued_test_completions() -> u32;
         fn rust_tail_endpoint_on_read(
             endpoint: &mut RustTailEndpointOpaque,
-            context: Pin<&mut FfiCallbackContext>,
+            pipeline: Pin<&mut PipelineImpl>,
             msg: Pin<&mut TypeErasedBox>,
         ) -> FfiTailOutcome;
         fn rust_tail_endpoint_on_exception(endpoint: &mut RustTailEndpointOpaque);
@@ -198,10 +206,35 @@ pub(crate) mod ffi {
         #[cxx_name = "LocalPipelineContext"]
         type FfiLocalPipelineContext;
 
+        #[namespace = "apache::thrift::fast_thrift::channel_pipeline"]
+        type PipelineImpl;
+        #[cxx_name = "firePipelineWrite"]
+        fn fire_pipeline_write(pipeline: Pin<&mut PipelineImpl>, message: UniquePtr<IOBuf>) -> i32;
+        #[cxx_name = "firePipelineException"]
+        fn fire_pipeline_exception(pipeline: Pin<&mut PipelineImpl>, message: &str);
+        #[cxx_name = "getPipelineEventBase"]
+        fn pipeline_event_base(pipeline: &PipelineImpl) -> *mut EventBase;
+        /// SAFETY: `storage` must be valid for a write of one `usize`. The
+        /// caller must be on the pipeline's EventBase. It may move the bytes of
+        /// the guard to another `usize` before `destroy_pipeline_guard`, because
+        /// the guard is one raw pointer.
+        #[cxx_name = "initPipelineGuard"]
+        unsafe fn init_pipeline_guard(pipeline: Pin<&mut PipelineImpl>, storage: *mut usize);
+        /// SAFETY: `storage` must contain the bytes of one live guard that
+        /// `init_pipeline_guard` constructed. The caller must be on the
+        /// pipeline's EventBase.
+        #[cxx_name = "destroyPipelineGuard"]
+        unsafe fn destroy_pipeline_guard(storage: *mut usize);
         #[cxx_name = "makeLocalPipelineContext"]
         fn make_local_pipeline_context(
-            self: Pin<&mut FfiCallbackContext>,
+            pipeline: Pin<&mut PipelineImpl>,
         ) -> UniquePtr<FfiLocalPipelineContext>;
+
+        #[cxx_name = "fireWrite"]
+        fn local_fire_write(
+            self: Pin<&mut FfiLocalPipelineContext>,
+            message: UniquePtr<IOBuf>,
+        ) -> i32;
 
         #[cxx_name = "close"]
         fn local_close(self: Pin<&mut FfiLocalPipelineContext>);
@@ -243,12 +276,6 @@ pub(crate) mod ffi {
         fn forward_read(self: Pin<&mut FfiCallbackContext>) -> i32;
         #[cxx_name = "forwardWrite"]
         fn forward_write(self: Pin<&mut FfiCallbackContext>) -> i32;
-        #[cxx_name = "fireException"]
-        unsafe fn fire_exception(
-            self: Pin<&mut FfiCallbackContext>,
-            message_data: *const u8,
-            message_size: usize,
-        );
 
         #[cxx_name = "awaitReadReady"]
         fn await_read_ready(self: Pin<&mut FfiCallbackContext>);
@@ -370,6 +397,7 @@ use crate::handler::RustHandler;
 use crate::tail::RustTailEndpointOpaque;
 // The bridge looks for the functions that it exports in this module.
 pub use crate::tail_ffi::*;
+pub use crate::tail_test::*;
 
 pub fn local_task_handle_cancel(task: Box<LocalTaskHandle>) {
     drop(task);
