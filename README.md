@@ -81,7 +81,8 @@ sudo apt-get install -y libclang-dev libcurl4-openssl-dev libevent-dev libgflags
 
 For the Python CLI and tests, install the fbthrift-python wheel and the
 `toml`, `filelock`, `psutil` and `parameterized` modules in the Python
-environment CMake uses.
+environment CMake uses. The [EdenFS docs](https://sapling-scm.com/docs/edenfs/building)
+provide instructions on how to build the wheel.
 
 Then, from the repository root:
 
