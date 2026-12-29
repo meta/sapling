@@ -467,7 +467,7 @@ folly::CPUThreadPoolExecutor* getCgroupFileCacheReclaimThreadPool() {
 #ifdef EDEN_HAVE_CONFIG_MANAGER
 struct ConfigManagerRunOptions {
   AbsolutePath edenDir;
-  std::string username;
+  UserInfo daemonUser;
   std::string localCfgrRoot;
   bool dryRun;
   uint32_t successLoggingDenominator;
@@ -498,8 +498,9 @@ void runConfigManagerAndRecord(
     EdenStats& stats,
     const EdenFsEventsLogger& eventsLogger) {
   folly::stop_watch<std::chrono::microseconds> runWatch;
+  const auto username = configManagerUsername(options.daemonUser);
   const auto result = runConfigManager(
-      options.edenDir, options.username, options.localCfgrRoot, options.dryRun);
+      options.edenDir, username, options.localCfgrRoot, options.dryRun);
   const bool success = result.error.empty();
   stats.increment(
       success ? &ConfigManagerStats::success : &ConfigManagerStats::failure);
@@ -527,7 +528,8 @@ void runConfigManagerAndRecord(
   if (!success) {
     XLOGF(
         ERR,
-        "The config manager failed after {} ms: {}",
+        "The config manager failed for user {} after {} ms: {}",
+        username,
         result.duration.count(),
         result.error);
     return;
@@ -537,7 +539,7 @@ void runConfigManagerAndRecord(
       "The config manager made a dynamic config of {} bytes "
       "for user {} in {} ms{}",
       result.configBytes,
-      options.username,
+      username,
       result.duration.count(),
       options.dryRun ? " (dry run, not written)" : "");
 }
@@ -4509,7 +4511,7 @@ void EdenServer::scheduleConfigManagerRun() {
        config = config_,
        injector = serverState_->getSharedFaultInjector(),
        edenDir = getEdenDir().copy(),
-       username = serverState_->getUserInfo().getUsername(),
+       daemonUser = serverState_->getUserInfo(),
        stats = serverState_->getStats().copy(),
        eventsLogger = serverState_->getEdenFsEventsLogger(),
        releaseInFlight = std::move(releaseInFlight)]() mutable {
@@ -4529,7 +4531,7 @@ void EdenServer::scheduleConfigManagerRun() {
         runConfigManagerAndRecord(
             ConfigManagerRunOptions{
                 .edenDir = std::move(edenDir),
-                .username = std::move(username),
+                .daemonUser = std::move(daemonUser),
                 .localCfgrRoot = policy.configManagerLocalCfgrRoot.getValue(),
                 .dryRun = policy.configManagerDryRun.getValue(),
                 .successLoggingDenominator =
