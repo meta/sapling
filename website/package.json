@@ -28,7 +28,7 @@
     "async-mutex": "^0.4.0",
     "clsx": "^1.2.1",
     "deep-equal": "^2.1.0",
-    "docusaurus-plugin-internaldocs-fb": "1.19.1",
+    "docusaurus-plugin-internaldocs-fb": "1.19.2",
     "qs": ">=6.14.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
@@ -70,6 +70,7 @@
   },
   "resolutions": {
     "@babel/runtime": ">=7.26.10",
+    "@types/d3-dispatch": "3.0.6",
     "brace-expansion": ">=1.1.13",
     "dompurify": ">=3.3.2",
     "flatted": ">=3.4.2",
