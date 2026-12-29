@@ -114,7 +114,8 @@ HandlerResult::Success
 inline in the current callback, so a future that is already ready never leaves
 the callback frame; later wakes schedule further polls back onto that same
 EventBase. The task owns a `ContextHandle`, so the pipeline and its EventBase
-stay alive until the task finishes or is cancelled.
+stay alive until the task finishes or is cancelled. If the future suspends, the
+EventBase also stays alive until the last waker of the future is dropped.
 
 The [`CoroReadHandle`], [`CoroWriteHandle`], and [`CoroExceptionHandle`] adapters
 wrap this up so a handler body can just be an `async` closure:
@@ -149,8 +150,9 @@ callbacks get a [`TailContext`] in place of a `CallbackContext`:
   - Store the handle in the endpoint, because a dropped handle cancels a task that still waits.
   - Keep one handle for each task. If the endpoint has room for only one, the next read replaces the handle, and this
     cancels the task that still waits.
-  - Drop a handle as soon as its task has completed, because the handle keeps the memory of the task. Drop all other
-    handles in `handler_removed`, because a task that still waits keeps the pipeline alive.
+  - Drop a handle as soon as its task has completed. The handle keeps the memory of the task, and `~EventBase()` waits
+    until the handle is dropped. Drop all other handles in `handler_removed`, because a task that still waits keeps the
+    pipeline alive.
 - `local_pipeline_context` returns a `LocalPipelineContext`, with which the endpoint writes or closes later. The
   `complete` closure of a task writes with it too, because the closure gets no `TailContext`. The object does not keep
   the pipeline alive, and the pipeline may be gone after `handler_removed`. So drop the object in `handler_removed` at
@@ -205,6 +207,35 @@ cancellation: wakes arriving before, during, or concurrently with payload
 installation coalesce into exactly one scheduled poll, and wakes after completion
 are dropped. Both the inline and scheduled polls are wrapped in `catch_unwind`,
 so a panicking future cannot unwind across the FFI boundary.
+
+A wake on another thread uses the EventBase to queue the next poll. During the
+wake, a tail can drop the `LocalTaskHandle`, and this cancels the task. A
+cancelled task no longer keeps the pipeline and its EventBase alive. Without a
+`KeepAlive`, the EventBase could then be destroyed before the wake is over, and
+the wake would use freed memory.
+
+So the cell holds a `KeepAlive` of the EventBase until the cell is freed, also
+after the task has ended.
+
+A handler's coroutine does not have this problem today, because no code can cancel
+it during a wake. So its `ContextHandle` or `DeferredRead` keeps the pipeline and
+the EventBase until the poll is queued.
+
+The coroutine takes the `KeepAlive` all the same, so that one rule holds for each
+task that can be woken. No function queues a poll with a plain pointer to the
+EventBase, so a new kind of task cannot have the problem either.
+
+Each waker and each `LocalTaskHandle` keeps the cell, and `~EventBase()` waits
+until the last of them is dropped, also after the task has ended. One that
+somebody keeps for ever hangs the shutdown.
+
+The `KeepAlive` costs two atomic operations, about 23 ns:
+
+- A task of a tail always takes it.
+- A handler's coroutine takes it when its future suspends on the first poll. A
+  future that is ready on the first poll takes none.
+
+The times in the table below are older and do not include this cost.
 
 ## Cost ladder (opt-clang-lto, medians)
 
@@ -299,6 +330,7 @@ Not available:
 | `src/tail_compile_fail_test.rs` | Checks that a tail cannot make a handler's calls |
 | `src/coro_handler.rs` | `Coro{Read,Write,Exception}Handle` async adapters |
 | `src/event_base.rs` | Future-to-EventBase task bridge; the Pin contract lives here |
+| `src/event_base_scheduler.rs` | Queues the polls of a task and keeps its EventBase alive |
 | `src/adapter.rs` | `RustMessageAdapter` trait and the `BytesPtr` adapter |
 | `src/erased.rs` | `RustTypeErasedBox`, `ErasedCheck` |
 | `src/ffi.rs` | CXX bridge declarations, each with a `SAFETY` contract |

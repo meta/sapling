@@ -116,6 +116,7 @@ pub(crate) mod ffi {
         ) -> Box<RustTailEndpointOpaque>;
         fn rust_tail_endpoint_last_write_test_result() -> i32;
         fn rust_tail_endpoint_new_waiting_task_test() -> Box<RustTailEndpointOpaque>;
+        fn rust_tail_endpoint_new_cancelled_task_test() -> Box<RustTailEndpointOpaque>;
         fn rust_tail_endpoint_wake_waiting_task_test();
         fn rust_tail_endpoint_new_lifecycle_write_test(
             message: UniquePtr<IOBuf>,
@@ -258,9 +259,22 @@ pub(crate) mod ffi {
         fn event_base(self: &FfiCallbackContext) -> *mut EventBase;
         #[cxx_name = "isInEventBaseThread"]
         unsafe fn is_in_event_base_thread(event_base: *mut EventBase) -> bool;
+        /// SAFETY: `event_base` must be live, and `storage` must be valid for a
+        /// write of one `usize`. The caller may move the bytes of the
+        /// `KeepAlive` to another `usize` before
+        /// `destroy_event_base_keep_alive`, because it is one integer.
+        #[cxx_name = "initEventBaseKeepAlive"]
+        unsafe fn init_event_base_keep_alive(event_base: *mut EventBase, storage: *mut usize);
+        /// SAFETY: `storage` must contain the bytes of one live `KeepAlive` that
+        /// `init_event_base_keep_alive` constructed.
+        #[cxx_name = "destroyEventBaseKeepAlive"]
+        unsafe fn destroy_event_base_keep_alive(storage: *mut usize);
+        /// SAFETY: `event_base_keep_alive` must point to the bytes of one live
+        /// `KeepAlive` that `init_event_base_keep_alive` constructed, until this
+        /// call returns.
         #[cxx_name = "enqueueInEventBase"]
         unsafe fn enqueue_in_event_base(
-            event_base: *mut EventBase,
+            event_base_keep_alive: *const usize,
             task: usize,
             call: fn(usize),
             drop: fn(usize),

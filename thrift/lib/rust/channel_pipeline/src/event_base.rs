@@ -54,6 +54,9 @@ use std::thread;
 use std::thread::Result as UnwindResult;
 use std::thread::ThreadId;
 
+use crate::event_base_scheduler::EventBaseScheduler;
+use crate::event_base_scheduler::Scheduler;
+use crate::event_base_scheduler::TaskToken;
 use crate::ffi::ffi;
 
 /// A non-`Send` future confined to its originating EventBase.
@@ -85,7 +88,8 @@ impl<F: Future> Future for EventBaseLocalFuture<F> {
 
 /// A wake arrived and no poll has serviced it yet.
 const NOTIFIED: u8 = 1 << 0;
-/// The payload is installed: the task is schedulable and owns one reference.
+/// The payload and the scheduler are installed: the task is schedulable and owns
+/// one reference.
 const ARMED: u8 = 1 << 1;
 /// A [`TaskToken`] for this task is queued and owns one reference.
 const SCHEDULED: u8 = 1 << 2;
@@ -95,12 +99,6 @@ const RUNNING: u8 = 1 << 3;
 const CLOSED: u8 = 1 << 4;
 /// Cancellation was requested reentrantly during a poll.
 const CANCEL_REQUESTED: u8 = 1 << 5;
-
-pub(crate) struct TaskToken {
-    task: Option<usize>,
-    run: fn(usize),
-    cancel: fn(usize),
-}
 
 /// Owning cancellation handle for an EventBase-local task.
 ///
@@ -167,73 +165,17 @@ impl Drop for LocalTaskHandle {
     }
 }
 
-impl TaskToken {
-    fn new(task: usize, run: fn(usize), cancel: fn(usize)) -> Self {
-        Self {
-            task: Some(task),
-            run,
-            cancel,
-        }
-    }
-
-    #[cfg(test)]
-    fn run(mut self) {
-        (self.run)(self.task.take().expect("task token must own a task"));
-    }
-
-    fn into_parts(mut self) -> (usize, fn(usize), fn(usize)) {
-        (
-            self.task.take().expect("task token must own a task"),
-            self.run,
-            self.cancel,
-        )
-    }
-}
-
-impl Drop for TaskToken {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            (self.cancel)(task);
-        }
-    }
-}
-
-pub(crate) trait Scheduler: Send + Sync + 'static {
-    fn enqueue(&self, task: TaskToken);
-}
-
-impl<F> Scheduler for F
-where
-    F: Fn(TaskToken) + Send + Sync + 'static,
-{
-    fn enqueue(&self, task: TaskToken) {
-        self(task);
-    }
-}
-
-pub(crate) struct EventBaseScheduler {
-    event_base: usize,
-}
-
-impl Scheduler for EventBaseScheduler {
-    fn enqueue(&self, task: TaskToken) {
-        let (task, run, cancel) = task.into_parts();
-        // SAFETY: native code consumes the task's Arc reference exactly once
-        // through either run or cancel.
-        unsafe {
-            ffi::enqueue_in_event_base(self.event_base as *mut ffi::EventBase, task, run, cancel);
-        }
-    }
-}
-
 /// The task's single allocation and the future's permanent address.
 ///
 /// `future` and `complete` are initialized when the cell is created, before any
-/// poll. `payload` is initialized by [`TaskCell::arm`]. Whichever call wins the
-/// [`CLOSED`] transition consumes all initialized slots exactly once.
+/// poll. `scheduler` and `payload` are initialized by [`TaskCell::arm`].
+///
+/// Whichever call wins the [`CLOSED`] transition consumes the future, the
+/// completion, and the payload exactly once. A waker can still use the scheduler
+/// after that transition, so the scheduler stays until the cell is dropped.
 struct TaskCell<F, C, P, S> {
     state: AtomicU8,
-    scheduler: S,
+    scheduler: UnsafeCell<MaybeUninit<S>>,
     future: UnsafeCell<MaybeUninit<F>>,
     complete: UnsafeCell<MaybeUninit<C>>,
     payload: UnsafeCell<MaybeUninit<P>>,
@@ -242,9 +184,21 @@ struct TaskCell<F, C, P, S> {
 // SAFETY: worker threads access only state, scheduler, and Arc counts. Future,
 // completion, and payload slots are installed and consumed on the EventBase.
 unsafe impl<F: Send, C: Send, P: Send, S: Send> Send for TaskCell<F, C, P, S> {}
-// SAFETY: slot access is EventBase-confined and atomic state serializes
-// publication, polling, completion, and cancellation.
+// SAFETY: worker threads read the scheduler slot only after they see ARMED, and
+// it does not change after ARMED is published. Access to the other slots is
+// EventBase-confined, and atomic state serializes publication, polling,
+// completion, and cancellation.
 unsafe impl<F: Send, C: Send, P: Send, S: Sync> Sync for TaskCell<F, C, P, S> {}
+
+impl<F, C, P, S> Drop for TaskCell<F, C, P, S> {
+    fn drop(&mut self) {
+        if *self.state.get_mut() & ARMED != 0 {
+            // SAFETY: `arm` initialized the scheduler before it set ARMED, and
+            // nothing clears ARMED or drops the scheduler before.
+            unsafe { self.scheduler.get_mut().assume_init_drop() };
+        }
+    }
+}
 
 impl<F, C, P, S> TaskCell<F, C, P, S>
 where
@@ -255,10 +209,10 @@ where
     S: Scheduler,
 {
     /// Allocate the cell and move the future into its permanent address.
-    fn create(scheduler: S, future: F, complete: C) -> Arc<Self> {
+    fn create(future: F, complete: C) -> Arc<Self> {
         Arc::new(Self {
             state: AtomicU8::new(0),
-            scheduler,
+            scheduler: UnsafeCell::new(MaybeUninit::uninit()),
             future: UnsafeCell::new(MaybeUninit::new(future)),
             complete: UnsafeCell::new(MaybeUninit::new(complete)),
             payload: UnsafeCell::new(MaybeUninit::uninit()),
@@ -284,14 +238,17 @@ where
         }))
     }
 
-    /// Install the payload and make the suspended task schedulable.
+    /// Install the payload and the scheduler, and make the task schedulable.
     ///
     /// Consumes `task`: that reference becomes the armed task lifetime, which
     /// [`TaskCell::finish_ready`] or [`TaskCell::close`] releases.
-    fn arm(task: Arc<Self>, payload: P) {
+    fn arm(task: Arc<Self>, payload: P, scheduler: S) {
         // SAFETY: arm runs once on the EventBase before ARMED is published, so
-        // nothing can observe the payload slot before this write.
-        unsafe { (*task.payload.get()).write(payload) };
+        // nothing can observe the two slots before these writes.
+        unsafe {
+            (*task.payload.get()).write(payload);
+            (*task.scheduler.get()).write(scheduler);
+        }
         let previous = task.state.fetch_or(ARMED, Ordering::Release);
         debug_assert_eq!(previous & (ARMED | SCHEDULED | RUNNING | CLOSED), 0);
         task.schedule_if_notified();
@@ -352,7 +309,10 @@ where
         // SAFETY: self is owned by at least the caller's Arc or the armed task
         // lifetime reference. The increment is transferred to TaskToken.
         unsafe { Arc::increment_strong_count(pointer) };
-        self.scheduler.enqueue(TaskToken::new(
+        // SAFETY: every caller has seen ARMED, so `arm` has initialized the
+        // scheduler.
+        let scheduler = unsafe { (*self.scheduler.get()).assume_init_ref() };
+        scheduler.enqueue(TaskToken::new(
             pointer as usize,
             run_task::<F, C, P, S>,
             cancel_task::<F, C, P, S>,
@@ -663,6 +623,9 @@ where
 
 /// A future that suspended on its first poll, waiting for its payload.
 ///
+/// It already holds the scheduler of the EventBase that polled it, so the later
+/// polls run there too.
+///
 /// The future already lives at its final address inside the task cell. Dropping
 /// this handle without calling [`PendingTask::install`] ends the task.
 pub(crate) struct PendingTask<F, C, P, S>
@@ -673,7 +636,7 @@ where
     P: Send + 'static,
     S: Scheduler,
 {
-    task: Option<Arc<TaskCell<F, C, P, S>>>,
+    task: Option<(Arc<TaskCell<F, C, P, S>>, S)>,
 }
 
 impl<F, C, P, S> PendingTask<F, C, P, S>
@@ -685,11 +648,11 @@ where
     S: Scheduler,
 {
     pub(crate) fn install(mut self, payload: P) {
-        let task = self
+        let (task, scheduler) = self
             .task
             .take()
             .expect("pending task must own a task reference");
-        TaskCell::arm(task, payload);
+        TaskCell::arm(task, payload, scheduler);
     }
 }
 
@@ -702,7 +665,7 @@ where
     S: Scheduler,
 {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
+        if let Some((task, _)) = self.task.take() {
             task.close();
         }
     }
@@ -732,19 +695,16 @@ impl EventBaseTask {
         P: Send + 'static,
     {
         Self::check_event_base(event_base);
-        Self::poll_inner(
-            future,
-            complete,
-            EventBaseScheduler {
-                event_base: event_base as usize,
-            },
-        )
+        // SAFETY: the current callback runs on `event_base`, so it is live.
+        Self::poll_inner(future, complete, || unsafe {
+            EventBaseScheduler::new(event_base)
+        })
     }
 
     fn poll_inner<F, C, P, S>(
         future: F,
         complete: C,
-        scheduler: S,
+        create_scheduler: impl FnOnce() -> S,
     ) -> FirstPoll<F::Output, F, C, P, S>
     where
         F: Future + Send + 'static,
@@ -753,13 +713,18 @@ impl EventBaseTask {
         P: Send + 'static,
         S: Scheduler,
     {
-        let task = TaskCell::create(scheduler, future, complete);
+        let task = TaskCell::create(future, complete);
         match TaskCell::poll_future(&task) {
             Ok(Poll::Ready(output)) => {
                 task.close();
                 FirstPoll::Ready(output)
             }
-            Ok(Poll::Pending) => FirstPoll::Pending(PendingTask { task: Some(task) }),
+            // Creates the scheduler only here, because an `EventBaseScheduler`
+            // takes a `KeepAlive` of its EventBase. A future that is ready at
+            // once needs no scheduler, so it does not pay for the `KeepAlive`.
+            Ok(Poll::Pending) => FirstPoll::Pending(PendingTask {
+                task: Some((task, create_scheduler())),
+            }),
             Err(_) => {
                 task.close();
                 FirstPoll::Panicked
@@ -804,14 +769,13 @@ impl EventBaseTask {
     {
         Self::check_event_base(event_base);
         let task = TaskCell::create(
-            EventBaseScheduler {
-                event_base: event_base as usize,
-            },
             EventBaseLocalFuture(async move { (complete, future.await) }),
             |(), EventBaseLocalOutput((complete, output))| complete(output),
         );
         let handle = LocalTaskHandle::new(&task);
-        TaskCell::arm(Arc::clone(&task), ());
+        // SAFETY: the current callback runs on `event_base`, so it is live.
+        let scheduler = unsafe { EventBaseScheduler::new(event_base) };
+        TaskCell::arm(Arc::clone(&task), (), scheduler);
         register(handle);
         TaskCell::poll_armed_inline(&task);
     }
@@ -821,7 +785,7 @@ impl EventBaseTask {
         future: impl Future<Output = ()> + Send + 'static,
         schedule: impl Fn(TaskToken) + Send + Sync + 'static,
     ) {
-        match Self::poll_inner(future, |(), ()| {}, schedule) {
+        match Self::poll_inner(future, |(), ()| {}, || schedule) {
             FirstPoll::Ready(()) | FirstPoll::Panicked => {}
             FirstPoll::Pending(task) => task.install(()),
         }
@@ -1211,7 +1175,7 @@ mod tests {
                 wakers,
             },
             |(), ()| {},
-            |_task: TaskToken| unreachable!("an uninstalled task must not schedule"),
+            || |_: TaskToken| {},
         );
         receiver
             .recv()
@@ -1247,13 +1211,14 @@ mod tests {
     fn reentrant_cancellation_closes_immediately_after_poll() {
         let drops = Arc::new(AtomicUsize::new(0));
         let task = TaskCell::create(
-            |_task: TaskToken| unreachable!("cancelled task must not schedule"),
             NeverReadyFuture {
                 drops: Arc::clone(&drops),
             },
             |(), ()| {},
         );
-        TaskCell::arm(Arc::clone(&task), ());
+        TaskCell::arm(Arc::clone(&task), (), |_task: TaskToken| {
+            unreachable!("cancelled task must not schedule")
+        });
         task.state.fetch_or(RUNNING, Ordering::Release);
 
         task.cancel_local();

@@ -380,6 +380,9 @@ impl<'callback> CallbackContext<'callback> {
     /// first poll runs inline in the current callback; wakes schedule later
     /// polls back onto this same EventBase. `complete` consumes the continuation
     /// and the future's output when the task becomes ready.
+    ///
+    /// If the future suspends, the EventBase is not destroyed before the last
+    /// waker of the future is dropped.
     pub fn spawn<T, Fut, Complete>(&mut self, future: Fut, complete: Complete)
     where
         T: Send + 'static,
@@ -483,6 +486,9 @@ impl<'callback> CallbackContext<'callback> {
     /// resume, or cancel it. The task owns the token throughout suspension, so
     /// panic or task destruction safely cancels the read. The future is
     /// confined to this pipeline's EventBase and does not need to be `Send`.
+    ///
+    /// If the future suspends, the EventBase is not destroyed before the last
+    /// waker of the future is dropped.
     ///
     /// If the current callback has no live message, the message is empty, or it
     /// was already forwarded, this returns HandlerResult::Error without
@@ -807,7 +813,8 @@ impl<'callback> TailContext<'callback> {
     /// EventBase scheduling hop.
     ///
     /// The task keeps the pipeline and its EventBase alive until it completes
-    /// or is cancelled.
+    /// or is cancelled. After that, the `LocalTaskHandle` and each waker of the
+    /// future still keep the EventBase alive until they are dropped.
     pub fn spawn_local_registered<T, Fut, Register, Complete>(
         &mut self,
         future: Fut,

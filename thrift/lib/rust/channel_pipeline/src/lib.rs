@@ -180,7 +180,11 @@
 //!
 //! Benchmarked under `opt-clang-lto` on a micro-benchmark pipeline
 //! (noop head → `RustHandler<NoopHandler>` → noop tail), 100,000 iterations ×
-//! 10 repetitions (run `fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline_bench`):
+//! 10 repetitions (run `fbcode//thrift/lib/rust/channel_pipeline:channel_pipeline_bench`).
+//!
+//! Since these runs, a task takes a `KeepAlive` of its EventBase if its future
+//! suspends, and a task of a tail always takes one. The `KeepAlive` costs about
+//! 23 ns, which the table does not include:
 //!
 //! | Metric | Median |
 //! |--------|--------|
@@ -261,6 +265,7 @@ pub mod context;
 mod coro_handler;
 pub mod erased;
 mod event_base;
+mod event_base_scheduler;
 pub mod ffi;
 pub mod handler;
 mod tail;

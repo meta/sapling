@@ -28,6 +28,7 @@ use std::task::Waker;
 
 use crate::BytesPtr;
 use crate::HandlerResult;
+use crate::LocalTaskHandle;
 use crate::RustTypeErasedBox;
 use crate::TailContext;
 use crate::ffi::ffi;
@@ -56,6 +57,13 @@ struct WriteBeforeTakeTail {
 /// The tail never cancels it, so the task still waits after the pipeline has
 /// removed the tail.
 struct WaitingTaskTail;
+
+/// Starts the same task as [`WaitingTaskTail`], but cancels it when the pipeline
+/// removes the tail.
+#[derive(Default)]
+struct CancelledTaskTail {
+    task: Rc<Cell<Option<LocalTaskHandle>>>,
+}
 
 impl RustTailEndpoint for TwoWritesTail {
     fn on_read(
@@ -99,24 +107,49 @@ impl RustTailEndpoint for WaitingTaskTail {
         context: &mut TailContext<'_>,
         _message: RustTypeErasedBox<'_>,
     ) -> HandlerResult {
-        let mut is_first_poll = true;
         // The completion owns the handle, because a dropped handle cancels the task.
         let handle = Rc::new(Cell::new(None));
         let registered = Rc::clone(&handle);
         context.spawn_local_registered(
-            std::future::poll_fn(move |cx| {
-                if std::mem::take(&mut is_first_poll) {
-                    *lock_waiting_task_waker() = Some(cx.waker().clone());
-                    Poll::Pending
-                } else {
-                    Poll::Ready(())
-                }
-            }),
+            wait_for_test_wake(),
             move |task| registered.set(Some(task)),
             move |()| drop(handle.take()),
         );
         HandlerResult::Success
     }
+}
+
+impl RustTailEndpoint for CancelledTaskTail {
+    fn on_read(
+        &mut self,
+        context: &mut TailContext<'_>,
+        _message: RustTypeErasedBox<'_>,
+    ) -> HandlerResult {
+        let registered = Rc::clone(&self.task);
+        context.spawn_local_registered(
+            wait_for_test_wake(),
+            move |task| registered.set(Some(task)),
+            |()| {},
+        );
+        HandlerResult::Success
+    }
+
+    fn handler_removed(&mut self) {
+        drop(self.task.take());
+    }
+}
+
+/// Completes after [`rust_tail_endpoint_wake_waiting_task_test`].
+fn wait_for_test_wake() -> impl Future<Output = ()> {
+    let mut is_first_poll = true;
+    std::future::poll_fn(move |cx| {
+        if std::mem::take(&mut is_first_poll) {
+            *lock_waiting_task_waker() = Some(cx.waker().clone());
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
 }
 
 fn lock_waiting_task_waker() -> MutexGuard<'static, Option<Waker>> {
@@ -153,7 +186,11 @@ pub fn rust_tail_endpoint_new_waiting_task_test() -> Box<RustTailEndpointOpaque>
     box_tail_endpoint(WaitingTaskTail)
 }
 
-/// Wakes the last waiting task on the calling thread.
+pub fn rust_tail_endpoint_new_cancelled_task_test() -> Box<RustTailEndpointOpaque> {
+    box_tail_endpoint(CancelledTaskTail::default())
+}
+
+/// Wakes the last waiting task on the calling thread, and drops its waker.
 pub fn rust_tail_endpoint_wake_waiting_task_test() {
     let waker = lock_waiting_task_waker().take();
     waker.expect("a task must wait").wake();
