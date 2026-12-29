@@ -2,6 +2,7 @@ load("@fbcode//eden:defs.bzl", "get_integration_test_env_and_deps", "get_oss_suf
 load("@fbcode_macros//build_defs:python_unittest.bzl", "python_unittest")
 load("@fbcode_macros//build_defs:sanitizers.bzl", "sanitizers")
 load("@fbsource//tools/build_defs:selects.bzl", "selects")
+load("@fbsource//tools/build_defs:testpilot_defs.bzl", "tpx_labels")
 load("@fbsource//tools/build_defs/testinfra:network_access_utils.bzl", "network_access_utils")
 
 oncall("scm_client_infra")
@@ -586,6 +587,11 @@ python_unittest(
     name = "remount",
     srcs = ["remount_test.py"],
     env = artifacts["env"],
+    # Concurrent io_uring cases can exceed the user's locked memory limit.
+    labels = select({
+        "DEFAULT": [],
+        "ovr_config//os:linux": [tpx_labels.serialize_test_cases],
+    }),
     network_access = network_access_utils.all(),
     supports_static_listing = False,
     deps = [
