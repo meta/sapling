@@ -31,15 +31,20 @@ class RemountTest(testcase.EdenRepoTest):
         expected_entries = {".eden", "adir", "hello", "slink"}
         self.assert_checkout_root_entries(expected_entries, path=mount_path)
 
+    def _extra_checkout_count(self) -> int:
+        # Each io_uring mount needs one ring per CPU. On a 316-CPU worker,
+        # two mounts need about 5 MiB of the 8 MiB locked memory limit.
+        return 1 if self.use_io_uring() else 5
+
     def test_remount_basic(self) -> None:
-        # Mount multiple clients
-        self._clone_checkouts(5)
+        num_extra = self._extra_checkout_count()
+        self._clone_checkouts(num_extra)
 
         self.eden.shutdown()
         self.eden.start()
 
         # Verify that clients are remounted on startup
-        for i in range(5):
+        for i in range(num_extra):
             self._assert_mounted(f"{self.mount}-{i}")
 
         # Verify that default repo created by EdenRepoTestBase is remounted
@@ -130,7 +135,8 @@ class RemountTest(testcase.EdenRepoTest):
         self._verify_not_mounted(5)
 
     def test_incorrect_config_json(self) -> None:
-        self._clone_checkouts(5)
+        num_extra = self._extra_checkout_count()
+        self._clone_checkouts(num_extra)
 
         # Reload config.json file with incorrect data
         config_data = {
@@ -145,7 +151,7 @@ class RemountTest(testcase.EdenRepoTest):
         self.eden.shutdown()
         self.eden.start()
 
-        self._verify_not_mounted(5)
+        self._verify_not_mounted(num_extra)
 
         # Incorrect mount paths from config.json should not have been created
         for incorrect_mount in config_data:
