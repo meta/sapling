@@ -25,6 +25,34 @@
 
 namespace facebook::eden {
 
+namespace {
+int fcntlRetry(int fd, int command, int flags = 0) {
+  int result;
+  do {
+    result = fcntl(fd, command, flags);
+  } while (result < 0 && errno == EINTR);
+  return result;
+}
+} // namespace
+
+int DevFuseTransport::makeNonBlocking(int fd) {
+  const auto flags = fcntlRetry(fd, F_GETFL);
+  if (flags < 0) {
+    folly::throwSystemError("failed to read FUSE device flags");
+  }
+  if (fcntlRetry(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    folly::throwSystemError("failed to make FUSE reader nonblocking");
+  }
+  return flags;
+}
+
+void DevFuseTransport::restoreFlags(int fd, int flags) {
+  if (fcntlRetry(fd, F_SETFL, flags) < 0) {
+    XLOGF(
+        ERR, "failed to restore FUSE device flags: {}", folly::errnoStr(errno));
+  }
+}
+
 const char* DevFuseTransport::getName() const {
   return kDevFuseTransportName;
 }
@@ -47,35 +75,17 @@ void DevFuseTransport::processSession(
     folly::FunctionRef<void()> onReady) {
   std::vector<char> buf(channel.getTransportBufferSize());
   const auto fuseFd = channel.getFuseDeviceFd();
-  auto fcntlRetry = [fuseFd](int command, int flags = 0) {
-    int result;
-    do {
-      result = fcntl(fuseFd, command, flags);
-    } while (result < 0 && errno == EINTR);
-    return result;
-  };
   int originalFlags = -1;
+  if (stopFd >= 0) {
+    // Poll readiness can disappear before read(), including when the kernel
+    // removes an interrupted request. The read must not block after a stop.
+    originalFlags = makeNonBlocking(fuseFd);
+  }
   SCOPE_EXIT {
-    if (originalFlags >= 0 && fcntlRetry(F_SETFL, originalFlags) < 0) {
-      XLOGF(
-          ERR,
-          "failed to restore FUSE device flags after companion reader: {}",
-          folly::errnoStr(errno));
+    if (originalFlags >= 0) {
+      restoreFlags(fuseFd, originalFlags);
     }
   };
-  if (stopFd >= 0) {
-    const auto flags = fcntlRetry(F_GETFL);
-    if (flags < 0) {
-      folly::throwSystemError("failed to read FUSE device flags");
-    }
-    // poll readiness can disappear before read(), including when the kernel
-    // removes an interrupted request. The read must not block after a stop.
-    if (fcntlRetry(F_SETFL, flags | O_NONBLOCK) < 0) {
-      folly::throwSystemError(
-          "failed to make companion FUSE reader nonblocking");
-    }
-    originalFlags = flags;
-  }
   // Save this for the sanity check later in the loop to avoid
   // additional syscalls on each loop iteration.
   auto myPid = getpid();
@@ -149,9 +159,6 @@ void DevFuseTransport::processSession(
         continue;
       }
     }
-    // A stop requested while polling above, such as takeover's SIGUSR2, has
-    // already been handled and another wakeup is not guaranteed, so do not
-    // block in read() after it.
     if (channel.isStopRequested()) {
       break;
     }

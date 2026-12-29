@@ -730,6 +730,7 @@ class FuseChannel final : public FsChannel, public FsInvalidationChannel {
    */
   struct State {
     std::vector<std::thread> workerThreads;
+    std::optional<int> deviceFlagsBeforeStop;
 
     /**
      * Live requests, when they are counted under this lock rather than in

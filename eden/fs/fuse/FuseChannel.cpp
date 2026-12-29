@@ -1809,11 +1809,22 @@ bool FuseChannel::requestSessionExitLocked(
 
   requestTransportStopWakeup();
 
-  // Send a signal to knock our workers out of their blocking read() syscalls
-  // TODO: This code is slightly racy, since threads could receive the signal
-  // immediately before entering read().  In the long run it would be nicer to
-  // have the worker threads use epoll and then use an eventfd to signal them
-  // to stop.
+  // A worker can receive SIGUSR2 after its last stop check but before
+  // read(). Make that read return EAGAIN, then interrupt reads already
+  // in the kernel. The io_uring companion reader is already nonblocking.
+  if (!state->workerThreads.empty() &&
+      StringPiece{getTransportName()} == kDevFuseTransportName) {
+    try {
+      state->deviceFlagsBeforeStop =
+          DevFuseTransport::makeNonBlocking(fuseDevice_.fd());
+    } catch (const std::exception& ex) {
+      XLOGF(
+          WARN,
+          "Failed to make {} nonblocking on stop: {}",
+          mountPath_,
+          ex.what());
+    }
+  }
   for (auto& thr : state->workerThreads) {
     if (thr.joinable() && thr.get_id() != std::this_thread::get_id()) {
       pthread_kill(thr.native_handle(), SIGUSR2);
@@ -2621,6 +2632,11 @@ void FuseChannel::sessionComplete(folly::Synchronized<State>::LockedPtr state) {
   auto data = std::make_unique<StopData>();
   data->reason = state->stopReason;
   data->stopRequestedAt = state->stopRequestedAt;
+  if (state->deviceFlagsBeforeStop) {
+    // The next daemon inherits this open file description.
+    DevFuseTransport::restoreFlags(
+        fuseDevice_.fd(), *state->deviceFlagsBeforeStop);
+  }
   // Unlock the state before the remaining steps
   state.unlock();
 

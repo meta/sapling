@@ -17,6 +17,10 @@ namespace facebook::eden {
 
 class DevFuseTransport final : public FuseTransport {
  public:
+  // Returns the flags to restore once all readers have stopped.
+  static int makeNonBlocking(int fd);
+  static void restoreFlags(int fd, int flags);
+
   const char* getName() const override;
   size_t getWorkerThreadCount(size_t defaultThreadCount) const override;
   ssize_t readInitPacket(int fd, void* buf, size_t size) const override;

@@ -9,6 +9,7 @@
 #include "eden/fs/fuse/FuseTransport.h"
 #include "eden/fs/fuse/IoUringFuseTransport.h"
 
+#include <fcntl.h>
 #include <folly/Random.h>
 #include <folly/ScopeGuard.h>
 #include <folly/Synchronized.h>
@@ -17,8 +18,8 @@
 #include <folly/logging/xlog.h>
 #include <folly/testing/TestUtils.h>
 #include <gtest/gtest.h>
+#include <unistd.h>
 #if EDEN_HAVE_FUSE_IO_URING
-#include <fcntl.h>
 #include <folly/File.h>
 #include <sys/eventfd.h>
 #include <sys/resource.h>
@@ -451,6 +452,33 @@ TEST_P(FuseChannelTest, testTakeoverStop) {
   EXPECT_EQ(minorVersion, fuseStopData->fuseSettings.minor);
   EXPECT_EQ(maxReadahead, fuseStopData->fuseSettings.max_readahead);
   EXPECT_EQ(flags, fuseStopData->fuseSettings.flags);
+}
+
+TEST_P(FuseChannelTest, readAfterStopDoesNotBlockBeforeHandoff) {
+  auto channel = createChannel();
+  auto complete = performInit(channel.get());
+  const int fd = channel->getFuseDeviceFd();
+  const int flags = fcntl(fd, F_GETFL);
+  ASSERT_GE(flags, 0);
+  ASSERT_EQ(0, flags & O_NONBLOCK);
+
+  // Keep the device in this channel while simulating a reader that
+  // received the stop signal immediately before entering read().
+  auto id = fuse_.sendLookup(FUSE_ROOT_ID, "pending");
+  auto lookup = dispatcher_->waitForLookup(id, kTimeout);
+  channel->takeoverStop();
+  const int stopping = fcntl(fd, F_GETFL);
+  ASSERT_GE(stopping, 0);
+  ASSERT_NE(0, stopping & O_NONBLOCK);
+  char byte;
+  EXPECT_EQ(-1, read(fd, &byte, sizeof(byte)));
+  EXPECT_EQ(EAGAIN, errno);
+
+  lookup.promise.setValue(genRandomLookupResponse(9));
+  EXPECT_EQ(id, fuse_.recvResponse().header.unique);
+  auto stop = std::move(complete).get(kTimeout);
+  auto& data = dynamic_cast<FuseChannel::StopData&>(*stop);
+  EXPECT_EQ(flags, fcntl(data.fuseDevice.fd(), F_GETFL));
 }
 
 TEST_P(FuseChannelTest, unmountAfterTakeoverStop) {
