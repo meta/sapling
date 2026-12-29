@@ -17,7 +17,7 @@ bon = "3.11.0"
 bytes = { version = "1.12.2", features = ["serde"] }
 crc32c = "0.6.9"
 fbthrift = { version = "0.0.1", path = ".." }
-flate2 = { version = "1.1.11", features = ["rust_backend"], default-features = false }
+flate2 = { version = "1.2.0", features = ["rust_backend"], default-features = false }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 h2 = "0.4.21"
 hostname = "0.4.2"
