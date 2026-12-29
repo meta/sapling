@@ -169,28 +169,144 @@ impl Entry {
     /// The primary builder of an Entry, from a list of `Element`.
     pub fn from_elements(mut elements: Vec<Element>, format: SerializationFormat) -> Entry {
         let cmp = crate::namecmp::get_namecmp_func(format);
-        elements.sort_unstable_by(|a, b| cmp(&a.component, a.flag, &b.component, b.flag));
-        let mut underlying = Vec::new();
+        if !elements.is_sorted_by(|a, b| {
+            cmp(&a.component, a.flag, &b.component, b.flag) != Ordering::Greater
+        }) {
+            elements.sort_unstable_by(|a, b| cmp(&a.component, a.flag, &b.component, b.flag));
+        }
+        let mut underlying = Vec::with_capacity(serialized_capacity(
+            elements
+                .iter()
+                .map(|e| (e.component.as_path_component(), e.flag)),
+            format,
+        ));
         match format {
             SerializationFormat::Hg => {
-                for element in elements.into_iter() {
-                    underlying.extend(element.to_byte_vec_hg());
-                    underlying.extend(b"\n");
+                for element in &elements {
+                    write_element_hg(
+                        element.component.as_path_component(),
+                        &element.hgid,
+                        element.flag,
+                        &mut underlying,
+                    );
+                    underlying.push(b'\n');
                 }
             }
             SerializationFormat::Git => {
-                for element in elements.into_iter() {
-                    underlying.extend(element.to_byte_vec_git());
+                for element in &elements {
+                    write_element_git(
+                        element.component.as_path_component(),
+                        &element.hgid,
+                        element.flag,
+                        &mut underlying,
+                    );
                 }
             }
         }
         Entry(underlying.into(), format)
     }
 
+    /// Build an Entry from borrowed components already sorted by `PathComponent`
+    /// (e.g. from a `BTreeMap<PathComponentBuf, _>`). Avoids cloning components and
+    /// skips sorting for Hg format since unique `PathComponent` order matches `namecmp_hg`.
+    pub(crate) fn from_sorted_refs<'a>(
+        iter: impl ExactSizeIterator<Item = (&'a PathComponent, HgId, Flag)> + Clone,
+        format: SerializationFormat,
+    ) -> Entry {
+        match format {
+            SerializationFormat::Hg => {
+                let cap = serialized_capacity(iter.clone().map(|(c, _, f)| (c, f)), format);
+                let mut underlying = Vec::with_capacity(cap);
+                for (component, hgid, flag) in iter {
+                    write_element_hg(component, &hgid, flag, &mut underlying);
+                    underlying.push(b'\n');
+                }
+                Entry(underlying.into(), format)
+            }
+            SerializationFormat::Git => {
+                let mut items: Vec<(&'a PathComponent, HgId, Flag)> = iter.collect();
+                let cmp = crate::namecmp::namecmp_git;
+                if !items.is_sorted_by(|a, b| cmp(a.0, a.2, b.0, b.2) != Ordering::Greater) {
+                    items.sort_unstable_by(|a, b| cmp(a.0, a.2, b.0, b.2));
+                }
+                let cap = serialized_capacity(items.iter().map(|&(c, _, f)| (c, f)), format);
+                let mut underlying = Vec::with_capacity(cap);
+                for (component, hgid, flag) in items {
+                    write_element_git(component, &hgid, flag, &mut underlying);
+                }
+                Entry(underlying.into(), format)
+            }
+        }
+    }
+
     // used in tests, finalize and subtree_diff
     pub fn to_bytes(self) -> Bytes {
         self.0
     }
+}
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn serialized_capacity<'a>(
+    items: impl Iterator<Item = (&'a PathComponent, Flag)>,
+    format: SerializationFormat,
+) -> usize {
+    match format {
+        SerializationFormat::Hg => items
+            .map(|(c, flag)| {
+                let flag_len = usize::from(!matches!(flag, Flag::File(FileType::Regular)));
+                c.as_byte_slice().len() + 1 + HgId::hex_len() + flag_len + 1
+            })
+            .sum(),
+        SerializationFormat::Git => items
+            .map(|(c, flag)| {
+                let mode_len = if matches!(flag, Flag::Directory) {
+                    5
+                } else {
+                    6
+                };
+                mode_len + 1 + c.as_byte_slice().len() + 1 + HgId::len()
+            })
+            .sum(),
+    }
+}
+
+#[inline]
+fn write_element_hg(component: &PathComponent, hgid: &HgId, flag: Flag, buffer: &mut Vec<u8>) {
+    buffer.extend_from_slice(component.as_byte_slice());
+    buffer.push(0);
+    let mut hex = [0u8; 40];
+    for (i, &b) in hgid.as_ref().iter().enumerate() {
+        hex[i * 2] = HEX_LOWER[(b >> 4) as usize];
+        hex[i * 2 + 1] = HEX_LOWER[(b & 0x0f) as usize];
+    }
+    buffer.extend_from_slice(&hex);
+    match flag {
+        Flag::File(FileType::Regular) => {}
+        Flag::File(FileType::Executable) => buffer.push(b'x'),
+        Flag::File(FileType::Symlink) => buffer.push(b'l'),
+        Flag::Directory => buffer.push(b't'),
+        Flag::File(FileType::GitSubmodule) => {
+            panic!("bug: hg tree does not support git submodule")
+        }
+    }
+}
+
+#[inline]
+fn write_element_git(component: &PathComponent, hgid: &HgId, flag: Flag, buffer: &mut Vec<u8>) {
+    let mode: &[u8] = match flag {
+        Flag::File(FileType::Regular) => b"100644",
+        Flag::File(FileType::Executable) => b"100755",
+        Flag::File(FileType::Symlink) => b"120000",
+        Flag::Directory => b"40000",
+        Flag::File(FileType::GitSubmodule) => b"160000",
+    };
+    buffer.extend_from_slice(mode);
+    buffer.push(b' ');
+    buffer.extend_from_slice(component.as_byte_slice());
+    buffer.push(b'\0');
+    buffer.extend_from_slice(hgid.as_ref());
 }
 
 impl AsRef<[u8]> for Entry {
@@ -435,44 +551,16 @@ impl Element {
         Ok(ElementRef::from_byte_slice_hg(byte_slice)?.into())
     }
 
+    #[cfg(test)]
     fn to_byte_vec_hg(&self) -> Vec<u8> {
-        let component = self.component.as_byte_slice();
-        // TODO: benchmark taking a buffer as a parameter
-        // We may not use the last byte but it doesn't hurt to allocate
-        let mut buffer = Vec::with_capacity(component.len() + HgId::hex_len() + 2);
-        buffer.extend_from_slice(component);
-        buffer.push(0);
-        buffer.extend_from_slice(self.hgid.to_hex().as_ref());
-        let flag = match self.flag {
-            Flag::File(FileType::Regular) => None,
-            Flag::File(FileType::Executable) => Some(b'x'),
-            Flag::File(FileType::Symlink) => Some(b'l'),
-            Flag::Directory => Some(b't'),
-            Flag::File(FileType::GitSubmodule) => {
-                panic!("bug: hg tree does not support git submodule")
-            }
-        };
-        if let Some(byte) = flag {
-            buffer.push(byte);
-        }
-        buffer
-    }
-
-    fn to_byte_vec_git(&self) -> Vec<u8> {
-        let mode: &[u8] = match self.flag {
-            Flag::File(FileType::Regular) => b"100644",
-            Flag::File(FileType::Executable) => b"100755",
-            Flag::File(FileType::Symlink) => b"120000",
-            Flag::Directory => b"40000",
-            Flag::File(FileType::GitSubmodule) => b"160000",
-        };
-        let component = self.component.as_byte_slice();
-        let mut buffer = Vec::with_capacity(mode.len() + component.len() + HgId::len() + 2);
-        buffer.extend_from_slice(mode);
-        buffer.push(b' ');
-        buffer.extend_from_slice(component);
-        buffer.push(b'\0');
-        buffer.extend_from_slice(self.hgid.as_ref());
+        let mut buffer =
+            Vec::with_capacity(self.component.as_byte_slice().len() + HgId::hex_len() + 2);
+        write_element_hg(
+            self.component.as_path_component(),
+            &self.hgid,
+            self.flag,
+            &mut buffer,
+        );
         buffer
     }
 }
@@ -703,5 +791,41 @@ mod tests {
     fn element(name: &str) -> Element {
         let (name, flag) = crate::namecmp::tests::get_name_flag(name);
         Element::new(name, HgId::default(), flag)
+    }
+
+    #[test]
+    fn test_from_sorted_refs_matches_from_elements() {
+        let elems = vec![
+            Element::new(
+                PathComponentBuf::from_string("a".into()).unwrap(),
+                HgId::from_byte_array([0x0a; 20]),
+                Flag::File(FileType::Regular),
+            ),
+            Element::new(
+                PathComponentBuf::from_string("b".into()).unwrap(),
+                HgId::from_byte_array([0x1b; 20]),
+                Flag::Directory,
+            ),
+            Element::new(
+                PathComponentBuf::from_string("b-file".into()).unwrap(),
+                HgId::from_byte_array([0x2c; 20]),
+                Flag::File(FileType::Executable),
+            ),
+            Element::new(
+                PathComponentBuf::from_string("z".into()).unwrap(),
+                HgId::from_byte_array([0xfe; 20]),
+                Flag::File(FileType::Symlink),
+            ),
+        ];
+        for fmt in [SerializationFormat::Hg, SerializationFormat::Git] {
+            let e1 = Entry::from_elements(elems.clone(), fmt);
+            let e2 = Entry::from_sorted_refs(
+                elems
+                    .iter()
+                    .map(|e| (e.component.as_path_component(), e.hgid, e.flag)),
+                fmt,
+            );
+            assert_eq!(e1, e2, "mismatch for format {fmt:?}");
+        }
     }
 }
