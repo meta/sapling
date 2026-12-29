@@ -483,68 +483,155 @@ impl Manifest for TreeManifest {
 
     fn insert(&mut self, path: RepoPathBuf, file_metadata: FileMetadata) -> Result<()> {
         let path = self.maybe_encode_path(&path)?;
-        let mut cursor = &self.root;
-        let mut must_insert = false;
-        for (parent, component) in path.parents().zip(path.components()) {
-            let child = match cursor.as_ref() {
-                Leaf(_) => Err(InsertError::new(
-                    (*path).to_owned(), // TODO: get rid of clone (it is borrowed)
-                    file_metadata,
-                    InsertErrorCause::ParentFileExists(parent.to_owned()),
-                ))?,
-                Ephemeral(links) => links.get(component),
-                Durable(entry) => {
-                    let links = entry.materialize_links(&self.store, parent)?;
-                    links.get(component)
-                }
-            };
-            match child {
-                None => {
-                    must_insert = true;
-                    break;
-                }
-                Some(link) => cursor = link,
-            }
+        if path.is_empty() {
+            return Err(InsertError::new(
+                (*path).to_owned(),
+                file_metadata,
+                InsertErrorCause::DirectoryExistsForPath,
+            )
+            .into());
         }
-        if !must_insert {
-            match cursor.as_ref() {
-                Leaf(existing_metadata) => {
-                    if *existing_metadata == file_metadata {
-                        return Ok(()); // nothing to do
+
+        fn check_readonly(
+            store: &InnerStore,
+            mut cursor: &Link,
+            full_path: &RepoPath,
+            depth: usize,
+            file_metadata: FileMetadata,
+        ) -> Result<bool> {
+            for (parent, component) in full_path.parents().zip(full_path.components()).skip(depth) {
+                let child = match cursor.as_ref() {
+                    Leaf(_) => {
+                        return Err(InsertError::new(
+                            full_path.to_owned(),
+                            file_metadata,
+                            InsertErrorCause::ParentFileExists(parent.to_owned()),
+                        )
+                        .into());
                     }
+                    Ephemeral(links) => links.get(component),
+                    Durable(entry) => {
+                        let links = entry.materialize_links(store, parent)?;
+                        links.get(component)
+                    }
+                };
+                match child {
+                    None => return Ok(true),
+                    Some(link) => cursor = link,
                 }
+            }
+            match cursor.as_ref() {
+                Leaf(existing_metadata) => Ok(*existing_metadata != file_metadata),
                 Ephemeral(_) | Durable(_) => Err(InsertError::new(
-                    (*path).to_owned(), // TODO: get rid of clone (it is borrowed later)
+                    full_path.to_owned(),
                     file_metadata,
                     InsertErrorCause::DirectoryExistsForPath,
-                ))?,
+                )
+                .into()),
             }
         }
-        let (path_parent, last_component) = path.split_last_component().unwrap();
-        let mut cursor = &mut self.root;
-        // unwrap is fine because root would have been a directory
-        for (parent, component) in path_parent.parents().zip(path_parent.components()) {
-            cursor = cursor
-                .mut_ephemeral_links(&self.store, parent)?
+
+        fn insert_recursive<'a, I>(
+            store: &InnerStore,
+            cursor: &mut Link,
+            full_path: &RepoPath,
+            iter: &mut std::iter::Peekable<I>,
+            depth: usize,
+            file_metadata: FileMetadata,
+            mut validated: bool,
+        ) -> Result<()>
+        where
+            I: Iterator<Item = (&'a RepoPath, &'a PathComponent)>,
+        {
+            let Some((parent, component)) = iter.next() else {
+                return Err(InsertError::new(
+                    full_path.to_owned(),
+                    file_metadata,
+                    InsertErrorCause::DirectoryExistsForPath,
+                )
+                .into());
+            };
+
+            match cursor.as_ref() {
+                Leaf(_) => {
+                    return Err(InsertError::new(
+                        full_path.to_owned(),
+                        file_metadata,
+                        InsertErrorCause::ParentFileExists(parent.to_owned()),
+                    )
+                    .into());
+                }
+                Durable(_) if !validated => {
+                    if !check_readonly(store, cursor, full_path, depth, file_metadata)? {
+                        return Ok(());
+                    }
+                    validated = true;
+                }
+                _ => {}
+            }
+
+            let is_last = iter.peek().is_none();
+            let links = cursor.mut_ephemeral_links(store, parent)?;
+            if is_last {
+                if let Some(existing) = links.get_mut(component) {
+                    match existing.as_mut_ref()? {
+                        Leaf(store_ref) => {
+                            *store_ref = file_metadata;
+                            return Ok(());
+                        }
+                        Ephemeral(_) | Durable(_) => {
+                            return Err(InsertError::new(
+                                full_path.to_owned(),
+                                file_metadata,
+                                InsertErrorCause::DirectoryExistsForPath,
+                            )
+                            .into());
+                        }
+                    }
+                }
+                links.insert(component.to_owned(), Link::leaf(file_metadata));
+                return Ok(());
+            }
+
+            if let Some(child) = links.get_mut(component) {
+                return insert_recursive(
+                    store,
+                    child,
+                    full_path,
+                    iter,
+                    depth + 1,
+                    file_metadata,
+                    validated,
+                );
+            }
+
+            // Missing intermediate directory: no child can exist, so create remaining path in place.
+            let mut cur = links
                 .entry(component.to_owned())
                 .or_insert_with(Link::ephemeral);
-        }
-        match cursor
-            .mut_ephemeral_links(&self.store, path_parent)?
-            .entry(last_component.to_owned())
-        {
-            Entry::Vacant(entry) => {
-                entry.insert(Link::leaf(file_metadata));
-            }
-            Entry::Occupied(mut entry) => {
-                if let Leaf(store_ref) = entry.get_mut().as_mut_ref()? {
-                    *store_ref = file_metadata;
-                } else {
-                    unreachable!("Unexpected directory found while insert.");
+            while let Some((next_parent, comp)) = iter.next() {
+                let child_links = cur.mut_ephemeral_links(store, next_parent)?;
+                if iter.peek().is_none() {
+                    child_links.insert(comp.to_owned(), Link::leaf(file_metadata));
+                    return Ok(());
                 }
+                cur = child_links
+                    .entry(comp.to_owned())
+                    .or_insert_with(Link::ephemeral);
             }
+            Ok(())
         }
-        Ok(())
+
+        let mut iter = path.parents().zip(path.components()).peekable();
+        insert_recursive(
+            &self.store,
+            &mut self.root,
+            &path,
+            &mut iter,
+            0,
+            file_metadata,
+            false,
+        )
     }
 
     fn remove(&mut self, path: &RepoPath) -> Result<Option<FileMetadata>> {
@@ -3416,5 +3503,96 @@ mod tests {
             .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path.as_str(), "foo/a/sub/c");
+    }
+
+    #[test]
+    fn test_insert_single_pass_edge_cases() {
+        let store = Arc::new(TestStore::new());
+        let mut tree = TreeManifest::ephemeral(store.clone());
+        let m1 = FileMetadata::regular(HgId::from_byte_array([1u8; 20]));
+        let m2 = FileMetadata::regular(HgId::from_byte_array([2u8; 20]));
+
+        // Deep insert into missing directories
+        tree.insert(
+            RepoPathBuf::from_string("a/b/c/file.txt".into()).unwrap(),
+            m1,
+        )
+        .unwrap();
+        assert_eq!(
+            tree.get_file(RepoPath::from_str("a/b/c/file.txt").unwrap())
+                .unwrap(),
+            Some(m1)
+        );
+
+        // Overwrite existing ephemeral leaf
+        tree.insert(
+            RepoPathBuf::from_string("a/b/c/file.txt".into()).unwrap(),
+            m2,
+        )
+        .unwrap();
+        assert_eq!(
+            tree.get_file(RepoPath::from_str("a/b/c/file.txt").unwrap())
+                .unwrap(),
+            Some(m2)
+        );
+
+        // Conflicts on ephemeral
+        assert!(
+            tree.insert(RepoPathBuf::from_string("a/b/c".into()).unwrap(), m1)
+                .is_err()
+        );
+        assert!(
+            tree.insert(
+                RepoPathBuf::from_string("a/b/c/file.txt/sub".into()).unwrap(),
+                m1
+            )
+            .is_err()
+        );
+
+        // Persist to durable
+        let root_id = tree.persist(&[]).unwrap();
+        let mut durable = TreeManifest::durable(store, root_id);
+        assert!(!durable.is_dirty());
+
+        // Idempotent insert on durable must NOT dirty the tree
+        durable
+            .insert(
+                RepoPathBuf::from_string("a/b/c/file.txt".into()).unwrap(),
+                m2,
+            )
+            .unwrap();
+        assert!(!durable.is_dirty());
+
+        // Conflicts on durable must NOT dirty the tree
+        assert!(
+            durable
+                .insert(RepoPathBuf::from_string("a/b/c".into()).unwrap(), m1)
+                .is_err()
+        );
+        assert!(!durable.is_dirty());
+        assert!(
+            durable
+                .insert(
+                    RepoPathBuf::from_string("a/b/c/file.txt/sub".into()).unwrap(),
+                    m1
+                )
+                .is_err()
+        );
+        assert!(!durable.is_dirty());
+
+        // Updating durable leaf with new metadata works and dirties the tree
+        durable
+            .insert(
+                RepoPathBuf::from_string("a/b/c/file.txt".into()).unwrap(),
+                m1,
+            )
+            .unwrap();
+        assert!(durable.is_dirty());
+        assert_eq!(
+            durable
+                .get_file(RepoPath::from_str("a/b/c/file.txt").unwrap())
+                .unwrap(),
+            Some(m1)
+        );
     }
 }
