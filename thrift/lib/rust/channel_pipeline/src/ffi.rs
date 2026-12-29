@@ -315,8 +315,9 @@ pub(crate) mod ffi {
         fn is_closed(self: &FfiCallbackContext) -> bool;
 
         /// SAFETY: `storage` must contain one live token constructed by
-        /// `init_context_handle`. This consumes the token exactly once and
-        /// continues immediately on its EventBase or enqueues there otherwise.
+        /// `init_context_handle`. This consumes the token exactly once. It
+        /// continues immediately on its EventBase while the loop runs, and
+        /// enqueues there otherwise.
         #[cxx_name = "fireContextHandleRead"]
         unsafe fn fire_context_handle_read(storage: *mut u8, message: UniquePtr<IOBuf>);
         /// SAFETY: same contract as `fire_context_handle_read`.
@@ -347,8 +348,10 @@ pub(crate) mod ffi {
         #[cxx_name = "destroyDeferredRead"]
         unsafe fn destroy_deferred_read(storage: *mut u8);
         /// SAFETY: `storage` must contain a live deferred-read token. The
-        /// returned pointer is non-null only on its originating EventBase and
-        /// remains borrowed from that token.
+        /// returned pointer remains borrowed from that token. It is null when
+        /// the EventBase loop runs on another thread. While the loop is idle,
+        /// every thread gets the message, unless the EventBase is in strict
+        /// mode.
         #[cxx_name = "deferredReadMessage"]
         unsafe fn deferred_read_message(storage: *mut u8) -> *mut TypeErasedBox;
     }

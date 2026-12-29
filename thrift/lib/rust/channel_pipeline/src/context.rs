@@ -75,8 +75,8 @@ pub struct ContextHandle {
 
 // SAFETY: native construction gives this token unique ownership of a pipeline
 // guard. Moving it between threads only relocates its two pointer-sized words;
-// native destruction runs inline on the EventBase or schedules the live token
-// back there before Rust's inline storage expires.
+// native destruction runs inline if the EventBase loop runs on this thread, and
+// otherwise schedules the live token there before Rust's inline storage expires.
 unsafe impl Send for ContextHandle {}
 
 /// Reusable pipeline access confined to one tail's EventBase and lifetime.
@@ -124,8 +124,9 @@ impl ContextHandle {
     /// Continue an inbound message from this captured pipeline position.
     ///
     /// This consumes the handle. The continuation runs immediately when called
-    /// on the originating EventBase and is otherwise enqueued onto that
-    /// EventBase. Moving `BytesPtr` into the native `TypeErasedBox` is zero-copy.
+    /// on the originating EventBase while its loop runs. Otherwise it is
+    /// enqueued onto that EventBase, and the loop runs it later. Moving
+    /// `BytesPtr` into the native `TypeErasedBox` is zero-copy.
     pub fn fire_read(self, message: BytesPtr) {
         let mut handle = std::mem::ManuallyDrop::new(self);
         // SAFETY: `handle` owns one live token and ManuallyDrop prevents Rust
@@ -141,8 +142,8 @@ impl ContextHandle {
     /// Continue an exception from this captured pipeline position.
     ///
     /// Native code copies the message into an owning `folly::exception_wrapper`
-    /// before this call returns. The continuation then runs immediately on the
-    /// EventBase or is enqueued there using the same one-shot semantics as data.
+    /// before this call returns. The continuation has the same one-shot,
+    /// immediate-or-enqueued semantics as [`ContextHandle::fire_read`].
     pub fn fire_exception(self, error: PipelineError) {
         let mut handle = std::mem::ManuallyDrop::new(self);
         // SAFETY: native code consumes the token exactly once and copies the
@@ -223,14 +224,17 @@ pub unsafe trait OutboundMessageAdapter {
 unsafe impl Send for DeferredRead {}
 
 impl DeferredRead {
-    /// Borrow a typed view of the intact message on its originating EventBase.
+    /// Borrow a typed view of the intact message.
     ///
-    /// Returns `None` off the owning EventBase. The returned borrow prevents
-    /// this token from being resumed or dropped while the message is in use.
+    /// Returns `None` when the EventBase loop runs on another thread. While the
+    /// loop is idle, every thread can borrow the message, unless the EventBase is
+    /// in strict mode.
+    ///
+    /// The returned borrow prevents this token from being resumed or dropped
+    /// while the message is in use.
     pub fn borrow<M: BorrowedMessageAdapter>(&mut self) -> Option<M::View<'_>> {
-        // SAFETY: this token uniquely owns one live native deferred-read token.
-        // Native code returns its message only when called on the owning
-        // EventBase, and the resulting borrow is tied to `&mut self`.
+        // SAFETY: this token uniquely owns one live native deferred-read token
+        // and its message, and the resulting borrow is tied to `&mut self`.
         let message =
             unsafe { crate::ffi::ffi::deferred_read_message(self.storage.as_mut_ptr().cast()) };
         if message.is_null() {
@@ -249,11 +253,14 @@ impl DeferredRead {
         Some(unsafe { M::borrow(Pin::new_unchecked(message)) })
     }
 
-    /// Restore owned state into the deferred message on its originating
-    /// EventBase.
+    /// Restore owned state into the deferred message.
+    ///
+    /// Returns `false` when the adapter cannot restore the value, or when the
+    /// EventBase loop runs on another thread. While the loop is idle, every
+    /// thread can restore the message, unless the EventBase is in strict mode.
     pub fn restore_owned<A: OwnedMessageAdapter>(&mut self, value: A::Message) -> bool {
-        // SAFETY: the native token owns this message exclusively and returns
-        // it only on the originating EventBase.
+        // SAFETY: this token uniquely owns one live native deferred-read token
+        // and its message.
         let message =
             unsafe { crate::ffi::ffi::deferred_read_message(self.storage.as_mut_ptr().cast()) };
         if message.is_null() {

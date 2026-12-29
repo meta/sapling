@@ -96,8 +96,8 @@ the EventBase queue.
 pipeline position into a move-only, two-word `ContextHandle` that is safe to send
 to another thread. Consuming it with `fire_read`, `fire_write`, or
 `fire_exception` resumes the pipeline from that position — inline when called on
-the EventBase, enqueued when called from a worker. It is RAII: a dropped handle
-releases the native guard instead of leaking the pipeline, and delivery is
+the EventBase while its loop runs, enqueued otherwise. It is RAII: a dropped
+handle releases the native guard instead of leaking the pipeline, and delivery is
 suppressed after the pipeline closes.
 
 ```rust

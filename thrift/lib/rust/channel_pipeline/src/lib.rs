@@ -49,8 +49,9 @@
 //!   into a move-only, two-word [`ContextHandle`] that is safe to send to
 //!   another thread. Its consuming `fire_read`, `fire_write`, and
 //!   `fire_exception` resume the pipeline from that position, executing inline
-//!   when called on the EventBase and enqueueing otherwise. RAII destruction
-//!   releases the native guard, so a dropped handle cannot leak the pipeline.
+//!   when called on the EventBase while its loop runs, and enqueueing otherwise.
+//!   RAII destruction releases the native guard, so a dropped handle cannot leak
+//!   the pipeline.
 //! - [`CallbackContext::spawn`] starts a `Send + 'static` Rust future on the
 //!   pipeline's own EventBase. The first poll runs inline in the current
 //!   callback, so an already-ready future never leaves the callback frame;
