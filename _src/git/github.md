@@ -32,7 +32,7 @@ While GitHub [gives you the option](https://docs.github.com/en/get-started/getti
 Once you have authenticated via `gh auth login --git-protocol https`, you should be able to clone any GitHub repository via its HTTPS URL that you have access to using Sapling:
 
 ```
-sl clone https://github.com/facebook/sapling
+sl clone https://github.com/meta/sapling
 ```
 
 With the GitHub CLI caching your credentials, you will be able to run commands like `sl ssl` to see the status of any linked pull requests in your Smartlog, as it uses your PAT behind the scenes to query their current state.
@@ -194,4 +194,4 @@ sl pr submit
 
 The pull request itself may already exist by the time the error appears. `sl pr submit` first pushes your commits over SSH (which does not go through OAuth scope checks), creates and updates the pull request, and only then updates the internal `sapling-pr-archive-<user>` branch via GitHub's GraphQL `mergeBranch` mutation — and that final step is where the missing `workflow` scope is detected. Re-running `sl pr submit` after refreshing the token reconciles the archive branch.
 
-The same root cause affects `sl push` over HTTPS (see [issue #787](https://github.com/facebook/sapling/issues/787)): a workflow-touching commit is rejected at push time with `refusing to allow an OAuth App to create or update workflow ... without 'workflow' scope`. The fix is the same — `gh auth refresh -s workflow`.
+The same root cause affects `sl push` over HTTPS (see [issue #787](https://github.com/meta/sapling/issues/787)): a workflow-touching commit is rejected at push time with `refusing to allow an OAuth App to create or update workflow ... without 'workflow' scope`. The fix is the same — `gh auth refresh -s workflow`.

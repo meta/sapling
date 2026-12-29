@@ -44,10 +44,9 @@ There are some caveats using the `.git` mode:
 In this mode, Sapling can utilize more scalability features, although some are not yet built in the public release. For example:
 
 For the working copy implementation, Sapling can use its own implementations:
-- Physical filesystem: together with [watchman](https://facebook.github.io/watchman/), `add` or `remove` operations can be O(changed files) instead of O(total files). There is no need to re-write a potentially large file like [`.git/index`](https://git-scm.com/docs/gitformat-index).
-- Virtual filesystem (EdenFS): With `eden`, and `sl` built with Thrift support, you can run `eden clone <sl_git_working_copy> <new_working_copy>` to get a virtual working copy which has much better `goto` performance.
+- Physical filesystem: together with [watchman](https://meta.github.io/watchman/), `add` or `remove` operations can be O(changed files) instead of O(total files). There is no need to re-write a potentially large file like [`.git/index`](https://git-scm.com/docs/gitformat-index).
+- Virtual filesystem (EdenFS): EdenFS improves `goto` performance by fetching file contents lazily. EdenFS support is currently experimental. See [EdenFS](/docs/edenfs/intro.md) for setup instructions.
 
 For server protocols, Sapling can use dedicated lazy commit graph protocols so `clone` and `pull` are roughly O(merges) both in time and space usage.
 
 For local storage, Sapling can use its [own structure](/docs/dev/internals/indexedlog.md) and [compression](/docs/dev/internals/zstdelta.md) so the file count is bounded and there is no need to repack. Note: This is not fully implemented for the git format yet but is the direction we'd like to go.
-

@@ -59,7 +59,7 @@ xattr -r -d com.apple.quarantine ~/Downloads/{macArmAsset.name}
 Note that to clone larger repositories, you need to change the open files limit. We recommend doing it now so it doesn't bite you in the future:
 
 ```
-echo "ulimit -n 1048576" >> ~/.bash_profile{'\n'}
+echo "ulimit -n 1048576" >> ~/.bash_profile
 echo "ulimit -n 1048576" >> ~/.zshrc
 ```
 
@@ -71,11 +71,21 @@ After downloading the Windows ZIP from the <a href={latestReleasePage}>latest re
 Expand-Archive ~/Downloads/{windowsAsset.name} 'C:\Program Files'{'\n'}
 </CodeBlock>
 
-This will create `C:\Program Files\Sapling`, which you likely want to add to your `%PATH%` environment variable using:
+This will create `C:\Program Files\Sapling`, which you likely want to add to your `%PATH%` environment variable. In the same Administrator PowerShell, run:
 
+```powershell
+$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+$sapling = 'C:\Program Files\Sapling'
+$path = (Get-Item $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+
+if (($path -split ';') -notcontains $sapling) {
+  Set-ItemProperty $key -Name Path -Value ($path.TrimEnd(';') + ";$sapling") -Type ExpandString
+}
 ```
-setx PATH "$env:PATH;C:\Program Files\Sapling" -m
-```
+
+This appends to the machine `PATH` only, without expanding existing
+`%VARIABLE%` references in it. Sign out and back in afterwards so the updated
+`PATH` takes effect.
 
 Note the following tools must be installed to leverage Sapling's full feature set:
 
@@ -138,11 +148,13 @@ In order to build from source, you need at least the following tools available i
 
 - Make
 - `g++`
+- [CMake](https://cmake.org/download/) 3.24 or newer to build fbthrift's `thrift1` compiler. If you already have `thrift1`, put it on `PATH` or set `THRIFT` to its path.
+- Python's development headers, such as `python3-dev` on Ubuntu
 - [Rust](https://www.rust-lang.org/tools/install)
-- [Node.js](https://nodejs.org)
+- [Node.js](https://nodejs.org) 22.12 or newer, or 20.19 or newer in the 20 series
 - [Yarn](https://yarnpkg.com/getting-started/install)
 
-For the full list, find the appropriate `Dockerfile` for your platform that defines the image that is used for Sapling builds in automation to see which tools it installs. For example, <a href={`${gitHubRepo}/blob/main/.github/workflows/sapling-cli-ubuntu-22.04.Dockerfile`}><code>.github/workflows/sapling-cli-ubuntu-22.04.Dockerfile</code></a> reveals all of the packages you need to install via `apt-get` in the host environment in order to build Sapling from source.
+For an example Linux build environment, see <a href={`${gitHubRepo}/blob/main/.github/workflows/manylinux_2_34.Dockerfile`}><code>.github/workflows/manylinux_2_34.Dockerfile</code></a>, which defines the image that is used for Sapling's Linux release builds.
 
 Once you have your environment set up, you can do a build on macOS or Linux as follows:
 
@@ -166,7 +178,7 @@ gmake oss
 `}
 </pre>
 
-The Windows build has some additional dependencies and a separate build script. From the [GitHub Action used to build the Windows release](https://github.com/facebook/sapling/blob/main/.github/workflows/sapling-cli-windows-amd64-release.yml), perform the steps that use [`vcpkg`](https://vcpkg.io/) on your local machine to install the additional dependencies. Then you can build and run Sapling on Windows as follows:
+The Windows build has some additional dependencies and a separate build script. From the [GitHub Action used to build the Windows release](https://github.com/meta/sapling/blob/main/.github/workflows/sapling-cli-windows-amd64-release.yml), perform the steps that use [`vcpkg`](https://vcpkg.io/) on your local machine to install the additional dependencies. Building `thrift1` on Windows also needs [Ninja](https://ninja-build.org/) and a recent version of Visual Studio 2022. Then you can build and run Sapling on Windows as follows:
 
 <pre>{`\
 git clone ${gitHubRepo}

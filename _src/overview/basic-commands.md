@@ -45,19 +45,19 @@ Clone the repo using the `sl clone` command.
 
 ```sl-shell-example
 # Clones into a 'sapling' directory.
-$ sl clone https://github.com/facebook/sapling
+$ sl clone https://github.com/meta/sapling
 remote: Enumerating objects: 640374, done.
 remote: Counting objects: 100% (5233/5233), done.
 remote: Compressing objects: 100% (3228/3228), done.
 remote: Total 640374 (delta 1749), reused 5139 (delta 1669), pack-reused 635141
 Receiving objects: 100% (640374/640374), 155.18 MiB | 15.17 MiB/s, done.
 Resolving deltas: 100% (431325/431325), done.
-From https://github.com/facebook/sapling
+From https://github.com/meta/sapling
  * [new ref]               b8422460814900d8f978a8a34a99ae83c6735a70 -> remote/main
 5689 files updated, 0 files merged, 0 files removed, 0 files unresolved
 
 # Clones into a 'some_directory' directory.
-$ sl clone https://github.com/facebook/sapling some_directory
+$ sl clone https://github.com/meta/sapling some_directory
 ```
 
 :::note
