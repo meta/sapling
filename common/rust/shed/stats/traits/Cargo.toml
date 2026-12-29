@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 path = "lib.rs"
 
 [dependencies]
-auto_impl = "1.4.0"
+auto_impl = "1.5.0"
 dashmap = { version = "6.2.1", features = ["rayon", "serde"] }
 fbinit = { version = "0.2.0", path = "../../fbinit" }
 

@@ -14,7 +14,7 @@ path = "test/main.rs"
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.95"
-auto_impl = "1.4.0"
+auto_impl = "1.5.0"
 bincode = { version = "2", features = ["serde"] }
 bytes = { version = "1.12.2", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }

@@ -16,7 +16,7 @@ name = "http_client"
 [dependencies]
 anyhow = "1.0.105"
 async-compression = { version = "0.4.54", features = ["brotli", "bzip2", "deflate", "futures-io", "gzip", "tokio", "zlib", "zstd", "zstdmt"] }
-auto_impl = "1.4.0"
+auto_impl = "1.5.0"
 crossfire = "3.1.24"
 curl = { version = "0.4.51", features = ["http2", "static-ssl"] }
 curl-sys = "0.4.87"
