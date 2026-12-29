@@ -15,4 +15,4 @@ exclude = ["BUCK"]
 name = "python_sysconfig"
 
 [dependencies]
-cc = "1.15.0"
+cc = "1.16.0"
