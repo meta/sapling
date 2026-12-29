@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bookmarks_types = { version = "0.1.0", path = "../bookmarks_types" }
 context = { version = "0.1.0", path = "../../../servers/slapi/slapi_server/context" }
 enum-map = "3.1.0"

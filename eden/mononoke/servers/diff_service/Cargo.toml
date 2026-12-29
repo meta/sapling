@@ -14,7 +14,7 @@ path = "server/main.rs"
 [dependencies]
 acl_regions = { version = "0.1.0", path = "../../common/acl_regions" }
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bonsai_git_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_git_mapping" }
 bonsai_globalrev_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_globalrev_mapping" }
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }

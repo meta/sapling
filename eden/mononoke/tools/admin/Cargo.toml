@@ -12,7 +12,7 @@ acl_manifest = { version = "0.1.0", path = "../../derived_data/acl_manifest" }
 anyhow = "1.0.105"
 arg_extensions = { version = "0.1.0", path = "../../cmdlib/extensions" }
 async-stream = "0.3"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 async_requests = { version = "0.1.0", path = "../../features/async_requests" }
 async_requests_client = { version = "0.1.0", path = "../../features/async_requests/client" }
 backsyncer = { version = "0.1.0", path = "../../features/commit_rewriting/backsyncer" }

@@ -15,7 +15,7 @@ name = "revisionstore"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 blob = { version = "0.1.0", path = "../blob" }
 byteorder = "1.5.1"
 flume = "0.12.0"

@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 assembly_line = { version = "0.1.0", path = "../../common/assembly_line" }
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 backsyncer = { version = "0.1.0", path = "../../features/commit_rewriting/backsyncer" }
 bonsai_hg_mapping = { version = "0.1.0", path = "../../repo_attributes/bonsai_hg_mapping" }
 bookmarks = { version = "0.1.0", path = "../../repo_attributes/bookmarks" }

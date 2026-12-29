@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 context = { version = "0.1.0", path = "../../servers/slapi/slapi_server/context" }
 metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }

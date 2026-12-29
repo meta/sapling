@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bytes = { version = "1.12.2", features = ["serde"] }
 fbthrift = { version = "0.0.1", git = "https://github.com/facebook/fbthrift.git", branch = "main" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }

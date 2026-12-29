@@ -15,7 +15,7 @@ name = "storemodel"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 blob = { version = "0.1.0", path = "../blob" }
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

@@ -11,7 +11,7 @@ license = "GPLv2+"
 anyhow = "1.0.105"
 artillery_http_ext = { version = "0.1.0", path = "../../../common/rust/artillery_http_ext" }
 async-stream = "0.3"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 async_requests = { version = "0.1.0", path = "../../../features/async_requests" }
 bonsai_tag_mapping = { version = "0.1.0", path = "../../../repo_attributes/bonsai_tag_mapping" }
 bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }

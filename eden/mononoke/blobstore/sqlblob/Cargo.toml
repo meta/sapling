@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 base64 = { version = "0.23.1", features = ["alloc"] }
 blobstore = { version = "0.1.0", path = ".." }
 bytes = { version = "1.12.2", features = ["serde"] }

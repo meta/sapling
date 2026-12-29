@@ -15,7 +15,7 @@ name = "edenapi_trait"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 http = "1.6.0"
 sapling-auth = { version = "0.1.0", path = "../../auth" }

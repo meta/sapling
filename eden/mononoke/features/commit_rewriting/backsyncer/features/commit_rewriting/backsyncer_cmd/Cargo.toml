@@ -13,7 +13,7 @@ path = "../../../backsyncer_cmd/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 backsyncer = { version = "0.1.0", path = "../../.." }
 blobrepo_hg = { version = "0.1.0", path = "../../../../../../blobrepo/blobrepo_hg" }
 bookmarks = { version = "0.1.0", path = "../../../../../../repo_attributes/bookmarks" }

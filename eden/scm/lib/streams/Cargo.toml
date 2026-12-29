@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "streams"
 
 [dependencies]
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 futures = { version = "0.3.34", features = ["async-await", "std"], default-features = false }
 pin-project = "1.2.0"
 

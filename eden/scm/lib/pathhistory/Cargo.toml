@@ -24,7 +24,7 @@ sapling-types = { version = "0.1.0", path = "../types" }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 blob = { version = "0.1.0", path = "../blob" }
 ctor = "1.0.15"
 sapling-dev-logger = { version = "0.1.0", path = "../dev-logger" }

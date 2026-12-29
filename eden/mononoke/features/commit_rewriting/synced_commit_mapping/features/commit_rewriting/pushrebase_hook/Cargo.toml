@@ -12,7 +12,7 @@ path = "../../../pushrebase_hook/lib.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bookmarks = { version = "0.1.0", path = "../../../../../../repo_attributes/bookmarks" }
 context = { version = "0.1.0", path = "../../../../../../servers/slapi/slapi_server/context" }
 justknobs_ext = { version = "0.1.0", path = "../../../../../../common/rust/justknobs_ext" }

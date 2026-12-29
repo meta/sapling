@@ -14,7 +14,7 @@ exclude = ["BUCK"]
 name = "revlogindex"
 
 [dependencies]
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bit-vec = "0.10.2"
 byteorder = "1.5.1"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

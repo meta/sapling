@@ -13,7 +13,7 @@ path = "lib.rs"
 [dependencies]
 acl_manifest = { version = "0.1.0", path = "../acl_manifest" }
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 basename_suffix_skeleton_manifest_v3 = { version = "0.1.0", path = "../basename_suffix_skeleton_manifest_v3" }
 blame = { version = "0.1.0", path = "../blame" }
 case_conflict_skeleton_manifest = { version = "0.1.0", path = "../case_conflict_skeleton_manifest" }

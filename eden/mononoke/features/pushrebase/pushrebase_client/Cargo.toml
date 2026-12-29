@@ -13,7 +13,7 @@ path = "lib.rs"
 [dependencies]
 anyhow = "1.0.105"
 arc-swap = { version = "1.9.5", features = ["weak"] }
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bookmarks = { version = "0.1.0", path = "../../../repo_attributes/bookmarks" }
 bookmarks_movement = { version = "0.1.0", path = "../../../repo_attributes/bookmarks/bookmarks_movement" }
 bookmarks_types = { version = "0.1.0", path = "../../../repo_attributes/bookmarks/bookmarks_types" }

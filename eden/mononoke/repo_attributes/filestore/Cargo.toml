@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 blake3 = { version = "=1.8.9", features = ["mmap", "rayon", "traits-preview"] }
 blobstore = { version = "0.1.0", path = "../../blobstore" }
 bytes = { version = "1.12.2", features = ["serde"] }

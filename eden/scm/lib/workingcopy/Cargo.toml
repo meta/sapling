@@ -58,7 +58,7 @@ watchman_client = { version = "0.9.0", git = "https://github.com/facebook/watchm
 whoami = "2.1.3"
 
 [dev-dependencies]
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 blob = { version = "0.1.0", path = "../blob" }
 sapling-io = { version = "0.1.0", path = "../io" }
 tempfile = "3.27.0"

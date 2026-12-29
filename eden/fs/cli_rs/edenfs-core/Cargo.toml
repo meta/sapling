@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 async-recursion = "1.2.0"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 byteorder = "1.5.1"
 dirs = "7.0"
 dunce = "1.0.5"

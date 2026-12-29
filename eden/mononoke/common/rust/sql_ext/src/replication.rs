@@ -43,9 +43,9 @@ pub trait ReplicaLagMonitor: Send + Sync {
     /// Will poll periodically until the all replicas are below the given threshold of delay from
     /// the primary instance.
     /// Returns the last replica lag.
-    async fn wait_for_replication(
+    async fn wait_for_replication<'a>(
         &self,
-        config_getter: &(dyn Fn() -> WaitForReplicationConfig<'_> + Sync),
+        config_getter: &(dyn Fn() -> WaitForReplicationConfig<'a> + Sync),
     ) -> Result<ReplicaLag> {
         loop {
             let max_lag = self.get_max_replica_lag().await?;

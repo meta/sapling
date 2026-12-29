@@ -10,7 +10,7 @@ license = "GPLv2+"
 [dependencies]
 anyhow = "1.0.105"
 async-stream = "0.3"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bincode = { version = "2", features = ["serde"] }
 blobstore = { version = "0.1.0", path = ".." }
 blobstore_expiry = { version = "0.1.0", path = "../blobstore_expiry" }

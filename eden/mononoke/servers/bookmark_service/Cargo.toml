@@ -13,7 +13,7 @@ path = "server/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bookmark_service_if = { version = "0.1.0", path = "if" }
 bookmark_service_if_services = { version = "0.1.0", path = "if/services" }
 bookmarks_cache = { version = "0.1.0", path = "../../repo_attributes/bookmarks/bookmarks_cache" }

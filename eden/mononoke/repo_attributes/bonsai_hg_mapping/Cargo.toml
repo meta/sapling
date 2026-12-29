@@ -13,7 +13,7 @@ path = "test/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bincode = { version = "2", features = ["serde"] }
 bonsai_hg_mapping_entry_thrift = { version = "0.1.0", path = "if" }
 bytes = { version = "1.12.2", features = ["serde"] }

@@ -9,7 +9,7 @@ license = "GPLv2+"
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 async_requests = { version = "0.1.0", path = ".." }
 async_requests_client = { version = "0.1.0", path = "../client" }
 async_requests_types = { version = "0.1.0", path = "../types" }
