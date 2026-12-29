@@ -73,11 +73,9 @@ class InodePtrImpl {
     return *this;
   }
   InodePtrImpl& operator=(InodePtrImpl&& other) noexcept {
-    // The C++ standard says that move self-assignment is undefined.
-    // http://www.open-std.org/jtc1/sc22/wg21/docs/lwg-defects.html#1204
-    //
-    // Make sure our callers never try to move assign an InodePtr from itself.
-    XDCHECK_NE(this, &other);
+    if (this == &other) {
+      return *this;
+    }
 
     decref();
     value_ = other.value_;
@@ -230,9 +228,9 @@ class InodePtr : public InodePtrImpl<InodeBase> {
 
   template <typename Inode>
   InodePtr& operator=(InodePtrImpl<Inode>&& other) noexcept {
+    auto* value = std::exchange(other.value_, nullptr);
     decref();
-    value_ = other.value_;
-    other.value_ = nullptr;
+    value_ = value;
     return *this;
   }
 

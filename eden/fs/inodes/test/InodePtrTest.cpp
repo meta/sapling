@@ -146,6 +146,24 @@ TEST(InodePtr, constructionAndAssignment) {
   EXPECT_REFCOUNT(kRootRefCount, rootPtr);
 }
 
+TEST(InodePtr, selfMoveAssignment) {
+  TestMount testMount{FakeTreeBuilder{}, /*enableActivityBuffer=*/false};
+  auto rootPtr = testMount.getEdenMount()->getRootInode();
+  EXPECT_REFCOUNT(kRootRefCount, rootPtr);
+
+  TreeInodePtr treePtr = rootPtr;
+  auto& treeAlias = treePtr;
+  treePtr = std::move(treeAlias);
+  EXPECT_REFCOUNT(kRootRefCount + 1, rootPtr);
+  EXPECT_EQ(rootPtr.get(), treePtr.get());
+
+  InodePtr basePtr = rootPtr;
+  auto& baseAlias = static_cast<InodePtrImpl<InodeBase>&>(basePtr);
+  basePtr = std::move(baseAlias);
+  EXPECT_REFCOUNT(kRootRefCount + 2, rootPtr);
+  EXPECT_EQ(rootPtr.get(), basePtr.get());
+}
+
 TEST(InodePtr, baseConstructionAndAssignment) {
   TestMount testMount{FakeTreeBuilder{}, /*enableActivityBuffer=*/false};
   auto rootPtr = testMount.getEdenMount()->getRootInode();
