@@ -96,7 +96,6 @@ fb_apple_library(
     ],
     autoglob = False,
     frameworks = ["Foundation"],
-    macosx_target_sdk_version = "12.0",
     sdks = (MACOSX,),
     swift_compiler_flags = [
         "-strict-concurrency=minimal",
@@ -104,6 +103,7 @@ fb_apple_library(
         "5",
     ],
     swift_version = "5",
+    target_sdk_version = "12.0",
     exported_deps = [
         "fbsource//third-party/swift-protobuf:SwiftProtobuf",
     ],
