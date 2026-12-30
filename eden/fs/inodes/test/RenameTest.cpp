@@ -332,6 +332,34 @@ TEST_F(RenameCaseVariantTest, renameToSameSpellingIsANoOp) {
   EXPECT_EQ((Names{"b", "src"}), rootNames());
 }
 
+#ifndef _WIN32
+// The request names both sides "B" while the entry is stored as "b". Windows
+// has no WAL.
+TEST_F(RenameCaseVariantTest, renameWhenBothNamesUseAnotherSpelling) {
+  auto future = root_
+                    ->rename(
+                        "B"_pc,
+                        root_,
+                        "B"_pc,
+                        InvalidationRequired::No,
+                        ObjectFetchContext::getNullContext())
+                    .semi()
+                    .via(mount_->getServerExecutor().get());
+  mount_->drainServerExecutor();
+  std::move(future).get(0ms);
+
+  using Names = std::vector<std::string>;
+  EXPECT_EQ((Names{"B", "src"}), rootNames());
+  // TODO: This is wrong. The overlay loses the file.
+  EXPECT_EQ((Names{"src"}), rootOverlayNames());
+
+  root_.reset();
+  mount_->remount();
+  root_ = mount_->getEdenMount()->getRootInode();
+  EXPECT_EQ((Names{"src"}), rootNames());
+}
+#endif
+
 // Renaming a directory over an empty directory that another thread still
 // holds a reference to. The rename unlinks the destination while it holds
 // the destination's contents lock, and an unlinked inode is destroyed by
