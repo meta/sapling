@@ -1908,21 +1908,18 @@ fn readable(config: &DerivedDataConfig) -> BTreeSet<DerivableType> {
 }
 
 /// Where each type any named config lists is stored: its mapping key prefixes
-/// and XDB shards across the named configs.
-fn storage_of_types(
-    config: &DerivedDataConfig,
-) -> BTreeMap<DerivableType, BTreeSet<(String, Option<usize>)>> {
+/// across the named configs.
+fn storage_of_types(config: &DerivedDataConfig) -> BTreeMap<DerivableType, BTreeSet<String>> {
     let mut storage: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for named in config.available_configs.values() {
         for derivable_type in &named.types {
-            storage.entry(*derivable_type).or_default().insert((
+            storage.entry(*derivable_type).or_default().insert(
                 named
                     .mapping_key_prefixes
                     .get(derivable_type)
                     .cloned()
                     .unwrap_or_default(),
-                named.xdb_mapping_shard_ids.get(derivable_type).copied(),
-            ));
+            );
         }
     }
     storage
@@ -1959,7 +1956,6 @@ fn enabled_config_difference(
                 .copied()
                 .filter(|t| on(t))
                 .collect::<BTreeSet<_>>(),
-            owned_for(&config.xdb_mapping_shard_ids, on),
             on(&DerivableType::HgChangesets).then_some(config.hg_set_committer_extra),
             on(&DerivableType::BlameV2).then_some(config.blame_v2_filesize_limit),
             on(&DerivableType::BlameV3).then_some(config.blame_v3_filesize_limit),

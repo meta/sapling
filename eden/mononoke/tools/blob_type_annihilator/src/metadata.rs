@@ -487,7 +487,7 @@ mod tests {
         ];
         for (repo_id, cs_id, dt, version) in rows {
             mapping
-                .store_mapping(&ctx, repo_id, cs_id, dt, version, &VALUE, 0)
+                .store_mapping(&ctx, repo_id, cs_id, dt, version, &VALUE)
                 .await?;
         }
         let plan = test_plan(1);
@@ -550,15 +550,7 @@ mod tests {
         };
         uncached
             .mapping
-            .store_mapping(
-                &ctx,
-                other,
-                ONES_CSID,
-                DerivableType::FastlogV2,
-                1,
-                &VALUE,
-                0,
-            )
+            .store_mapping(&ctx, other, ONES_CSID, DerivableType::FastlogV2, 1, &VALUE)
             .await?;
         let mctx = context(&ctx, &state, &uncached, other, &selection, &options);
         let outcome = mctx.reset().await?;
@@ -581,7 +573,7 @@ mod tests {
         let hm = DerivableType::HistoryManifests;
         for cs_id in [ONES_CSID, TWOS_CSID] {
             md.mapping
-                .store_mapping(&ctx, repo, cs_id, hm, 1, &VALUE, 0)
+                .store_mapping(&ctx, repo, cs_id, hm, 1, &VALUE)
                 .await?;
         }
         let plan = test_plan(1);

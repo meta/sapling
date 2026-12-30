@@ -838,10 +838,6 @@ pub struct DerivedDataTypesConfig {
 
     /// Config for inferred copy from
     pub inferred_copy_from_config: Option<InferredCopyFromConfig>,
-
-    /// Maps DerivableType to XDB shard ID. Types in this map store their
-    /// mapping in XDB rather than the blobstore.
-    pub xdb_mapping_shard_ids: HashMap<DerivableType, usize>,
 }
 
 impl DerivedDataTypesConfig {

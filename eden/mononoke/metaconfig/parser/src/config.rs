@@ -32,14 +32,12 @@ use metaconfig_types::GitConfigs;
 use metaconfig_types::LazyLoadingConfig;
 use metaconfig_types::ManifestFormatKind;
 use metaconfig_types::MetadataCacheConfig;
-use metaconfig_types::MetadataDatabaseConfig;
 use metaconfig_types::ObjectsCountMultiplier;
 use metaconfig_types::Redaction;
 use metaconfig_types::RedactionConfig;
 use metaconfig_types::RepoConfig;
 use metaconfig_types::RepoConfigSource;
 use metaconfig_types::RepoReadOnly;
-use metaconfig_types::ShardableRemoteDatabaseConfig;
 use metaconfig_types::ShardingModeConfig;
 use metaconfig_types::StorageConfig;
 use mononoke_types::NonRootMPath;
@@ -58,7 +56,6 @@ use repos::TierRepoEntry;
 use crate::Presets;
 use crate::ServiceManifest;
 use crate::convert::Convert;
-use crate::convert::derived_data::set_types_form_xdb_shards;
 use crate::convert::hooks::convert_bookmark_rules;
 use crate::convert::per_service::for_service;
 use crate::convert::per_service::sharded_services_on;
@@ -615,8 +612,7 @@ fn build_repo_config(
 
     let source_control_service_monitoring = source_control_service_monitoring.convert()?;
 
-    let mut derived_data_config = derived_data_config.convert()?.unwrap_or_default();
-    set_types_form_xdb_shards(&mut derived_data_config, xdb_shard_count(&storage_config));
+    let derived_data_config = derived_data_config.convert()?.unwrap_or_default();
 
     let enforce_lfs_acl_check = enforce_lfs_acl_check.unwrap_or(false);
     let repo_client_use_warm_bookmarks_cache =
@@ -757,17 +753,6 @@ fn build_repo_config(
         commit_rate_limit_config,
         p4_source,
     })
-}
-
-/// How many shards the derived-data mapping of `storage` has.
-fn xdb_shard_count(storage: &StorageConfig) -> usize {
-    match &storage.metadata {
-        MetadataDatabaseConfig::Remote(remote) => match &remote.commit_derived_data_mapping {
-            Some(ShardableRemoteDatabaseConfig::Sharded(sharded)) => sharded.shard_num.get(),
-            _ => 1,
-        },
-        _ => 1,
-    }
 }
 
 /// Holds configuration for storage.
@@ -1917,7 +1902,6 @@ mod test {
                             DerivableType::BlameV2 => 20,
                         },
                         inferred_copy_from_config: Default::default(),
-                        xdb_mapping_shard_ids: Default::default(),
                     },],
                     scuba_table: None,
                     bonsai_hg_mapping_scuba_table: None,

@@ -6,6 +6,7 @@
  */
 
 use std::collections::HashSet;
+use std::hash::Hasher;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use sql_construct::SqlShardedConstruct;
 use sql_ext::Connection;
 use sql_ext::SqlShardedConnections;
 use sql_ext::mononoke_queries;
+use twox_hash::XxHash64;
 use vec1::Vec1;
 
 mod caching;
@@ -124,12 +126,10 @@ pub enum CacheEviction {
 }
 
 /// Mapping of (repo_id, changeset_id, derived_data_type, version) -> derived_value
-/// stored in XDB, sharded by derived data type.
+/// stored in XDB. The mappings of one repository and type are on one shard; see
+/// `SqlCommitDerivedDataMapping::shard_for`.
 ///
 /// Reads check the primary for replica misses to preserve read-after-write consistency.
-///
-/// The caller is responsible for providing the correct connection index
-/// (from `xdb_mapping_shard_ids` config) for each derived data type.
 #[facet::facet]
 pub struct CommitDerivedDataMapping {
     pub sql: SqlCommitDerivedDataMapping,
@@ -158,8 +158,8 @@ impl CommitDerivedDataMapping {
         derived_data_type: DerivableType,
         derived_data_version: i32,
         derived_value: &[u8],
-        shard_id: usize,
     ) -> Result<()> {
+        let shard_id = self.sql.shard_for(repo_id, derived_data_type);
         self.sql
             .store_mapping(
                 ctx,
@@ -173,8 +173,7 @@ impl CommitDerivedDataMapping {
             .await
     }
 
-    /// Store a batch of mappings, all for the same derived data type
-    /// and targeting the same connection.
+    /// Store a batch of mappings, all for the same derived data type.
     pub async fn store_mapping_batch(
         &self,
         ctx: &CoreContext,
@@ -182,8 +181,8 @@ impl CommitDerivedDataMapping {
         entries: Vec<(ChangesetId, i32, Vec<u8>)>,
         derived_data_type: DerivableType,
         derived_data_version: i32,
-        shard_id: usize,
     ) -> Result<u64> {
+        let shard_id = self.sql.shard_for(repo_id, derived_data_type);
         self.sql
             .store_mapping_batch(
                 ctx,
@@ -203,7 +202,6 @@ impl CommitDerivedDataMapping {
         cs_id: ChangesetId,
         derived_data_type: DerivableType,
         derived_data_version: i32,
-        shard_id: usize,
     ) -> Result<Option<Vec<u8>>> {
         if self.cache.is_some() {
             let rows = self
@@ -213,12 +211,12 @@ impl CommitDerivedDataMapping {
                     vec![cs_id],
                     derived_data_type,
                     derived_data_version,
-                    shard_id,
                 )
                 .await?;
             return Ok(rows.into_iter().next().map(|(_, value)| value));
         }
 
+        let shard_id = self.sql.shard_for(repo_id, derived_data_type);
         self.sql
             .fetch_mapping(
                 ctx,
@@ -238,10 +236,9 @@ impl CommitDerivedDataMapping {
         cs_ids: Vec<ChangesetId>,
         derived_data_type: DerivableType,
         derived_data_version: i32,
-        shard_id: usize,
     ) -> Result<Vec<(ChangesetId, Vec<u8>)>> {
+        let shard_id = self.sql.shard_for(repo_id, derived_data_type);
         if let Some(cache) = &self.cache {
-            self.sql.shard_id(shard_id)?;
             return caching::CacheRequest {
                 ctx,
                 sql: &self.sql,
@@ -298,6 +295,15 @@ impl CommitDerivedDataMapping {
     }
 }
 
+fn shard_index(repo_id: RepositoryId, type_id: i32, shards: usize) -> usize {
+    let shards = u64::try_from(shards).expect("should have fewer than u64::MAX shards");
+    let mut hasher = XxHash64::with_seed(0);
+    hasher.write(&repo_id.id().to_le_bytes());
+    let type_id = u64::try_from(type_id).expect("thrift derived data types are non-negative");
+    let index = (hasher.finish() % shards + type_id % shards) % shards;
+    usize::try_from(index).expect("should be a shard index")
+}
+
 pub struct SqlCommitDerivedDataMapping {
     write_connections: Arc<Vec1<Connection>>,
     read_connections: Arc<Vec1<Connection>>,
@@ -307,6 +313,18 @@ pub struct SqlCommitDerivedDataMapping {
 impl SqlCommitDerivedDataMapping {
     fn derived_data_type_id(dt: DerivableType) -> i32 {
         i32::from(dt.into_thrift())
+    }
+
+    /// The shard that holds one repository's mappings of one type: a hash of the
+    /// repo id plus the type's thrift value, modulo the number of shards, so a
+    /// repo's types sit on consecutive shards and neighbouring repos spread out.
+    /// Fixed once mappings are written, as the number of shards must be.
+    pub fn shard_for(&self, repo_id: RepositoryId, derived_data_type: DerivableType) -> usize {
+        shard_index(
+            repo_id,
+            Self::derived_data_type_id(derived_data_type),
+            self.read_connections.len(),
+        )
     }
 
     fn shard_id(&self, id: usize) -> Result<usize> {
@@ -1085,6 +1103,40 @@ mod test {
         }
         assert_eq!(sql.connection_count(), 1);
         Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_shard_index() {
+        let fbsource = RepositoryId::new(2100);
+        let shards: Vec<_> = [
+            DerivableType::HistoryManifests,
+            DerivableType::BlameV3,
+            DerivableType::FastlogV2,
+        ]
+        .into_iter()
+        .map(|dt| {
+            shard_index(
+                fbsource,
+                SqlCommitDerivedDataMapping::derived_data_type_id(dt),
+                15,
+            )
+        })
+        .collect();
+        assert_eq!(
+            shards,
+            vec![4, 5, 7],
+            "XxHash64(2100) is 0xdec997252d6a000a, plus 27, 28 and 30, modulo 15"
+        );
+        assert_eq!(
+            shard_index(RepositoryId::new(2101), 27, 15),
+            9,
+            "www's history manifests are away from fbsource's"
+        );
+        assert_eq!(
+            shard_index(fbsource, 28, 1),
+            0,
+            "one shard holds everything"
+        );
     }
 
     #[mononoke::test]

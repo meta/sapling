@@ -23,6 +23,7 @@ metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 sql_construct = { version = "0.1.0", path = "../../common/sql_construct" }
 sql_ext = { version = "0.1.0", path = "../../common/rust/sql_ext" }
+twox-hash = "2.1.5"
 vec1 = { version = "1.12.1", features = ["serde"] }
 
 [dev-dependencies]

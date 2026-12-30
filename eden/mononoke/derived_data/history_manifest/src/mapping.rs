@@ -101,7 +101,6 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
                 Self::VARIANT,
                 version,
                 &value,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await
     }
@@ -128,7 +127,6 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
                 entries,
                 Self::VARIANT,
                 version,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
         Ok(())
@@ -148,7 +146,6 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
                 changeset_id,
                 Self::VARIANT,
                 version,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
         match value {

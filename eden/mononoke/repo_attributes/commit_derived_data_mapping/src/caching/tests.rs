@@ -62,13 +62,13 @@ async fn test_sql_cachelib_and_memcache_reads(fb: FacebookInit) -> Result<()> {
     let value = vec![1; 32];
 
     mapping
-        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &value, SHARD)
+        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &value)
         .await?;
     assert_eq!(cachelib.stats().sets, 0);
     assert_eq!(memcache.stats().sets, 0);
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         Some(value.clone()),
     );
@@ -79,7 +79,7 @@ async fn test_sql_cachelib_and_memcache_reads(fb: FacebookInit) -> Result<()> {
     DropMappingsTable::query(&replica.write_connections[SHARD], ctx.sql_query_telemetry()).await?;
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         Some(value.clone()),
     );
@@ -89,7 +89,7 @@ async fn test_sql_cachelib_and_memcache_reads(fb: FacebookInit) -> Result<()> {
     cachelib.flush();
     assert_eq!(
         mapping
-            .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, ONES_CSID], TYPE, VERSION, SHARD,)
+            .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, ONES_CSID], TYPE, VERSION,)
             .await?,
         vec![(ONES_CSID, value.clone())],
     );
@@ -98,7 +98,7 @@ async fn test_sql_cachelib_and_memcache_reads(fb: FacebookInit) -> Result<()> {
 
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         Some(value),
     );
@@ -133,13 +133,13 @@ async fn test_missing_mappings_are_not_cached(fb: FacebookInit) -> Result<()> {
 
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         None,
     );
     assert!(
         mapping
-            .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION, SHARD)
+            .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION)
             .await?
             .is_empty(),
     );
@@ -151,10 +151,10 @@ async fn test_missing_mappings_are_not_cached(fb: FacebookInit) -> Result<()> {
         (TWOS_CSID, VERSION, vec![2; 32]),
     ];
     mapping
-        .store_mapping_batch(&ctx, REPO, entries, TYPE, VERSION, SHARD)
+        .store_mapping_batch(&ctx, REPO, entries, TYPE, VERSION)
         .await?;
     let rows = mapping
-        .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION, SHARD)
+        .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION)
         .await?;
     assert_eq!(
         rows.into_iter().collect::<HashMap<_, _>>(),
@@ -167,7 +167,7 @@ async fn test_missing_mappings_are_not_cached(fb: FacebookInit) -> Result<()> {
     let shared_before = memcache.stats();
     assert!(
         mapping
-            .fetch_mapping_batch(&ctx, REPO, vec![], TYPE, VERSION, SHARD)
+            .fetch_mapping_batch(&ctx, REPO, vec![], TYPE, VERSION)
             .await?
             .is_empty(),
     );
@@ -188,14 +188,14 @@ async fn test_batch_combines_cachelib_memcache_and_sql(fb: FacebookInit) -> Resu
         (THREES_CSID, VERSION, vec![3; 32]),
     ];
     mapping
-        .store_mapping_batch(&ctx, REPO, entries, TYPE, VERSION, SHARD)
+        .store_mapping_batch(&ctx, REPO, entries, TYPE, VERSION)
         .await?;
     mapping
-        .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+        .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
         .await?;
     cachelib.flush();
     mapping
-        .fetch_mapping(&ctx, REPO, TWOS_CSID, TYPE, VERSION, SHARD)
+        .fetch_mapping(&ctx, REPO, TWOS_CSID, TYPE, VERSION)
         .await?;
 
     let rows = mapping
@@ -205,7 +205,6 @@ async fn test_batch_combines_cachelib_memcache_and_sql(fb: FacebookInit) -> Resu
             vec![ONES_CSID, TWOS_CSID, THREES_CSID, FOURS_CSID, ONES_CSID],
             TYPE,
             VERSION,
-            SHARD,
         )
         .await?;
     assert_eq!(rows.len(), 3);
@@ -238,22 +237,22 @@ async fn test_cache_key_isolation(fb: FacebookInit) -> Result<()> {
         read_master_connections: connections,
     });
     let mapping = CommitDerivedDataMapping::new(sql).with_caching(CacheHandlerFactory::Mocked);
+    // Each repo and type has its own shard, so these span both connections.
     let entries = [
-        (REPO, ONES_CSID, TYPE, VERSION, SHARD, 1),
-        (RepositoryId::new(2), ONES_CSID, TYPE, VERSION, SHARD, 2),
-        (REPO, ONES_CSID, DerivableType::Fsnodes, VERSION, SHARD, 3),
-        (REPO, ONES_CSID, TYPE, VERSION + 1, SHARD, 4),
-        (REPO, ONES_CSID, TYPE, VERSION, SHARD + 1, 5),
-        (REPO, TWOS_CSID, TYPE, VERSION, SHARD, 6),
+        (REPO, ONES_CSID, TYPE, VERSION, 1),
+        (RepositoryId::new(2), ONES_CSID, TYPE, VERSION, 2),
+        (REPO, ONES_CSID, DerivableType::Fsnodes, VERSION, 3),
+        (REPO, ONES_CSID, TYPE, VERSION + 1, 4),
+        (REPO, TWOS_CSID, TYPE, VERSION, 6),
     ];
 
-    for (repo, cs_id, dt, version, shard, value) in entries {
+    for (repo, cs_id, dt, version, value) in entries {
         mapping
-            .store_mapping(&ctx, repo, cs_id, dt, version, &[value; 32], shard)
+            .store_mapping(&ctx, repo, cs_id, dt, version, &[value; 32])
             .await?;
         assert_eq!(
             mapping
-                .fetch_mapping(&ctx, repo, cs_id, dt, version, shard)
+                .fetch_mapping(&ctx, repo, cs_id, dt, version)
                 .await?,
             Some(vec![value; 32]),
         );
@@ -261,29 +260,23 @@ async fn test_cache_key_isolation(fb: FacebookInit) -> Result<()> {
     for connection in mapping.sql.write_connections.iter() {
         DropMappingsTable::query(connection, ctx.sql_query_telemetry()).await?;
     }
-    for (repo, cs_id, dt, version, shard, value) in entries {
+    for (repo, cs_id, dt, version, value) in entries {
         assert_eq!(
             mapping
-                .fetch_mapping(&ctx, repo, cs_id, dt, version, shard)
+                .fetch_mapping(&ctx, repo, cs_id, dt, version)
                 .await?,
             Some(vec![value; 32]),
         );
     }
     cache(&mapping).cachelib.mock_store().unwrap().flush();
-    for (repo, cs_id, dt, version, shard, value) in entries {
+    for (repo, cs_id, dt, version, value) in entries {
         assert_eq!(
             mapping
-                .fetch_mapping(&ctx, repo, cs_id, dt, version, shard)
+                .fetch_mapping(&ctx, repo, cs_id, dt, version)
                 .await?,
             Some(vec![value; 32]),
         );
     }
-    assert!(
-        mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, 2)
-            .await
-            .is_err(),
-    );
     Ok(())
 }
 
@@ -292,10 +285,10 @@ async fn test_ignored_writes_do_not_poison_cache(fb: FacebookInit) -> Result<()>
     let ctx = CoreContext::test_mock(fb);
     let mapping = mapping_with_mock_caches()?;
     mapping
-        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &[1; 32], SHARD)
+        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &[1; 32])
         .await?;
     mapping
-        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &[9; 32], SHARD)
+        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &[9; 32])
         .await?;
     assert_eq!(
         cache(&mapping).cachelib.mock_store().unwrap().stats().sets,
@@ -303,7 +296,7 @@ async fn test_ignored_writes_do_not_poison_cache(fb: FacebookInit) -> Result<()>
     );
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         Some(vec![1; 32]),
     );
@@ -312,10 +305,10 @@ async fn test_ignored_writes_do_not_poison_cache(fb: FacebookInit) -> Result<()>
         (TWOS_CSID, VERSION, vec![2; 32]),
     ];
     mapping
-        .store_mapping_batch(&ctx, REPO, entries, TYPE, VERSION, SHARD)
+        .store_mapping_batch(&ctx, REPO, entries, TYPE, VERSION)
         .await?;
     let rows = mapping
-        .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION, SHARD)
+        .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION)
         .await?;
     assert_eq!(
         rows.into_iter().collect::<HashMap<_, _>>(),
@@ -329,7 +322,7 @@ async fn test_malformed_memcache_value_falls_back_to_sql(fb: FacebookInit) -> Re
     let ctx = CoreContext::test_mock(fb);
     let mapping = mapping_with_mock_caches()?;
     mapping
-        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &[1; 32], SHARD)
+        .store_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, &[1; 32])
         .await?;
     let request = CacheRequest {
         ctx: &ctx,
@@ -349,7 +342,7 @@ async fn test_malformed_memcache_value_falls_back_to_sql(fb: FacebookInit) -> Re
 
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         Some(vec![1; 32]),
     );
@@ -361,7 +354,7 @@ async fn test_malformed_memcache_value_falls_back_to_sql(fb: FacebookInit) -> Re
     .await?;
     assert_eq!(
         mapping
-            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION, SHARD)
+            .fetch_mapping(&ctx, REPO, ONES_CSID, TYPE, VERSION)
             .await?,
         Some(vec![1; 32]),
     );
@@ -374,11 +367,11 @@ async fn test_evict_shared_cache(fb: FacebookInit) -> Result<()> {
     let mapping = mapping_with_mock_caches()?;
     for cs_id in [ONES_CSID, TWOS_CSID] {
         mapping
-            .store_mapping(&ctx, REPO, cs_id, TYPE, VERSION, &[1; 32], SHARD)
+            .store_mapping(&ctx, REPO, cs_id, TYPE, VERSION, &[1; 32])
             .await?;
     }
     mapping
-        .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION, SHARD)
+        .fetch_mapping_batch(&ctx, REPO, vec![ONES_CSID, TWOS_CSID], TYPE, VERSION)
         .await?;
     let request = CacheRequest {
         ctx: &ctx,

@@ -727,28 +727,6 @@ impl Convert for RawDerivedDataTypesConfig {
             .map(|raw| raw.convert())
             .transpose()?;
 
-        let xdb_mapping_shard_ids: HashMap<DerivableType, usize> = self
-            .xdb_mapping_shard_ids
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(k, v)| match DerivableType::from_name(&k) {
-                Ok(dt) => Some((dt, v)),
-                // A config can name a derived data type that this (older) binary
-                // doesn't know yet while a new type is rolling out. Drop the
-                // entry instead of failing to load the whole config: the shard
-                // id is only ever read when that type is actually derived, and
-                // this binary can't derive a type it doesn't know about.
-                Err(_) => {
-                    tracing::error!(
-                        "Ignoring xdb_mapping_shard_ids entry for unknown derived data type {:?}",
-                        k
-                    );
-                    None
-                }
-            })
-            .map(|(dt, v)| Ok((dt, v.try_into()?)))
-            .collect::<Result<_>>()?;
-
         Ok(DerivedDataTypesConfig {
             types,
             ephemeral_bubbles_disabled_types,
@@ -764,7 +742,6 @@ impl Convert for RawDerivedDataTypesConfig {
             git_delta_manifest_v3_config,
             derivation_batch_sizes,
             inferred_copy_from_config,
-            xdb_mapping_shard_ids,
         })
     }
 }
@@ -2294,30 +2271,6 @@ mod tests {
             "with the migration knob on, a spec with both forms derives and reads as its `types` alone"
         );
         Ok(())
-    }
-
-    #[mononoke::test]
-    fn test_parse_xdb_mapping_shard_ids_drops_unknown_types() {
-        // Given a shard-id config that names one type this binary knows and one
-        // it does not (e.g. a type still rolling out to all binaries).
-        let raw = RawDerivedDataTypesConfig {
-            xdb_mapping_shard_ids: Some(std::collections::BTreeMap::from([
-                ("blame_v3".to_string(), 0),
-                ("totally_unknown_derived_data_type".to_string(), 7),
-            ])),
-            ..Default::default()
-        };
-
-        // When converting the raw config into Mononoke's typed config.
-        let config: DerivedDataTypesConfig = raw.convert().unwrap();
-
-        // Then the unknown type is dropped rather than failing the whole config
-        // load, while the known type is preserved.
-        assert_eq!(config.xdb_mapping_shard_ids.len(), 1);
-        assert_eq!(
-            config.xdb_mapping_shard_ids.get(&DerivableType::BlameV3),
-            Some(&0usize),
-        );
     }
 
     #[mononoke::test]

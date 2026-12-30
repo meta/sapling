@@ -22,7 +22,6 @@ use metaconfig_types::DEFAULT_GIT_DELTA_MANIFEST_V2_CONFIG as GIT_DELTA_MANIFEST
 use metaconfig_types::DEFAULT_GIT_DELTA_MANIFEST_V3_CONFIG as GIT_DELTA_MANIFEST_V3;
 use metaconfig_types::DERIVED_DATA_AVAILABLE_CONFIG;
 use metaconfig_types::DERIVED_DATA_DEFAULT_CONFIG;
-use metaconfig_types::DerivedDataConfig;
 use metaconfig_types::DerivedDataTypesConfig;
 use metaconfig_types::GitDeltaManifestV2Config;
 use metaconfig_types::GitDeltaManifestV3Config;
@@ -261,28 +260,6 @@ pub(crate) fn convert_derived_data_states(
             .filter(|derivable_type| !states.contains_key(derivable_type))
             .collect(),
     })
-}
-
-/// The XDB shard of each type whose mapping is in XDB, in the configs written
-/// as `types`: the shards the configs written by name use.
-const TYPES_FORM_XDB_SHARDS: [(DerivableType, usize); 3] = [
-    (DerivableType::HistoryManifests, 0),
-    (DerivableType::BlameV3, 1),
-    (DerivableType::FastlogV2, 2),
-];
-
-/// Sets the XDB shard of each XDB-mapped type in the configs `types` gives,
-/// for storage whose derived-data mapping has `shards` shards.
-pub(crate) fn set_types_form_xdb_shards(config: &mut DerivedDataConfig, shards: usize) {
-    for name in [DERIVED_DATA_DEFAULT_CONFIG, DERIVED_DATA_AVAILABLE_CONFIG] {
-        if let Some(types_config) = config.available_configs.get_mut(name) {
-            for (derivable_type, shard) in TYPES_FORM_XDB_SHARDS {
-                types_config
-                    .xdb_mapping_shard_ids
-                    .insert(derivable_type, shard % shards);
-            }
-        }
-    }
 }
 
 /// A regeneration that isn't OFF.
@@ -884,47 +861,6 @@ mod tests {
         assert!(
             message.contains("unodes r2 sets blame_config, which only blame and blame_v3 may set"),
             "{message}"
-        );
-    }
-
-    #[mononoke::test]
-    fn test_types_form_xdb_shards() {
-        let mut config = DerivedDataConfig {
-            available_configs: [
-                (
-                    DERIVED_DATA_DEFAULT_CONFIG,
-                    DerivedDataTypesConfig::default(),
-                ),
-                ("named", DerivedDataTypesConfig::default()),
-            ]
-            .into_iter()
-            .map(|(name, config)| (name.to_owned(), config))
-            .collect(),
-            ..Default::default()
-        };
-        set_types_form_xdb_shards(&mut config, 15);
-        assert_eq!(
-            config.available_configs[DERIVED_DATA_DEFAULT_CONFIG].xdb_mapping_shard_ids,
-            [
-                (DerivableType::HistoryManifests, 0),
-                (DerivableType::BlameV3, 1),
-                (DerivableType::FastlogV2, 2),
-            ]
-            .into()
-        );
-        assert!(
-            config.available_configs["named"]
-                .xdb_mapping_shard_ids
-                .is_empty(),
-            "a config written by name sets its own shards"
-        );
-        set_types_form_xdb_shards(&mut config, 1);
-        assert!(
-            config.available_configs[DERIVED_DATA_DEFAULT_CONFIG]
-                .xdb_mapping_shard_ids
-                .values()
-                .all(|shard| *shard == 0),
-            "an unsharded mapping has only shard 0"
         );
     }
 

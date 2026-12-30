@@ -429,20 +429,6 @@ impl DerivationContext {
         Ok(self.regeneration(variant)?.xdb_version())
     }
 
-    /// The XDB shard ID for a given derived data type.
-    pub fn xdb_shard_id(&self, variant: DerivableType) -> Result<usize> {
-        self.config
-            .xdb_mapping_shard_ids
-            .get(&variant)
-            .copied()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "xdb_mapping_shard_ids not configured for {}",
-                    variant.name()
-                )
-            })
-    }
-
     /// The config that should be used for derivation.
     pub fn config(&self) -> &DerivedDataTypesConfig {
         &self.config

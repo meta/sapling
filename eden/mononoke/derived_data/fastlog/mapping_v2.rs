@@ -88,7 +88,6 @@ impl BonsaiDerivable for RootFastlogV2 {
                 Self::VARIANT,
                 version,
                 &value,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await
     }
@@ -126,7 +125,6 @@ impl BonsaiDerivable for RootFastlogV2 {
                 entries,
                 Self::VARIANT,
                 version,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
         Ok(())
@@ -146,7 +144,6 @@ impl BonsaiDerivable for RootFastlogV2 {
                 changeset_id,
                 Self::VARIANT,
                 version,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
         match value {

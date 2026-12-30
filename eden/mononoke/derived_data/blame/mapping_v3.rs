@@ -103,7 +103,6 @@ impl BonsaiDerivable for RootBlameV3 {
                 Self::VARIANT,
                 version,
                 &value,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await
     }
@@ -141,7 +140,6 @@ impl BonsaiDerivable for RootBlameV3 {
                 entries,
                 Self::VARIANT,
                 version,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
         Ok(())
@@ -161,7 +159,6 @@ impl BonsaiDerivable for RootBlameV3 {
                 changeset_id,
                 Self::VARIANT,
                 version,
-                derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
         match value {
