@@ -566,6 +566,7 @@ impl DerivedDataManager {
                 config_name: self.config_name(),
                 derivation_type: DerivationType::derive_underived(DeriveUnderived {}),
                 priority,
+                regeneration: None,
             };
             let mut derived_data_scuba = self.derived_data_scuba::<Derivable>(ctx);
             derived_data_scuba.add_changeset_id(csid);

@@ -58,6 +58,9 @@ struct DeriveRequest {
   5: DerivationType derivation_type;
   6: optional i64 bubble_id;
   7: derivation_queue.DerivationPriority priority;
+  // With `config_name` "_": the regeneration of `derived_data_type` to derive.
+  // A service that predates it refuses "_" as an unknown config.
+  8: optional i32 regeneration;
 }
 
 @rust.Exhaustive
