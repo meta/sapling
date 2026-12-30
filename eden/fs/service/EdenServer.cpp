@@ -46,6 +46,7 @@
 #ifdef __linux__
 #include <folly/container/F14Map.h>
 #include <sys/sysmacros.h>
+#include "eden/common/utils/FSDetect.h"
 #include "eden/common/utils/SpawnedProcess.h"
 #include "eden/fs/service/CgroupFileCacheReclaimer.h"
 #include "eden/fs/utils/MountInfoTable.h"
@@ -877,24 +878,6 @@ std::string getCounterNameForFuseRequests(
       RequestMetricsScope::stringOfRequestMetric(metric));
 }
 #endif
-
-#ifdef __linux__
-// **not safe to call this function from a fuse thread**
-// this gets the kernels view of the number of pending requests, to do this, it
-// stats the fuse mount root in the filesystem which could call into the FUSE
-// daemon which could cause a deadlock.
-size_t getNumberPendingFuseRequests(const EdenMount* mount) {
-  auto mount_path = mount->getPath().c_str();
-  struct stat file_metadata{};
-
-  folly::checkUnixError(
-      lstat(mount_path, &file_metadata),
-      "unable to get FUSE device number for mount ",
-      basename(mount->getPath().view()));
-
-  return readFuseConnectionWaiting(file_metadata.st_dev).value_or(0);
-}
-#endif // __linux__
 
 std::shared_ptr<folly::Executor> makePrefetchFilesV2Threads(
     bool usePrefetchExecutor,
@@ -2966,17 +2949,28 @@ void EdenServer::registerStats(std::shared_ptr<EdenMount> edenMount) {
 #endif
 #ifdef __linux__
   if (edenMount->getFuseChannel()) {
+    // If statx missed the device, the health check may never fill it in
+    // because periodic probes are optional.
+    if (edenMount->getHealthCheckDevice() == 0) {
+      MountInfoOptions options;
+      options.includeMountSource = true;
+      auto info = getMountInfoForPath(edenMount->getPath().c_str(), options)
+                      .value_or(std::nullopt);
+      if (info && is_edenfs_mount(info->mountSource, info->fsType)) {
+        edenMount->setHealthCheckDevice(
+            makedev(info->devMajor, info->devMinor));
+      }
+    }
     counters->registerCallback(
         getCounterNameForFuseRequests(
             RequestMetricsScope::RequestStage::PENDING,
             RequestMetricsScope::RequestMetric::COUNT,
             edenMount.get()),
         [edenMount] {
-          try {
-            return getNumberPendingFuseRequests(edenMount.get());
-          } catch (const std::exception&) {
-            return size_t{0};
-          }
+          // Teardown waits for this callback. A stat on the mount could
+          // wait for a FUSE reader that has already stopped.
+          return readFuseConnectionWaiting(edenMount->getHealthCheckDevice())
+              .value_or(0);
         });
   }
 #endif // __linux__
@@ -3048,43 +3042,10 @@ void EdenServer::unregisterInodePopulationReportsCallback() {
       nullptr);
 }
 
-Future<Unit> EdenServer::performTakeoverStart(
-    [[maybe_unused]] std::shared_ptr<EdenMount> edenMount,
-    [[maybe_unused]] TakeoverData::MountInfo&& info) {
-#ifndef _WIN32
-  auto mountPath = std::move(info.mountPath);
-  // The daemon never performed an OS mount for FSKIT mounts, so privhelper
-  // has no state to restore for them.
-  const bool isFsKit =
-      std::holds_alternative<FSKitChannelData>(info.channelInfo);
-
-  auto future = completeTakeoverStart(edenMount, std::move(info));
-  return std::move(future).thenValue([this,
-                                      edenMount = std::move(edenMount),
-                                      mountPath = std::move(mountPath),
-                                      isFsKit](auto&&) mutable {
-    if (isFsKit) {
-      return folly::makeFuture();
-    }
-    // Daemon-managed bind mounts are vestigial, but left in the privhelper
-    // protocol in case we change our mind.
-    std::vector<std::string> bindMounts;
-    return serverState_->getPrivHelper()
-        ->takeoverStartup(mountPath.view(), bindMounts)
-        .thenValue([edenMount = std::move(edenMount)](auto&&) {
-          if (auto* channel = edenMount->getFuseChannel()) {
-            channel->maybeSetFuseReadAhead();
-          }
-        });
-  });
-#else
-  NOT_IMPLEMENTED();
-#endif
-}
-
 Future<Unit> EdenServer::completeTakeoverStart(
     [[maybe_unused]] std::shared_ptr<EdenMount> edenMount,
     [[maybe_unused]] TakeoverData::MountInfo&& info) {
+#ifndef _WIN32
   if (auto channelData = std::get_if<FuseChannelData>(&info.channelInfo)) {
     // Start up the fuse workers.
     return edenMount->takeoverFuse(std::move(*channelData));
@@ -3099,6 +3060,46 @@ Future<Unit> EdenServer::completeTakeoverStart(
         fmt::format(
             "Unsupported ChannelInfo Type: {}", info.channelInfo.index())));
   }
+#else
+  NOT_IMPLEMENTED();
+#endif
+}
+
+Future<Unit> EdenServer::finishTakeoverStart(
+    [[maybe_unused]] std::shared_ptr<EdenMount> edenMount) {
+#ifndef _WIN32
+  // FSKit views aren't mounted through the privhelper, so it has no state to
+  // restore for them.
+  if (edenMount->shouldBeOrIsFSKitChannel()) {
+    return folly::makeFuture();
+  }
+  // Daemon-managed bind mounts are vestigial, but left in the privhelper
+  // protocol in case we change our mind.
+  return folly::makeFutureWith([&] {
+           return serverState_->getPrivHelper()->takeoverStartup(
+               edenMount->getPath().view(), {});
+         })
+      .via(getServerState()->getThreadPool().get())
+      .thenValue([edenMount](auto&&) {
+        if (auto* channel = edenMount->getFuseChannel()) {
+          channel->maybeSetFuseReadAhead();
+        }
+      })
+      .thenError([edenMount](folly::exception_wrapper ew) {
+        // The channel already serves requests. Keep its mount alive until
+        // it drains, even if it stopped while the privhelper was replying.
+        auto stopped = edenMount->getFsChannelCompletionFuture();
+        if (auto* channel = edenMount->getFsChannel()) {
+          (void)channel->takeoverStop();
+        }
+        return std::move(stopped).thenTry(
+            [edenMount, ew = std::move(ew)](auto&&) mutable {
+              return folly::makeFuture<folly::Unit>(std::move(ew));
+            });
+      });
+#else
+  NOT_IMPLEMENTED();
+#endif
 }
 
 ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
@@ -3176,7 +3177,9 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
     edenMount->getOverlay()->setFsckSemaphore(fsckSemaphore_.get());
   }
 
-  registerStats(edenMount);
+  if (!optionalTakeover) {
+    registerStats(edenMount);
+  }
 
   const bool doTakeover = optionalTakeover.has_value();
 
@@ -3212,22 +3215,27 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
                   mountStopWatch,
                   optionalTakeover =
                       std::move(optionalTakeover)](folly::Unit) mutable {
-        return (optionalTakeover ? performTakeoverStart(
+        return (optionalTakeover ? completeTakeoverStart(
                                        edenMount, std::move(*optionalTakeover))
                                  : edenMount->startFsChannel(readOnly))
+            // A failed start can release the last reference to the channel.
+            // A FUSE worker cannot join itself.
+            .via(getServerState()->getThreadPool().get())
+            .thenValue([this, doTakeover, edenMount](folly::Unit) {
+              return doTakeover ? finishTakeoverStart(edenMount)
+                                : folly::makeFuture();
+            })
             .thenError([this, edenMount, quiet](folly::exception_wrapper ew) {
-              // Call mountFinished() if an error occurred during FUSE
-              // initialization.
               mountFinished(
                   edenMount.get(),
                   std::nullopt,
-                  /*fsChannelCompleted=*/false,
+                  /*fsChannelCompleted=*/
+                  edenMount->getFsChannelStop().has_value(),
                   quiet);
               return makeFuture<folly::Unit>(std::move(ew));
             })
             .thenValue([edenMount, doTakeover = doTakeover, this](
                            folly::Unit) mutable {
-              registerStats(edenMount);
               // The checkout root is this mount's root now, so the health
               // check can confirm it with statx from its first probe.
               if (auto device =
@@ -3235,27 +3243,26 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
                 edenMount->setHealthCheckDevice(*device);
               }
 
-              // Now that we've started the workers, arrange to call
-              // mountFinished once the pool is torn down.
-              auto finishFuture =
-                  edenMount->getFsChannelCompletionFuture().thenTry(
-                      [this, edenMount](
-                          folly::Try<TakeoverData::MountInfo>&& takeover) {
-                        std::optional<TakeoverData::MountInfo> optTakeover;
-                        if (takeover.hasValue()) {
-                          optTakeover = std::move(takeover.value());
-                        }
-                        unregisterStats(edenMount.get());
-                        mountFinished(
-                            edenMount.get(),
-                            std::move(optTakeover),
-                            /*fsChannelCompleted=*/true);
-                      });
+              // The completion promise retains a stop that races the
+              // privhelper reply. Install the counters before observing it.
+              registerStats(edenMount);
+              edenMount->getFsChannelCompletionFuture().thenTry(
+                  [this,
+                   edenMount](folly::Try<TakeoverData::MountInfo>&& takeover) {
+                    std::optional<TakeoverData::MountInfo> optTakeover;
+                    if (takeover.hasValue()) {
+                      optTakeover = std::move(takeover.value());
+                    }
+                    unregisterStats(edenMount.get());
+                    mountFinished(
+                        edenMount.get(),
+                        std::move(optTakeover),
+                        /*fsChannelCompleted=*/true);
+                  });
 
               if (doTakeover) {
                 // The bind mounts are already mounted in the takeover case
-                return makeFuture<std::shared_ptr<EdenMount>>(
-                    std::move(edenMount));
+                return folly::makeFuture(std::move(edenMount));
               } else {
                 // Perform all of the bind mounts associated with the
                 // client.  We don't need to do this for the takeover
@@ -3399,20 +3406,6 @@ void EdenServer::mountFinished(
     bool fsChannelCompleted,
     bool quiet) {
   const auto& mountPath = edenMount->getPath();
-  const auto stop = edenMount->getFsChannelStop();
-  const std::string stopReason = stop ? std::string{stop->reason.name}
-                                      : std::string{kMountFailedStopReason};
-  const auto stoppedMessage =
-      fmt::format("mount point \"{}\" stopped ({})", mountPath, stopReason);
-  if (quiet) {
-    XLOG(DBG4, stoppedMessage);
-  } else {
-    XLOG(INFO, stoppedMessage);
-  }
-  recordCheckoutStop(
-      mountPath,
-      stopReason,
-      stop ? std::make_optional(stop->time) : std::nullopt);
 
   // Although it's uncommon for a GC to be running during unmount, we should
   // confirm any running GC exited before proceeding. Typically, GC stops on
@@ -3441,12 +3434,31 @@ void EdenServer::mountFinished(
     // thus leading to a nullptr dereference.
     shutdownFuture = edenMount->shutdown(doTakeover);
   }
-  // `takeover` is set for every channel that stopped cleanly; the takeover
-  // promise says whether this is a takeover.
+
+  // A failed takeoverStartup() drains the channel with takeoverStop() too.
+  // Only an outgoing handoff has a takeover promise.
+  auto stop = edenMount->getFsChannelStop();
+  if (!doTakeover && stop && stop->reason.name == "takeover") {
+    stop.reset();
+  }
+  const std::string stopReason = stop ? std::string{stop->reason.name}
+                                      : std::string{kMountFailedStopReason};
+  const auto stoppedMessage =
+      fmt::format("mount point \"{}\" stopped ({})", mountPath, stopReason);
+  if (quiet) {
+    XLOG(DBG4, stoppedMessage);
+  } else {
+    XLOG(INFO, stoppedMessage);
+  }
+  recordCheckoutStop(
+      mountPath,
+      stopReason,
+      stop ? std::make_optional(stop->time) : std::nullopt);
+
   const bool recoverAfterStop =
-      fsChannelCompleted &&
+      fsChannelCompleted && stop &&
       shouldRecoverAfterChannelStop(
-          *edenMount, stop && stop->reason.unexpected, doTakeover);
+          *edenMount, stop->reason.unexpected, doTakeover);
 
   serverState_->getFaultInjector()
       .checkAsync("mountShutdown", mountPath.view())

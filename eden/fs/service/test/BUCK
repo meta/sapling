@@ -313,6 +313,7 @@ cpp_unittest(
         "//eden/fs/testharness:test_mount",
         "//eden/fs/testharness:test_server",
         "//eden/fs/testharness:test_server_state",
+        "//fb303:service_data",
         "//thrift/lib/cpp/transport:transport-core",
         "//thrift/lib/cpp2/async:header_client_channel",
     ],

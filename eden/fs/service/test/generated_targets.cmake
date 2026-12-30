@@ -265,5 +265,6 @@ eden_add_test(eden_fs_service_test_eden_server_test
     eden_fs_testharness_test_server_state
     eden_service_thrift_cpp
     edencommon::edencommon_utils
+    fb303::fb303
     sigbus_memops
 )

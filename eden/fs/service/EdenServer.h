@@ -774,14 +774,14 @@ class EdenServer : private TakeoverHandler {
   [[nodiscard]] folly::SemiFuture<folly::Unit> performNormalShutdown();
   void shutdownPrivhelper();
 
-  // Performs a takeover initialization for the provided mount, loading the
-  // state from the old incarnation and starting up the thread pool.
-  [[nodiscard]] folly::Future<folly::Unit> performTakeoverStart(
-      std::shared_ptr<EdenMount> edenMount,
-      TakeoverData::MountInfo&& takeover);
+  // Starts the channel for a mount being taken over from an older daemon.
   [[nodiscard]] folly::Future<folly::Unit> completeTakeoverStart(
       std::shared_ptr<EdenMount> edenMount,
       TakeoverData::MountInfo&& takeover);
+  // Restores privhelper state for a takeover mount whose channel is already
+  // running. Stops and drains the channel on error.
+  [[nodiscard]] folly::Future<folly::Unit> finishTakeoverStart(
+      std::shared_ptr<EdenMount> edenMount);
 
   // Add the mount point to mountPoints_.
   // This also makes sure we don't have this path mounted already.

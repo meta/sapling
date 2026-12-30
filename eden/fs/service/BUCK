@@ -426,6 +426,7 @@ cpp_library(
         "//eden/common/utils:enum",
         "//eden/common/utils:fault_injector",
         "//eden/common/utils:file_utils",
+        "//eden/common/utils:fsdetect",
         "//eden/common/utils:process",
         "//eden/common/utils:process_info_cache",
         "//eden/common/utils:string",

@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <fb303/ServiceData.h>
 #include <folly/CancellationToken.h>
 #include <folly/ExceptionWrapper.h>
 #include <folly/Executor.h>
@@ -52,6 +53,7 @@
 #include "eden/fs/service/gen-cpp2/EdenServiceAsyncClient.h"
 #include "eden/fs/store/BackingStore.h"
 #include "eden/fs/takeover/TakeoverClient.h"
+#include "eden/fs/takeover/TakeoverData.h"
 #include "eden/fs/testharness/FakeBackingStore.h"
 #ifdef __linux__
 #include "eden/fs/store/ObjectFetchContext.h"
@@ -1113,6 +1115,41 @@ class EdenServerMountTest : public ::testing::Test {
     return *testServer_;
   }
 
+  folly::Future<std::shared_ptr<EdenMount>> startTakeover(
+      std::unique_ptr<CheckoutConfig> config,
+      FakeFuse& device) {
+    fuse_init_out connInfo = {};
+    connInfo.major = FUSE_KERNEL_VERSION;
+    connInfo.minor = FUSE_KERNEL_MINOR_VERSION;
+    connInfo.max_write = 256 * 4096;
+    TakeoverData::MountInfo takeover{
+        config->getMountPath(),
+        config->getClientDirectory(),
+        FuseChannelData{device.start(), connInfo},
+        SerializedInodeMap{}};
+
+    auto& server = testServer_->getServer();
+    return server
+        .mount(
+            std::move(config),
+            /*readOnly=*/false,
+            [](auto) {},
+            std::move(takeover))
+        .semi()
+        .via(server.getServerState()->getThreadPool().get());
+  }
+
+  // Compare the registrations themselves. A different checkout can
+  // register a counter under the same name.
+  static auto mountCounters() {
+    auto counters = fb303::ServiceData::getRef().getDynamicCounters();
+    return std::vector{
+        counters->getCallback("inodemap.mount.loaded"),
+        counters->getCallback("journal.mount.count"),
+        counters->getCallback("fuse.mount.live_requests.count"),
+        counters->getCallback("fuse.mount.pending_requests.count")};
+  }
+
   // The checkout's config, read from its client directory; the first call
   // creates the client directory and the mount point.
   std::unique_ptr<CheckoutConfig> checkoutConfig() {
@@ -1258,6 +1295,67 @@ TEST_F(EdenServerMountTest, StopWhileAMountIsShuttingDown) {
   // fulfills, so the stop waits for the shutdown and exits cleanly.
   EXPECT_TRUE(server.performCleanup());
   EXPECT_NO_THROW(std::move(unmountFuture).get(1s));
+}
+
+// During takeover, the FUSE channel starts serving before privhelper's
+// takeoverStartup() runs. If takeoverStartup() fails, the channel must stop
+// and complete before mountFinished() tears down and releases the mount.
+TEST_F(
+    EdenServerMountTest,
+    FailedTakeoverStartupStopsChannelAndReleasesTheMount) {
+  auto& server = testServer().getServer();
+  auto& faultInjector = server.getServerState()->getFaultInjector();
+  faultInjector.injectBlock("mountShutdown", ".*");
+
+  auto mountFuture = startTakeover(checkoutConfig(), *fuse_);
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return faultInjector.waitUntilBlocked("mountShutdown", 0ms);
+  }));
+  std::weak_ptr<EdenMount> weakMount;
+  {
+    auto mounts = server.getAllMountPoints();
+    ASSERT_EQ(1, mounts.size());
+    weakMount = mounts[0];
+    EXPECT_TRUE(mounts[0]->getFsChannelStop().has_value());
+    EXPECT_EQ("mount_failed", server.getCheckoutStopReason(mountPath()));
+  }
+  faultInjector.removeFault("mountShutdown", ".*");
+  faultInjector.unblock("mountShutdown", ".*");
+
+  EXPECT_THROW_RE(
+      std::move(mountFuture).get(10s),
+      std::runtime_error,
+      "takeoverStartup\\(\\) not implemented");
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return server.getAllMountPoints().empty() && weakMount.expired();
+  }));
+}
+
+TEST_F(EdenServerMountTest, FailedTakeoverPreservesOtherMountsCounters) {
+  auto& server = testServer().getServer();
+  auto running = mountCheckout();
+  auto registered = mountCounters();
+  for (const auto& counter : registered) {
+    ASSERT_NE(nullptr, counter);
+  }
+
+  auto config = createCheckoutConfig(testServer().getTmpDir() + "other"_pc);
+  config->setCheckedOutCommit(running->getWorkingCopyParent());
+  FakeFuse other;
+  auto failed = startTakeover(std::move(config), other);
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return failed.isReady() && server.getAllMountPoints().size() == 1;
+  }));
+  EXPECT_THROW_RE(
+      std::move(failed).get(),
+      std::runtime_error,
+      "takeoverStartup\\(\\) not implemented");
+  EXPECT_EQ(MountState::RUNNING, running->getState());
+  EXPECT_EQ(registered, mountCounters());
+
+  server.unmount(mountPath(), UnmountOptions{})
+      .via(server.getMainEventBase())
+      .getVia(server.getMainEventBase());
 }
 
 // Unmount recovery remounts a checkout that config.json lists and

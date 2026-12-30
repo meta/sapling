@@ -1215,13 +1215,13 @@ Future<FuseChannel::StopFuture> FuseChannel::initialize() {
 }
 
 void FuseChannel::maybeSetFuseReadAhead() {
-  if (fuseBdiReadAheadKb_.has_value()) {
+  if (fuseBdiReadAheadKb_ && !isStopRequested()) {
     privHelper_->setFuseReadAhead(mountPath_.view(), *fuseBdiReadAheadKb_)
-        .thenError([this](folly::exception_wrapper&& ew) {
+        .thenError([mountPath = mountPath_](folly::exception_wrapper&& ew) {
           XLOGF(
               WARN,
               "Failed to set FUSE read-ahead for {}: {}",
-              mountPath_,
+              mountPath,
               ew.what());
         });
   }
