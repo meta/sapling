@@ -5782,7 +5782,7 @@ void EdenServiceHandler::debugStartRecordingActivity(
     ActivityRecorderResult& result,
     std::unique_ptr<std::string> mountPoint,
     std::unique_ptr<std::string> outputDir) {
-  AbsolutePathPiece path;
+  AbsolutePath path;
   try {
     path = absolutePathFromThrift(*outputDir);
   } catch (const std::exception&) {
