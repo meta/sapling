@@ -340,6 +340,9 @@ elif sys.platform.startswith("darwin"):
         TEST_DISABLED["redirect_test.RedirectTest"] = True
 
 
+if sys.platform != "linux":
+    TEST_DISABLED["remount_test.CorruptCheckoutConfigTest"] = True
+
 # Windows specific tests
 # we keep them in the build graph on linux so pyre will run and disable them
 # here

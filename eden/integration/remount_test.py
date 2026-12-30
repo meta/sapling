@@ -9,7 +9,6 @@
 import json
 import os
 import pathlib
-import sys
 
 from eden.fs.service.eden.thrift_types import EdenError, MountArgument, MountState
 
@@ -212,8 +211,6 @@ class CorruptCheckoutConfigTest(testcase.EdenRepoTest):
         self.assertEqual("hola\n", self.read_file("hello"))
 
     async def test_mount_config_toml_without_repository_section(self) -> None:
-        if sys.platform != "linux":
-            self.skipTest("Linux daemon reliability regression")
         self.addCleanup(self.eden.shutdown, retry=True)
         mount2, client_dir = self._prepare_unmounted_checkout()
         config_toml = client_dir / "config.toml"
@@ -229,8 +226,6 @@ class CorruptCheckoutConfigTest(testcase.EdenRepoTest):
     async def test_mount_config_toml_without_repository_section_control(
         self,
     ) -> None:
-        if sys.platform != "linux":
-            self.skipTest("Linux daemon reliability regression")
         self.addCleanup(self.eden.shutdown, retry=True)
         mount2, client_dir = self._prepare_unmounted_checkout()
         config_toml = client_dir / "config.toml"
@@ -242,8 +237,6 @@ class CorruptCheckoutConfigTest(testcase.EdenRepoTest):
             await self._assert_daemon_healthy(client, pid)
 
     def test_start_with_config_toml_without_repository_section(self) -> None:
-        if sys.platform != "linux":
-            self.skipTest("Linux daemon reliability regression")
         mount2 = os.path.join(self.mounts_dir, "mount2")
         self.eden.clone(self.repo.path, mount2)
         config_toml = (

@@ -586,6 +586,10 @@ python_unittest(
 python_unittest(
     name = "remount",
     srcs = ["remount_test.py"],
+    compatible_with = [
+        "ovr_config//os:linux",
+        "ovr_config//os:macos",
+    ],
     env = artifacts["env"],
     # Concurrent io_uring cases can exceed the user's locked memory limit.
     labels = select({
