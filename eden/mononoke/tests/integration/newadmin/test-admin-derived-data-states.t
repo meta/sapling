@@ -80,7 +80,7 @@ on stops the config loading too:
   > regenerations.r1.derived_from.unodes = "r2"
   > EOF
   $ mononoke_admin derived-data -R repo exists -T unodes -i $C 2>&1 | grep -o "fastlog.*unodes r2.*" | sort -u
-  fastlog r1 is derived from unodes r2, but r1 is the one on
+  fastlog is DERIVED, so its dependency unodes r2 must be SHADOW, DERIVED or ENABLED, not OFF
 
 A spec migrating to regenerations sets both forms. Its named enabled config is
 still the one new commits are derived with, and `_default` and `_available` are

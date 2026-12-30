@@ -1914,6 +1914,7 @@ mod test {
                     types_form_reads: None,
                     pipeline_config: None,
                     shadow_pipeline_config: None,
+                    regeneration_config: None,
                 },
                 enforce_lfs_acl_check: false,
                 repo_client_use_warm_bookmarks_cache: true,

@@ -804,6 +804,7 @@ impl Convert for RawDerivedDataConfig {
             extra_types_available_for_read,
             wbc_excluded_types,
             unknown_states,
+            regeneration_config,
         } = match generated {
             Some(generated) if !named_configs => {
                 ensure!(
@@ -836,6 +837,7 @@ impl Convert for RawDerivedDataConfig {
                         .map(|s| DerivableType::from_name(&s))
                         .collect::<Result<_>>()?,
                     unknown_states: HashSet::new(),
+                    regeneration_config: None,
                 };
                 if let Some(name) = std::iter::once(&named.enabled_config_name)
                     .chain(named.available_configs.keys())
@@ -845,12 +847,13 @@ impl Convert for RawDerivedDataConfig {
                         "derived-data config name {name:?} is reserved: names starting with _ are Mononoke's own"
                     );
                 }
-                // While a spec migrates to `types`, the configs they generate are
-                // served beside the named ones, and the named enabled config stays
-                // the repo's.
+                // While a spec migrates to `types`, the configs and regenerations
+                // they generate are served beside the named configs, and the named
+                // enabled config stays the repo's.
                 if let Some(generated) = generated {
                     named.available_configs.extend(generated.available_configs);
                     named.unknown_states = generated.unknown_states;
+                    named.regeneration_config = generated.regeneration_config;
                 }
                 named
             }
@@ -900,6 +903,7 @@ impl Convert for RawDerivedDataConfig {
             types_form_reads,
             pipeline_config,
             shadow_pipeline_config,
+            regeneration_config,
         })
     }
 }

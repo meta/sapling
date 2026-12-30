@@ -37,6 +37,7 @@ use derive_more::Into;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::NonRootMPath;
 use mononoke_types::PrefixTrie;
 use mononoke_types::RepositoryId;
@@ -581,6 +582,177 @@ pub struct DerivedDataConfig {
 
     /// Pipeline layout for independent shadow derivation and verification.
     pub shadow_pipeline_config: Option<DerivationPipelineConfig>,
+
+    /// The regenerations of config written as states; config written as named
+    /// configs has none. See `regenerations`.
+    pub regeneration_config: Option<RegenerationConfig>,
+}
+
+/// The regenerations that config written as states sets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegenerationConfig {
+    /// Each regeneration's state.
+    pub states: BTreeMap<DerivedDataRegeneration, DerivedDataState>,
+
+    /// The regenerations of their dependencies that regenerations are derived
+    /// from, where their config names them.
+    pub inputs: RegenerationInputs,
+
+    /// Each regeneration's settings.
+    pub settings: BTreeMap<DerivedDataRegeneration, RegenerationSettings>,
+}
+
+/// The regeneration of each dependency that a regeneration's config names in
+/// its `derived_from`, by regeneration. Fixed once the regeneration has data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegenerationInputs(BTreeMap<DerivedDataRegeneration, BTreeMap<DerivableType, u32>>);
+
+impl RegenerationInputs {
+    /// Records the regeneration of each dependency `regeneration` is derived
+    /// from, where its config names one.
+    pub fn insert(
+        &mut self,
+        regeneration: DerivedDataRegeneration,
+        inputs: BTreeMap<DerivableType, u32>,
+    ) {
+        if !inputs.is_empty() {
+            self.0.insert(regeneration, inputs);
+        }
+    }
+
+    /// The regenerations `regeneration` is derived from: each dependency of its
+    /// type, at the regeneration its config names, or else regeneration 1.
+    pub fn dependencies(
+        &self,
+        regeneration: DerivedDataRegeneration,
+    ) -> Result<Vec<DerivedDataRegeneration>> {
+        let inputs = self.0.get(&regeneration);
+        regeneration
+            .derivable_type()
+            .dependencies()
+            .iter()
+            .map(|dependency| {
+                let number = inputs
+                    .and_then(|inputs| inputs.get(dependency))
+                    .copied()
+                    .unwrap_or(1);
+                DerivedDataRegeneration::try_new(*dependency, number)
+            })
+            .collect()
+    }
+}
+
+/// Who derives a derived data regeneration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DerivedDataDerivation {
+    /// Nobody.
+    None,
+    /// The derived data service, on request.
+    OnRequest,
+    /// Also the tailer, for new commits.
+    NewCommits,
+}
+
+/// Who reads a derived data regeneration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DerivedDataReads {
+    /// Nobody.
+    None,
+    /// Readers that use it only where it exists.
+    WherePresent,
+    /// Every reader: its family reads its newest ENABLED regeneration, else its
+    /// newest FROZEN one.
+    Served,
+}
+
+/// A derived data regeneration's state other than OFF: a name for each valid pair
+/// of derivation and reads. Code asks only about the pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DerivedDataState {
+    /// Derived on request, such as a backfill, but never read.
+    Backfill,
+    /// Also derived for new commits, but still never read.
+    Shadow,
+    /// Read where it exists, but never derived.
+    Readable,
+    /// Read where it exists, and derived on request.
+    Available,
+    /// Derived for new commits and on request; read where it exists, but its
+    /// family's readers don't choose it.
+    Derived,
+    /// Read by every reader but never derived here.
+    Frozen,
+    /// Fully on: served.
+    Enabled,
+}
+
+impl DerivedDataState {
+    /// Every state, in config order.
+    pub const ALL: [Self; 7] = [
+        Self::Backfill,
+        Self::Shadow,
+        Self::Readable,
+        Self::Available,
+        Self::Derived,
+        Self::Frozen,
+        Self::Enabled,
+    ];
+
+    /// Who derives a regeneration in this state.
+    pub fn derivation(self) -> DerivedDataDerivation {
+        match self {
+            Self::Readable | Self::Frozen => DerivedDataDerivation::None,
+            Self::Backfill | Self::Available => DerivedDataDerivation::OnRequest,
+            Self::Shadow | Self::Derived | Self::Enabled => DerivedDataDerivation::NewCommits,
+        }
+    }
+
+    /// Who reads a regeneration in this state.
+    pub fn reads(self) -> DerivedDataReads {
+        match self {
+            Self::Backfill | Self::Shadow => DerivedDataReads::None,
+            Self::Readable | Self::Available | Self::Derived => DerivedDataReads::WherePresent,
+            Self::Frozen | Self::Enabled => DerivedDataReads::Served,
+        }
+    }
+
+    /// Whether the derived data service derives the regeneration.
+    pub fn derived_on_request(self) -> bool {
+        self.derivation() >= DerivedDataDerivation::OnRequest
+    }
+
+    /// Whether the config new commits are derived with has the regeneration's type:
+    /// every reader reads it (FROZEN and ENABLED). Readers use a DERIVED
+    /// regeneration only where it exists.
+    pub fn in_enabled_config(self) -> bool {
+        self.reads() == DerivedDataReads::Served
+    }
+
+    /// Whether a regeneration in this state may derive from one in `dependency`
+    /// (`None` for OFF): one derived at least as much, and in the enabled
+    /// config if this is. One never derived may have any dependencies.
+    pub fn may_derive_from(self, dependency: Option<Self>) -> bool {
+        let (derivation, in_enabled_config) = dependency
+            .map_or((DerivedDataDerivation::None, false), |dependency| {
+                (dependency.derivation(), dependency.in_enabled_config())
+            });
+        self.derivation() == DerivedDataDerivation::None
+            || (derivation >= self.derivation() && (!self.in_enabled_config() || in_enabled_config))
+    }
+}
+
+impl fmt::Display for DerivedDataState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Backfill => "BACKFILL",
+            Self::Shadow => "SHADOW",
+            Self::Readable => "READABLE",
+            Self::Available => "AVAILABLE",
+            Self::Derived => "DERIVED",
+            Self::Frozen => "FROZEN",
+            Self::Enabled => "ENABLED",
+        })
+    }
 }
 
 /// The read sets a spec's `types` give beside the configs they generate.
@@ -607,6 +779,15 @@ impl DerivedDataConfig {
             types_form_reads: None,
             ..self.clone()
         })
+    }
+
+    /// Every regeneration that isn't off, with its state. Config written as named
+    /// configs has none: it names a regeneration only by a mapping key prefix.
+    pub fn regenerations(&self) -> BTreeMap<DerivedDataRegeneration, DerivedDataState> {
+        self.regeneration_config
+            .as_ref()
+            .map(|config| config.states.clone())
+            .unwrap_or_default()
     }
 
     /// Returns whether the named derived data type is enabled.
@@ -970,9 +1151,33 @@ pub enum TypeSettings {
     InferredCopyFrom(InferredCopyFromConfig),
 }
 
+impl DerivedDataTypesConfig {
+    /// Derives and reads `regeneration`'s type at that regeneration: its key
+    /// prefix and number, and its settings from `settings`.
+    pub fn use_regeneration(
+        &mut self,
+        regeneration: DerivedDataRegeneration,
+        settings: &BTreeMap<DerivedDataRegeneration, RegenerationSettings>,
+    ) {
+        let derivable_type = regeneration.derivable_type();
+        if regeneration.number() == 1 {
+            self.mapping_key_prefixes.remove(&derivable_type);
+            self.regenerations.remove(&derivable_type);
+        } else {
+            self.mapping_key_prefixes
+                .insert(derivable_type, regeneration.key_prefix());
+            self.regenerations
+                .insert(derivable_type, regeneration.number());
+        }
+        if let Some(settings) = settings.get(&regeneration) {
+            settings.apply(self);
+        }
+    }
+}
+
 impl RegenerationSettings {
     /// Sets in `config` what this regeneration decides.
-    pub fn apply(&self, config: &mut DerivedDataTypesConfig) {
+    fn apply(&self, config: &mut DerivedDataTypesConfig) {
         match &self.type_settings {
             TypeSettings::None => {}
             TypeSettings::BlameV2 { filesize_limit } => {

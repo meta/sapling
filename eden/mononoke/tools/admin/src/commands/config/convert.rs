@@ -17,6 +17,7 @@ use std::fmt::Debug;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::anyhow;
 use anyhow::bail;
 use bookmarks::BookmarkKey;
 use clap::Parser;
@@ -41,6 +42,7 @@ use metaconfig_types::ShardedService;
 use metaconfig_types::default_inferred_copy_from_config;
 use mononoke_app::MononokeApp;
 use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use regex_syntax::hir::Class;
 use regex_syntax::hir::Hir;
 use regex_syntax::hir::HirKind;
@@ -851,7 +853,8 @@ fn without_named_configs(spec: &RepoSpec) -> RepoSpec {
     spec
 }
 
-/// `config` without the configs `types` generates beside named ones.
+/// `config` without the configs and regenerations `types` generates beside
+/// named configs.
 fn without_generated_configs(config: &DerivedDataConfig) -> DerivedDataConfig {
     let mut config = config.clone();
     if config.enabled_config_name != DERIVED_DATA_DEFAULT_CONFIG {
@@ -860,6 +863,7 @@ fn without_generated_configs(config: &DerivedDataConfig) -> DerivedDataConfig {
         config
             .available_configs
             .remove(DERIVED_DATA_AVAILABLE_CONFIG);
+        config.regeneration_config = None;
     }
     config
 }
@@ -1508,12 +1512,23 @@ fn set_inputs(
 /// The regeneration a named config's mapping prefixes give the type `name`.
 fn prefix_regeneration(name: &str, prefixes: &BTreeMap<String, String>) -> Result<u32> {
     let prefix = prefixes.get(name).map_or("", String::as_str);
-    Ok(match (name, prefix) {
-        (_, "") => 1,
-        ("fastlog", "r2.") => 2,
-        ("git_delta_manifests_v3", "r5.") => 5,
-        _ => bail!("{name} has mapping prefix {prefix:?}, which is no known regeneration"),
-    })
+    DerivableType::from_name(name)
+        .ok()
+        .and_then(|derivable_type| regeneration_of_prefix(derivable_type, prefix))
+        .ok_or_else(|| {
+            anyhow!("{name} has mapping prefix {prefix:?}, which is no known regeneration")
+        })
+}
+
+/// The regeneration whose keys a named config's mapping prefix gives: none
+/// for regeneration 1, then `r<N>.`.
+fn regeneration_of_prefix(derivable_type: DerivableType, prefix: &str) -> Option<u32> {
+    let regeneration = match prefix {
+        "" => 1,
+        prefix => prefix.strip_prefix('r')?.strip_suffix('.')?.parse().ok()?,
+    };
+    let candidate = DerivedDataRegeneration::try_new(derivable_type, regeneration).ok()?;
+    (candidate.key_prefix() == prefix).then_some(regeneration)
 }
 
 /// How the converted config differs from the original in what any service
@@ -1753,6 +1768,7 @@ fn derived_data_differences(before: &DerivedDataConfig, after: &DerivedDataConfi
         available_configs: HashMap::new(),
         extra_types_available_for_read: HashSet::new(),
         wbc_excluded_types: HashSet::new(),
+        regeneration_config: None,
         ..config.clone()
     };
     if rest(before) != rest(after) {
@@ -2286,6 +2302,84 @@ mod tests {
                 false,
                 vec!["spec derived data (named configs dropped)".to_owned()]
             )
+        );
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_inputs_from_prefixes() -> Result<()> {
+        let named = |types: &[&str], prefixes: &[(&str, &str)]| RawDerivedDataTypesConfig {
+            types: types.iter().map(|t| t.to_string()).collect(),
+            mapping_key_prefixes: prefixes
+                .iter()
+                .map(|(t, prefix)| (t.to_string(), prefix.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        let convert = |configs: Vec<(&str, RawDerivedDataTypesConfig)>| {
+            let mut config = RawDerivedDataConfig {
+                enabled_config_name: Some("default".to_owned()),
+                available_configs: Some(
+                    configs
+                        .into_iter()
+                        .map(|(name, config)| (name.to_owned(), config))
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            convert_derived_data(&mut config).map(|_| config.types.expect("converted"))
+        };
+
+        let types = convert(vec![
+            (
+                "default",
+                named(&["unodes", "fastlog"], &[("unodes", "r3.")]),
+            ),
+            (
+                "backfill",
+                named(&["unodes", "fastlog"], &[("unodes", "r3.")]),
+            ),
+        ])?;
+        let fastlog = &types["fastlog"]
+            .regenerations
+            .as_ref()
+            .expect("regenerations")["r1"];
+        assert_eq!(
+            fastlog.derived_from,
+            Some([("unodes".to_owned(), "r3".to_owned())].into()),
+            "fastlog r1 is derived from the unodes r3 its config gives it"
+        );
+        let unodes = &types["unodes"]
+            .regenerations
+            .as_ref()
+            .expect("regenerations")["r3"];
+        assert_eq!(unodes.derived_from, None, "unodes has no dependencies");
+
+        let error = convert(vec![
+            (
+                "default",
+                named(&["unodes", "fastlog"], &[("unodes", "r3.")]),
+            ),
+            ("backfill", named(&["fastlog"], &[("unodes", "r2.")])),
+        ])
+        .expect_err("two configs derive fastlog r1 from different unodes");
+        assert!(
+            format!("{error:#}").contains(
+                "fastlog r1 is derived from unodes r3 in one named config and r2 in another"
+            ),
+            "{error:#}"
+        );
+
+        let error = convert(vec![
+            ("default", named(&["unodes", "fastlog"], &[])),
+            ("backfill", named(&["fastlog"], &[("unodes", "r2.")])),
+        ])
+        .expect_err("r1, the default input, counts too");
+        assert!(
+            format!("{error:#}").contains(
+                "fastlog r1 is derived from unodes r1 in one named config and r2 in another"
+            ),
+            "{error:#}"
         );
         Ok(())
     }
