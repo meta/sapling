@@ -42,6 +42,7 @@ use futures::stream::TryStreamExt;
 use futures_stats::TimedFutureExt;
 use futures_stats::TimedTryFutureExt;
 use lock_ext::LockExt;
+use metaconfig_types::CONFIGLESS_DERIVED_DATA;
 use mononoke_types::ChangesetId;
 use mononoke_types::DerivableType;
 use scuba_ext::FutureStatsScubaExt;
@@ -527,6 +528,33 @@ impl DerivedDataManager {
         Ok(derived)
     }
 
+    /// The config name and regeneration a remote derivation request carries:
+    /// the regeneration (`_` and its number) for a configless manager or a
+    /// config generated from `types`; else this manager's config name.
+    fn remote_request_target(
+        &self,
+        variant: DerivableType,
+    ) -> Result<(String, Option<i32>), DerivationError> {
+        let config_name = self.config_name();
+        // Migration only: configs generated from `types` (named `_...`) know
+        // their regenerations, so their requests name one and derive the same
+        // wherever they run. A named config carries one only as a key prefix,
+        // so its requests keep naming it.
+        let configless = config_name == CONFIGLESS_DERIVED_DATA
+            || (config_name.starts_with('_')
+                && self
+                    .repo_config()
+                    .derived_data_config
+                    .regeneration_config
+                    .is_some());
+        if !configless {
+            return Ok((config_name, None));
+        }
+        let regeneration =
+            i32::try_from(self.regeneration(variant)?.number()).map_err(Error::from)?;
+        Ok((CONFIGLESS_DERIVED_DATA.to_owned(), Some(regeneration)))
+    }
+
     // Derive remotely if possible.
     //
     // Returns `None` if remote derivation is not enabled, failed or timed out, and
@@ -556,6 +584,7 @@ impl DerivedDataManager {
                 "scm/mononoke_timeouts:remote_derivation_client_retry_delay_ms",
                 None,
             ));
+            let (config_name, regeneration) = self.remote_request_target(Derivable::VARIANT)?;
             let request = DeriveRequest {
                 repo_name: self.repo_name().to_string(),
                 derived_data_type: DerivedDataType {
@@ -563,10 +592,10 @@ impl DerivedDataManager {
                 },
                 changeset_id: csid.as_ref().to_vec(),
                 bubble_id: self.bubble_id().map(|bubble_id| bubble_id.into()),
-                config_name: self.config_name(),
+                config_name,
                 derivation_type: DerivationType::derive_underived(DeriveUnderived {}),
                 priority,
-                regeneration: None,
+                regeneration,
             };
             let mut derived_data_scuba = self.derived_data_scuba::<Derivable>(ctx);
             derived_data_scuba.add_changeset_id(csid);

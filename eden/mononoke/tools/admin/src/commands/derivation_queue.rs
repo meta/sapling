@@ -28,6 +28,7 @@ use ephemeral_blobstore::RepoEphemeralStore;
 use inspect::InspectArgs;
 use metaconfig_types::CONFIGLESS_DERIVED_DATA;
 use metaconfig_types::RepoConfig;
+use metaconfig_types::RepoConfigRef;
 use mononoke_app::MononokeApp;
 use mononoke_app::args::RepoArgs;
 use mononoke_types::DerivableType;
@@ -50,7 +51,9 @@ pub struct CommandArgs {
     #[clap(flatten)]
     repo: RepoArgs,
 
-    /// Name of the config to query the derivation queue of.
+    /// Name of the config to query the derivation queue of. By default, the
+    /// queue clients use for the repo: `_` once they send requests with no
+    /// config name, else the config the repo derives with.
     #[clap(short, long)]
     config_name: Option<String>,
 
@@ -132,11 +135,29 @@ pub struct Repo {
     bookmarks: dyn Bookmarks,
 }
 
+/// The queue that clients put the repo's work in: the configless queue when
+/// the repo derives with a config generated from `types`, whose requests name
+/// regenerations; else the queue of the named config it derives with.
+fn default_scope(repo: &Repo) -> String {
+    let config_name = repo.repo_derived_data().manager().config_name();
+    // Migration only: configs generated from `types` are named `_...`.
+    let configless = config_name.starts_with('_')
+        && repo
+            .repo_config()
+            .derived_data_config
+            .regeneration_config
+            .is_some();
+    if configless {
+        CONFIGLESS_DERIVED_DATA.to_owned()
+    } else {
+        config_name
+    }
+}
+
 pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     let ctx = app.new_basic_context();
     let repo: Repo = app.open_repo(&args.repo).await?;
 
-    let derived_with = repo.repo_derived_data().manager().config_name();
     // Regenerations are queued only in the configless queue.
     let regeneration = match &args.subcommand {
         DerivationQueueSubcommand::Inspect(args) => args.regeneration.is_some(),
@@ -148,10 +169,11 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         (Some(name), true) if name != CONFIGLESS_DERIVED_DATA => {
             bail!("--regeneration is for the configless queue, not {name}")
         }
-        (Some(name), _) => name.as_str(),
-        (None, true) => CONFIGLESS_DERIVED_DATA,
-        (None, false) => derived_with.as_str(),
+        (Some(name), _) => name.clone(),
+        (None, true) => CONFIGLESS_DERIVED_DATA.to_owned(),
+        (None, false) => default_scope(&repo),
     };
+    let config_name = config_name.as_str();
 
     match args.subcommand {
         DerivationQueueSubcommand::Enqueue(args) => {
