@@ -359,7 +359,8 @@ class Overlay : public std::enable_shared_from_this<Overlay> {
   /**
    * Persist a rename using post-rename directory contents. For snapshot-backed
    * catalogs, dstContent must contain dstName; otherwise this reports a caller
-   * bug before writing either directory.
+   * bug before writing either directory. srcName must be the name the entry was
+   * stored under, not another spelling of it.
    */
   void renameChild(
       InodeNumber src,

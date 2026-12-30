@@ -350,13 +350,12 @@ TEST_F(RenameCaseVariantTest, renameWhenBothNamesUseAnotherSpelling) {
 
   using Names = std::vector<std::string>;
   EXPECT_EQ((Names{"B", "src"}), rootNames());
-  // TODO: This is wrong. The overlay loses the file.
-  EXPECT_EQ((Names{"src"}), rootOverlayNames());
+  EXPECT_EQ((Names{"B", "src"}), rootOverlayNames());
 
   root_.reset();
   mount_->remount();
   root_ = mount_->getEdenMount()->getRootInode();
-  EXPECT_EQ((Names{"src"}), rootNames());
+  EXPECT_EQ((Names{"B", "src"}), rootNames());
 }
 #endif
 

@@ -3709,6 +3709,10 @@ ImmediateFuture<Unit> TreeInode::doRename(
   // The child is used after the contents locks are released below, when an
   // unload or FORGET could otherwise destroy it. Hold a reference until then.
   auto childInode = srcEntry.getInodePtr();
+  // On a case-insensitive mount srcName may be spelled differently from the
+  // stored entry. The overlay needs the stored name to recognize a case-only
+  // rename.
+  const auto storedSrcName = copyCanonicalInodeName(srcIter);
   const bool replacesDestChild = locks.destChildExists() && !sameEntry;
   if (sameEntry) {
     auto entry = std::move(srcIter->second);
@@ -3763,7 +3767,7 @@ ImmediateFuture<Unit> TreeInode::doRename(
   getOverlay()->renameChild(
       getNodeId(),
       destParent->getNodeId(),
-      srcName,
+      storedSrcName,
       destName,
       *locks.srcContents(),
       *locks.destContents());
