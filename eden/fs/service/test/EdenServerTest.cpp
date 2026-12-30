@@ -1167,22 +1167,24 @@ class EdenServerMountTest : public ::testing::Test {
     return config;
   }
 
-  std::shared_ptr<EdenMount> mountCheckout() {
+  folly::Future<std::shared_ptr<EdenMount>> startMount() {
     auto& server = testServer_->getServer();
     auto config = prepareFuseMount();
 
     // The mount's ImmediateFuture defers its work until it is driven; run it
-    // on the server's pool so the FUSE handshake below can happen meanwhile.
-    auto mountFuture = server.mount(std::move(config), /*readOnly=*/false)
-                           .semi()
-                           .via(server.getServerState()->getThreadPool().get());
+    // on the server's pool so the FUSE handshake can happen meanwhile.
+    return server.mount(std::move(config), /*readOnly=*/false)
+        .semi()
+        .via(server.getServerState()->getThreadPool().get());
+  }
+
+  std::shared_ptr<EdenMount> mountCheckout() {
+    auto mountFuture = startMount();
     waitForFuseInit();
     return std::move(mountFuture).get(10s);
   }
 
-  void waitForFuseInit() {
-    // The mount opens the FUSE device partway through its start; answer the
-    // FUSE_INIT it then sends, as the kernel would.
+  void waitForFuseDevice() {
     auto deadline = std::chrono::steady_clock::now() + 10s;
     while (!fuse_->isStarted()) {
       if (std::chrono::steady_clock::now() > deadline) {
@@ -1190,6 +1192,12 @@ class EdenServerMountTest : public ::testing::Test {
       }
       std::this_thread::sleep_for(10ms);
     }
+  }
+
+  void waitForFuseInit() {
+    // The mount opens the FUSE device partway through its start; answer the
+    // FUSE_INIT it then sends, as the kernel would.
+    waitForFuseDevice();
     fuse_->sendInitRequest();
     fuse_->recvResponse();
   }
@@ -1201,6 +1209,8 @@ class EdenServerMountTest : public ::testing::Test {
   std::shared_ptr<FakeBackingStore> backingStore_{
       std::make_shared<FakeBackingStore>()};
   std::shared_ptr<FakeFuse> fuse_{std::make_shared<FakeFuse>()};
+
+  void checkFailedInitCounters(bool healthyFirst);
 
  private:
   static inline const RootId kCommit{"1"};
@@ -1295,6 +1305,135 @@ TEST_F(EdenServerMountTest, StopWhileAMountIsShuttingDown) {
   // fulfills, so the stop waits for the shutdown and exits cleanly.
   EXPECT_TRUE(server.performCleanup());
   EXPECT_NO_THROW(std::move(unmountFuture).get(1s));
+}
+
+// A FUSE handshake that fails completes the mount's start on the FUSE init
+// worker. The handlers in EdenServer::mount() hold the mount, and once the
+// cleanup on the main event base has taken it out of mountPoints_, they hold
+// the last reference. A FuseChannel cannot be destroyed on its own worker, so
+// those handlers must not finish there.
+TEST_F(EdenServerMountTest, FailedStartReleasesTheMountOffItsFuseWorker) {
+  auto& server = testServer().getServer();
+  auto& faultInjector = server.getServerState()->getFaultInjector();
+  faultInjector.injectBlock("mountStartFailed", ".*");
+  // The device opens before the worker starts. Closing it then could
+  // complete INIT before the error handler is attached to its future.
+  faultInjector.injectBlock("test", "attached", 1);
+  auto attached = faultInjector.checkAsync("test", "attached").semi();
+  faultInjector.injectUnblock(
+      "mountStartHandlersAttached", ".*", "test", "attached", 1);
+
+  auto mountFuture = startMount();
+  std::move(attached).get(10s);
+  waitForFuseDevice();
+  std::weak_ptr<EdenMount> weakMount;
+  {
+    auto mounts = server.getAllMountPoints();
+    ASSERT_EQ(1, mounts.size());
+    weakMount = mounts[0];
+  }
+  // The device closes before FUSE_INIT, as when the mount point is unmounted
+  // during the handshake.
+  fuse_->close();
+  // The handler waits at the fault after mountFinished(), until the cleanup
+  // that mountFinished() started has run on the main event base.
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return faultInjector.waitUntilBlocked("mountStartFailed", 0ms) &&
+        server.getAllMountPoints().empty();
+  }));
+  EXPECT_FALSE(weakMount.expired());
+  faultInjector.removeFault("mountStartFailed", ".*");
+  faultInjector.unblock("mountStartFailed", ".*");
+
+  EXPECT_THROW_RE(
+      std::move(mountFuture).get(10s),
+      std::runtime_error,
+      "unmounted before we received the INIT packet");
+  EXPECT_TRUE(weakMount.expired());
+}
+
+void EdenServerMountTest::checkFailedInitCounters(bool healthyFirst) {
+  auto& server = testServer().getServer();
+  auto running = healthyFirst ? mountCheckout() : nullptr;
+  auto registered = mountCounters();
+
+  // Both checkouts use the basename "mount" for all their counters.
+  auto config = createCheckoutConfig(testServer().getTmpDir() + "other"_pc);
+  config->setCheckedOutCommit(kCommit);
+  auto other = std::make_shared<FakeFuse>();
+  auto* helper =
+      dynamic_cast<FakePrivHelper*>(server.getServerState()->getPrivHelper());
+  helper->registerMount(config->getMountPath(), other);
+  auto failed = server.mount(std::move(config), /*readOnly=*/false)
+                    .semi()
+                    .via(server.getServerState()->getThreadPool().get());
+  ASSERT_TRUE(
+      driveMainEventBaseUntil(server, [&] { return other->isStarted(); }));
+
+  if (healthyFirst) {
+    EXPECT_EQ(registered, mountCounters());
+  } else {
+    running = mountCheckout();
+    registered = mountCounters();
+  }
+  for (const auto& counter : registered) {
+    ASSERT_NE(nullptr, counter);
+  }
+
+  other->close();
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return failed.isReady() && server.getAllMountPoints().size() == 1;
+  }));
+  EXPECT_THROW_RE(
+      std::move(failed).get(),
+      std::runtime_error,
+      "unmounted before we received the INIT packet");
+  EXPECT_EQ(MountState::RUNNING, running->getState());
+  EXPECT_EQ(registered, mountCounters());
+
+  server.unmount(mountPath(), UnmountOptions{})
+      .via(server.getMainEventBase())
+      .getVia(server.getMainEventBase());
+}
+
+TEST_F(EdenServerMountTest, FailedInitPreservesOtherMountsCounters) {
+  checkFailedInitCounters(/*healthyFirst=*/false);
+}
+
+TEST_F(EdenServerMountTest, PendingInitDoesNotReplaceRunningMountsCounters) {
+  checkFailedInitCounters(/*healthyFirst=*/true);
+}
+
+TEST_F(EdenServerMountTest, FailedInitializeReleasesTheMount) {
+  auto& server = testServer().getServer();
+  auto& faultInjector = server.getServerState()->getFaultInjector();
+  faultInjector.injectError(
+      "mount",
+      ".*",
+      folly::make_exception_wrapper<std::runtime_error>("init failed"),
+      1);
+  faultInjector.injectBlock("mountShutdown", ".*");
+
+  auto mountFuture = server.mount(checkoutConfig(), /*readOnly=*/false)
+                         .semi()
+                         .via(server.getServerState()->getThreadPool().get());
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return faultInjector.waitUntilBlocked("mountShutdown", 0ms);
+  }));
+  std::weak_ptr<EdenMount> weakMount;
+  {
+    auto mounts = server.getAllMountPoints();
+    ASSERT_EQ(1, mounts.size());
+    weakMount = mounts[0];
+  }
+  faultInjector.removeFault("mountShutdown", ".*");
+  faultInjector.unblock("mountShutdown", ".*");
+
+  EXPECT_THROW_RE(
+      std::move(mountFuture).get(10s), std::runtime_error, "init failed");
+  ASSERT_TRUE(driveMainEventBaseUntil(
+      server, [&] { return server.getAllMountPoints().empty(); }));
+  EXPECT_TRUE(weakMount.expired());
 }
 
 // During takeover, the FUSE channel starts serving before privhelper's

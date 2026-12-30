@@ -3177,10 +3177,6 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
     edenMount->getOverlay()->setFsckSemaphore(fsckSemaphore_.get());
   }
 
-  if (!optionalTakeover) {
-    registerStats(edenMount);
-  }
-
   const bool doTakeover = optionalTakeover.has_value();
 
   auto initFuture = edenMount->initialize(
@@ -3215,6 +3211,10 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
                   mountStopWatch,
                   optionalTakeover =
                       std::move(optionalTakeover)](folly::Unit) mutable {
+        SCOPE_SUCCESS {
+          serverState_->getFaultInjector().check(
+              "mountStartHandlersAttached", edenMount->getPath().view());
+        };
         return (optionalTakeover ? completeTakeoverStart(
                                        edenMount, std::move(*optionalTakeover))
                                  : edenMount->startFsChannel(readOnly))
@@ -3232,6 +3232,8 @@ ImmediateFuture<std::shared_ptr<EdenMount>> EdenServer::mount(
                   /*fsChannelCompleted=*/
                   edenMount->getFsChannelStop().has_value(),
                   quiet);
+              serverState_->getFaultInjector().check(
+                  "mountStartFailed", edenMount->getPath().view());
               return makeFuture<folly::Unit>(std::move(ew));
             })
             .thenValue([edenMount, doTakeover = doTakeover, this](
