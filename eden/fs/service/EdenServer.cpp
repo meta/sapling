@@ -500,7 +500,11 @@ void runConfigManagerAndRecord(
   folly::stop_watch<std::chrono::microseconds> runWatch;
   const auto username = configManagerUsername(options.daemonUser);
   const auto result = runConfigManager(
-      options.edenDir, username, options.localCfgrRoot, options.dryRun);
+      options.edenDir,
+      username,
+      options.localCfgrRoot,
+      options.dryRun,
+      /*skipFetchRateLimit=*/false);
   const bool success = result.error.empty();
   stats.increment(
       success ? &ConfigManagerStats::success : &ConfigManagerStats::failure);
