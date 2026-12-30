@@ -260,8 +260,10 @@ mod ffi {
     struct ContextHandleTestResult {
         removed_before_owner_release: u32,
         removed_after_owner_release: u32,
-        removed_after_first_drop: u32,
         removed_after_final_drop: u32,
+        keep_alives_after_owner_release: u32,
+        keep_alives_after_first_drop: u32,
+        keep_alives_after_final_drop: u32,
         stored_handles: u32,
         read_result: i32,
         allocation_delta: u64,
@@ -271,8 +273,9 @@ mod ffi {
     struct ContextHandleFireResult {
         endpoint_calls_before_fence: u32,
         endpoint_calls_after_fence: u32,
-        removed_after_owner_release: u32,
         removed_after_fence: u32,
+        keep_alives_after_owner_release: u32,
+        keep_alives_after_fence: u32,
         pointer_identity_preserved: bool,
         allocation_delta: u64,
         jemalloc_available: bool,
@@ -285,8 +288,9 @@ mod ffi {
         after_exceptions_after_fence: u32,
         tail_exceptions_before_fence: u32,
         tail_exceptions_after_fence: u32,
-        removed_after_owner_release: u32,
         removed_after_fence: u32,
+        keep_alives_before_fence: u32,
+        keep_alives_after_fence: u32,
         message_preserved: bool,
     }
 
@@ -756,35 +760,29 @@ fn tail_context_is_not_send_or_sync() {
 
 fn assert_final_teardown_once(result: &ffi::ContextHandleTestResult) {
     assert_eq!(result.removed_before_owner_release, 0);
+    assert_eq!(result.removed_after_owner_release, 1);
     assert_eq!(result.removed_after_final_drop, 1);
+    assert_eq!(result.keep_alives_after_final_drop, 0);
 }
 
 #[test]
 fn context_handle_acquires_and_drops_on_event_base() {
     let result = ffi::run_context_handle_test(0);
     assert_final_teardown_once(&result);
-    assert_eq!(result.removed_after_owner_release, 1);
+    assert_eq!(result.keep_alives_after_owner_release, 0);
 }
 
 #[test]
 fn context_handle_rust_move_chain_drops_once() {
     let result = ffi::run_context_handle_test(1);
     assert_final_teardown_once(&result);
-    assert_eq!(result.removed_after_owner_release, 1);
+    assert_eq!(result.keep_alives_after_owner_release, 0);
 }
 
 #[test]
 fn context_handle_cross_thread_round_trip_drops_on_event_base() {
     let result = ffi::run_context_handle_test(2);
-    assert_eq!(result.removed_after_owner_release, 0);
-    assert_final_teardown_once(&result);
-}
-
-#[test]
-fn context_handle_retains_pipeline_until_drop() {
-    let result = ffi::run_context_handle_test(3);
-    assert_eq!(result.stored_handles, 1);
-    assert_eq!(result.removed_after_owner_release, 0);
+    assert_eq!(result.keep_alives_after_owner_release, 1);
     assert_final_teardown_once(&result);
 }
 
@@ -792,17 +790,17 @@ fn context_handle_retains_pipeline_until_drop() {
 fn context_handle_multiple_handles_release_on_last_drop() {
     let result = ffi::run_context_handle_test(4);
     assert_eq!(result.stored_handles, 2);
-    assert_eq!(result.removed_after_owner_release, 0);
-    assert_eq!(result.removed_after_first_drop, 0);
+    assert_eq!(result.keep_alives_after_owner_release, 1);
+    assert_eq!(result.keep_alives_after_first_drop, 1);
     assert_final_teardown_once(&result);
 }
 
 #[test]
 fn context_handle_survives_pipeline_close_until_drop() {
-    let result = ffi::run_context_handle_test(5);
+    let result = ffi::run_context_handle_test(3);
     assert_eq!(result.stored_handles, 1);
-    assert_eq!(result.removed_after_owner_release, 1);
-    assert_eq!(result.removed_after_final_drop, 1);
+    assert_eq!(result.keep_alives_after_owner_release, 1);
+    assert_final_teardown_once(&result);
 }
 
 #[test]
@@ -810,7 +808,7 @@ fn context_handle_panic_unwind_releases_guard() {
     let result = ffi::run_context_handle_test(6);
     assert_eq!(result.read_result, HandlerResult::Error as i32);
     assert_final_teardown_once(&result);
-    assert_eq!(result.removed_after_owner_release, 1);
+    assert_eq!(result.keep_alives_after_owner_release, 0);
 }
 
 #[test]
@@ -826,16 +824,21 @@ fn assert_context_handle_inline_fire(result: &ffi::ContextHandleFireResult) {
     assert_eq!(result.endpoint_calls_before_fence, 1);
     assert_eq!(result.endpoint_calls_after_fence, 1);
     assert!(result.pointer_identity_preserved);
-    assert_eq!(result.removed_after_owner_release, 1);
     assert_eq!(result.removed_after_fence, 1);
+    assert_eq!(result.keep_alives_after_owner_release, 0);
+    assert_eq!(result.keep_alives_after_fence, 0);
 }
 
-fn assert_context_handle_worker_fire(result: &ffi::ContextHandleFireResult) {
+/// Checks a fire that finds the pipeline closed.
+/// `keep_alives` counts what keeps the EventBase alive after the owner has closed and released the pipeline.
+/// A pipeline that a handle keeps counts once, and so does a coroutine that waits.
+fn assert_context_handle_fire_is_dropped(result: &ffi::ContextHandleFireResult, keep_alives: u32) {
     assert_eq!(result.endpoint_calls_before_fence, 0);
-    assert_eq!(result.endpoint_calls_after_fence, 1);
-    assert!(result.pointer_identity_preserved);
-    assert_eq!(result.removed_after_owner_release, 0);
+    assert_eq!(result.endpoint_calls_after_fence, 0);
+    assert!(!result.pointer_identity_preserved);
     assert_eq!(result.removed_after_fence, 1);
+    assert_eq!(result.keep_alives_after_owner_release, keep_alives);
+    assert_eq!(result.keep_alives_after_fence, 0);
 }
 
 #[test]
@@ -849,13 +852,18 @@ fn context_handle_fire_write_runs_immediately_on_event_base() {
 }
 
 #[test]
-fn context_handle_fire_read_from_worker_enqueues_on_event_base() {
-    assert_context_handle_worker_fire(&ffi::run_context_handle_fire_test(10));
+fn context_handle_queued_read_is_dropped_when_the_owner_closes() {
+    assert_context_handle_fire_is_dropped(&ffi::run_context_handle_fire_test(10), 1);
 }
 
 #[test]
-fn context_handle_fire_write_from_worker_enqueues_on_event_base() {
-    assert_context_handle_worker_fire(&ffi::run_context_handle_fire_test(11));
+fn context_handle_queued_write_is_dropped_when_the_owner_closes() {
+    assert_context_handle_fire_is_dropped(&ffi::run_context_handle_fire_test(11), 1);
+}
+
+#[test]
+fn coro_read_is_dropped_when_the_owner_closes() {
+    assert_context_handle_fire_is_dropped(&ffi::run_context_handle_fire_test(21), 2);
 }
 
 fn assert_context_handle_read_sandwich(result: &ffi::ContextHandleSandwichResult, inline: bool) {
@@ -972,11 +980,12 @@ fn assert_context_handle_exception(
     );
     assert_eq!(result.tail_exceptions_after_fence, 1);
     assert!(result.message_preserved);
-    assert_eq!(
-        result.removed_after_owner_release,
-        u32::from(delivered_before_fence)
-    );
     assert_eq!(result.removed_after_fence, 1);
+    assert_eq!(result.keep_alives_after_fence, 0);
+    if delivered_before_fence {
+        // The owner has released the pipeline, and no handle keeps it.
+        assert_eq!(result.keep_alives_before_fence, 0);
+    }
 }
 
 #[test]
@@ -1019,8 +1028,9 @@ fn context_handle_fire_exception_enqueued_before_close_is_suppressed() {
     assert_eq!(result.tail_exceptions_before_fence, 0);
     assert_eq!(result.tail_exceptions_after_fence, 0);
     assert!(!result.message_preserved);
-    assert_eq!(result.removed_after_owner_release, 1);
     assert_eq!(result.removed_after_fence, 1);
+    assert_eq!(result.keep_alives_before_fence, 1);
+    assert_eq!(result.keep_alives_after_fence, 0);
 }
 
 #[test]
@@ -1033,28 +1043,19 @@ fn context_handle_fire_exception_after_close_is_suppressed() {
     assert_eq!(result.tail_exceptions_before_fence, 0);
     assert_eq!(result.tail_exceptions_after_fence, 0);
     assert!(!result.message_preserved);
-    assert_eq!(result.removed_after_owner_release, 1);
     assert_eq!(result.removed_after_fence, 1);
+    assert_eq!(result.keep_alives_before_fence, 0);
+    assert_eq!(result.keep_alives_after_fence, 0);
 }
 
 #[test]
 fn context_handle_fire_read_after_close_is_suppressed() {
-    let result = ffi::run_context_handle_fire_test(12);
-    assert_eq!(result.endpoint_calls_before_fence, 0);
-    assert_eq!(result.endpoint_calls_after_fence, 0);
-    assert!(!result.pointer_identity_preserved);
-    assert_eq!(result.removed_after_owner_release, 1);
-    assert_eq!(result.removed_after_fence, 1);
+    assert_context_handle_fire_is_dropped(&ffi::run_context_handle_fire_test(12), 0);
 }
 
 #[test]
 fn context_handle_fire_write_after_close_is_suppressed() {
-    let result = ffi::run_context_handle_fire_test(13);
-    assert_eq!(result.endpoint_calls_before_fence, 0);
-    assert_eq!(result.endpoint_calls_after_fence, 0);
-    assert!(!result.pointer_identity_preserved);
-    assert_eq!(result.removed_after_owner_release, 1);
-    assert_eq!(result.removed_after_fence, 1);
+    assert_context_handle_fire_is_dropped(&ffi::run_context_handle_fire_test(13), 0);
 }
 
 #[test]

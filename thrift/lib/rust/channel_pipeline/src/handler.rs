@@ -254,7 +254,7 @@ impl RustHandler for ContextHandleTestHandler {
                     .join()
                     .expect("off-thread ContextHandle drop should not panic");
             }
-            3 | 5 => context_handle_test_slot().push(ctx.context_handle()),
+            3 => context_handle_test_slot().push(ctx.context_handle()),
             4 => {
                 let mut slot = context_handle_test_slot();
                 slot.push(ctx.context_handle());
