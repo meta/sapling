@@ -318,6 +318,7 @@ mod ffi {
     }
 
     unsafe extern "C++" {
+        include!("thrift/lib/cpp2/fast_thrift/channel_pipeline/rust/ContextHandleTestHelper.h");
         include!("thrift/lib/cpp2/fast_thrift/channel_pipeline/rust/PipelineTestHelper.h");
 
         fn run_pipeline_test() -> PipelineTestResult;
