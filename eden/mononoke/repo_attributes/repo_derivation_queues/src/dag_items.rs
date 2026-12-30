@@ -13,9 +13,12 @@ use anyhow::anyhow;
 use bytes::Bytes;
 use clientinfo::ClientInfo;
 use derived_data_manager::DerivableType;
+use derived_data_manager::DerivedDataManager;
 use ephemeral_blobstore::BubbleId;
 use fbthrift::compact_protocol;
+use metaconfig_types::CONFIGLESS_DERIVED_DATA;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::RepositoryId;
 use mononoke_types::Timestamp;
 use serde::Deserialize;
@@ -36,62 +39,155 @@ pub struct DagItemDep {
     pub head_cs_id: ChangesetId,
 }
 
+/// What a queue item derives: a type with a named config, or a regeneration, in the
+/// repo's configless scope (`CONFIGLESS_DERIVED_DATA`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DerivationTarget {
+    Config {
+        config_name: String,
+        derived_data_type: DerivableType,
+    },
+    Regeneration(DerivedDataRegeneration),
+}
+
+impl DerivationTarget {
+    /// The target `manager` derives `derived_data_type` for: a regeneration if the
+    /// manager is configless, else the type with the manager's config.
+    pub fn for_manager(
+        manager: &DerivedDataManager,
+        derived_data_type: DerivableType,
+    ) -> Result<Self> {
+        let config_name = manager.config_name();
+        if config_name == CONFIGLESS_DERIVED_DATA {
+            Ok(Self::Regeneration(manager.regeneration(derived_data_type)?))
+        } else {
+            Ok(Self::Config {
+                config_name,
+                derived_data_type,
+            })
+        }
+    }
+
+    /// The queue scope: the config name, or `_` for regenerations.
+    pub fn scope(&self) -> &str {
+        match self {
+            Self::Config { config_name, .. } => config_name,
+            Self::Regeneration(_) => CONFIGLESS_DERIVED_DATA,
+        }
+    }
+
+    pub fn derived_data_type(&self) -> DerivableType {
+        match self {
+            Self::Config {
+                derived_data_type, ..
+            } => *derived_data_type,
+            Self::Regeneration(regeneration) => regeneration.derivable_type(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DagItemId {
     pub repo_id: RepositoryId,
-    pub config_name: String,
-    pub derived_data_type: DerivableType,
+    pub target: DerivationTarget,
     pub root_cs_id: ChangesetId,
 }
 
 impl DagItemId {
-    pub fn new(
+    pub fn new(repo_id: RepositoryId, target: DerivationTarget, root_cs_id: ChangesetId) -> Self {
+        Self {
+            repo_id,
+            target,
+            root_cs_id,
+        }
+    }
+
+    /// An item of a named config's scope.
+    pub fn for_config(
         repo_id: RepositoryId,
         config_name: String,
         derived_data_type: DerivableType,
         root_cs_id: ChangesetId,
     ) -> Self {
-        Self {
+        Self::new(
             repo_id,
-            config_name,
-            derived_data_type,
+            DerivationTarget::Config {
+                config_name,
+                derived_data_type,
+            },
             root_cs_id,
+        )
+    }
+
+    /// The item's name within its scope: `<Type>_<cs>` for a named config, and
+    /// `<Type>_r<N>_<cs>` for a regeneration. Type names have no underscores, so the
+    /// parts split unambiguously (`test_every_type_round_trips` checks them).
+    pub fn suffix(&self) -> String {
+        match &self.target {
+            DerivationTarget::Config {
+                derived_data_type, ..
+            } => format!("{}_{}", derived_data_type, self.root_cs_id),
+            DerivationTarget::Regeneration(regeneration) => format!(
+                "{}_r{}_{}",
+                regeneration.derivable_type(),
+                regeneration.number(),
+                self.root_cs_id
+            ),
         }
     }
 
-    pub fn suffix(&self) -> String {
-        format!("{}_{}", self.derived_data_type, self.root_cs_id)
+    pub fn target(&self) -> &DerivationTarget {
+        &self.target
     }
 
-    pub fn config_name(&self) -> &str {
-        &self.config_name
+    pub fn scope(&self) -> &str {
+        self.target.scope()
     }
 
     pub fn derived_data_type(&self) -> DerivableType {
-        self.derived_data_type
+        self.target.derived_data_type()
     }
 
     pub fn root_cs_id(&self) -> ChangesetId {
         self.root_cs_id
     }
 
-    pub fn from_suffix(suffix: &str, repo_id: RepositoryId, config_name: String) -> Result<Self> {
-        let (data_type_str, cs_id_str) = suffix
-            .rsplit_once('_')
-            .ok_or_else(|| anyhow!("Invalid DagItemId suffix format: {suffix}"))?;
-
-        let derived_data_type = data_type_str
-            .parse::<DerivableType>()
-            .with_context(|| format!("While parsing DerivableType from suffix {suffix}"))?;
-        let root_cs_id = ChangesetId::from_str(cs_id_str)
-            .with_context(|| format!("While parsing ChangesetId from suffix {suffix}"))?;
-
-        Ok(Self {
-            repo_id,
-            config_name,
-            derived_data_type,
-            root_cs_id,
-        })
+    /// Parses an item's name within `scope`; see `suffix`.
+    pub fn from_suffix(suffix: &str, repo_id: RepositoryId, scope: &str) -> Result<Self> {
+        let parse_type = |name: &str| {
+            name.parse::<DerivableType>()
+                .with_context(|| format!("While parsing DerivableType from suffix {suffix}"))
+        };
+        let parse_cs = |cs: &str| {
+            ChangesetId::from_str(cs)
+                .with_context(|| format!("While parsing ChangesetId from suffix {suffix}"))
+        };
+        let parts: Vec<&str> = suffix.split('_').collect();
+        let (target, cs_id_str) = match (scope, &parts[..]) {
+            (CONFIGLESS_DERIVED_DATA, [type_name, regeneration, cs]) => {
+                let regeneration = regeneration
+                    .strip_prefix('r')
+                    .and_then(|n| n.parse().ok())
+                    .ok_or_else(|| anyhow!("Invalid regeneration in DagItemId suffix {suffix}"))?;
+                let regeneration =
+                    DerivedDataRegeneration::try_new(parse_type(type_name)?, regeneration)?;
+                (DerivationTarget::Regeneration(regeneration), *cs)
+            }
+            (CONFIGLESS_DERIVED_DATA, _) => {
+                return Err(anyhow!(
+                    "Invalid configless DagItemId suffix format: {suffix}"
+                ));
+            }
+            (config_name, [type_name, cs]) => (
+                DerivationTarget::Config {
+                    config_name: config_name.to_owned(),
+                    derived_data_type: parse_type(type_name)?,
+                },
+                *cs,
+            ),
+            _ => return Err(anyhow!("Invalid DagItemId suffix format: {suffix}")),
+        };
+        Ok(Self::new(repo_id, target, parse_cs(cs_id_str)?))
     }
 }
 
@@ -217,8 +313,7 @@ impl DagItemInfo {
 impl DerivationDagItem {
     pub fn new(
         repo_id: RepositoryId,
-        config_name: String,
-        derived_data_type: DerivableType,
+        target: DerivationTarget,
         root_cs_id: ChangesetId,
         head_cs_id: ChangesetId,
         bubble_id: Option<BubbleId>,
@@ -226,12 +321,7 @@ impl DerivationDagItem {
         client_info: Option<&ClientInfo>,
         priority: derivation_queue_thrift::DerivationPriority,
     ) -> Result<DerivationDagItem, InternalError> {
-        let dag_item_id = DagItemId {
-            repo_id,
-            config_name,
-            derived_data_type,
-            root_cs_id,
-        };
+        let dag_item_id = DagItemId::new(repo_id, target, root_cs_id);
         let dag_item_info = DagItemInfo::new(head_cs_id, bubble_id, client_info, priority);
         if deps.iter().any(|d| d.dag_item_id == dag_item_id) {
             return Err(InternalError::CircularDependency(dag_item_id));
@@ -255,12 +345,16 @@ impl DerivationDagItem {
         self.dag_item_id.repo_id
     }
 
-    pub fn config_name(&self) -> &str {
-        &self.dag_item_id.config_name
+    pub fn target(&self) -> &DerivationTarget {
+        self.dag_item_id.target()
+    }
+
+    pub fn scope(&self) -> &str {
+        self.dag_item_id.scope()
     }
 
     pub fn derived_data_type(&self) -> DerivableType {
-        self.dag_item_id.derived_data_type
+        self.dag_item_id.derived_data_type()
     }
 
     pub fn root_cs_id(&self) -> ChangesetId {
@@ -300,14 +394,87 @@ impl TryFrom<&str> for DagItemId {
     type Error = anyhow::Error;
 
     fn try_from(path: &str) -> Result<Self> {
-        // expecting format `/mononoke_derivation/<node_type>/<repo_id>/<config_name>/<data_type>_<root_cs_id>`
+        // expecting format `/mononoke_derivation/<node_type>/<repo_id>/<scope>/<suffix>`
         let items: Vec<&str> = path.split('/').collect();
         match items[..] {
-            ["", _, _, repo_id_str, config_name, suffix] => {
+            ["", _, _, repo_id_str, scope, suffix] => {
                 let repo_id = repo_id_str.parse::<RepositoryId>()?;
-                Self::from_suffix(suffix, repo_id, config_name.to_string())
+                Self::from_suffix(suffix, repo_id, scope)
             }
             _ => Err(anyhow!("Couldn't parse {path} into DagItemId")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mononoke_macros::mononoke;
+    use strum::IntoEnumIterator;
+
+    use super::*;
+
+    #[mononoke::test]
+    fn test_suffixes() -> Result<()> {
+        let repo_id = RepositoryId::new(1);
+        let cs_id = ChangesetId::from_bytes([3; 32])?;
+        let named =
+            DagItemId::for_config(repo_id, "default".to_owned(), DerivableType::Unodes, cs_id);
+        let regeneration = DagItemId::new(
+            repo_id,
+            DerivationTarget::Regeneration(DerivedDataRegeneration::try_new(
+                DerivableType::BlameV3,
+                2,
+            )?),
+            cs_id,
+        );
+        assert_eq!(named.suffix(), format!("Unodes_{cs_id}"));
+        assert_eq!(regeneration.suffix(), format!("BlameV3_r2_{cs_id}"));
+        assert_eq!(
+            DagItemId::from_suffix(&named.suffix(), repo_id, "default")?,
+            named
+        );
+        assert_eq!(
+            DagItemId::from_suffix(&regeneration.suffix(), repo_id, CONFIGLESS_DERIVED_DATA)?,
+            regeneration
+        );
+        assert_eq!(
+            DagItemId::try_from(
+                format!("/mononoke_derivation/needed/1/_/{}", regeneration.suffix()).as_str()
+            )?,
+            regeneration
+        );
+        assert!(
+            DagItemId::from_suffix(&named.suffix(), repo_id, CONFIGLESS_DERIVED_DATA).is_err(),
+            "configless items carry a regeneration"
+        );
+        assert!(DagItemId::from_suffix(&regeneration.suffix(), repo_id, "default").is_err());
+        Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_every_type_round_trips() -> Result<()> {
+        let repo_id = RepositoryId::new(1);
+        let cs_id = ChangesetId::from_bytes([3; 32])?;
+        for derivable_type in DerivableType::iter() {
+            let named = DagItemId::for_config(repo_id, "default".to_owned(), derivable_type, cs_id);
+            assert_eq!(
+                DagItemId::from_suffix(&named.suffix(), repo_id, "default")?,
+                named
+            );
+            for regeneration in [1, 2] {
+                let Ok(regeneration) =
+                    DerivedDataRegeneration::try_new(derivable_type, regeneration)
+                else {
+                    continue;
+                };
+                let item =
+                    DagItemId::new(repo_id, DerivationTarget::Regeneration(regeneration), cs_id);
+                assert_eq!(
+                    DagItemId::from_suffix(&item.suffix(), repo_id, CONFIGLESS_DERIVED_DATA)?,
+                    item
+                );
+            }
+        }
+        Ok(())
     }
 }

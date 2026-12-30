@@ -19,6 +19,7 @@ use repo_identity::RepoIdentityRef;
 use tracing::info;
 
 use super::Repo;
+use super::queue_target;
 
 #[derive(Args)]
 pub struct UnsafeEvictArgs {
@@ -31,6 +32,11 @@ pub struct UnsafeEvictArgs {
     /// Number of concurrent evictions
     #[clap(long, default_value_t = 100)]
     concurrency: usize,
+
+    /// The regeneration of the type, in the configless queue (`-c _`, the
+    /// default with this).
+    #[clap(long)]
+    pub(super) regeneration: Option<u32>,
 }
 
 pub async fn unsafe_evict(
@@ -45,6 +51,11 @@ pub async fn unsafe_evict(
         .ok_or_else(|| anyhow!("Missing derivation queue for config {config_name}"))?;
 
     let derived_data_type = args.derived_data_args.resolve_type()?;
+    let target = queue_target(
+        derivation_queue.as_ref(),
+        derived_data_type,
+        args.regeneration,
+    )?;
     let cs_ids = args.changeset_args.resolve_changesets(ctx, repo).await?;
 
     info!(
@@ -55,12 +66,7 @@ pub async fn unsafe_evict(
 
     let results: Vec<_> = stream::iter(cs_ids)
         .map(async |cs_id| {
-            let item_id = DagItemId::new(
-                repo.repo_identity().id(),
-                config_name.to_string(),
-                derived_data_type,
-                cs_id,
-            );
+            let item_id = DagItemId::new(repo.repo_identity().id(), target.clone(), cs_id);
             derivation_queue
                 .unsafe_evict(ctx, item_id)
                 .await

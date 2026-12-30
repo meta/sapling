@@ -46,6 +46,7 @@ pub use crate::dag_items::DagItemDep;
 pub use crate::dag_items::DagItemId;
 pub use crate::dag_items::DagItemInfo;
 pub use crate::dag_items::DerivationDagItem;
+pub use crate::dag_items::DerivationTarget;
 pub use crate::dag_items::derivation_priority_to_str;
 pub use crate::errors::InternalError;
 pub use crate::repair::RepairOptions;
@@ -128,6 +129,14 @@ impl RepoDerivationQueues {
 #[async_trait]
 pub trait DerivationQueue {
     fn for_bubble(&self, bubble: Bubble) -> Arc<dyn DerivationQueue + Send + Sync>;
+
+    /// This queue, with the manager that derives `target`. A configless
+    /// request or item needs the configless queue and a regeneration that is on; a
+    /// named config's needs that config's queue.
+    fn for_target(
+        &self,
+        target: &DerivationTarget,
+    ) -> Result<Arc<dyn DerivationQueue + Send + Sync>, InternalError>;
 
     async fn enqueue(
         &self,
@@ -281,7 +290,7 @@ impl DerivationQueueSummaryItem {
     }
 
     pub fn derived_data_type(&self) -> DerivableType {
-        self.dag_item_id.derived_data_type
+        self.dag_item_id.derived_data_type()
     }
 
     pub fn enqueue_timestamp(&self) -> Option<Timestamp> {

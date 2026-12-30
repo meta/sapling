@@ -18,6 +18,7 @@ use repo_derivation_queues::derivation_priority_to_str;
 use repo_identity::RepoIdentityRef;
 
 use super::Repo;
+use super::queue_target;
 
 #[derive(Args)]
 pub struct InspectArgs {
@@ -26,6 +27,11 @@ pub struct InspectArgs {
 
     #[clap(flatten)]
     derived_data_args: DerivedDataArgs,
+
+    /// The regeneration of the type, in the configless queue (`-c _`, the
+    /// default with this).
+    #[clap(long)]
+    pub(super) regeneration: Option<u32>,
 }
 
 pub async fn inspect(
@@ -40,15 +46,15 @@ pub async fn inspect(
         .ok_or_else(|| anyhow!("Missing derivation queue for config {config_name}"))?;
 
     let derived_data_type = args.derived_data_args.resolve_type()?;
+    let target = queue_target(
+        derivation_queue.as_ref(),
+        derived_data_type,
+        args.regeneration,
+    )?;
     let cs_ids = args.changeset_args.resolve_changesets(ctx, repo).await?;
 
     for cs_id in cs_ids {
-        let item_id = DagItemId::new(
-            repo.repo_identity().id(),
-            config_name.to_string(),
-            derived_data_type,
-            cs_id,
-        );
+        let item_id = DagItemId::new(repo.repo_identity().id(), target.clone(), cs_id);
 
         println!("Item: {derived_data_type:?}/{cs_id}");
 

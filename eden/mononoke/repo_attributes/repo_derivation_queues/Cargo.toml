@@ -26,6 +26,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures_stats = { version = "0.1.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 itertools = "0.16.0"
 justknobs_ext = { version = "0.1.0", path = "../../common/rust/justknobs_ext" }
+metaconfig_types = { version = "0.1.0", path = "../../metaconfig/types" }
 mononoke_types = { version = "0.1.0", path = "../../mononoke_types" }
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }
 repo_blobstore = { version = "0.1.0", path = "../repo_blobstore" }
@@ -34,6 +35,10 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 thiserror = "2.0.27"
 tokio = { version = "1.55.1", features = ["full", "test-util", "tracing"] }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
+
+[dev-dependencies]
+mononoke_macros = { version = "0.1.0", path = "../../common/mononoke_macros" }
+strum = { version = "0.28.0", features = ["derive"] }
 
 [lints]
 workspace = true

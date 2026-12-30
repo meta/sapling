@@ -41,6 +41,7 @@ use crate::DagItemDep;
 use crate::DerivationDagItem;
 use crate::DerivationPriority;
 use crate::DerivationQueue;
+use crate::DerivationTarget;
 use crate::EnqueueResponse;
 use crate::InternalError;
 
@@ -288,7 +289,7 @@ async fn build_underived_batched_graph_impl<'a>(
     let bubble_id = ddm.bubble_id();
     let priority = priority.unwrap_or(DerivationPriority::LOW);
     let repo_id = ddm.repo_id();
-    let config_name = ddm.config_name();
+    let target = DerivationTarget::for_manager(ddm, derived_data_type)?;
     let request_commit_graph = ddm.commit_graph_arc();
     let items_enqueued = Arc::new(AtomicU64::new(0));
     let watch = Arc::new(Mutex::new(Some(EnqueueResponse::new(
@@ -449,8 +450,7 @@ async fn build_underived_batched_graph_impl<'a>(
         },
         |(root_cs_id, head_cs_id), deps| {
             cloned!(
-                derived_data_type,
-                config_name,
+                target,
                 request_queue,
                 request_commit_graph,
                 watch,
@@ -459,8 +459,7 @@ async fn build_underived_batched_graph_impl<'a>(
             async move {
                 let item = DerivationDagItem::new(
                     repo_id,
-                    config_name.to_string(),
-                    derived_data_type,
+                    target,
                     root_cs_id,
                     head_cs_id,
                     bubble_id,
@@ -607,8 +606,7 @@ async fn build_underived_batched_graph_impl<'a>(
                                     }
                                     Some(root_cs_id) => Some(DerivationDagItem::new(
                                         item.repo_id(),
-                                        item.config_name().to_string(),
-                                        item.derived_data_type(),
+                                        item.target().clone(),
                                         root_cs_id,
                                         item.head_cs_id(),
                                         item.bubble_id(),
@@ -689,8 +687,7 @@ async fn deduplicate(
     {
         let item = DerivationDagItem::new(
             rejected.repo_id(),
-            rejected.config_name().to_string(),
-            rejected.derived_data_type().clone(),
+            rejected.target().clone(),
             dedup_root,
             dedup_head,
             rejected.bubble_id(),

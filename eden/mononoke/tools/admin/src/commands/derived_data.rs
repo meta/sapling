@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::ensure;
 use bonsai_git_mapping::BonsaiGitMapping;
 use bonsai_globalrev_mapping::BonsaiGlobalrevMapping;
 use bonsai_hg_mapping::BonsaiHgMapping;
@@ -42,6 +43,7 @@ use mononoke_app::MononokeApp;
 use mononoke_app::args::RepoArg;
 use mononoke_app::args::RepoArgs;
 use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::RepositoryId;
 use repo_blobstore::RepoBlobstore;
 use repo_derived_data::RepoDerivedData;
@@ -149,6 +151,11 @@ pub struct CommandArgs {
     #[clap(short, long)]
     config_name: Option<String>,
 
+    /// Use the manager of one regeneration, as `TYPE:rN` (such as `fastlog:r2`):
+    /// the one requests with no config name use.
+    #[clap(long, value_parser = parse_regeneration, conflicts_with = "config_name")]
+    regeneration: Option<DerivedDataRegeneration>,
+
     /// Whether to bypass redaction when deriving and querying derived data.
     #[clap(long)]
     bypass_redaction: bool,
@@ -211,6 +218,10 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
 
     // BackfillStatus: repo is optional (enriches boundary derivation checks)
     if let DerivedDataSubcommand::BackfillStatus(status_args) = args.subcommand {
+        ensure!(
+            args.regeneration.is_none(),
+            "backfill-status takes a config name, not a regeneration"
+        );
         let opt_repo: Option<Repo> = match repo_arg_list.as_slice() {
             [single] => {
                 let ra = match single {
@@ -273,6 +284,10 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
 
     // BackfillEnqueue supports multiple repos
     if let DerivedDataSubcommand::BackfillEnqueue(enqueue_args) = args.subcommand {
+        ensure!(
+            args.regeneration.is_none(),
+            "backfill-enqueue takes a config name, not a regeneration"
+        );
         let queue = async_requests_client::build(ctx.fb, &app, None)
             .await
             .context("acquiring the async requests queue")?;
@@ -329,7 +344,13 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         }
     };
 
-    let manager = if let Some(config_name) = args.config_name {
+    let regeneration_manager;
+    let manager = if let Some(regeneration) = args.regeneration {
+        regeneration_manager = repo
+            .repo_derived_data()
+            .manager_for_regeneration(regeneration)?;
+        &regeneration_manager
+    } else if let Some(config_name) = args.config_name {
         repo.repo_derived_data().manager_for_config(&config_name)?
     } else {
         repo.repo_derived_data().manager()
@@ -409,4 +430,17 @@ async fn open_repo_for_derive(
         app.open_repo_with_factory_customization(repo, repo_customization)
             .await
     }
+}
+
+/// A regeneration written as `TYPE:rN`.
+fn parse_regeneration(value: &str) -> Result<DerivedDataRegeneration> {
+    let (name, number) = value
+        .split_once(':')
+        .and_then(|(name, regeneration)| {
+            Some((name, regeneration.strip_prefix('r')?.parse().ok()?))
+        })
+        .with_context(|| {
+            format!("{value:?} is not a regeneration: write TYPE:rN, such as fastlog:r2")
+        })?;
+    DerivedDataRegeneration::try_new(DerivableType::from_name(name)?, number)
 }

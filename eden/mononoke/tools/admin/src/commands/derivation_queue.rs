@@ -13,6 +13,7 @@ mod summary;
 mod unsafe_evict;
 
 use anyhow::Result;
+use anyhow::bail;
 use bonsai_git_mapping::BonsaiGitMapping;
 use bonsai_globalrev_mapping::BonsaiGlobalrevMapping;
 use bonsai_hg_mapping::BonsaiHgMapping;
@@ -25,12 +26,17 @@ use commit_graph::CommitGraph;
 use enqueue::EnqueueArgs;
 use ephemeral_blobstore::RepoEphemeralStore;
 use inspect::InspectArgs;
+use metaconfig_types::CONFIGLESS_DERIVED_DATA;
 use metaconfig_types::RepoConfig;
 use mononoke_app::MononokeApp;
 use mononoke_app::args::RepoArgs;
+use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use nuke::NukeArgs;
 use repair::RepairArgs;
 use repo_blobstore::RepoBlobstore;
+use repo_derivation_queues::DerivationQueue;
+use repo_derivation_queues::DerivationTarget;
 use repo_derivation_queues::RepoDerivationQueues;
 use repo_derived_data::RepoDerivedData;
 use repo_derived_data::RepoDerivedDataRef;
@@ -66,6 +72,22 @@ pub enum DerivationQueueSubcommand {
     UnsafeNuke(NukeArgs),
     /// Derive and remove isolated stranded items (dry run unless --apply).
     Repair(RepairArgs),
+}
+
+/// The target of `derived_data_type` in `queue`'s scope: with `regeneration`,
+/// that regeneration of the configless scope; else the type as the queue's manager
+/// derives it.
+fn queue_target(
+    queue: &(dyn DerivationQueue + Send + Sync),
+    derived_data_type: DerivableType,
+    regeneration: Option<u32>,
+) -> Result<DerivationTarget> {
+    match regeneration {
+        Some(regeneration) => Ok(DerivationTarget::Regeneration(
+            DerivedDataRegeneration::try_new(derived_data_type, regeneration)?,
+        )),
+        None => DerivationTarget::for_manager(queue.derived_data_manager(), derived_data_type),
+    }
 }
 
 #[facet::container]
@@ -115,7 +137,20 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     let repo: Repo = app.open_repo(&args.repo).await?;
 
     let derived_with = repo.repo_derived_data().manager().config_name();
-    let config_name = args.config_name.as_ref().unwrap_or(&derived_with);
+    // Regenerations are queued only in the configless queue.
+    let regeneration = match &args.subcommand {
+        DerivationQueueSubcommand::Inspect(args) => args.regeneration.is_some(),
+        DerivationQueueSubcommand::UnsafeEvict(args) => args.regeneration.is_some(),
+        _ => false,
+    };
+    let config_name = match (&args.config_name, regeneration) {
+        (Some(name), true) if name != CONFIGLESS_DERIVED_DATA => {
+            bail!("--regeneration is for the configless queue, not {name}")
+        }
+        (Some(name), _) => name.as_str(),
+        (None, true) => CONFIGLESS_DERIVED_DATA,
+        (None, false) => derived_with.as_str(),
+    };
 
     match args.subcommand {
         DerivationQueueSubcommand::Enqueue(args) => {
