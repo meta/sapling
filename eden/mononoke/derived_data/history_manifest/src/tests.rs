@@ -256,6 +256,40 @@ async fn test_root_commit(fb: FacebookInit) -> Result<()> {
     Ok(())
 }
 
+/// A regeneration's mapping is separate from regeneration 1's, and derives the
+/// same manifest.
+#[mononoke::fbinit_test]
+async fn test_regenerations_have_separate_mappings(fb: FacebookInit) -> Result<()> {
+    let ctx = CoreContext::test_mock(fb);
+    let repo: TestRepo = test_repo_factory::build_empty(ctx.fb).await?;
+    let cs_id = CreateCommitContext::new_root(&ctx, &repo)
+        .add_file("a.txt", "a")
+        .commit()
+        .await?;
+    let first = repo.repo_derived_data().manager();
+    let mut config = first.config().clone();
+    config
+        .regenerations
+        .insert(mononoke_types::DerivableType::HistoryManifests, 2);
+    let second = first.with_replaced_config("r2".to_owned(), config);
+
+    let derived = first
+        .derive::<RootHistoryManifestDirectoryId>(&ctx, cs_id, None, DerivationPriority::LOW)
+        .await?;
+    assert!(
+        second
+            .fetch_derived::<RootHistoryManifestDirectoryId>(&ctx, cs_id, None)
+            .await?
+            .is_none(),
+        "regeneration 2 has its own mapping"
+    );
+    let rederived = second
+        .derive::<RootHistoryManifestDirectoryId>(&ctx, cs_id, None, DerivationPriority::LOW)
+        .await?;
+    assert_eq!(derived, rederived);
+    Ok(())
+}
+
 /// Modify some files while others remain unchanged.
 #[mononoke::fbinit_test]
 async fn test_single_parent_modify(fb: FacebookInit) -> Result<()> {

@@ -24,8 +24,6 @@ use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::HistoryManifestDirectoryId;
 
-const HISTORY_MANIFEST_VERSION: i32 = 1;
-
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct RootHistoryManifestDirectoryId(pub(crate) HistoryManifestDirectoryId);
 
@@ -92,6 +90,7 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
         derivation_ctx: &DerivationContext,
         changeset_id: ChangesetId,
     ) -> Result<()> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         let mapping = derivation_ctx.commit_derived_data_mapping()?;
         let value = self.0.blake2().as_ref().to_vec();
         mapping
@@ -100,7 +99,7 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
                 derivation_ctx.repo_id(),
                 changeset_id,
                 Self::VARIANT,
-                HISTORY_MANIFEST_VERSION,
+                version,
                 &value,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
@@ -112,19 +111,14 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
         derivation_ctx: &DerivationContext,
         derived: Vec<(ChangesetId, Self)>,
     ) -> Result<()> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         if derived.is_empty() {
             return Ok(());
         }
 
         let entries = derived
             .into_iter()
-            .map(|(csid, derived)| {
-                (
-                    csid,
-                    HISTORY_MANIFEST_VERSION,
-                    derived.0.blake2().as_ref().to_vec(),
-                )
-            })
+            .map(|(csid, derived)| (csid, version, derived.0.blake2().as_ref().to_vec()))
             .collect();
         derivation_ctx
             .commit_derived_data_mapping()?
@@ -133,7 +127,7 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
                 derivation_ctx.repo_id(),
                 entries,
                 Self::VARIANT,
-                HISTORY_MANIFEST_VERSION,
+                version,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
@@ -145,6 +139,7 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
         derivation_ctx: &DerivationContext,
         changeset_id: ChangesetId,
     ) -> Result<Option<Self>> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         let mapping = derivation_ctx.commit_derived_data_mapping()?;
         let value = mapping
             .fetch_mapping(
@@ -152,7 +147,7 @@ impl BonsaiDerivable for RootHistoryManifestDirectoryId {
                 derivation_ctx.repo_id(),
                 changeset_id,
                 Self::VARIANT,
-                HISTORY_MANIFEST_VERSION,
+                version,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;

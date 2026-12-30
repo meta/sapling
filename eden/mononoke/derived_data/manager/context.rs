@@ -25,6 +25,7 @@ use metaconfig_types::DerivedDataTypesConfig;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::RepositoryId;
 use restricted_paths_common::config_based::ArcRestrictedPathsConfigBased;
 
@@ -414,6 +415,18 @@ impl DerivationContext {
         self.commit_derived_data_mapping
             .as_deref()
             .context("Missing CommitDerivedDataMapping")
+    }
+
+    /// The regeneration of `variant` this context derives.
+    pub fn regeneration(&self, variant: DerivableType) -> Result<DerivedDataRegeneration> {
+        let regeneration = self.config.regenerations.get(&variant).copied();
+        DerivedDataRegeneration::try_new(variant, regeneration.unwrap_or(1))
+    }
+
+    /// The XDB mapping version of `variant`: the regeneration this context
+    /// derives.
+    pub fn xdb_version(&self, variant: DerivableType) -> Result<i32> {
+        Ok(self.regeneration(variant)?.xdb_version())
     }
 
     /// The XDB shard ID for a given derived data type.

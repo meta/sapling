@@ -192,6 +192,8 @@ pub(crate) fn convert_derived_data_states(
         if let Some(regeneration) = regeneration_on(derivable_type, &settings)? {
             if let Some(prefix) = mapping_key_prefix(regeneration.number) {
                 base.mapping_key_prefixes.insert(derivable_type, prefix);
+                base.regenerations
+                    .insert(derivable_type, regeneration.number);
             }
             regeneration.settings.apply(&mut base);
             on.insert(derivable_type, regeneration);

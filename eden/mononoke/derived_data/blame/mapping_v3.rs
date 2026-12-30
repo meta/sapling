@@ -26,7 +26,6 @@ use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::DerivableUntopologicallyVariant;
 use mononoke_types::HistoryManifestDirectoryId;
-use mononoke_types::blame_v3::BLAME_V3_VERSION;
 
 use crate::batch_v3::derive_blame_v3_in_batch;
 use crate::derive_from_predecessor_v3::check_predecessor_limits;
@@ -88,6 +87,7 @@ impl BonsaiDerivable for RootBlameV3 {
         derivation_ctx: &DerivationContext,
         changeset_id: ChangesetId,
     ) -> Result<()> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         let mapping = derivation_ctx.commit_derived_data_mapping()?;
         let value = self
             .root_manifest
@@ -101,7 +101,7 @@ impl BonsaiDerivable for RootBlameV3 {
                 derivation_ctx.repo_id(),
                 changeset_id,
                 Self::VARIANT,
-                BLAME_V3_VERSION,
+                version,
                 &value,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
@@ -113,6 +113,7 @@ impl BonsaiDerivable for RootBlameV3 {
         derivation_ctx: &DerivationContext,
         derived: Vec<(ChangesetId, Self)>,
     ) -> Result<()> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         if derived.is_empty() {
             return Ok(());
         }
@@ -122,7 +123,7 @@ impl BonsaiDerivable for RootBlameV3 {
             .map(|(csid, derived)| {
                 (
                     csid,
-                    BLAME_V3_VERSION,
+                    version,
                     derived
                         .root_manifest
                         .into_history_manifest_directory_id()
@@ -139,7 +140,7 @@ impl BonsaiDerivable for RootBlameV3 {
                 derivation_ctx.repo_id(),
                 entries,
                 Self::VARIANT,
-                BLAME_V3_VERSION,
+                version,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
@@ -151,6 +152,7 @@ impl BonsaiDerivable for RootBlameV3 {
         derivation_ctx: &DerivationContext,
         changeset_id: ChangesetId,
     ) -> Result<Option<Self>> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         let mapping = derivation_ctx.commit_derived_data_mapping()?;
         let value = mapping
             .fetch_mapping(
@@ -158,7 +160,7 @@ impl BonsaiDerivable for RootBlameV3 {
                 derivation_ctx.repo_id(),
                 changeset_id,
                 Self::VARIANT,
-                BLAME_V3_VERSION,
+                version,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
@@ -241,8 +243,14 @@ impl DerivableUntopologically for RootBlameV3 {
             derivation_ctx.fetch_dependency::<RootHistoryManifestDirectoryId>(ctx, csid),
         )
         .await?;
-        derive_blame_v3_from_predecessor(ctx, derivation_ctx.blobstore(), blame_v2, root_manifest)
-            .await?;
+        derive_blame_v3_from_predecessor(
+            ctx,
+            derivation_ctx.blobstore(),
+            derivation_ctx.regeneration(Self::VARIANT)?,
+            blame_v2,
+            root_manifest,
+        )
+        .await?;
         Ok(RootBlameV3 {
             csid,
             root_manifest,

@@ -809,6 +809,10 @@ pub struct DerivedDataTypesConfig {
     /// `derived_root_fsnode.HASH` becomes `derived_root_fsnode.PREFIXHASH`.
     pub mapping_key_prefixes: HashMap<DerivableType, String>,
 
+    /// The regeneration of each type derived, where it isn't 1. A regeneration
+    /// keys its mappings by its mapping key prefix, or by its XDB version.
+    pub regenerations: HashMap<DerivableType, u32>,
+
     /// Blame v2 isn't derived for files larger than this. Default:
     /// `blame::DEFAULT_BLAME_FILESIZE_LIMIT`.
     pub blame_v2_filesize_limit: Option<u64>,

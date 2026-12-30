@@ -86,7 +86,6 @@ pub use derivable_type::DerivableType;
 pub use derivable_type::DerivableUntopologicallyVariant;
 pub use derivable_type::DerivedDataRegeneration;
 pub use derivable_type::PipelineDerivableVariant;
-pub use derivable_type::regeneration_key_prefix;
 pub use file_change::BasicFileChange;
 pub use file_change::FileChange;
 pub use file_change::FileType;

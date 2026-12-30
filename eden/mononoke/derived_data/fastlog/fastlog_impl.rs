@@ -19,6 +19,7 @@ use futures::future::try_join_all;
 use manifest::Entry;
 use maplit::hashset;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::FileUnodeId;
 use mononoke_types::ManifestUnodeId;
 use mononoke_types::fastlog_batch::FastlogBatch;
@@ -74,12 +75,14 @@ pub(crate) async fn create_new_batch_with_prefix(
 pub(crate) async fn create_new_batch_v2(
     ctx: &CoreContext,
     blobstore: &Arc<dyn KeyedBlobstore>,
+    regeneration: DerivedDataRegeneration,
     hm_parents: Vec<Entry<HistoryManifestDirectoryId, HistoryManifestFileId>>,
     linknode: ChangesetId,
 ) -> Result<FastlogBatch, Error> {
     let parent_batches = try_join_all(hm_parents.into_iter().map({
         move |entry| async move {
-            let maybe_batch = fetch_fastlog_batch_by_hm_id(ctx, blobstore, &entry).await?;
+            let maybe_batch =
+                fetch_fastlog_batch_by_hm_id(ctx, blobstore, regeneration, &entry).await?;
             maybe_batch.ok_or_else(|| Error::from(FastlogDerivationError::HmNotFound(entry)))
         }
     }))
@@ -310,9 +313,10 @@ pub(crate) async fn fetch_unode_parents<B: KeyedBlobstore>(
 pub async fn fetch_fastlog_batch_by_hm_id<B: KeyedBlobstore>(
     ctx: &CoreContext,
     blobstore: &B,
+    regeneration: DerivedDataRegeneration,
     hm_entry: &Entry<HistoryManifestDirectoryId, HistoryManifestFileId>,
 ) -> Result<Option<FastlogBatch>, Error> {
-    let fastlog_batch_key = hm_entry_to_fastlog_batch_key(hm_entry);
+    let fastlog_batch_key = hm_entry_to_fastlog_batch_key(regeneration, hm_entry);
 
     let maybe_bytes = blobstore.get(ctx, &fastlog_batch_key).await?;
 
@@ -325,10 +329,11 @@ pub async fn fetch_fastlog_batch_by_hm_id<B: KeyedBlobstore>(
 pub(crate) async fn save_fastlog_batch_by_hm_id<B: KeyedBlobstore>(
     ctx: &CoreContext,
     blobstore: &B,
+    regeneration: DerivedDataRegeneration,
     hm_entry: Entry<HistoryManifestDirectoryId, HistoryManifestFileId>,
     batch: FastlogBatch,
 ) -> Result<(), Error> {
-    let fastlog_batch_key = hm_entry_to_fastlog_batch_key(&hm_entry);
+    let fastlog_batch_key = hm_entry_to_fastlog_batch_key(regeneration, &hm_entry);
     let serialized = batch.into_bytes();
 
     blobstore
@@ -340,14 +345,16 @@ pub(crate) async fn save_fastlog_batch_by_hm_id<B: KeyedBlobstore>(
         .await
 }
 
+/// The key of a fastlog_v2 regeneration's batch for a history manifest entry.
 pub fn hm_entry_to_fastlog_batch_key(
+    regeneration: DerivedDataRegeneration,
     hm_entry: &Entry<HistoryManifestDirectoryId, HistoryManifestFileId>,
 ) -> String {
     let key_part = match hm_entry {
         Entry::Leaf(hm_file_id) => format!("hmfile.{hm_file_id}"),
         Entry::Tree(hm_dir_id) => format!("hmdir.{hm_dir_id}"),
     };
-    format!("fastlogbatchv2.{key_part}")
+    format!("fastlogbatchv2.{}{key_part}", regeneration.key_prefix())
 }
 
 pub async fn fetch_flattened<B: KeyedBlobstore>(
@@ -397,6 +404,7 @@ mod test {
     use fixtures::Linear;
     use fixtures::TestRepoFixture;
     use mononoke_macros::mononoke;
+    use mononoke_types::DerivableType;
     use mononoke_types_mocks::changesetid::ONES_CSID;
     use mononoke_types_mocks::changesetid::THREES_CSID;
     use mononoke_types_mocks::changesetid::TWOS_CSID;
@@ -477,6 +485,26 @@ mod test {
         );
 
         Ok(())
+    }
+
+    #[mononoke::test]
+    fn test_batch_key() {
+        let hm_file_id = HistoryManifestFileId::from_bytes([1; 32]).expect("32 bytes");
+        let entry = Entry::Leaf(hm_file_id);
+        let second =
+            DerivedDataRegeneration::try_new(DerivableType::FastlogV2, 2).expect("r2 exists");
+        assert_eq!(
+            hm_entry_to_fastlog_batch_key(
+                DerivedDataRegeneration::original(DerivableType::FastlogV2),
+                &entry
+            ),
+            format!("fastlogbatchv2.hmfile.{hm_file_id}")
+        );
+        assert_eq!(
+            hm_entry_to_fastlog_batch_key(second, &entry),
+            format!("fastlogbatchv2.r2.hmfile.{hm_file_id}"),
+            "regeneration 2's batches have their own keys, so it never reads regeneration 1's"
+        );
     }
 
     #[mononoke::test]

@@ -21,6 +21,7 @@ use history_manifest::RootHistoryManifestDirectoryId;
 use manifest::CombinedId;
 use manifest::ManifestOps;
 use mononoke_macros::mononoke;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::FileUnodeId;
 use mononoke_types::NonRootMPath;
 use mononoke_types::blame_v2::BlameV2Id;
@@ -57,6 +58,7 @@ pub(crate) fn check_predecessor_limits(v2_limit: Option<u64>, v3_limit: Option<u
 pub(crate) async fn derive_blame_v3_from_predecessor(
     ctx: &CoreContext,
     blobstore: &Arc<dyn KeyedBlobstore>,
+    regeneration: DerivedDataRegeneration,
     blame_v2: RootBlameV2,
     root_manifest: RootHistoryManifestDirectoryId,
 ) -> Result<(), Error> {
@@ -76,7 +78,15 @@ pub(crate) async fn derive_blame_v3_from_predecessor(
             async move {
                 let (path, CombinedId(hm_file_id, file_unode_id)) = entry?;
                 mononoke::spawn_task(async move {
-                    copy_blame(&ctx, &blobstore, path, file_unode_id, hm_file_id).await
+                    copy_blame(
+                        &ctx,
+                        &blobstore,
+                        regeneration,
+                        path,
+                        file_unode_id,
+                        hm_file_id,
+                    )
+                    .await
                 })
                 .await?
             }
@@ -114,6 +124,7 @@ pub(crate) async fn derive_blame_v3_from_predecessor(
 async fn copy_blame(
     ctx: &CoreContext,
     blobstore: &Arc<dyn KeyedBlobstore>,
+    regeneration: DerivedDataRegeneration,
     path: NonRootMPath,
     file_unode_id: FileUnodeId,
     hm_file_id: HistoryManifestFileId,
@@ -127,7 +138,7 @@ async fn copy_blame(
     blobstore
         .put(
             ctx,
-            BlameV3Id::from(hm_file_id).blobstore_key(),
+            BlameV3Id::new(hm_file_id, regeneration).blobstore_key(),
             blame.into_bytes(),
         )
         .await

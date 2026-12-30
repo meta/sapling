@@ -405,7 +405,7 @@ impl DerivableUntopologicallyVariant {
 /// The prefix of a regeneration's keys: none for regeneration 1, then
 /// `r<N>.`. Every key of the type that isn't content-addressed carries it
 /// after the type's part, as blobstore mapping keys do.
-pub fn regeneration_key_prefix(regeneration: u32) -> String {
+fn regeneration_key_prefix(regeneration: u32) -> String {
     match regeneration {
         1 => String::new(),
         regeneration => format!("r{regeneration}."),

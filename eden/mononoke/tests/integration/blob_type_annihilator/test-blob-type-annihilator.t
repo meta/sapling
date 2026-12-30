@@ -29,7 +29,7 @@ retired types derived:
   >   grep -E '^repo0000\.(historymf|fastlogbatchv2|blame_v3|derived_root_history_manifest)\.'
   > }
   $ keys 0 | retired | sed -E 's/[0-9a-f]{64}/H/' | sort | uniq -c
-        4 repo0000.blame_v3.v2.historymf.file.blake2.H.pack
+        4 repo0000.blame_v3.historymf.file.blake2.H.pack
         2 repo0000.fastlogbatchv2.hmdir.H.pack
         4 repo0000.fastlogbatchv2.hmfile.H.pack
         2 repo0000.historymf.dir.blake2.H.pack
@@ -40,13 +40,13 @@ retired types derived:
   4
   $ sqlite3 "$TESTTMP/monsql/sqlite_dbs" "SELECT derived_data_type, derived_data_version, COUNT(*) FROM commit_derived_data GROUP BY 1, 2"
   27|1|2
-  28|2|2
+  28|1|2
   30|1|2
 
 Pack the file contents together with the retired blame of each file, in the
 first component:
   $ mkdir "$TESTTMP/pack_keys"
-  $ keys 0 | grep -E '^repo0000\.(content\.blake2|blame_v3\.v2\.historymf)\.' | sed 's/\.pack$//' > "$TESTTMP/pack_keys/reporepo.store0.part0.keys.txt"
+  $ keys 0 | grep -E '^repo0000\.(content\.blake2|blame_v3\.historymf)\.' | sed 's/\.pack$//' > "$TESTTMP/pack_keys/reporepo.store0.part0.keys.txt"
   $ wc -l < "$TESTTMP/pack_keys/reporepo.store0.part0.keys.txt"
   8
   $ packer --zstd-level 3 --keys-dir "$TESTTMP/pack_keys"
@@ -113,8 +113,8 @@ replaced by names below:
   absent component C0 repo 0 recipe derived_root_history_manifest
   present component C0 repo 0 recipe fastlogbatchv2.hmfile
   present component C0 repo 0 recipe fastlogbatchv2.hmdir
-  present component C0 repo 0 recipe blame_v3.v2
-  absent component C0 repo 0 recipe blame_v3.unversioned
+  absent component C0 repo 0 recipe blame_v3.v2
+  present component C0 repo 0 recipe blame_v3.unversioned
   present component C1 repo 0 recipe historymf.file
   present component C1 repo 0 recipe historymf.dir
   absent component C1 repo 0 recipe historymf.delnode
@@ -122,19 +122,19 @@ replaced by names below:
   absent component C1 repo 0 recipe derived_root_history_manifest
   present component C1 repo 0 recipe fastlogbatchv2.hmfile
   present component C1 repo 0 recipe fastlogbatchv2.hmdir
-  present component C1 repo 0 recipe blame_v3.v2
-  absent component C1 repo 0 recipe blame_v3.unversioned
+  absent component C1 repo 0 recipe blame_v3.v2
+  present component C1 repo 0 recipe blame_v3.unversioned
   $ bta scan --state-dir "$TESTTMP/bta" --sql-page-size 2
   component C0 repo 0 recipe historymf.file: 16/16 partitions, 4 keys (plain 0, single 4, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C0 repo 0 recipe historymf.dir: 16/16 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C0 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions, 4 keys (plain 0, single 4, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C0 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
-  component C0 repo 0 recipe blame_v3.v2: 16/16 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0
+  component C0 repo 0 recipe blame_v3.unversioned: 16/16 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C1 repo 0 recipe historymf.file: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C1 repo 0 recipe historymf.dir: 16/16 partitions, 2 keys (plain 2, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C1 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C1 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions, 2 keys (plain 2, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
-  component C1 repo 0 recipe blame_v3.v2: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
+  component C1 repo 0 recipe blame_v3.unversioned: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   8 cells hold no retired keys
 
 A plan can name its repositories, by id or from a file, and keep each cell in
@@ -149,7 +149,7 @@ a single partition:
   component C1 repo 0 recipe historymf.dir: 1/1 partitions, 2 keys (plain 2, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C1 repo 0 recipe fastlogbatchv2.hmfile: 1/1 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   component C1 repo 0 recipe fastlogbatchv2.hmdir: 1/1 partitions, 2 keys (plain 2, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
-  component C1 repo 0 recipe blame_v3.v2: 1/1 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
+  component C1 repo 0 recipe blame_v3.unversioned: 1/1 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0
   4 cells hold no retired keys
   $ ls "$TESTTMP/bta-one/inventory/$C1/0/historymf.file"
   all.jsonl
@@ -167,12 +167,12 @@ with the packed component read to find how each key is stored there:
   component C0 repo 0 recipe historymf.dir: 16/16 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
   component C0 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions, 4 keys (plain 0, single 4, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   component C0 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
-  component C0 repo 0 recipe blame_v3.v2: 16/16 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
+  component C0 repo 0 recipe blame_v3.unversioned: 16/16 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   component C1 repo 0 recipe historymf.file: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   component C1 repo 0 recipe historymf.dir: 16/16 partitions, 2 keys (plain 2, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
   component C1 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   component C1 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions, 2 keys (plain 2, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
-  component C1 repo 0 recipe blame_v3.v2: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
+  component C1 repo 0 recipe blame_v3.unversioned: 16/16 partitions, 4 keys (plain 4, single 0, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   8 cells hold no retired keys
 
 A run takes keys from one source only:
@@ -192,7 +192,7 @@ here into the single-partition run for the other component:
   component C0 repo 0 recipe historymf.dir: 1/1 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
   component C0 repo 0 recipe fastlogbatchv2.hmfile: 1/1 partitions, 4 keys (plain 0, single 4, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   component C0 repo 0 recipe fastlogbatchv2.hmdir: 1/1 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
-  component C0 repo 0 recipe blame_v3.v2: 1/1 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
+  component C0 repo 0 recipe blame_v3.unversioned: 1/1 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   4 cells hold no retired keys
 
 Keys can also come from a component that lists quickly, such as a SQL
@@ -208,7 +208,7 @@ component, scanned first in the same run:
   component C0 repo 0 recipe historymf.dir: 16/16 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
   component C0 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions, 4 keys (plain 0, single 4, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   component C0 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions, 2 keys (plain 0, single 2, packed 0, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 2
-  component C0 repo 0 recipe blame_v3.v2: 16/16 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
+  component C0 repo 0 recipe blame_v3.unversioned: 16/16 partitions, 4 keys (plain 0, single 0, packed 4, unreadable 0), vanished 0, unknown 0, duplicates 0, seeded 4
   4 cells hold no retired keys
 
 Apply requires the reviewed plan's digest:
@@ -225,7 +225,7 @@ unlink rate and the partitions in flight:
   component C1 repo 0 recipe historymf.dir: 16/16 partitions done; unlinked 2, already absent 0, failed 0, blocked 0, packed 0
   component C1 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
   component C1 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions done; unlinked 2, already absent 0, failed 0, blocked 0, packed 0
-  component C1 repo 0 recipe blame_v3.v2: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
+  component C1 repo 0 recipe blame_v3.unversioned: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
   4 cells had nothing to delete
   repo 0 final metadata pass: 0 mapping rows deleted, 0 shared-cache entries evicted again
   $ keys 1 | retired | wc -l
@@ -243,12 +243,12 @@ of the finished partitions:
   component C0 repo 0 recipe historymf.dir: 16/16 partitions done; unlinked 2, already absent 0, failed 0, blocked 0, packed 0
   component C0 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
   component C0 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions done; unlinked 2, already absent 0, failed 0, blocked 0, packed 0
-  component C0 repo 0 recipe blame_v3.v2: 16/16 partitions done; unlinked 0, already absent 0, failed 0, blocked 0, packed 4; pack tasks complete 1 (rewritten 1), retired aliases unlinked 4, survivors relinked 4, source missing 0, conflicts 0, failed 0
+  component C0 repo 0 recipe blame_v3.unversioned: 16/16 partitions done; unlinked 0, already absent 0, failed 0, blocked 0, packed 4; pack tasks complete 1 (rewritten 1), retired aliases unlinked 4, survivors relinked 4, source missing 0, conflicts 0, failed 0
   component C1 repo 0 recipe historymf.file: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
   component C1 repo 0 recipe historymf.dir: 16/16 partitions done; unlinked 2, already absent 0, failed 0, blocked 0, packed 0
   component C1 repo 0 recipe fastlogbatchv2.hmfile: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
   component C1 repo 0 recipe fastlogbatchv2.hmdir: 16/16 partitions done; unlinked 2, already absent 0, failed 0, blocked 0, packed 0
-  component C1 repo 0 recipe blame_v3.v2: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
+  component C1 repo 0 recipe blame_v3.unversioned: 16/16 partitions done; unlinked 4, already absent 0, failed 0, blocked 0, packed 0
   8 cells had nothing to delete
   repo 0 final metadata pass: 0 mapping rows deleted, 0 shared-cache entries evicted again
 

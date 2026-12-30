@@ -26,8 +26,6 @@ use mononoke_types::HistoryManifestDirectoryId;
 
 use crate::derive_v2::derive_fastlog_v2;
 
-const FASTLOG_V2_VERSION: i32 = 1;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RootFastlogV2 {
     pub(crate) csid: ChangesetId,
@@ -74,6 +72,7 @@ impl BonsaiDerivable for RootFastlogV2 {
         derivation_ctx: &DerivationContext,
         changeset_id: ChangesetId,
     ) -> Result<()> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         let mapping = derivation_ctx.commit_derived_data_mapping()?;
         let value = self
             .root_manifest
@@ -87,7 +86,7 @@ impl BonsaiDerivable for RootFastlogV2 {
                 derivation_ctx.repo_id(),
                 changeset_id,
                 Self::VARIANT,
-                FASTLOG_V2_VERSION,
+                version,
                 &value,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
@@ -99,6 +98,7 @@ impl BonsaiDerivable for RootFastlogV2 {
         derivation_ctx: &DerivationContext,
         derived: Vec<(ChangesetId, Self)>,
     ) -> Result<()> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         if derived.is_empty() {
             return Ok(());
         }
@@ -108,7 +108,7 @@ impl BonsaiDerivable for RootFastlogV2 {
             .map(|(csid, derived)| {
                 (
                     csid,
-                    FASTLOG_V2_VERSION,
+                    version,
                     derived
                         .root_manifest
                         .into_history_manifest_directory_id()
@@ -125,7 +125,7 @@ impl BonsaiDerivable for RootFastlogV2 {
                 derivation_ctx.repo_id(),
                 entries,
                 Self::VARIANT,
-                FASTLOG_V2_VERSION,
+                version,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
@@ -137,6 +137,7 @@ impl BonsaiDerivable for RootFastlogV2 {
         derivation_ctx: &DerivationContext,
         changeset_id: ChangesetId,
     ) -> Result<Option<Self>> {
+        let version = derivation_ctx.xdb_version(Self::VARIANT)?;
         let mapping = derivation_ctx.commit_derived_data_mapping()?;
         let value = mapping
             .fetch_mapping(
@@ -144,7 +145,7 @@ impl BonsaiDerivable for RootFastlogV2 {
                 derivation_ctx.repo_id(),
                 changeset_id,
                 Self::VARIANT,
-                FASTLOG_V2_VERSION,
+                version,
                 derivation_ctx.xdb_shard_id(Self::VARIANT)?,
             )
             .await?;
@@ -242,6 +243,8 @@ mod tests {
     use mercurial_derivation::DeriveHgChangeset;
     use mercurial_types::HgChangesetId;
     use mononoke_macros::mononoke;
+    use mononoke_types::DerivableType;
+    use mononoke_types::DerivedDataRegeneration;
     use mononoke_types::NonRootMPath;
     use mononoke_types::fastlog_batch::MAX_BATCHES;
     use mononoke_types::fastlog_batch::MAX_LATEST_LEN;
@@ -321,9 +324,14 @@ mod tests {
         );
 
         for (_path, entry) in entries {
-            let batch = fetch_fastlog_batch_by_hm_id(&ctx, &repo.repo_blobstore, &entry)
-                .await?
-                .ok_or_else(|| anyhow!("expected a fastlog v2 batch for HM entry {entry:?}"))?;
+            let batch = fetch_fastlog_batch_by_hm_id(
+                &ctx,
+                &repo.repo_blobstore,
+                DerivedDataRegeneration::original(DerivableType::FastlogV2),
+                &entry,
+            )
+            .await?
+            .ok_or_else(|| anyhow!("expected a fastlog v2 batch for HM entry {entry:?}"))?;
             let flattened = fetch_flattened(&batch, &ctx, &repo.repo_blobstore).await?;
             assert!(
                 !flattened.is_empty(),
@@ -378,6 +386,7 @@ mod tests {
         let v2_batch = fetch_fastlog_batch_by_hm_id(
             &ctx,
             &repo.repo_blobstore,
+            DerivedDataRegeneration::original(DerivableType::FastlogV2),
             &Entry::Tree(v2.root_manifest().into_history_manifest_directory_id()),
         )
         .await?
@@ -704,10 +713,15 @@ mod tests {
         entry: Entry<HMDirId, HMFileId>,
     ) -> Vec<(ChangesetId, Vec<FastlogParent>)> {
         let blobstore = repo.repo_blobstore.clone();
-        let batch = fetch_fastlog_batch_by_hm_id(ctx, &blobstore, &entry)
-            .await
-            .unwrap()
-            .expect("batch hasn't been generated yet");
+        let batch = fetch_fastlog_batch_by_hm_id(
+            ctx,
+            &blobstore,
+            DerivedDataRegeneration::original(DerivableType::FastlogV2),
+            &entry,
+        )
+        .await
+        .unwrap()
+        .expect("batch hasn't been generated yet");
 
         println!(
             "batch for {:?}: latest size: {}, previous batches size: {}",

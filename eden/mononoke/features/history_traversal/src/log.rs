@@ -44,6 +44,7 @@ use itertools::Itertools;
 use manifest::Entry;
 use manifest::ManifestOps;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivableType;
 use mononoke_types::FileUnodeId;
 use mononoke_types::Generation;
 use mononoke_types::HistoryManifestDirectoryId;
@@ -715,8 +716,12 @@ async fn prefetch_history_v2(
     repo: &impl Repo,
     hm_entry: &HMEntry,
 ) -> Result<Option<Vec<(ChangesetId, Vec<FastlogParent>)>>, Error> {
+    let regeneration = repo
+        .repo_derived_data()
+        .manager()
+        .regeneration(DerivableType::FastlogV2)?;
     let maybe_fastlog_batch =
-        fetch_fastlog_batch_by_hm_id(ctx, repo.repo_blobstore(), hm_entry).await?;
+        fetch_fastlog_batch_by_hm_id(ctx, repo.repo_blobstore(), regeneration, hm_entry).await?;
     if let Some(fastlog_batch) = maybe_fastlog_batch {
         let res = fetch_flattened(&fastlog_batch, ctx, repo.repo_blobstore()).await?;
         Ok(Some(res))

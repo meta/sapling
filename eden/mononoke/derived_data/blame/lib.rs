@@ -36,6 +36,7 @@ pub use mapping_v2::RootBlameV2;
 pub use mapping_v2::format_key;
 pub use mapping_v3::RootBlameV3;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivableType;
 use mononoke_types::FileUnodeId;
 use mononoke_types::MPath;
 use mononoke_types::NonRootMPath;
@@ -99,8 +100,12 @@ pub async fn fetch_blame_v3(
     csid: ChangesetId,
     path: NonRootMPath,
 ) -> Result<(BlameV2, HistoryManifestFileId), BlameError> {
-    let root = repo
-        .repo_derived_data()
+    let derived_data = repo.repo_derived_data();
+    let regeneration = derived_data
+        .manager()
+        .regeneration(DerivableType::BlameV3)
+        .map_err(BlameError::Error)?;
+    let root = derived_data
         .derive::<RootBlameV3>(ctx, csid, DerivationPriority::LOW)
         .await?
         .root_manifest();
@@ -112,6 +117,8 @@ pub async fn fetch_blame_v3(
         .ok_or_else(|| BlameError::NoSuchPath(path.clone()))?
         .into_leaf()
         .ok_or(BlameError::IsDirectory(path.into()))?;
-    let blame = BlameV3Id::from(hm_file_id).load(ctx, &blobstore).await?;
+    let blame = BlameV3Id::new(hm_file_id, regeneration)
+        .load(ctx, &blobstore)
+        .await?;
     Ok((blame, hm_file_id))
 }

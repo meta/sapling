@@ -21,6 +21,8 @@ use metaconfig_types::DerivationPipelineConfig;
 use metaconfig_types::DerivedDataTypesConfig;
 use metaconfig_types::RepoConfig;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::RepositoryId;
 use repo_blobstore::RepoBlobstore;
 use restricted_paths_common::config_based::ArcRestrictedPathsConfigBased;
@@ -331,6 +333,11 @@ impl DerivedDataManager {
 
     pub fn repo_config(&self) -> &RepoConfig {
         self.inner.repo_config.as_ref()
+    }
+
+    /// The regeneration of `variant` this manager derives and reads.
+    pub fn regeneration(&self, variant: DerivableType) -> Result<DerivedDataRegeneration> {
+        self.inner.derivation_context.regeneration(variant)
     }
 
     pub fn config(&self) -> &DerivedDataTypesConfig {

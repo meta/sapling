@@ -27,6 +27,8 @@ use maplit::btreemap;
 use maplit::hashmap;
 use mononoke_macros::mononoke;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::NonRootMPath;
 use mononoke_types::blame_v2::BlameRejected;
 use mononoke_types::blame_v2::BlameV2;
@@ -49,6 +51,11 @@ use crate::derive_from_predecessor_v3::check_predecessor_limits;
 use crate::derive_from_predecessor_v3::derive_blame_v3_from_predecessor;
 use crate::fetch_blame_v2;
 use crate::fetch_blame_v3;
+
+/// The regeneration of blame_v3 test repos derive.
+fn blame_v3() -> DerivedDataRegeneration {
+    DerivedDataRegeneration::original(DerivableType::BlameV3)
+}
 
 #[facet::container]
 struct TestRepo {
@@ -707,7 +714,8 @@ async fn test_blame_v3_from_predecessor(fb: FacebookInit) -> Result<(), Error> {
         let root_manifest = derived_data
             .derive::<RootHistoryManifestDirectoryId>(ctx, *csid, DerivationPriority::LOW)
             .await?;
-        derive_blame_v3_from_predecessor(ctx, &blobstore, blame_v2, root_manifest).await?;
+        derive_blame_v3_from_predecessor(ctx, &blobstore, blame_v3(), blame_v2, root_manifest)
+            .await?;
 
         for file in files {
             let path = NonRootMPath::new(file)?;
@@ -719,7 +727,9 @@ async fn test_blame_v3_from_predecessor(fb: FacebookInit) -> Result<(), Error> {
                 .into_leaf()
                 .ok_or_else(|| anyhow!("{path} is a directory at {csid:?}"))?;
 
-            let from_predecessor = BlameV3Id::from(hm_file_id).load(ctx, &blobstore).await?;
+            let from_predecessor = BlameV3Id::new(hm_file_id, blame_v3())
+                .load(ctx, &blobstore)
+                .await?;
             let (expected, _) = fetch_blame_v2(ctx, repo, *csid, path.clone()).await?;
 
             let from_predecessor_ranges: Vec<_> = from_predecessor
@@ -874,14 +884,20 @@ async fn test_blame_v3_from_predecessor_matches_normal_derivation(
             .repo_derived_data()
             .derive::<RootHistoryManifestDirectoryId>(ctx, *csid, DerivationPriority::LOW)
             .await?;
-        derive_blame_v3_from_predecessor(ctx, &transcode_blobstore, blame_v2, root_manifest)
-            .await?;
+        derive_blame_v3_from_predecessor(
+            ctx,
+            &transcode_blobstore,
+            blame_v3(),
+            blame_v2,
+            root_manifest,
+        )
+        .await?;
 
         for file in files {
             let path = NonRootMPath::new(file)?;
             // Derives blame v3 normally in the other repo.
             let (_, hm_file_id) = fetch_blame_v3(ctx, normal_repo, *csid, path.clone()).await?;
-            let key = BlameV3Id::from(hm_file_id).blobstore_key();
+            let key = BlameV3Id::new(hm_file_id, blame_v3()).blobstore_key();
 
             let normal = normal_blobstore
                 .get(ctx, &key)

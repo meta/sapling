@@ -1904,6 +1904,7 @@ mod test {
                         ephemeral_bubbles_disabled_types: Default::default(),
                         frozen_types: Default::default(),
                         mapping_key_prefixes: hashmap! {},
+                        regenerations: hashmap! {},
                             blame_v2_filesize_limit: Some(101),
                             blame_v3_filesize_limit: Some(101),
                         hg_set_committer_extra: false,

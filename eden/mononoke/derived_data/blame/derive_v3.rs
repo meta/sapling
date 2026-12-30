@@ -33,6 +33,8 @@ use mononoke_macros::mononoke;
 use mononoke_types::BonsaiChangeset;
 use mononoke_types::ChangesetId;
 use mononoke_types::ContentId;
+use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::NonRootMPath;
 use mononoke_types::blame_v2::BlameParent;
 use mononoke_types::blame_v2::BlameParentId;
@@ -130,11 +132,13 @@ async fn create_blame_v3(
     hm_file_id: HistoryManifestFileId,
     filesize_limit: u64,
 ) -> Result<BlameV3Id, Error> {
+    let regeneration = derivation_ctx.regeneration(DerivableType::BlameV3)?;
     let hm_file = hm_file_id.load(ctx, blobstore).await?;
 
     if let Some(blame_id) = reuse_parent_blame_v3(
         ctx,
         blobstore,
+        regeneration,
         &changed_paths,
         &renames,
         &path,
@@ -221,7 +225,7 @@ async fn create_blame_v3(
         FetchOutcome::Fetched(content) => BlameV2::new(csid, path, content, blame_parents)?,
     };
 
-    store_blame_v3(ctx, blobstore, hm_file_id, blame).await
+    store_blame_v3(ctx, blobstore, hm_file_id, regeneration, blame).await
 }
 
 /// Reuse a parent's blame verbatim when this file node exists only because of
@@ -246,6 +250,7 @@ async fn create_blame_v3(
 async fn reuse_parent_blame_v3(
     ctx: &CoreContext,
     blobstore: &Arc<dyn KeyedBlobstore>,
+    regeneration: DerivedDataRegeneration,
     changed_paths: &HashSet<NonRootMPath>,
     renames: &HmRenameSources,
     path: &NonRootMPath,
@@ -275,11 +280,11 @@ async fn reuse_parent_blame_v3(
         return Ok(None);
     }
 
-    let parent_blame = BlameV3Id::from(parent_hm_file_id)
+    let parent_blame = BlameV3Id::new(parent_hm_file_id, regeneration)
         .load(ctx, blobstore)
         .await?;
     Ok(Some(
-        store_blame_v3(ctx, blobstore, hm_file_id, parent_blame).await?,
+        store_blame_v3(ctx, blobstore, hm_file_id, regeneration, parent_blame).await?,
     ))
 }
 
@@ -326,7 +331,12 @@ async fn fetch_blame_parent_v3(
     let hm_file = hm_file_id.load(ctx, blobstore).await?;
     let (content, blame) = future::try_join(
         fetch_content_by_content_id(ctx, blobstore, hm_file.content_id, filesize_limit),
-        BlameV3Id::from(hm_file_id).load(ctx, blobstore).err_into(),
+        BlameV3Id::new(
+            hm_file_id,
+            derivation_ctx.regeneration(DerivableType::BlameV3)?,
+        )
+        .load(ctx, blobstore)
+        .err_into(),
     )
     .await?;
 

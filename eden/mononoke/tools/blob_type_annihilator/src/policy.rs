@@ -176,18 +176,19 @@ pub static RECIPES: &[KeyRecipe] = &[
         stem: "fastlogbatchv2.hmdir.",
         status: RecipeStatus::Current,
     },
+    // Before regenerations replaced the version in the key.
     KeyRecipe {
         id: "blame_v3.v2",
         blob_type: RetiredBlobType::BlameV3,
         stem: "blame_v3.v2.historymf.file.blake2.",
-        status: RecipeStatus::Current,
+        status: RecipeStatus::Legacy,
     },
-    // Before the version was part of the key.
+    // Regeneration 1, and blame_v3 before the version was part of the key.
     KeyRecipe {
         id: "blame_v3.unversioned",
         blob_type: RetiredBlobType::BlameV3,
         stem: "blame_v3.historymf.file.blake2.",
-        status: RecipeStatus::Legacy,
+        status: RecipeStatus::Current,
     },
     KeyRecipe {
         id: "fsnode",
@@ -379,8 +380,14 @@ mod tests {
                 "historymf.dir",
             ),
             (
-                mononoke_types::blame_v3::BlameV3Id::from(hm_file).blobstore_key(),
-                "blame_v3.v2",
+                mononoke_types::blame_v3::BlameV3Id::new(
+                    hm_file,
+                    mononoke_types::DerivedDataRegeneration::original(
+                        mononoke_types::DerivableType::BlameV3,
+                    ),
+                )
+                .blobstore_key(),
+                "blame_v3.unversioned",
             ),
             (
                 format!("fastlogbatchv2.hmfile.{hm_file}"),
@@ -634,17 +641,19 @@ mod tests {
 
     #[mononoke::test]
     fn metadata_rules_cover_released_versions() {
-        assert_eq!(
-            RetiredBlobType::BlameV3.mapping_versions().last(),
-            Some(&mononoke_types::blame_v3::BLAME_V3_VERSION)
-        );
         for blob_type in RetiredBlobType::all() {
             // Fsnodes keep their root mappings in blobs, not `commit_derived_data`.
-            assert_eq!(
-                blob_type.mapping_versions().is_empty(),
-                blob_type == RetiredBlobType::Fsnodes,
-                "{blob_type}"
-            );
+            if blob_type == RetiredBlobType::Fsnodes {
+                assert!(blob_type.mapping_versions().is_empty(), "{blob_type}");
+            } else {
+                let current =
+                    mononoke_types::DerivedDataRegeneration::original(blob_type.derivable_type())
+                        .xdb_version();
+                assert!(
+                    blob_type.mapping_versions().contains(&current),
+                    "{blob_type} must cover version {current}, which regeneration 1 writes"
+                );
+            }
             assert!(blob_type.recipes().count() > 0);
         }
     }

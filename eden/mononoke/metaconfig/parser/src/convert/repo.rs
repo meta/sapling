@@ -754,6 +754,8 @@ impl Convert for RawDerivedDataTypesConfig {
             ephemeral_bubbles_disabled_types,
             frozen_types: HashSet::new(),
             mapping_key_prefixes,
+            // Named configs carry a regeneration only as a mapping key prefix.
+            regenerations: HashMap::new(),
             blame_v2_filesize_limit: blame_filesize_limit,
             blame_v3_filesize_limit: blame_filesize_limit,
             hg_set_committer_extra: self.hg_set_committer_extra.unwrap_or(false),

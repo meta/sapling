@@ -19,6 +19,7 @@ use manifest::Entry;
 use manifest::find_intersection_of_diffs;
 use mononoke_macros::mononoke;
 use mononoke_types::BonsaiChangeset;
+use mononoke_types::DerivableType;
 use mononoke_types::history_manifest::HistoryManifestDirectory;
 use mononoke_types::history_manifest::HistoryManifestEntry;
 use mononoke_types::history_manifest::HistoryManifestFile;
@@ -44,6 +45,7 @@ pub(crate) async fn derive_fastlog_v2(
         .collect::<Vec<_>>();
 
     let blobstore = derivation_ctx.blobstore();
+    let regeneration = derivation_ctx.regeneration(DerivableType::FastlogV2)?;
 
     find_intersection_of_diffs(ctx.clone(), blobstore.clone(), hm_dir_id, parents)
         .map_ok(move |(_, entry)| {
@@ -53,9 +55,17 @@ pub(crate) async fn derive_fastlog_v2(
                     let hm_parents = fetch_hm_parents(&ctx, &blobstore, entry).await?;
 
                     let fastlog_batch =
-                        create_new_batch_v2(&ctx, &blobstore, hm_parents, bcs_id).await?;
+                        create_new_batch_v2(&ctx, &blobstore, regeneration, hm_parents, bcs_id)
+                            .await?;
 
-                    save_fastlog_batch_by_hm_id(&ctx, &blobstore, entry, fastlog_batch).await
+                    save_fastlog_batch_by_hm_id(
+                        &ctx,
+                        &blobstore,
+                        regeneration,
+                        entry,
+                        fastlog_batch,
+                    )
+                    .await
                 })
                 .await?
             }
