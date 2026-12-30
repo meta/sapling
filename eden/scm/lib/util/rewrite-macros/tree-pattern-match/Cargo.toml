@@ -15,4 +15,4 @@ exclude = ["BUCK"]
 name = "tree_pattern_match"
 
 [dependencies]
-bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
+bitflags = { version = "2.13.3", features = ["serde", "std"], default-features = false }

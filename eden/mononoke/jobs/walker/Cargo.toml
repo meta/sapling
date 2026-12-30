@@ -13,7 +13,7 @@ anyhow = "1.0.105"
 array-init = "2.1.0"
 async-trait = "0.1.95"
 auto_impl = "1.5.0"
-bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
+bitflags = { version = "2.13.3", features = ["serde", "std"], default-features = false }
 blame = { version = "0.1.0", path = "../../derived_data/blame" }
 blobrepo_hg = { version = "0.1.0", path = "../../blobrepo/blobrepo_hg" }
 blobstore = { version = "0.1.0", path = "../../blobstore" }

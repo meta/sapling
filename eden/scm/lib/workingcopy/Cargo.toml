@@ -15,7 +15,7 @@ name = "workingcopy"
 
 [dependencies]
 anyhow = "1.0.105"
-bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
+bitflags = { version = "2.13.3", features = ["serde", "std"], default-features = false }
 crossbeam = "0.8.5"
 fs-err = "3.3.3"
 parking_lot = { version = "0.13.0", features = ["arc_lock", "send_guard", "serde"] }

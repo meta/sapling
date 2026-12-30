@@ -13,7 +13,7 @@ path = "lib.rs"
 [dependencies]
 anyhow = "1.0.105"
 ascii = "1.1.0"
-bitflags = { version = "2.13.2", features = ["serde", "std"], default-features = false }
+bitflags = { version = "2.13.3", features = ["serde", "std"], default-features = false }
 bytes = { version = "1.12.2", features = ["serde"] }
 flate2 = { version = "1.2.0", features = ["rust_backend"], default-features = false }
 futures-old = { package = "futures", version = "0.1.31" }
