@@ -474,6 +474,39 @@ struct ConfigManagerRunOptions {
   std::chrono::nanoseconds slowRunThreshold;
 };
 
+/** Builds the run options from the daemon directory, user and writer policy. */
+ConfigManagerRunOptions makeConfigManagerRunOptions(
+    AbsolutePath edenDir,
+    UserInfo daemonUser,
+    const EdenConfig& policy) {
+  return ConfigManagerRunOptions{
+      .edenDir = std::move(edenDir),
+      .daemonUser = std::move(daemonUser),
+      .localCfgrRoot = policy.configManagerLocalCfgrRoot.getValue(),
+      .dryRun = policy.configManagerDryRun.getValue(),
+      .successLoggingDenominator =
+          policy.configManagerSuccessLoggingDenominator.getValue(),
+      .slowRunThreshold = policy.configManagerSlowRunThreshold.getValue(),
+  };
+}
+
+/** What started a config manager run. */
+enum class ConfigManagerTrigger {
+  Periodic,
+  ReloadConfigCommand,
+};
+
+[[maybe_unused]] std::string_view configManagerTriggerName(
+    ConfigManagerTrigger trigger) {
+  switch (trigger) {
+    case ConfigManagerTrigger::Periodic:
+      return "periodic";
+    case ConfigManagerTrigger::ReloadConfigCommand:
+      return "edenfsctl reloadconfig";
+  }
+  return "unknown";
+}
+
 /**
  * Returns true for a failed run and for a slow run. Returns true for 1 of
  * `successLoggingDenominator` other runs. The value 0 returns true for no
@@ -4533,16 +4566,8 @@ void EdenServer::scheduleConfigManagerRun() {
         }
         injector->check("configManager", "afterPolicy");
         runConfigManagerAndRecord(
-            ConfigManagerRunOptions{
-                .edenDir = std::move(edenDir),
-                .daemonUser = std::move(daemonUser),
-                .localCfgrRoot = policy.configManagerLocalCfgrRoot.getValue(),
-                .dryRun = policy.configManagerDryRun.getValue(),
-                .successLoggingDenominator =
-                    policy.configManagerSuccessLoggingDenominator.getValue(),
-                .slowRunThreshold =
-                    policy.configManagerSlowRunThreshold.getValue(),
-            },
+            makeConfigManagerRunOptions(
+                std::move(edenDir), std::move(daemonUser), policy),
             *stats,
             *eventsLogger);
       });
