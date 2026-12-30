@@ -290,6 +290,119 @@ async fn test_regenerations_have_separate_mappings(fb: FacebookInit) -> Result<(
     Ok(())
 }
 
+/// A regeneration's manager derives it; a regeneration that isn't derived
+/// has none.
+#[mononoke::fbinit_test]
+async fn test_manager_for_regeneration(fb: FacebookInit) -> Result<()> {
+    use metaconfig_types::DerivedDataState;
+    use metaconfig_types::RegenerationConfig;
+    use mononoke_types::DerivableType;
+    use mononoke_types::DerivedDataRegeneration;
+
+    let ctx = CoreContext::test_mock(fb);
+    let regeneration =
+        |number| DerivedDataRegeneration::try_new(DerivableType::HistoryManifests, number).unwrap();
+    let (first, second, third) = (regeneration(1), regeneration(2), regeneration(3));
+    let repo: TestRepo = test_repo_factory::TestRepoFactory::new(fb)?
+        .with_config_override(|config| {
+            config.derived_data_config.regeneration_config = Some(RegenerationConfig {
+                states: [
+                    (first, DerivedDataState::Enabled),
+                    (second, DerivedDataState::Available),
+                    (third, DerivedDataState::Readable),
+                ]
+                .into(),
+                ..Default::default()
+            })
+        })
+        .build()
+        .await?;
+    let cs_id = CreateCommitContext::new_root(&ctx, &repo)
+        .add_file("a.txt", "a")
+        .commit()
+        .await?;
+
+    let manager = repo.repo_derived_data().manager_for_regeneration(second)?;
+    assert_eq!(
+        manager.regeneration(DerivableType::HistoryManifests)?,
+        second
+    );
+    manager
+        .derive::<RootHistoryManifestDirectoryId>(&ctx, cs_id, None, DerivationPriority::LOW)
+        .await?;
+    assert!(
+        repo.repo_derived_data()
+            .manager()
+            .fetch_derived::<RootHistoryManifestDirectoryId>(&ctx, cs_id, None)
+            .await?
+            .is_none(),
+        "regeneration 1 is still underived"
+    );
+    assert!(
+        repo.repo_derived_data()
+            .manager_for_regeneration(third)
+            .is_err(),
+        "regeneration 3 is only read"
+    );
+    assert!(
+        repo.repo_derived_data()
+            .manager_for_regeneration(regeneration(4))
+            .is_err(),
+        "regeneration 4 isn't on"
+    );
+    Ok(())
+}
+
+/// A regeneration's manager derives its dependencies at the regenerations its
+/// config says it is derived from, and applies the regenerations' settings.
+#[mononoke::fbinit_test]
+async fn test_manager_follows_derived_from(fb: FacebookInit) -> Result<()> {
+    use metaconfig_types::DerivedDataState;
+    use metaconfig_types::RegenerationConfig;
+    use metaconfig_types::RegenerationInputs;
+    use metaconfig_types::RegenerationSettings;
+    use metaconfig_types::TypeSettings;
+    use mononoke_types::DerivableType;
+    use mononoke_types::DerivedDataRegeneration;
+
+    let unodes = DerivedDataRegeneration::try_new(DerivableType::Unodes, 2)?;
+    let blame = DerivedDataRegeneration::try_new(DerivableType::BlameV2, 1)?;
+    let repo: TestRepo = test_repo_factory::TestRepoFactory::new(fb)?
+        .with_config_override(move |config| {
+            let mut inputs = RegenerationInputs::default();
+            inputs.insert(blame, [(DerivableType::Unodes, 2)].into());
+            config.derived_data_config.regeneration_config = Some(RegenerationConfig {
+                states: [
+                    (unodes, DerivedDataState::Available),
+                    (blame, DerivedDataState::Available),
+                ]
+                .into(),
+                inputs,
+                settings: [(
+                    blame,
+                    RegenerationSettings {
+                        type_settings: TypeSettings::BlameV2 {
+                            filesize_limit: Some(100),
+                        },
+                    },
+                )]
+                .into(),
+            });
+        })
+        .build()
+        .await?;
+
+    let manager = repo.repo_derived_data().manager_for_regeneration(blame)?;
+    assert_eq!(manager.regeneration(DerivableType::BlameV2)?, blame);
+    assert_eq!(manager.regeneration(DerivableType::Unodes)?, unodes);
+    assert_eq!(
+        manager.config().blame_v2_filesize_limit,
+        Some(100),
+        "blame r1's settings"
+    );
+    Ok(())
+}
+
 /// Modify some files while others remain unchanged.
 #[mononoke::fbinit_test]
 async fn test_single_parent_modify(fb: FacebookInit) -> Result<()> {

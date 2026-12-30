@@ -642,6 +642,10 @@ impl RegenerationInputs {
     }
 }
 
+/// The config name of derivation requests and queue scopes that carry each
+/// type's regeneration instead of naming a config. No named config may use it.
+pub const CONFIGLESS_DERIVED_DATA: &str = "_";
+
 /// Who derives a derived data regeneration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DerivedDataDerivation {

@@ -10,10 +10,13 @@
 //! Stores configuration and state for data derivation.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::bail;
+use anyhow::ensure;
 use bonsai_git_mapping::BonsaiGitMapping;
 use bonsai_hg_mapping::BonsaiHgMapping;
 use commit_derived_data_mapping::CommitDerivedDataMapping;
@@ -28,11 +31,13 @@ use derived_data_remote::DerivationClient;
 use ephemeral_blobstore::Bubble;
 use filenodes::Filenodes;
 use filestore::FilestoreConfig;
+use metaconfig_types::CONFIGLESS_DERIVED_DATA;
 use metaconfig_types::DERIVED_DATA_DEFAULT_CONFIG;
 use metaconfig_types::DerivedDataConfig;
 use metaconfig_types::DerivedDataTypesConfig;
 use metaconfig_types::RepoConfig;
 use mononoke_types::ChangesetId;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::RepositoryId;
 use repo_blobstore::RepoBlobstore;
 use restricted_paths_common::ArcRestrictedPathsConfigBased;
@@ -350,6 +355,65 @@ impl RepoDerivedData {
         self.managers
             .get(config_name)
             .ok_or_else(|| anyhow!("No manager found for config {config_name}"))
+    }
+
+    /// A manager for one regeneration, as requests with no config name use:
+    /// `_default`'s settings, with exactly the regeneration and those it is
+    /// derived from (`RegenerationInputs::dependencies`), each at its
+    /// regeneration and with that regeneration's settings.
+    pub fn manager_for_regeneration(
+        &self,
+        regeneration: DerivedDataRegeneration,
+    ) -> Result<DerivedDataManager> {
+        let Some(regeneration_config) = &self.config.regeneration_config else {
+            bail!("{regeneration} is not on in repo {}", self.repo_name());
+        };
+        match regeneration_config.states.get(&regeneration) {
+            Some(state) if state.derived_on_request() => {}
+            Some(state) => bail!(
+                "{regeneration} is {state} in repo {}, so it isn't derived",
+                self.repo_name()
+            ),
+            None => bail!("{regeneration} is not on in repo {}", self.repo_name()),
+        }
+        let mut config = DerivedDataTypesConfig {
+            types: HashSet::new(),
+            frozen_types: HashSet::new(),
+            ..self.regeneration_base().config().clone()
+        };
+        let mut pending = vec![regeneration];
+        while let Some(needed) = pending.pop() {
+            let derivable_type = needed.derivable_type();
+            if !config.types.insert(derivable_type) {
+                let chosen = config
+                    .regenerations
+                    .get(&derivable_type)
+                    .copied()
+                    .unwrap_or(1);
+                ensure!(
+                    needed.number() == chosen,
+                    "{regeneration} in repo {} needs {} at both r{chosen} and r{}",
+                    self.repo_name(),
+                    derivable_type.name(),
+                    needed.number(),
+                );
+                continue;
+            }
+            config.use_regeneration(needed, &regeneration_config.settings);
+            pending.extend(regeneration_config.inputs.dependencies(needed)?);
+        }
+        Ok(self
+            .regeneration_base()
+            .with_replaced_config(CONFIGLESS_DERIVED_DATA.to_owned(), config))
+    }
+
+    /// What regeneration managers build on: `_default`, so that a request naming
+    /// a regeneration derives the same whether or not the repo's spec still
+    /// sets named configs beside `types`.
+    fn regeneration_base(&self) -> &DerivedDataManager {
+        self.managers
+            .get(DERIVED_DATA_DEFAULT_CONFIG)
+            .unwrap_or(&self.enabled_manager)
     }
 
     /// Count the number of ancestors of a commit that are underived.
