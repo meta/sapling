@@ -141,6 +141,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
     let regeneration = match &args.subcommand {
         DerivationQueueSubcommand::Inspect(args) => args.regeneration.is_some(),
         DerivationQueueSubcommand::UnsafeEvict(args) => args.regeneration.is_some(),
+        DerivationQueueSubcommand::UnsafeNuke(args) => !args.regenerations.is_empty(),
         _ => false,
     };
     let config_name = match (&args.config_name, regeneration) {

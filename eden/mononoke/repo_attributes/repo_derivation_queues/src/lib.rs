@@ -26,6 +26,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use mononoke_types::ChangesetId;
 use mononoke_types::DerivableType;
+use mononoke_types::DerivedDataRegeneration;
 use mononoke_types::RepositoryId;
 use mononoke_types::Timestamp;
 use serde::Deserialize;
@@ -191,7 +192,14 @@ pub trait DerivationQueue {
     /// Delete every znode under this queue's `(repo_id, config)` for all DAG
     /// node types. Intended for unwedging a stuck queue — caller should pause
     /// the derivation service first. Aborts on the first Zeus error.
-    async fn unsafe_nuke(&self, ctx: &CoreContext) -> Result<NukeStats, InternalError>;
+    ///
+    /// With `regenerations`, the queue must be configless, and only those regenerations'
+    /// items are deleted: a regeneration's items depend only on its own.
+    async fn unsafe_nuke(
+        &self,
+        ctx: &CoreContext,
+        regenerations: &[DerivedDataRegeneration],
+    ) -> Result<NukeStats, InternalError>;
 
     /// Derive and remove isolated stranded items. Destructive admin operations
     /// must not overlap this operation. Dependency edges are never repaired.
