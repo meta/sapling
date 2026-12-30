@@ -231,6 +231,15 @@ impl DerivableType {
         mask
     }
 
+    /// Whether a commit's data of this type is the commit's identity, so it
+    /// can't be regenerated.
+    pub fn is_commit_identity(self) -> bool {
+        matches!(
+            self,
+            DerivableType::HgChangesets | DerivableType::GitCommits | DerivableType::FileNodes
+        )
+    }
+
     pub fn from_thrift(other: thrift::DerivedDataType) -> Result<Self> {
         Ok(match other {
             thrift::DerivedDataType::BLAME => Self::BlameV2,
@@ -393,6 +402,139 @@ impl DerivableUntopologicallyVariant {
     }
 }
 
+/// The prefix of a regeneration's keys: none for regeneration 1, then
+/// `r<N>.`. Every key of the type that isn't content-addressed carries it
+/// after the type's part, as blobstore mapping keys do.
+pub fn regeneration_key_prefix(regeneration: u32) -> String {
+    match regeneration {
+        1 => String::new(),
+        regeneration => format!("r{regeneration}."),
+    }
+}
+
+/// The highest regeneration `derivable_type` may have, for a type with blobs
+/// keyed by another object's id and no regeneration in the key: a later
+/// regeneration's puts would keep the earlier one's blobs. Lift a limit once
+/// all of the type's keys carry the regeneration.
+fn highest_regeneration(derivable_type: DerivableType) -> Option<u32> {
+    match derivable_type {
+        // Per-file blame blobs are keyed by file unode id.
+        DerivableType::BlameV2 => Some(1),
+        // Fastlog batches are keyed by unode id. Regeneration 2 came with
+        // unode v2, whose ids differ, so only a later one would collide.
+        DerivableType::Fastlog => Some(2),
+        // Root blobs are keyed by the Hg manifest id.
+        DerivableType::HgAugmentedManifests => Some(1),
+        _ => None,
+    }
+}
+
+/// One regeneration of a derived data type: the type's data, derived again
+/// with the same meaning under keys no other regeneration uses. Regeneration
+/// 1 is the original derivation. A change in what the data means is a new
+/// type, not a regeneration.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize
+)]
+#[serde(try_from = "RawRegeneration")]
+pub struct DerivedDataRegeneration {
+    derivable_type: DerivableType,
+    number: u32,
+}
+
+/// A regeneration as serialized, read back through `try_new`.
+#[derive(Deserialize)]
+struct RawRegeneration {
+    derivable_type: DerivableType,
+    number: u32,
+}
+
+impl TryFrom<RawRegeneration> for DerivedDataRegeneration {
+    type Error = anyhow::Error;
+
+    fn try_from(raw: RawRegeneration) -> Result<Self> {
+        Self::try_new(raw.derivable_type, raw.number)
+    }
+}
+
+impl DerivedDataRegeneration {
+    /// Regeneration `number` of `derivable_type`, if it can exist: numbers
+    /// start at 1, commit-identity types and blame v2 have only regeneration 1,
+    /// and an XDB mapping stores the number as an `i32`.
+    pub fn try_new(derivable_type: DerivableType, number: u32) -> Result<Self> {
+        let regeneration = Self {
+            derivable_type,
+            number,
+        };
+        if number == 0 {
+            bail!("{regeneration} does not exist: regenerations start at 1");
+        }
+        if number > 1 && derivable_type.is_commit_identity() {
+            bail!(
+                "{regeneration} does not exist: {} is commit identity, so it can't be regenerated",
+                derivable_type.name()
+            );
+        }
+        if let Some(highest) = highest_regeneration(derivable_type)
+            && number > highest
+        {
+            bail!(
+                "{regeneration} does not exist: {} has no regeneration above {highest} until all its keys carry the regeneration",
+                derivable_type.name()
+            );
+        }
+        if i32::try_from(number).is_err() {
+            bail!("{regeneration} does not exist: regenerations must fit an XDB version");
+        }
+        Ok(regeneration)
+    }
+
+    /// The original derivation of `derivable_type`, which every type has.
+    pub fn original(derivable_type: DerivableType) -> Self {
+        Self {
+            derivable_type,
+            number: 1,
+        }
+    }
+
+    pub fn derivable_type(self) -> DerivableType {
+        self.derivable_type
+    }
+
+    pub fn number(self) -> u32 {
+        self.number
+    }
+
+    /// The prefix of this regeneration's keys (`regeneration_key_prefix`).
+    pub fn key_prefix(self) -> String {
+        regeneration_key_prefix(self.number)
+    }
+
+    /// The number as the version of XDB mappings.
+    pub fn xdb_version(self) -> i32 {
+        i32::try_from(self.number).expect("try_new checks it fits")
+    }
+}
+
+impl std::fmt::Display for DerivedDataRegeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.number == 1 {
+            write!(f, "{}", self.derivable_type.name())
+        } else {
+            write!(f, "{} r{}", self.derivable_type.name(), self.number)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mononoke_macros::mononoke;
@@ -400,7 +542,59 @@ mod tests {
 
     use super::DerivableType;
     use super::DerivableUntopologicallyVariant;
+    use super::DerivedDataRegeneration;
     use super::PipelineDerivableVariant;
+
+    #[mononoke::test]
+    fn test_regenerations() {
+        let regeneration = |derivable_type, number| {
+            DerivedDataRegeneration::try_new(derivable_type, number).unwrap()
+        };
+        assert_eq!(regeneration(DerivableType::Unodes, 1).key_prefix(), "");
+        assert_eq!(regeneration(DerivableType::Unodes, 3).key_prefix(), "r3.");
+        assert_eq!(regeneration(DerivableType::Fastlog, 2).key_prefix(), "r2.");
+        assert_eq!(
+            regeneration(DerivableType::GitDeltaManifestsV3, 5).key_prefix(),
+            "r5."
+        );
+        assert!(DerivedDataRegeneration::try_new(DerivableType::HgChangesets, 2).is_err());
+        assert!(DerivedDataRegeneration::try_new(DerivableType::BlameV2, 2).is_err());
+        assert!(DerivedDataRegeneration::try_new(DerivableType::Fastlog, 2).is_ok());
+        assert!(DerivedDataRegeneration::try_new(DerivableType::Fastlog, 3).is_err());
+        assert!(DerivedDataRegeneration::try_new(DerivableType::HgAugmentedManifests, 2).is_err());
+        assert!(DerivedDataRegeneration::try_new(DerivableType::BlameV3, 2).is_ok());
+        assert!(DerivedDataRegeneration::try_new(DerivableType::Unodes, 0).is_err());
+
+        // Deserializing checks the same, so a stored regeneration is valid too.
+        let r3 = regeneration(DerivableType::Unodes, 3);
+        let json = serde_json::to_string(&r3).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DerivedDataRegeneration>(&json).unwrap(),
+            r3
+        );
+        for invalid in [
+            r#"{"derivable_type":"HgChangesets","number":2}"#,
+            r#"{"derivable_type":"Unodes","number":0}"#,
+            r#"{"derivable_type":"Unodes","number":3000000000}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<DerivedDataRegeneration>(invalid).is_err(),
+                "{invalid} must not deserialize"
+            );
+        }
+        assert!(DerivedDataRegeneration::try_new(DerivableType::Unodes, u32::MAX).is_err());
+        assert_eq!(
+            DerivedDataRegeneration::original(DerivableType::Unodes),
+            regeneration(DerivableType::Unodes, 1)
+        );
+
+        assert_eq!(regeneration(DerivableType::BlameV3, 3).xdb_version(), 3);
+        assert_eq!(regeneration(DerivableType::Unodes, 1).to_string(), "unodes");
+        assert_eq!(
+            regeneration(DerivableType::Unodes, 2).to_string(),
+            "unodes r2"
+        );
+    }
 
     #[mononoke::test]
     fn thrift_derived_data_type_conversion_must_be_bidirectional() {
