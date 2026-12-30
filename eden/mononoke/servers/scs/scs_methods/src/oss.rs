@@ -106,8 +106,7 @@ impl ThriftCachePolicy {
         &self,
         _ctx: &CoreContext,
         _repo: &mononoke_api::RepoContext<mononoke_api::Repo>,
-    ) -> Result<(), scs_errors::ServiceError> {
-        Ok(())
+    ) {
     }
 }
 

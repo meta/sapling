@@ -379,7 +379,7 @@ impl SourceControlServiceImpl {
             .with_authorization_context(authz)
             .build()
             .await?;
-        self.thrift_cache_policy.apply(&ctx, &repo)?;
+        self.thrift_cache_policy.apply(&ctx, &repo);
         Ok(repo)
     }
 
