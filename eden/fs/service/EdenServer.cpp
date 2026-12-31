@@ -1825,23 +1825,11 @@ Future<TakeoverData> EdenServer::stopMountsForTakeover(
                 [self = this,
                  edenMount = info.edenMount](TakeoverData::MountInfo takeover)
                     -> Future<optional<TakeoverData::MountInfo>> {
-                  auto fuseChannelInfo =
-                      std::get_if<FuseChannelData>(&takeover.channelInfo);
-                  auto nfsChannelInfo =
-                      std::get_if<NfsChannelData>(&takeover.channelInfo);
-                  auto fskitChannelInfo =
-                      std::get_if<FSKitChannelData>(&takeover.channelInfo);
-                  if (!fuseChannelInfo && !nfsChannelInfo &&
-                      !fskitChannelInfo) {
+                  const auto* channelFile = takeover.getChannelFile();
+                  if (!channelFile || !*channelFile) {
                     return std::nullopt;
                   }
-                  auto& fd = fuseChannelInfo ? fuseChannelInfo->fd
-                      : nfsChannelInfo       ? nfsChannelInfo->nfsdSocketFd
-                                             : fskitChannelInfo->fd;
-                  if (!fd) {
-                    return std::nullopt;
-                  }
-                  if (fskitChannelInfo) {
+                  if (takeover.getMountProtocol() == MountProtocol::FSKIT) {
                     // The daemon never performed an OS mount for FSKIT
                     // mounts, so privhelper has no state to transfer.
                     return std::make_optional(std::move(takeover));

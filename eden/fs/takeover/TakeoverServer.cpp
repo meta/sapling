@@ -73,21 +73,12 @@ TakeoverRecoveryFiles duplicateTakeoverRecoveryFiles(const TakeoverData& data) {
 
   recoveryFiles.mountPointSockets.reserve(data.mountPoints.size());
   for (const auto& mountPoint : data.mountPoints) {
-    if (auto fuseData = std::get_if<FuseChannelData>(&mountPoint.channelInfo)) {
-      recoveryFiles.mountPointSockets.emplace_back(duplicateRecoveryFile(
-          fuseData->fd, "takeover mount point fuse socket fd"));
-    } else if (
-        auto nfsData = std::get_if<NfsChannelData>(&mountPoint.channelInfo)) {
-      recoveryFiles.mountPointSockets.emplace_back(duplicateRecoveryFile(
-          nfsData->nfsdSocketFd, "takeover mount point nfs socket fd"));
-    } else if (
-        auto fskitData =
-            std::get_if<FSKitChannelData>(&mountPoint.channelInfo)) {
-      recoveryFiles.mountPointSockets.emplace_back(duplicateRecoveryFile(
-          fskitData->fd, "takeover mount point fskit socket fd"));
-    } else {
+    const auto* channelFile = mountPoint.getChannelFile();
+    if (!channelFile) {
       throw std::runtime_error("Unexpected Channel Type");
     }
+    recoveryFiles.mountPointSockets.emplace_back(
+        duplicateRecoveryFile(*channelFile, "takeover mount point channel fd"));
   }
 
   return recoveryFiles;
@@ -104,18 +95,11 @@ void restoreTakeoverRecoveryFiles(
   auto recoverySocket = recoveryFiles.mountPointSockets.begin();
   for (auto& mountPoint : data.mountPoints) {
     XCHECK(recoverySocket != recoveryFiles.mountPointSockets.end());
-    if (auto fuseData = std::get_if<FuseChannelData>(&mountPoint.channelInfo)) {
-      fuseData->fd = std::move(*recoverySocket);
-    } else if (
-        auto nfsData = std::get_if<NfsChannelData>(&mountPoint.channelInfo)) {
-      nfsData->nfsdSocketFd = std::move(*recoverySocket);
-    } else if (
-        auto fskitData =
-            std::get_if<FSKitChannelData>(&mountPoint.channelInfo)) {
-      fskitData->fd = std::move(*recoverySocket);
-    } else {
+    auto* channelFile = mountPoint.getChannelFile();
+    if (!channelFile) {
       throw std::runtime_error("Unexpected Channel Type");
     }
+    *channelFile = std::move(*recoverySocket);
     ++recoverySocket;
   }
   XCHECK(recoverySocket == recoveryFiles.mountPointSockets.end());

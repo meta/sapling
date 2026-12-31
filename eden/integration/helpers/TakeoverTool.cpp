@@ -15,7 +15,6 @@
 #include <folly/portability/GFlags.h>
 #include "eden/fs/takeover/TakeoverClient.h"
 #include "eden/fs/takeover/TakeoverData.h"
-#include "eden/fs/utils/FsChannelTypes.h"
 
 DEFINE_string(edenDir, "", "The path to the .eden directory");
 
@@ -63,19 +62,8 @@ int main(int argc, char* argv[]) {
       FLAGS_shouldThrowDuringTakeover,
       FLAGS_shouldPing);
   for (const auto& mount : data.mountPoints) {
-    const folly::File* mountFD = nullptr;
-    if (auto fuseChannelData =
-            std::get_if<facebook::eden::FuseChannelData>(&mount.channelInfo)) {
-      mountFD = &fuseChannelData->fd;
-    } else if (
-        auto nfsChannelData =
-            std::get_if<facebook::eden::NfsChannelData>(&mount.channelInfo)) {
-      mountFD = &nfsChannelData->nfsdSocketFd;
-    } else if (
-        auto fskitChannelData =
-            std::get_if<facebook::eden::FSKitChannelData>(&mount.channelInfo)) {
-      mountFD = &fskitChannelData->fd;
-    } else {
+    const auto* mountFD = mount.getChannelFile();
+    if (!mountFD) {
       throw std::runtime_error("Unexpected Channel Type");
     }
     XLOGF(INFO, "mount {}: fd={}", mount.mountPath, mountFD->fd());

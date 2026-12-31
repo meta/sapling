@@ -32,6 +32,7 @@ cpp_library(
         "fbsource//xplat/folly:exception",
         "fbsource//xplat/folly:likely",
         "fbsource//xplat/folly:network_address",
+        "fbsource//xplat/folly:portability",
         "fbsource//xplat/folly:range",
         "fbsource//xplat/folly/io/async:async_base",
         "fbsource//xplat/folly/logging:logging",
@@ -42,6 +43,7 @@ cpp_library(
         "//thrift/lib/cpp2/protocol:protocol",
     ],
     exported_deps = [
+        "fbsource//xplat/folly:cpp_attributes",
         "fbsource//xplat/folly:file",
         "fbsource//xplat/folly/futures:core",
         "fbsource//xplat/folly/io:iobuf",

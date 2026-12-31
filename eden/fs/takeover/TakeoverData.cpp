@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <variant>
 
 #include <fmt/format.h>
@@ -56,12 +57,15 @@ namespace {
  */
 TakeoverMountProtocol getTakeoverMountProtocol(
     const TakeoverData::MountInfo& mountInfo) {
-  if (std::holds_alternative<FuseChannelData>(mountInfo.channelInfo)) {
-    return TakeoverMountProtocol::FUSE;
-  } else if (std::holds_alternative<NfsChannelData>(mountInfo.channelInfo)) {
-    return TakeoverMountProtocol::NFS;
-  } else if (std::holds_alternative<FSKitChannelData>(mountInfo.channelInfo)) {
-    return TakeoverMountProtocol::FSKIT;
+  switch (mountInfo.getMountProtocol()) {
+    case MountProtocol::FUSE:
+      return TakeoverMountProtocol::FUSE;
+    case MountProtocol::NFS:
+      return TakeoverMountProtocol::NFS;
+    case MountProtocol::FSKIT:
+      return TakeoverMountProtocol::FSKIT;
+    case MountProtocol::PRJFS:
+      break;
   }
   throwf<std::runtime_error>(
       "unrecognized mount protocol {} for mount: {}",
@@ -87,6 +91,22 @@ MountProtocol TakeoverData::MountInfo::getMountProtocol() const {
       "unrecognized mount protocol {} for mount: {}",
       channelInfo.index(),
       mountPath);
+}
+
+folly::File* FOLLY_NULLABLE TakeoverData::MountInfo::getChannelFile() {
+  return const_cast<folly::File*>(std::as_const(*this).getChannelFile());
+}
+
+const folly::File* FOLLY_NULLABLE
+TakeoverData::MountInfo::getChannelFile() const {
+  if (auto* fuseData = std::get_if<FuseChannelData>(&channelInfo)) {
+    return &fuseData->fd;
+  } else if (auto* nfsData = std::get_if<NfsChannelData>(&channelInfo)) {
+    return &nfsData->nfsdSocketFd;
+  } else if (auto* fskitData = std::get_if<FSKitChannelData>(&channelInfo)) {
+    return &fskitData->fd;
+  }
+  return nullptr;
 }
 
 #ifndef _WIN32
@@ -220,16 +240,11 @@ void TakeoverData::serialize(
   }
 
   for (auto& mount : mountPoints) {
-    if (auto fuseData = std::get_if<FuseChannelData>(&mount.channelInfo)) {
-      msg.files.push_back(std::move(fuseData->fd));
-    } else if (auto nfsData = std::get_if<NfsChannelData>(&mount.channelInfo)) {
-      msg.files.push_back(std::move(nfsData->nfsdSocketFd));
-    } else if (
-        auto fskitData = std::get_if<FSKitChannelData>(&mount.channelInfo)) {
-      msg.files.push_back(std::move(fskitData->fd));
-    } else {
+    auto* channelFile = mount.getChannelFile();
+    if (!channelFile) {
       throw std::runtime_error("Unexpected Channel Type");
     }
+    msg.files.push_back(std::move(*channelFile));
   }
 }
 
@@ -316,19 +331,11 @@ TakeoverData TakeoverData::deserialize(UnixSocket::Message& msg) {
     ++filesIndex;
   }
   for (size_t n = 0; n < data.mountPoints.size(); ++n) {
-    auto& mountInfo = data.mountPoints[n];
-    if (auto fuseData = std::get_if<FuseChannelData>(&mountInfo.channelInfo)) {
-      fuseData->fd = std::move(msg.files[n + mountPointFilesOffset]);
-    } else if (
-        auto nfsData = std::get_if<NfsChannelData>(&mountInfo.channelInfo)) {
-      nfsData->nfsdSocketFd = std::move(msg.files[n + mountPointFilesOffset]);
-    } else if (
-        auto fskitData =
-            std::get_if<FSKitChannelData>(&mountInfo.channelInfo)) {
-      fskitData->fd = std::move(msg.files[n + mountPointFilesOffset]);
-    } else {
+    auto* channelFile = data.mountPoints[n].getChannelFile();
+    if (!channelFile) {
       throw std::runtime_error("Unexpected Channel Type");
     }
+    *channelFile = std::move(msg.files[n + mountPointFilesOffset]);
   }
   return data;
 }

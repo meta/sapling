@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include <folly/CppAttributes.h>
 #include <folly/File.h>
 #include <folly/futures/Promise.h>
 #include <folly/io/Cursor.h>
@@ -181,6 +182,14 @@ class TakeoverData {
           inodeMap{std::move(inodeMap)} {}
 
     MountProtocol getMountProtocol() const;
+
+    /**
+     * Returns the descriptor that moves to the new process with this mount, or
+     * null for a protocol that has none. The descriptor is closed when the
+     * mount had nothing to hand over.
+     */
+    folly::File* FOLLY_NULLABLE getChannelFile();
+    const folly::File* FOLLY_NULLABLE getChannelFile() const;
 
     AbsolutePath mountPath;
     AbsolutePath stateDirectory;

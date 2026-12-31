@@ -77,7 +77,6 @@ cpp_binary(
         "fbsource//xplat/folly/logging:logging",
         "fbsource//xplat/folly/portability:gflags",
         "//eden/fs/takeover:takeover",
-        "//eden/fs/utils:fs_channel_types",
     ],
 )
 

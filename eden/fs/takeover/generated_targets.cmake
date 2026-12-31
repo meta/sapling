@@ -17,11 +17,13 @@ eden_add_library(eden_fs_takeover
     Folly::folly_likely
     Folly::folly_logging_logging
     Folly::folly_network_address
+    Folly::folly_portability
     Folly::folly_range
     eden_build_config
     eden_fs_utils_event_base_state
     fmt::fmt
   EXPORTED_DEPS
+    Folly::folly_cpp_attributes
     Folly::folly_file
     Folly::folly_futures_core
     Folly::folly_io_async_server_socket
