@@ -916,24 +916,37 @@ fn finalize_trees<P: ParentTreeTracker>(
     // a list of entries to insert in the local store. For those cases we don't
     // need to convert to Ephemeral instead only verify the hash.
     let links = link.mut_ephemeral_links(store, path)?;
-    let mut elements = Vec::with_capacity(links.len());
+    let mut child_results = Vec::with_capacity(links.len());
     for (component, child_link) in links.iter_mut() {
-        path.push(component.as_path_component());
-        let child_active = tracker.for_subdirectory(&active, path)?;
-        let (hgid, flag) = finalize_trees(
-            store,
-            path,
-            child_link,
-            format,
-            load_parent_tree_entry,
-            tracker,
-            child_active,
-        )?;
-        path.pop();
-        let element = store::Element::new(component.clone(), hgid, flag);
-        elements.push(element);
+        let (hgid, flag) = if let Leaf(file_metadata) = child_link.as_ref() {
+            (
+                file_metadata.hgid,
+                store::Flag::File(file_metadata.file_type.clone()),
+            )
+        } else {
+            path.push(component.as_path_component());
+            let child_active = tracker.for_subdirectory(&active, path)?;
+            let res = finalize_trees(
+                store,
+                path,
+                child_link,
+                format,
+                load_parent_tree_entry,
+                tracker,
+                child_active,
+            )?;
+            path.pop();
+            res
+        };
+        child_results.push((hgid, flag));
     }
-    let entry = store::Entry::from_elements(elements, format);
+    let entry = store::Entry::from_sorted_refs(
+        links
+            .keys()
+            .zip(child_results)
+            .map(|(component, (hgid, flag))| (component.as_path_component(), hgid, flag)),
+        format,
+    );
 
     // Read after `advance()`, which loads an unloaded p1 directory together with its tree entry.
     let p1_tree_entry = match &p1_entry {
@@ -948,10 +961,6 @@ fn finalize_trees<P: ParentTreeTracker>(
     let children_aux = inherit_children_aux(p1_tree_entry, &entry);
     let acl_children_indices = migrate_acl_children(p1_tree_entry, &entry);
 
-    let cell = OnceLock::new();
-    // TODO: remove clone
-    cell.set(MaybeLinks::Links(links.clone())).unwrap();
-
     let hgid = store.insert_entry(
         path,
         entry,
@@ -959,6 +968,9 @@ fn finalize_trees<P: ParentTreeTracker>(
         acl_children_indices,
         children_aux,
     )?;
+
+    let cell = OnceLock::new();
+    cell.set(MaybeLinks::Links(std::mem::take(links))).unwrap();
 
     let durable_entry = DurableEntry::with_links(hgid, cell);
     let inner = Arc::new(durable_entry);
