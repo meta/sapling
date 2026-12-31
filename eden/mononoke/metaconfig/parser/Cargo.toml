@@ -23,7 +23,7 @@ permission_checker = { version = "0.1.0", path = "../../common/permission_checke
 repos = { version = "0.1.0", path = "../../../../configerator/structs/scm/mononoke/repos/repos" }
 rusoto_core = "0.48.0"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.158", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 thiserror = "2.0.27"
 tracing = { version = "0.1.45", features = ["attributes", "valuable"] }
 

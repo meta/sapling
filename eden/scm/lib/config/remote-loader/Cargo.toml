@@ -21,7 +21,7 @@ sapling-io = { version = "0.1.0", path = "../../io", optional = true }
 sapling-types = { version = "0.1.0", path = "../../types", optional = true }
 sapling-util = { version = "0.2.0", path = "../../util" }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.158", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 serde_urlencoded = { version = "0.7", optional = true }
 sha2 = { version = "0.11.3", optional = true }
 tracing = { version = "0.1.45", features = ["attributes", "valuable"], optional = true }
