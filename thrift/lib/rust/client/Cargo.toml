@@ -28,7 +28,7 @@ nativeclient_wire = { version = "0.0.1", path = "wire" }
 rand = "0.10.3"
 rpc_metadata = { package = "fbthrift-bindings-rpc-metadata", path = "../bindings/generated/RpcMetadata" }
 rustls = { version = "0.23.49", features = ["ring"] }
-rustls-native-certs = { version = "0.8.3", optional = true }
+rustls-native-certs = { version = "0.8.5", optional = true }
 rustls-pemfile = "2.2.0"
 standard = { package = "fbthrift-bindings-standard", path = "../bindings/generated/standard" }
 thiserror = "2.0.27"
