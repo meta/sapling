@@ -1155,6 +1155,7 @@ folly::SemiFuture<folly::Unit> EdenMount::unmount(UnmountOptions options) {
   }
   mountingUnmountingState->fsChannelUnmountPromise.emplace();
   if (!mountingUnmountingState->fsChannelMountStarted()) {
+    mountingUnmountingState->fsChannelUnmountPromise->setValue();
     return folly::makeFuture();
   }
   auto mountFuture =

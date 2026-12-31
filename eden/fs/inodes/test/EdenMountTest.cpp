@@ -983,6 +983,7 @@ TEST(EdenMount, unmountSucceedsIfNeverMounted) {
       mount.getPath(), mountDelegate);
 
   mount.unmount(options).get(kTimeout);
+  mount.unmount(options).get(kTimeout);
   EXPECT_FALSE(mountDelegate->wasFuseUnmountEverCalled())
       << "unmount should not call fuseUnmount";
 }
