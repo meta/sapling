@@ -304,6 +304,7 @@ cpp_unittest(
         "//eden/fs/nfs:nfs_server",
         "//eden/fs/service:server",
         "//eden/fs/service:thrift-cpp2-clients",
+        "//eden/fs/service:thrift-streaming-cpp2-clients",
         "//eden/fs/store:backing_store_interface",
         "//eden/fs/store:context",
         "//eden/fs/takeover:takeover",
@@ -316,6 +317,7 @@ cpp_unittest(
         "//fb303:service_data",
         "//thrift/lib/cpp/transport:transport-core",
         "//thrift/lib/cpp2/async:header_client_channel",
+        "//thrift/lib/cpp2/async:rocket_client_channel",
     ],
     external_deps = [
         "gflags",

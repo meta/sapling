@@ -267,4 +267,5 @@ eden_add_test(eden_fs_service_test_eden_server_test
     edencommon::edencommon_utils
     fb303::fb303
     sigbus_memops
+    streamingeden_thrift_cpp
 )

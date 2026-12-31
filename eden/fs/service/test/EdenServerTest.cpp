@@ -38,6 +38,7 @@
 #include <gtest/gtest.h>
 #include <thrift/lib/cpp/transport/TTransportException.h>
 #include <thrift/lib/cpp2/async/HeaderClientChannel.h>
+#include <thrift/lib/cpp2/async/RocketClientChannel.h>
 
 #include "eden/common/utils/FaultInjector.h"
 #include "eden/common/utils/FileUtils.h"
@@ -51,6 +52,7 @@
 #include "eden/fs/service/EdenServiceHandler.h"
 #include "eden/fs/service/EdenStateDir.h"
 #include "eden/fs/service/gen-cpp2/EdenServiceAsyncClient.h"
+#include "eden/fs/service/gen-cpp2/StreamingEdenServiceAsyncClient.h"
 #include "eden/fs/store/BackingStore.h"
 #include "eden/fs/takeover/TakeoverClient.h"
 #include "eden/fs/takeover/TakeoverData.h"
@@ -61,6 +63,12 @@
 #include "eden/fs/testharness/FakePrivHelper.h"
 #include "eden/fs/testharness/FakeTreeBuilder.h"
 #include "eden/fs/testharness/TestMount.h"
+#endif
+#ifdef EDEN_HAVE_FSKIT
+#include "eden/fs/config/EdenConfig.h"
+#include "eden/fs/config/TomlFileConfigSource.h"
+#include "eden/fs/fskit/rpc/FSKitRpcProtocol.h" // @manual
+#include "eden/fs/testharness/FakeTreeBuilder.h"
 #endif
 #include "eden/fs/testharness/TestServer.h"
 #include "eden/fs/testharness/TestServerState.h"
@@ -1059,7 +1067,7 @@ TEST_F(
   EXPECT_TRUE(stopResult.get());
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(EDEN_HAVE_FSKIT)
 namespace {
 
 class SingleBackingStoreFactory : public BackingStoreFactory {
@@ -1076,6 +1084,12 @@ class SingleBackingStoreFactory : public BackingStoreFactory {
  private:
   std::shared_ptr<BackingStore> store_;
 };
+
+} // namespace
+#endif
+
+#ifdef __linux__
+namespace {
 
 // A checkout mounted at <dir>/mount, read from the client directory
 // <dir>/client, which this creates along with the mount point.
@@ -1656,6 +1670,139 @@ TEST_F(EdenServerMountTest, DroppedUnmountCallbackDoesNotReschedule) {
   EXPECT_EQ(0, executor.addedAfterStop);
   ASSERT_TRUE(unmount.isReady());
   EXPECT_NO_THROW(std::move(unmount).get());
+}
+#endif
+
+#ifdef EDEN_HAVE_FSKIT
+class EdenServerFsKitTest : public ::testing::Test {
+ protected:
+  EdenServerFsKitTest() {
+    GFLAGS_NAMESPACE::SetCommandLineOptionWithMode(
+        "enable_fault_injection", "true", GFLAGS_NAMESPACE::SET_FLAGS_VALUE);
+    FakeTreeBuilder builder;
+    builder.setFile("hello", "world\n");
+    backingStore_->putCommit(kCommit, builder.finalize(backingStore_, true))
+        ->setReady();
+    auto configPath = canonicalPath(configDir_.path().string()) + "edenrc"_pc;
+    writeFile(
+        configPath,
+        folly::ByteRange{folly::StringPiece{"[fskit]\nenable = true\n"}})
+        .value();
+    TestServer::Options options;
+    options.backingStoreFactory = &factory_;
+    options.configSources =
+        EdenConfig::SourceVector{std::make_shared<TomlFileConfigSource>(
+            configPath, ConfigSourceType::UserConfig)};
+    testServer_ = std::make_unique<TestServer>(options);
+  }
+
+  TestServer& testServer() {
+    return *testServer_;
+  }
+
+  std::unique_ptr<CheckoutConfig> checkoutConfig(
+      PathComponentPiece name = "mount"_pc,
+      std::string_view protocol = "fskit") {
+    auto dir = testServer_->getTmpDir() + name;
+    auto clientDir = dir + "client"_pc;
+    ensureDirectoryExists(clientDir + "local"_pc);
+    auto mountPath = dir + "checkout"_pc;
+    ensureDirectoryExists(mountPath);
+    const auto contents = fmt::format(
+        "[repository]\npath = \"/repo\"\ntype = \"hg\"\nprotocol = \"{}\"\n",
+        protocol);
+    writeFile(
+        clientDir + "config.toml"_pc,
+        folly::ByteRange{folly::StringPiece{contents}})
+        .value();
+    auto config = CheckoutConfig::loadFromClientDirectory(mountPath, clientDir);
+    config->setCheckedOutCommit(kCommit);
+    mountPath_ = mountPath;
+    return config;
+  }
+
+  // Restores a checkout as a graceful restart does, which needs no extension.
+  // Returns the extension's end of the socket.
+  folly::File mountRunning(PathComponentPiece name = "mount"_pc) {
+    int fds[2];
+    folly::checkUnixError(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+    folly::File peer{fds[1], /*ownsFd=*/true};
+    auto config = checkoutConfig(name);
+    TakeoverData::MountInfo info{
+        config->getMountPath(),
+        config->getClientDirectory(),
+        FSKitChannelData{
+            .fd = folly::File{fds[0], /*ownsFd=*/true},
+            .protocolVersion = fskit::rpc::kProtocolVersion,
+            .features = fskit::rpc::kFeatureInvalidationAcks,
+            .limits =
+                {fskit::rpc::kMaximumFrameBytes,
+                 fskit::rpc::kMaximumReadBytes,
+                 fskit::rpc::kMaximumWriteBytes}},
+        SerializedInodeMap{}};
+    auto& server = testServer_->getServer();
+    auto mount = server
+                     .mount(
+                         std::move(config),
+                         /*readOnly=*/false,
+                         [](auto) {},
+                         std::move(info))
+                     .semi()
+                     .via(server.getServerState()->getThreadPool().get());
+    EXPECT_TRUE(
+        driveMainEventBaseUntil(server, [&] { return mount.isReady(); }));
+    EXPECT_EQ(MountState::RUNNING, std::move(mount).get()->getState());
+    return peer;
+  }
+
+  const AbsolutePath& mountPath() const {
+    return mountPath_;
+  }
+
+ private:
+  static inline const RootId kCommit{"1"};
+
+  folly::test::TemporaryDirectory configDir_;
+  std::shared_ptr<FakeBackingStore> backingStore_{
+      std::make_shared<FakeBackingStore>()};
+  SingleBackingStoreFactory factory_{backingStore_};
+  std::unique_ptr<TestServer> testServer_;
+  AbsolutePath mountPath_;
+};
+
+TEST_F(EdenServerFsKitTest, TracingIsRefused) {
+  auto& server = testServer().getServer();
+  ScopedServerThread serverThread{server};
+  ASSERT_TRUE(driveMainEventBaseUntil(server, [&] {
+    return server.getStatus() == EdenServer::RunState::RUNNING;
+  }));
+  auto peer = mountRunning();
+
+  folly::EventBase clientEventBase;
+  auto socketPath = EdenStateDir{server.getEdenDir()}.getThriftSocketPath();
+  apache::thrift::Client<StreamingEdenService> client{
+      apache::thrift::RocketClientChannel::newChannel(
+          folly::AsyncSocket::newSocket(
+              &clientEventBase,
+              folly::SocketAddress::makeFromPath(socketPath.view())))};
+  try {
+    (void)client
+        .semifuture_traceFsEvents(
+            mountPath().asString(), /*eventCategoryMask=*/0)
+        .via(&clientEventBase)
+        .getVia(&clientEventBase);
+    ADD_FAILURE() << "tracing started";
+  } catch (const EdenError& error) {
+    EXPECT_EQ(ENOTSUP, error.errorCode().value_or(0));
+    EXPECT_EQ(EdenErrorType::POSIX_ERROR, *error.errorType());
+  } catch (const std::exception& error) {
+    ADD_FAILURE() << "expected EdenError, got " << folly::exceptionStr(error);
+  }
+
+  auto unmount = server.unmount(mountPath(), UnmountOptions{})
+                     .via(server.getServerState()->getThreadPool().get());
+  ASSERT_TRUE(
+      driveMainEventBaseUntil(server, [&] { return unmount.isReady(); }));
 }
 #endif
 

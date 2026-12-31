@@ -2092,10 +2092,10 @@ apache::thrift::ServerStream<FsEvent> EdenServiceHandler::traceFsEvents(
   } else if (nfsdChannel) {
     subscription.argHandle = nfsdChannel->traceDetailedArguments();
   } else {
-    EDEN_BUG() << "tracing isn't supported yet for the "
-               << fmt::underlying(
-                      edenMount.getCheckoutConfig()->getMountProtocol())
-               << " filesystem type";
+    throw newEdenError(
+        ENOTSUP,
+        EdenErrorType::POSIX_ERROR,
+        "This filesystem does not support tracing");
   }
 #endif // _WIN32
 
