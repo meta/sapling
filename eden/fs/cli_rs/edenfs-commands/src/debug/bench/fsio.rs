@@ -158,6 +158,7 @@ pub(crate) struct FsIoOptions {
     pub(crate) jobs: NonZeroUsize,
     pub(crate) drop_kernel_caches: KernelCacheDropMode,
     pub(crate) show_progress: bool,
+    pub(crate) skip_file_size_validation: bool,
 }
 
 impl FsIoOptions {
@@ -193,6 +194,8 @@ struct FsIoConfig {
     /// Listed paths that were not regular files when the run was planned.
     #[serde(default)]
     skipped_files: u64,
+    #[serde(default)]
+    skip_file_size_validation: bool,
     number_of_files: usize,
     files_per_dir: Option<usize>,
     virtual_repo_factor: u8,
@@ -579,6 +582,7 @@ fn fs_io_config(source: FsIoSource<'_>, options: FsIoOptions, workload: &Workloa
         read_only: source.read_only(),
         file_list: matches!(source, FsIoSource::FileList(_)),
         skipped_files: workload.skipped_files,
+        skip_file_size_validation: options.skip_file_size_validation,
         number_of_files: workload.files.len(),
         files_per_dir: options.files_per_dir.map(NonZeroUsize::get),
         virtual_repo_factor: workload.virtual_repo_factor,
@@ -1038,6 +1042,7 @@ fn bench_read(
             files: &workload.files,
             file_sizes: &workload.file_sizes,
             order: &file_indexes,
+            skip_file_size_validation: options.skip_file_size_validation,
         },
         options.read_size,
         options.jobs,
@@ -1190,7 +1195,12 @@ where
     Ok((visited, operations))
 }
 
-fn read_file(file: &FileSpec, buffer: &mut [u8], accumulator: &mut FileAccumulator) -> Result<()> {
+fn read_file(
+    file: &FileSpec,
+    buffer: &mut [u8],
+    accumulator: &mut FileAccumulator,
+    skip_file_size_validation: bool,
+) -> Result<()> {
     let start = Instant::now();
     let mut input = File::open(&file.path)
         .with_context(|| format!("failed to open {}", file.path.display()))?;
@@ -1208,7 +1218,7 @@ fn read_file(file: &FileSpec, buffer: &mut [u8], accumulator: &mut FileAccumulat
         }
         bytes_read += bytes;
     }
-    if bytes_read != file.size {
+    if !skip_file_size_validation && bytes_read != file.size {
         return Err(anyhow!(
             "read {} bytes from {}, expected {}",
             bytes_read,
@@ -1280,6 +1290,7 @@ struct ReadPlan<'a> {
     files: &'a [FileSpec],
     file_sizes: &'a [usize],
     order: &'a [usize],
+    skip_file_size_validation: bool,
 }
 
 fn run_read_workers(
@@ -1292,6 +1303,7 @@ fn run_read_workers(
         files,
         file_sizes,
         order,
+        skip_file_size_validation,
     } = plan;
     run_batched_workers(
         order,
@@ -1299,7 +1311,12 @@ fn run_read_workers(
         || (FileAccumulator::new(file_sizes), vec![0; read_size.get()]),
         |batch, (accumulator, buffer)| {
             for index in batch {
-                read_file(&files[*index], buffer, accumulator)?;
+                read_file(
+                    &files[*index],
+                    buffer,
+                    accumulator,
+                    skip_file_size_validation,
+                )?;
             }
             progress.inc(batch.len() as u64);
             Ok(())
@@ -1520,6 +1537,12 @@ fn format_duration_nanoseconds(nanoseconds: f64) -> String {
 impl fmt::Display for FsIoResult {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(formatter, "Filesystem I/O benchmark")?;
+        if self.config.skip_file_size_validation {
+            writeln!(
+                formatter,
+                "File-size validation disabled; size groups use pre-read metadata."
+            )?;
+        }
         let directory_layout = if self.config.file_list {
             format!(
                 "from a file list ({} paths skipped), read only",
@@ -1813,6 +1836,31 @@ mod tests {
     }
 
     #[test]
+    fn file_size_validation_can_be_skipped_without_skipping_reads_or_errors() {
+        let root = TempDir::new().expect("temporary directory should be created");
+        let path = root.path().join("file");
+        fs::write(&path, b"hello world").expect("file should be written");
+        let file = FileSpec {
+            path,
+            size: 0,
+            size_index: 0,
+        };
+        let mut buffer = [0; 4];
+        let mut checked = FileAccumulator::new(&[0]);
+        assert!(read_file(&file, &mut buffer, &mut checked, false).is_err());
+
+        let mut unchecked = FileAccumulator::new(&[0]);
+        read_file(&file, &mut buffer, &mut unchecked, true)
+            .expect("a placeholder stat size should not reject a completed read");
+        assert_eq!(unchecked.files, 1);
+        assert_eq!(unchecked.bytes, 11);
+        assert_eq!(unchecked.file_io.calls, 4);
+
+        fs::remove_file(&file.path).expect("file should be removed");
+        assert!(read_file(&file, &mut buffer, &mut unchecked, true).is_err());
+    }
+
+    #[test]
     fn workload_uses_requested_leaf_directory_occupancy() {
         let parent = TempDir::new().expect("temporary directory should be created");
         let test_dir = TestDir::validate(
@@ -1831,6 +1879,7 @@ mod tests {
             jobs: NonZeroUsize::new(1).expect("test job count is nonzero"),
             drop_kernel_caches: KernelCacheDropMode::Disabled,
             show_progress: false,
+            skip_file_size_validation: false,
         };
 
         let workload = Workload::new(&test_dir, options).expect("workload should be generated");
@@ -1876,6 +1925,7 @@ mod tests {
             jobs: NonZeroUsize::new(1).expect("test job count is nonzero"),
             drop_kernel_caches: KernelCacheDropMode::Disabled,
             show_progress: false,
+            skip_file_size_validation: false,
         };
 
         let workload = Workload::new(&test_dir, options).expect("workload should be generated");
@@ -1912,6 +1962,7 @@ mod tests {
             jobs: NonZeroUsize::new(1).expect("test job count is nonzero"),
             drop_kernel_caches: KernelCacheDropMode::Disabled,
             show_progress: false,
+            skip_file_size_validation: false,
         };
         let workload = Workload::new(&test_dir, options).expect("workload should be generated");
         let progress = ProgressBar::hidden();
@@ -1986,6 +2037,7 @@ mod tests {
             jobs: NonZeroUsize::new(2).expect("test job count is nonzero"),
             drop_kernel_caches: KernelCacheDropMode::Disabled,
             show_progress: false,
+            skip_file_size_validation: false,
         };
 
         let result = bench_fs_io(FsIoSource::Tree(&test_dir), options, None, None)
@@ -2057,6 +2109,7 @@ mod tests {
             jobs: NonZeroUsize::new(1).expect("test job count is nonzero"),
             drop_kernel_caches: KernelCacheDropMode::Disabled,
             show_progress: false,
+            skip_file_size_validation: false,
         };
 
         let result = bench_fs_io(FsIoSource::FileList(&list), options, None, None)
@@ -2120,6 +2173,7 @@ mod tests {
             jobs: NonZeroUsize::new(2).expect("test job count is nonzero"),
             drop_kernel_caches: KernelCacheDropMode::Disabled,
             show_progress: false,
+            skip_file_size_validation: false,
         };
         let workload = Workload::new(&test_dir, options).expect("workload should be generated");
 

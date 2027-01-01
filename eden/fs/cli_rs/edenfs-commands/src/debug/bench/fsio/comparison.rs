@@ -712,6 +712,7 @@ mod tests {
                 read_only: false,
                 file_list: false,
                 skipped_files: 0,
+                skip_file_size_validation: false,
                 number_of_files: 10,
                 files_per_dir: Some(5),
                 virtual_repo_factor: 0,

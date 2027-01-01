@@ -95,6 +95,11 @@ pub enum BenchCmd {
         /// not used. Paths that are not regular files are skipped.
         #[clap(long)]
         file_list: Option<PathBuf>,
+
+        /// Read to EOF without checking the byte count against the file's
+        /// stat size. Size groups still use the metadata captured before reads.
+        #[clap(long)]
+        skip_file_size_validation: bool,
     },
 
     #[clap(about = "Run database I/O benchmarks")]
@@ -214,6 +219,7 @@ impl crate::Subcommand for BenchCmd {
                 no_progress,
                 read_only,
                 file_list,
+                skip_file_size_validation,
             } => {
                 let read_only = *read_only || file_list.is_some();
                 let drop_kernel_caches = fsio::resolve_kernel_cache_drop_mode(
@@ -248,6 +254,7 @@ impl crate::Subcommand for BenchCmd {
                         jobs: *jobs,
                         drop_kernel_caches,
                         show_progress: !*json && !*no_progress,
+                        skip_file_size_validation: *skip_file_size_validation,
                     },
                     baseline.as_ref(),
                     Some(crate::get_edenfs_instance()),
