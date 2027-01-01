@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use fbinit::FacebookInit;
 use futures::future::try_join_all;
 use maplit::hashmap;
@@ -48,7 +48,7 @@ pub async fn get_relevant_changesets_from_ids<R: MononokeRepo>(
         let csc: ChangesetContext<R> = repo_ctx
             .changeset(*cs_id)
             .await?
-            .ok_or(anyhow!("Can't get ChangesetContext from id"))?;
+            .context("Can't get ChangesetContext from id")?;
         Ok::<ChangesetContext<R>, MononokeError>(csc)
     }))
     .await

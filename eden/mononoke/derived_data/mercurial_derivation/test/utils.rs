@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use ::manifest::Entry;
+use anyhow::Context;
 use anyhow::Error;
 use ascii::AsAsciiStr;
 use blobrepo_hg::ChangesetHandle;
@@ -237,8 +238,8 @@ pub fn string_to_nodehash(hash: &str) -> HgNodeHash {
 }
 
 pub fn to_mpath(path: RepoPath) -> Result<NonRootMPath, Error> {
-    let bad_mpath = Error::msg("RepoPath did not convert to NonRootMPath");
-    path.into_mpath().ok_or(bad_mpath)
+    path.into_mpath()
+        .context("RepoPath did not convert to NonRootMPath")
 }
 
 pub fn to_leaf(

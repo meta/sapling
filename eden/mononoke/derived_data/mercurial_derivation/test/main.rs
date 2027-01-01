@@ -29,6 +29,7 @@ use std::time::Duration;
 use ::manifest::Entry;
 use ::manifest::Manifest;
 use ::manifest::ManifestOps;
+use anyhow::Context;
 use anyhow::Error;
 #[cfg(fbcode_build)]
 use async_trait::async_trait;
@@ -1314,21 +1315,22 @@ impl TestHelper {
         cs_id: ChangesetId,
         path: &str,
     ) -> Result<Entry<HgManifestId, (FileType, HgFileNodeId)>, Error> {
-        let path = NonRootMPath::new(path)?;
+        let mpath = NonRootMPath::new(path)?;
 
         let hg_cs = self.lookup_changeset(cs_id).await?;
-
-        let err = Error::msg(format!("Missing entry: {path}"));
 
         let entry = hg_cs
             .manifestid()
             .find_entry(
                 self.ctx.clone(),
                 self.repo.repo_blobstore().clone(),
-                path.into(),
+                mpath.into(),
             )
             .await?
-            .ok_or(err)?;
+            .with_context(|| {
+                let path = NonRootMPath::new(path).expect("path already validated");
+                format!("Missing entry: {path}")
+            })?;
 
         Ok(entry)
     }

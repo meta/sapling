@@ -554,7 +554,7 @@ mod facebook {
 
         let err = res
             .err()
-            .ok_or(anyhow!("Query should have failed with replica lagging"))?;
+            .context("Query should have failed with replica lagging")?;
 
         let retry_err = err
             .downcast::<ConsistentReadError>()
@@ -674,7 +674,7 @@ mod facebook {
         )
         .await;
 
-        let res = res.ok().ok_or(anyhow!("Query should have succeeded"))?;
+        let res = res.ok().context("Query should have succeeded")?;
         println!("res: {res:?}");
         assert_eq!(res.len(), 10, "query should return 10 rows");
 
@@ -781,7 +781,7 @@ mod facebook {
         )
         .await;
 
-        let res = res.ok().ok_or(anyhow!("Query should have succeeded"))?;
+        let res = res.ok().context("Query should have succeeded")?;
         println!("res: {res:?}");
         assert_eq!(res.len(), 10, "query should return 10 rows");
 
@@ -834,11 +834,11 @@ mod facebook {
         // Pop the last log for ConsistentRead granularity from both sources
         let scuba_file_cons_read_log = scuba_file_logs
             .pop()
-            .ok_or(anyhow!("Expected ConsistentRead log from Scuba file"))?;
+            .context("Expected ConsistentRead log from Scuba file")?;
 
         let mock_transport_cons_read_log = mock_transport_logs
             .pop()
-            .ok_or(anyhow!("Expected ConsistentRead log from mock transport"))?;
+            .context("Expected ConsistentRead log from mock transport")?;
 
         let expected_final_attempt = scuba_file_logs.len();
 
@@ -1650,7 +1650,7 @@ mod facebook {
                         let shard_name: String = flattened_log["shard_name"]
                             .as_str()
                             .map(String::from)
-                            .ok_or(anyhow!("Failed to parse shard_name from logs"))?;
+                            .context("Failed to parse shard_name from logs")?;
 
                         let repo_ids: Vec<RepositoryId> = flattened_log["repo_ids"]
                             .as_array()

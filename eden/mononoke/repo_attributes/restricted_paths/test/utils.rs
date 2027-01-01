@@ -874,7 +874,7 @@ impl RestrictedPathsTestData {
         let cs_ctx = repo_ctx
             .changeset(bcs_id)
             .await?
-            .ok_or(anyhow!("failed to get changeset context"))?;
+            .context("failed to get changeset context")?;
         let hg_repo_ctx = repo_ctx.clone().hg();
 
         // Derive hg changeset to add entry for restricted paths
@@ -1521,12 +1521,12 @@ fn deserialize_scuba_log_file(
                         .and_then(|s| s.as_i64())
                         .and_then(|i| i.try_into().ok())
                         .map(RepositoryId::new)
-                        .ok_or(anyhow!("missing repo_id"))?;
+                        .context("missing repo_id")?;
 
                     let client_main_id: String = flattened_log["client_main_id"]
                         .as_str()
                         .map(String::from)
-                        .ok_or(anyhow!("missing client_main_id"))?;
+                        .context("missing client_main_id")?;
 
                     let manifest_id = flattened_log["manifest_id"]
                         .as_str()
@@ -1547,7 +1547,7 @@ fn deserialize_scuba_log_file(
                         .as_str()
                         .map(|st| st.parse::<bool>())
                         .transpose()?
-                        .ok_or(anyhow!("missing has_authorization"))?;
+                        .context("missing has_authorization")?;
 
                     let is_allowlisted_tooling: bool = flattened_log["is_allowlisted_tooling"]
                         .as_str()
@@ -1571,7 +1571,7 @@ fn deserialize_scuba_log_file(
                                 .collect::<Result<Vec<_>>>()
                         })
                         .transpose()?
-                        .ok_or(anyhow!("missing restricted_paths"))?;
+                        .context("missing restricted_paths")?;
 
                     let client_identities: Vec<String> = flattened_log["client_identities"]
                         .as_array()

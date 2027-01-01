@@ -152,7 +152,6 @@ mod test {
     use std::collections::HashMap;
     use std::collections::HashSet;
 
-    use anyhow::anyhow;
     use blobstore::Loadable;
     use borrowed::borrowed;
     use fbinit::FacebookInit;
@@ -223,7 +222,7 @@ mod test {
                 HookResult::Rejected(info) => {
                     let expected_info_msg = illegal_files
                         .get(path.to_string().as_str())
-                        .ok_or(anyhow!("Unexpected rejected file"))?;
+                        .context("Unexpected rejected file")?;
                     assert_eq!(info.long_description, expected_info_msg.to_string())
                 }
             }

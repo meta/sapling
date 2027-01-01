@@ -258,7 +258,7 @@ pub(crate) async fn build_submodule_sync_test_data(
     )
     .await
     .context("Failed to sync commit A_B")?
-    .ok_or(anyhow!("Commit A_B wasn't synced"))?;
+    .context("Commit A_B wasn't synced")?;
 
     let large_repo_master = sync_to_master(
         ctx.clone(),
@@ -267,7 +267,7 @@ pub(crate) async fn build_submodule_sync_test_data(
     )
     .await
     .context("Failed to sync commit A_C")?
-    .ok_or(anyhow!("Commit A_C wasn't synced"))?;
+    .context("Commit A_C wasn't synced")?;
 
     Ok(SubmoduleSyncTestData {
         small_repo_info: (small_repo, small_repo_cs_map),
@@ -607,10 +607,12 @@ pub(crate) async fn get_all_changeset_data_from_repo(
             bookmarks::Freshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!(
-            "Failed to get master bookmark changeset id of repo {}",
-            repo.repo_identity().name()
-        ))?;
+        .with_context(|| {
+            format!(
+                "Failed to get master bookmark changeset id of repo {}",
+                repo.repo_identity().name()
+            )
+        })?;
 
     let commit_graph = repo.commit_graph();
     let mut all_changeset_ids = commit_graph
@@ -720,13 +722,13 @@ pub(crate) async fn check_submodule_metadata_file_in_large_repo<'a>(
     let manifest_file: ContentManifestFile = root
         .find_entry(ctx.clone(), blobstore, metadata_file_path.clone().into())
         .await?
-        .ok_or(anyhow!(
-            "No manifest entry for x-repo submodule metadata file in path {metadata_file_path}"
-        ))?
+        .with_context(|| {
+            format!(
+                "No manifest entry for x-repo submodule metadata file in path {metadata_file_path}"
+            )
+        })?
         .into_leaf()
-        .ok_or(anyhow!(
-            "Expected metadata file manifest entry to be a leaf"
-        ))?;
+        .context("Expected metadata file manifest entry to be a leaf")?;
     let content_id = manifest_file.content_id;
     let file_bytes = filestore::fetch_concat(large_repo.repo_blobstore(), ctx, content_id).await?;
     let file_string = std::str::from_utf8(file_bytes.as_ref())?;
@@ -833,7 +835,7 @@ pub(crate) async fn sync_changeset_and_derive_all_types(
     let target_repo_cs_id = sync_to_master(ctx.clone(), commit_sync_data, cs_id)
         .await
         .with_context(|| format!("Failed to sync commit {cs_id}"))?
-        .ok_or(anyhow!("No commit was synced"))?;
+        .context("No commit was synced")?;
 
     println!("Changeset {cs_id} successfully synced as {target_repo_cs_id}");
 
@@ -855,8 +857,10 @@ pub(crate) async fn master_cs_id(ctx: &CoreContext, repo: &TestRepo) -> Result<C
             bookmarks::Freshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!(
-            "Failed to get master bookmark changeset id of repo {}",
-            repo.repo_identity().name()
-        ))
+        .with_context(|| {
+            format!(
+                "Failed to get master bookmark changeset id of repo {}",
+                repo.repo_identity().name()
+            )
+        })
 }

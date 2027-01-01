@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::str::FromStr;
 
+use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use borrowed::borrowed;
 use fbinit::FacebookInit;
 use futures::stream::StreamExt;
@@ -77,7 +77,7 @@ async fn test_partial_commit_graph_for_single_export_path(fb: FacebookInit) -> R
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info =
         build_partial_commit_graph_for_export(vec![(export_dir, master_cs)], None).await?;
@@ -131,7 +131,7 @@ async fn test_true_merge_produces_two_parent_graph(fb: FacebookInit) -> Result<(
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info = build_partial_commit_graph_for_export(
         vec![
@@ -227,7 +227,7 @@ async fn test_partial_commit_graph_for_multiple_export_paths(fb: FacebookInit) -
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info = build_partial_commit_graph_for_export(
         vec![
@@ -294,12 +294,12 @@ async fn test_oldest_commit_ts_option(fb: FacebookInit) -> Result<()> {
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let fifth_cs = source_repo_ctx
         .changeset(E)
         .await?
-        .ok_or(anyhow!("Failed to get changeset context of E commit"))?;
+        .context("Failed to get changeset context of E commit")?;
 
     let oldest_ts = fifth_cs.author_date().await?.timestamp();
 
@@ -366,9 +366,9 @@ async fn test_renamed_export_paths_are_followed<R: MononokeRepo>(
             borrowed!(source_repo_ctx);
             async move {
                 let cs_id = changeset_ids[cs_name];
-                let cs_context = source_repo_ctx.changeset(cs_id).await?.ok_or(anyhow!(
-                    "Failed to fetch changeset context from commit {cs_name}."
-                ))?;
+                let cs_context = source_repo_ctx.changeset(cs_id).await?.with_context(|| {
+                    format!("Failed to fetch changeset context from commit {cs_name}.")
+                })?;
 
                 anyhow::Ok::<(NonRootMPath, ChangesetContext<R>)>((path, cs_context))
             }
@@ -515,7 +515,7 @@ async fn test_true_merge_with_diamond_dag(fb: FacebookInit) -> Result<()> {
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info =
         build_partial_commit_graph_for_export(vec![(export_dir, master_cs)], None).await?;
@@ -589,7 +589,7 @@ async fn test_octopus_merge_produces_multi_parent_graph(fb: FacebookInit) -> Res
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info =
         build_partial_commit_graph_for_export(vec![(export_dir, master_cs)], None).await?;
@@ -649,7 +649,7 @@ async fn test_merge_with_ancestor_walk_on_both_sides(fb: FacebookInit) -> Result
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info =
         build_partial_commit_graph_for_export(vec![(export_dir, master_cs)], None).await?;
@@ -722,7 +722,7 @@ async fn test_transparent_merge_produces_linear_graph(fb: FacebookInit) -> Resul
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let graph_info =
         build_partial_commit_graph_for_export(vec![(export_dir, master_cs)], None).await?;

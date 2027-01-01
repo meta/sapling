@@ -18,7 +18,6 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use blobstore::Loadable;
 use context::CoreContext;
 use fbinit::FacebookInit;
@@ -591,7 +590,7 @@ async fn test_deleting_submodule_but_keeping_directory(fb: FacebookInit) -> Resu
     let large_repo_cs_id = sync_to_master(ctx.clone(), &commit_sync_data, del_md_file_cs_id)
         .await
         .context("sync_to_master failed")
-        .and_then(|res| res.ok_or(anyhow!("No commit was synced")))?;
+        .and_then(|res| res.context("No commit was synced"))?;
 
     let first_expected_cs_id = large_repo_cs_id;
 
@@ -779,7 +778,7 @@ async fn test_deleting_recursive_submodule_but_keeping_directory(fb: FacebookIni
     let large_repo_cs_id = sync_to_master(ctx.clone(), &commit_sync_data, del_md_file_cs_id)
         .await
         .context("Failed to sync del_md_file_cs_id")
-        .and_then(|res| res.ok_or(anyhow!("No commit was synced")))?;
+        .and_then(|res| res.context("No commit was synced"))?;
 
     let first_expected_cs_id = large_repo_cs_id;
 
@@ -1577,7 +1576,7 @@ async fn test_submodule_validation_fails_with_file_on_metadata_file_path_in_smal
     let sync_result = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await
         .context("sync_to_master failed")
-        .and_then(|res| res.ok_or(anyhow!("No commit was synced")));
+        .and_then(|res| res.context("No commit was synced"));
 
     println!("sync_result from changeset #1: {sync_result:#?}");
 
@@ -1621,7 +1620,7 @@ async fn test_submodule_validation_fails_with_file_on_metadata_file_path_in_smal
     let sync_result = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await
         .context("sync_to_master failed")
-        .and_then(|res| res.ok_or(anyhow!("No commit was synced")));
+        .and_then(|res| res.context("No commit was synced"));
 
     println!("sync_result from changeset #2: {sync_result:#?}");
 
@@ -1703,7 +1702,7 @@ async fn test_submodule_validation_fails_with_file_on_metadata_file_path_in_recu
     let sync_result = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await
         .context("sync_to_master failed")
-        .and_then(|res| res.ok_or(anyhow!("No commit was synced")));
+        .and_then(|res| res.context("No commit was synced"));
 
     println!("sync_result: {sync_result:#?}");
 
@@ -1784,7 +1783,7 @@ async fn test_expanding_known_dangling_submodule_pointers(fb: FacebookInit) -> R
 
     let large_repo_cs_id = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await?
-        .ok_or(anyhow!("Failed to sync commit"))?;
+        .context("Failed to sync commit")?;
 
     // Look for the README file and assert its content matches expectation
     let bonsai = large_repo_cs_id
@@ -1796,9 +1795,7 @@ async fn test_expanding_known_dangling_submodule_pointers(fb: FacebookInit) -> R
         .get(&NonRootMPath::new(
             "small_repo/submodules/repo_b/README.TXT",
         )?)
-        .ok_or(anyhow!(
-            "No file change for README file about dangling submodule pointer"
-        ))?;
+        .context("No file change for README file about dangling submodule pointer")?;
     let readme_file_content_id = readme_file_change
         .simplify()
         .expect("Should be a file change with content id")
@@ -1855,7 +1852,7 @@ async fn test_expanding_known_dangling_submodule_pointers(fb: FacebookInit) -> R
 
     let large_repo_cs_id = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await?
-        .ok_or(anyhow!("Failed to sync commit"))?;
+        .context("Failed to sync commit")?;
 
     check_submodule_metadata_file_in_large_repo(
         &ctx,
@@ -1905,7 +1902,7 @@ async fn test_expanding_known_dangling_submodule_pointers(fb: FacebookInit) -> R
 
     let large_repo_cs_id = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await?
-        .ok_or(anyhow!("Failed to sync commit"))?;
+        .context("Failed to sync commit")?;
 
     check_submodule_metadata_file_in_large_repo(
         &ctx,
@@ -1951,7 +1948,7 @@ async fn test_expanding_known_dangling_submodule_pointers(fb: FacebookInit) -> R
 
     let large_repo_cs_id = sync_to_master(ctx.clone(), &commit_sync_data, small_repo_cs_id)
         .await?
-        .ok_or(anyhow!("Failed to sync commit"))?;
+        .context("Failed to sync commit")?;
 
     check_submodule_metadata_file_in_large_repo(
         &ctx,
@@ -2144,7 +2141,7 @@ async fn test_submodule_expansion_and_deletion_on_merge_commits(fb: FacebookInit
     let large_repo_cs_id_1 = sync_to_master(ctx.clone(), &commit_sync_data, cs_id_1)
         .await
         .context("Failed to sync del_md_file_cs_id")
-        .and_then(|res| res.ok_or(anyhow!("No commit was synced")))?;
+        .and_then(|res| res.context("No commit was synced"))?;
 
     check_mapping(
         ctx.clone(),

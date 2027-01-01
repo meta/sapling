@@ -12,9 +12,9 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::str::FromStr;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
-use anyhow::anyhow;
 use fbinit::FacebookInit;
 use futures::future::try_join_all;
 use gitexport_tools::GitExportGraphInfo;
@@ -92,7 +92,7 @@ async fn test_rewrite_partial_changesets(fb: FacebookInit) -> Result<(), Error> 
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in temporary repo."))?;
+        .context("Couldn't find master bookmark in temporary repo.")?;
 
     let export_path_infos = vec![
         (export_dir.clone(), master_cs.clone()),
@@ -162,7 +162,7 @@ async fn test_rewriting_fails_with_irrelevant_changeset(fb: FacebookInit) -> Res
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in temporary repo."))?;
+        .context("Couldn't find master bookmark in temporary repo.")?;
 
     let export_path_infos = vec![(export_dir.clone(), master_cs)];
     let error = rewrite_partial_changesets(
@@ -230,14 +230,12 @@ async fn test_renamed_export_paths_are_followed_with_manual_input(fb: FacebookIn
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let rename_csc = source_repo_ctx
         .changeset(changeset_ids["E"])
         .await?
-        .ok_or(anyhow!(
-            "Failed to fetch changeset context from commit that renamed the export path."
-        ))?;
+        .context("Failed to fetch changeset context from commit that renamed the export path.")?;
 
     let temp_repo_ctx = rewrite_partial_changesets(
         fb,
@@ -306,7 +304,7 @@ async fn test_multiple_renamed_export_directories(fb: FacebookInit) -> Result<()
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     let temp_repo_ctx = rewrite_partial_changesets(
         fb,
@@ -348,7 +346,7 @@ async fn check_expected_results<R: MononokeRepo>(
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in temporary repo."))?;
+        .context("Couldn't find master bookmark in temporary repo.")?;
 
     let mut parents_to_check: VecDeque<ChangesetId> = VecDeque::from([temp_repo_master_csc.id()]);
     let mut target_css = vec![];
@@ -357,7 +355,7 @@ async fn check_expected_results<R: MononokeRepo>(
         let changeset = temp_repo_ctx
             .changeset(changeset_id)
             .await?
-            .ok_or(anyhow!("Changeset not found in target repo"))?;
+            .context("Changeset not found in target repo")?;
 
         changeset
             .parents()
@@ -437,7 +435,7 @@ async fn test_end_to_end_with_transparent_merge(fb: FacebookInit) -> Result<()> 
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     // Step 1: Build partial commit graph (this exercises merge handling)
     let graph_info =
@@ -464,7 +462,7 @@ async fn test_end_to_end_with_transparent_merge(fb: FacebookInit) -> Result<()> 
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in temp repo."))?;
+        .context("Couldn't find master bookmark in temp repo.")?;
 
     // Walk the history and verify messages and files
     let mut cs = temp_master;
@@ -490,7 +488,7 @@ async fn test_end_to_end_with_transparent_merge(fb: FacebookInit) -> Result<()> 
         cs = temp_repo_ctx
             .changeset(parents[0])
             .await?
-            .ok_or(anyhow!("Parent not found"))?;
+            .context("Parent not found")?;
     }
 
     // Reverse to get oldest-first
@@ -528,7 +526,7 @@ async fn test_end_to_end_with_true_merge(fb: FacebookInit) -> Result<()> {
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in source repo."))?;
+        .context("Couldn't find master bookmark in source repo.")?;
 
     // Step 1: Build partial commit graph
     let graph_info =
@@ -559,7 +557,7 @@ async fn test_end_to_end_with_true_merge(fb: FacebookInit) -> Result<()> {
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in temp repo."))?;
+        .context("Couldn't find master bookmark in temp repo.")?;
 
     // Walk backwards from master. D is the head (linear), C is the merge.
     let d_cs = temp_master;
@@ -572,7 +570,7 @@ async fn test_end_to_end_with_true_merge(fb: FacebookInit) -> Result<()> {
     let c_cs = temp_repo_ctx
         .changeset(d_parents[0])
         .await?
-        .ok_or(anyhow!("C not found"))?;
+        .context("C not found")?;
     let c_msg = c_cs.message().await?;
     assert_eq!(c_msg, "C");
 
@@ -589,7 +587,7 @@ async fn test_end_to_end_with_true_merge(fb: FacebookInit) -> Result<()> {
         let parent_cs = temp_repo_ctx
             .changeset(*parent_id)
             .await?
-            .ok_or(anyhow!("Parent of C not found"))?;
+            .context("Parent of C not found")?;
         let files: Vec<String> = parent_cs
             .file_changes()
             .await?
