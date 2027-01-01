@@ -30,6 +30,7 @@ use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
 use num_format::Locale;
 use num_format::ToFormattedString;
+use serde::Serialize;
 use sysinfo::System;
 use thrift_types::edenfs::MountId;
 use thrift_types::edenfs::ScmBlobOrError;
@@ -42,6 +43,13 @@ use super::types;
 use super::types::Benchmark;
 use super::types::BenchmarkType;
 use crate::get_edenfs_instance;
+
+#[derive(Serialize)]
+pub struct TraversalResult {
+    #[serde(flatten)]
+    pub benchmark: Benchmark,
+    pub wall_seconds: f64,
+}
 
 // File size category boundaries for histo output
 const SMALL_FILE_THRESHOLD: u64 = 10 * 1024; // 10 KB
@@ -586,6 +594,7 @@ struct TraversalCounters {
     file_open_duration_nanos: Arc<AtomicU64>,
     queue_size: Arc<AtomicUsize>,
     start_time: Instant,
+    traversal_elapsed_nanos: Arc<AtomicU64>,
     advanced_stats: Option<Arc<AdvancedStats>>,
     listing_stats: Option<Arc<ListingStats>>,
 }
@@ -641,6 +650,7 @@ impl TraversalCounters {
             file_open_duration_nanos: Arc::new(AtomicU64::new(0)),
             queue_size: Arc::new(AtomicUsize::new(0)),
             start_time: Instant::now(),
+            traversal_elapsed_nanos: Arc::new(AtomicU64::new(0)),
             advanced_stats,
             listing_stats,
         }
@@ -726,7 +736,7 @@ impl TraversalCounters {
         }
     }
 
-    fn report_benchmark(&self, read_mode: &ReadMode) -> Result<Benchmark> {
+    fn report_benchmark(&self, read_mode: &ReadMode) -> Result<TraversalResult> {
         let mut result = Benchmark::new(BenchmarkType::FsTraversal);
 
         let total_elapsed_time = self.total_elapsed_time();
@@ -874,7 +884,11 @@ impl TraversalCounters {
             }
         }
 
-        Ok(result)
+        Ok(TraversalResult {
+            benchmark: result,
+            wall_seconds: self.traversal_elapsed_nanos.load(Ordering::Relaxed) as f64
+                / 1_000_000_000.0,
+        })
     }
 }
 
@@ -1056,14 +1070,19 @@ impl Traversal {
         let counters = self.counters.clone();
 
         let handle = tokio::task::spawn_blocking(move || {
-            Self::traverse_directories_blocking(
+            let started = Instant::now();
+            let result = Self::traverse_directories_blocking(
                 paths,
                 max_files,
                 follow_symlinks,
                 file_sender,
                 &counters,
                 cancellation_token,
-            )
+            );
+            counters
+                .traversal_elapsed_nanos
+                .store(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            result
         });
 
         self.traversal_handle = Some(handle);
@@ -1314,7 +1333,7 @@ pub async fn bench_traversal(
     detailed_read_stats: bool,
     detailed_list_stats: bool,
     include_dir_stats: bool,
-) -> Result<Benchmark> {
+) -> Result<TraversalResult> {
     // Validate all directories first
     for dir_path in dir_paths {
         let path = Path::new(dir_path);
@@ -1816,4 +1835,76 @@ fn setup_cancellation() -> CancellationToken {
     }
 
     token
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn wall_time_only_measures_the_traversal_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("file"), "content").unwrap();
+        let mut traversal = Traversal::new(
+            usize::MAX,
+            false,
+            ReadMode::Skip,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        for no_progress in [true, false] {
+            traversal.counters = TraversalCounters::new(false, false, false, Vec::new());
+            let (sender, _receiver) = mpsc::unbounded_channel();
+            traversal.start_traversal_task(vec![directory.path().to_path_buf()], sender);
+            let traversal_handle = traversal.traversal_handle.take().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !traversal_handle.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("traversal worker did not finish");
+            let before = traversal
+                .counters
+                .report_benchmark(&ReadMode::Skip)
+                .unwrap();
+            let before_wall = before.wall_seconds;
+            let reader_handle = tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            });
+            traversal.start_progress_task(no_progress, false, traversal_handle, reader_handle);
+            traversal.wait_for_completion().await;
+            let elapsed_before_report = traversal.counters.total_elapsed_time();
+            let after = traversal
+                .counters
+                .report_benchmark(&ReadMode::Skip)
+                .unwrap();
+            let elapsed_after_report = traversal.counters.total_elapsed_time();
+            assert!(after.wall_seconds > 0.0);
+            assert_eq!(before_wall, after.wall_seconds);
+            assert!(after.wall_seconds < traversal.counters.start_time.elapsed().as_secs_f64());
+            let throughput = after
+                .benchmark
+                .metrics
+                .iter()
+                .find(|metric| metric.name == "Traversal throughput")
+                .unwrap();
+            assert!(throughput.value <= 1.0 / elapsed_before_report);
+            assert!(throughput.value >= 1.0 / elapsed_after_report);
+            let json = serde_json::to_value(&after).unwrap();
+            assert_eq!(json["wall_seconds"].as_f64(), Some(before_wall));
+            let metrics = json["metrics"].as_array().unwrap();
+            assert_eq!(metrics.len(), 7);
+            let files = metrics
+                .iter()
+                .find(|metric| metric["name"] == "Total files scanned")
+                .unwrap();
+            assert_eq!(files["value"].as_f64(), Some(1.0));
+            assert!(json.get("files").is_none());
+        }
+    }
 }

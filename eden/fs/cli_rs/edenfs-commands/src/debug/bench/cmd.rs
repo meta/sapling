@@ -384,7 +384,7 @@ impl crate::Subcommand for BenchCmd {
                 if *json {
                     println!("{}", serde_json::to_string_pretty(&benchmark_result)?);
                 } else {
-                    println!("{benchmark_result}");
+                    println!("{}", benchmark_result.benchmark);
                 }
             }
         }
