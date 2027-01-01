@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Error;
-use anyhow::anyhow;
 use bytes::BytesMut;
 use bytesize::ByteSize;
 use cloned::cloned;
@@ -265,7 +265,7 @@ impl ContentRunner {
                         async move {
                             let bytes = filestore::fetch(repo_blobstore, &ctx, &id.into())
                                 .await?
-                                .ok_or(anyhow!("Content is not found (which should never happen)"))?
+                                .context("Content is not found (which should never happen)")?
                                 .try_collect::<BytesMut>()
                                 .await?;
                             Ok::<_, Error>((
@@ -387,6 +387,7 @@ mod tests {
     use std::sync::Mutex;
 
     use anyhow::Result;
+    use anyhow::anyhow;
     use async_trait::async_trait;
     use bytes::Bytes;
     use fbinit::FacebookInit;

@@ -167,9 +167,9 @@ async fn validate_submodule_expansion<'a, R: Repo>(
 
     // Submodule path in the large repo, after calling the mover(e.g. to prepend
     // the small repo's path).
-    let synced_submodule_path = mover.move_path(submodule_path)?.ok_or(anyhow!(
-        "Mover failed to provide submodule path in the large repo"
-    ))?;
+    let synced_submodule_path = mover
+        .move_path(submodule_path)?
+        .context("Mover failed to provide submodule path in the large repo")?;
 
     // TODO(gustavoavena): make this more efficient using `range`
     let submodule_expansion_changed = bonsai
@@ -858,9 +858,9 @@ async fn validate_expansion_directory_against_submodule_manifest_entry<'a, R: Re
     // This means that this path is a recursive submodule expansion,
     // so we load this submodule repo, get its manifest and
     // call the working copy validation for its expansion.
-    let submodule_file = remaining_sm_files.remove(&exp_path).ok_or(anyhow!(
-        "Path should be a GitSubmodule file in the submodule's manifest"
-    ))?;
+    let submodule_file = remaining_sm_files
+        .remove(&exp_path)
+        .context("Path should be a GitSubmodule file in the submodule's manifest")?;
 
     // The file has to be of type GitSubmodule
     if submodule_file.file_type != FileType::GitSubmodule {
@@ -878,11 +878,11 @@ async fn validate_expansion_directory_against_submodule_manifest_entry<'a, R: Re
 
     let metadata_file = remaining_md_files
         .remove(&expected_metadata_basename)
-        .ok_or(
-            anyhow!(
+        .with_context(|| {
+            format!(
                 "Metadata file {expected_metadata_basename} not found in path {exp_path} where expansion should be"
-            ),
-        )?;
+            )
+        })?;
 
     // Get the git hash from the metadata file, which represents
     // a pointer to the recursive submodule's commit being expanded.
@@ -907,7 +907,7 @@ async fn validate_expansion_directory_against_submodule_manifest_entry<'a, R: Re
 
     let recursive_submodule_repo = adjusted_submodule_deps
         .get(&non_root_path)
-        .ok_or(anyhow!("Recursive submodule not loaded"))?
+        .context("Recursive submodule not loaded")?
         .clone();
 
     let rec_submodule_manifest_id = root_manifest_id_from_submodule_git_commit(

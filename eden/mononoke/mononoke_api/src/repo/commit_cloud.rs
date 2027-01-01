@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::Context;
 use bonsai_git_mapping::BonsaiGitMappingArc;
 use bonsai_hg_mapping::BonsaiHgMappingArc;
 use borrowed::borrowed;
@@ -310,7 +311,7 @@ impl<R: MononokeRepo> RepoContext<R> {
                             parent_cloud_ids
                                 .get(&parent_id)
                                 .cloned()
-                                .ok_or(anyhow::anyhow!("no changeset id found for bonsai parent"))
+                                .context("no changeset id found for bonsai parent")
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok::<(ChangesetId, Vec<CloudChangesetId>), anyhow::Error>((
@@ -331,13 +332,10 @@ impl<R: MononokeRepo> RepoContext<R> {
                     async move {
                         let cloud_id = cloud_ids
                             .get(&changeset.id())
-                            .ok_or(anyhow::anyhow!("no changeset id found for bonsai"))?;
-                        let parent_cloud_ids =
-                            parents_by_changeset
-                                .get(&changeset.id())
-                                .ok_or(anyhow::anyhow!(
-                                    "no parent changeset ids found for smartlog node"
-                                ))?;
+                            .context("no changeset id found for bonsai")?;
+                        let parent_cloud_ids = parents_by_changeset
+                            .get(&changeset.id())
+                            .context("no parent changeset ids found for smartlog node")?;
 
                         self.repo().commit_cloud().make_smartlog_node(
                             cloud_id,

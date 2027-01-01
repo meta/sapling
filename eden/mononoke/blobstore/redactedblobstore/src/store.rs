@@ -275,9 +275,7 @@ pub async fn load<'a, B: Blobstore>(
     let blobstore_key = keylist_id.blobstore_key();
     let get = blobstore.get(ctx, &blobstore_key);
 
-    let bytes = get
-        .await?
-        .ok_or(LoadableError::Missing(blobstore_key.clone()))?;
+    let bytes = get.await?.ok_or(LoadableError::Missing(blobstore_key))?;
 
     let blob: Blob<RedactionKeyListId> = Blob::new(keylist_id, bytes.into_raw_bytes());
 

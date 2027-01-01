@@ -170,9 +170,14 @@ impl<R: MononokeRepo> RepoContext<R> {
                 XRepoLookupExactBehaviour::WorkingCopyEquivalence,
             )
             .await
-            .with_context(|| anyhow!("Failed to sync {small_repo_name} commit updating submodule to {large_repo_name}"))?.ok_or(anyhow!(
-                "Couldn't find {small_repo_name} commit that's working copy equivalent to base commit {base_changeset_id} in {large_repo_name}")
-            )?;
+            .with_context(|| {
+                anyhow!("Failed to sync {small_repo_name} commit updating submodule to {large_repo_name}")
+            })?
+            .with_context(|| {
+                format!(
+                    "Couldn't find {small_repo_name} commit that's working copy equivalent to base commit {base_changeset_id} in {large_repo_name}"
+                )
+            })?;
 
         let small_repo_base_cs = small_repo_base_cs_ctx.id();
 
@@ -271,9 +276,10 @@ impl<R: MononokeRepo> RepoContext<R> {
                         .map(|sm_path| (repo_id, sm_path))
                 });
 
-        let (small_repo_id, adjusted_sm_exp_path) = small_repo_ids_and_adj_paths.next().ok_or(
-            anyhow!("No small repo being modified under path {submodule_expansion_path}"),
-        )?;
+        let (small_repo_id, adjusted_sm_exp_path) =
+            small_repo_ids_and_adj_paths.next().with_context(|| {
+                format!("No small repo being modified under path {submodule_expansion_path}")
+            })?;
 
         // Make sure that the submodule expansion path provided is under only
         // one small repo
@@ -322,7 +328,7 @@ impl<R: MononokeRepo> RepoContext<R> {
             let base_cs_ctx = large_repo_ctx
                 .changeset(base_changeset_id)
                 .await?
-                .ok_or(anyhow!("Failed to instantiate base changeset context"))?;
+                .context("Failed to instantiate base changeset context")?;
             let changeset_path_history_ctx =
                 ChangesetPathHistoryContext::new(base_cs_ctx, submodule_expansion_path.clone())
                     .await?;
@@ -336,9 +342,7 @@ impl<R: MononokeRepo> RepoContext<R> {
                 .get_large_repo_commit_version(&self.ctx, large_repo_id, last_modified_cs_id)
                 .await
                 .context("Failed to find large repo commit sync config version for commit")?
-                .ok_or(anyhow!(
-                    "No large repo commit sync config version found for base commit"
-                ))?
+                .context("No large repo commit sync config version found for base commit")?
         };
 
         let live_commit_sync_config = large_repo_ctx.live_commit_sync_config();
@@ -390,9 +394,10 @@ impl<R: MononokeRepo> RepoContext<R> {
         let rebased_cs_id = rebased_bcs.get_changeset_id();
         changesets_creation::save_changesets(&self.ctx, &self.repo, vec![rebased_bcs]).await?;
 
-        let rebased_cs_ctx = self.changeset(rebased_cs_id).await?.ok_or(anyhow!(
-            "Failed to get changeset context for rebased changeset"
-        ))?;
+        let rebased_cs_ctx = self
+            .changeset(rebased_cs_id)
+            .await?
+            .context("Failed to get changeset context for rebased changeset")?;
 
         Ok(rebased_cs_ctx)
     }

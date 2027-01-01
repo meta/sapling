@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::format_err;
 use clap::Parser;
@@ -51,9 +52,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
         .repo_config
         .modern_sync_config
         .clone()
-        .ok_or(format_err!(
-            "No modern sync config found for repo {repo_name}"
-        ))?;
+        .with_context(|| format!("No modern sync config found for repo {repo_name}"))?;
 
     let ctx = crate::sync::build_context(Arc::new(app), &repo_name, false);
 

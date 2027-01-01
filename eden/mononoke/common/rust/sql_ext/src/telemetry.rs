@@ -10,6 +10,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -350,7 +351,7 @@ fn setup_scuba_sample(
     scuba.add("query_name", query_name);
     scuba.add("shard_name", shard_name);
 
-    match NonZeroU64::new(sample_rate).ok_or(anyhow!("Sample rate must be a positive number")) {
+    match NonZeroU64::new(sample_rate).context("Sample rate must be a positive number") {
         Ok(sample_rate) => {
             scuba.sampled(sample_rate);
         }

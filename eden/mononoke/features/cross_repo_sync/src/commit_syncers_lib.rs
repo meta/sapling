@@ -1025,13 +1025,13 @@ pub async fn submodule_metadata_file_prefix_and_dangling_pointers(
     let small_repo_sync_config = commit_sync_config
         .small_repos
         .remove(&small_repo_id)
-        .ok_or(
-            anyhow!(
+        .with_context(|| {
+            format!(
                 "Small repo config for repo with id {} not found in commit sync config with version {} ",
                 small_repo_id,
                 config_version.0
             )
-        )?;
+        })?;
 
     let x_repo_submodule_metadata_file_prefx = small_repo_sync_config
         .submodule_config

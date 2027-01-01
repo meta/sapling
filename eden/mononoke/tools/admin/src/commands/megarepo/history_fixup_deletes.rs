@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
+use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use commit_id::CommitIdNames;
 use commit_id::NamedCommitIdsArgs;
 use commit_id::resolve_commit_id;
@@ -75,7 +75,7 @@ pub async fn run(ctx: &CoreContext, app: MononokeApp, args: HistoryFixupDeletesA
         &repo,
         named_commit_ids
             .get("fixup-commit")
-            .ok_or(anyhow!("fixup-commit is required"))?,
+            .context("fixup-commit is required")?,
     )
     .await?;
     let correct_csid = resolve_commit_id(
@@ -83,7 +83,7 @@ pub async fn run(ctx: &CoreContext, app: MononokeApp, args: HistoryFixupDeletesA
         &repo,
         named_commit_ids
             .get("correct-history-commit")
-            .ok_or(anyhow!("correct-history-commit is required"))?,
+            .context("correct-history-commit is required")?,
     )
     .await?;
 

@@ -232,9 +232,11 @@ async fn compact_submodule_expansion_file_changes<'a, R: Repo>(
     let large_repo_sm_path = forward_sync_mover
         .move_path(sm_path)
         .with_context(|| anyhow!("Forward sync mover failed on submodule path: {sm_path}"))?
-        .ok_or(anyhow!(
-            "Forward sync mover didn't provide large repo path for submodule path: {sm_path}"
-        ))?;
+        .with_context(|| {
+            format!(
+                "Forward sync mover didn't provide large repo path for submodule path: {sm_path}"
+            )
+        })?;
 
     trace!("synced_sm_metadata_file_path is {synced_sm_metadata_file_path}");
 

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
+use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use bookmarks::BookmarkKey;
 use bookmarks::BookmarksRef;
 use commit_graph::CommitGraphRef;
@@ -68,7 +68,7 @@ pub async fn run(
         args.commit_ids_args
             .named_commit_ids()
             .get("pre-deletion-commit")
-            .ok_or(anyhow!("pre-deletion-commit is required"))?,
+            .context("pre-deletion-commit is required")?,
     )
     .await?;
 
@@ -78,7 +78,7 @@ pub async fn run(
         args.commit_ids_args
             .named_commit_ids()
             .get("last-deletion-commit")
-            .ok_or(anyhow!("last-deletion-commit is required"))?,
+            .context("last-deletion-commit is required")?,
     )
     .await?;
 

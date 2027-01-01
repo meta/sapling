@@ -490,7 +490,7 @@ pub async fn run(app: MononokeApp, args: CommandArgs) -> Result<()> {
             .repo
             .as_repo_arg()
             .clone()
-            .ok_or(anyhow::anyhow!("Running unsharded mode with no repo arg"))?;
+            .context("Running unsharded mode with no repo arg")?;
         let repo: Repo = process.app.clone().open_repo(&repo_arg).await?;
         let repo_name = repo.repo_identity.name().to_string();
 

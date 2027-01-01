@@ -329,9 +329,7 @@ pub async fn sync(
             .repo_config
             .modern_sync_config
             .clone()
-            .ok_or(format_err!(
-                "No modern sync config found for repo {repo_name}"
-            ))?;
+            .with_context(|| format!("No modern sync config found for repo {repo_name}"))?;
 
         let ctx = build_context(app.clone(), &repo_name, dry_run);
 

@@ -248,7 +248,7 @@ async fn load_commits<'a>(
         args.commit_ids_args
             .named_commit_ids()
             .get("move-to-cs-id")
-            .ok_or(anyhow!("move-to-cs-id is required"))?,
+            .context("move-to-cs-id is required")?,
     )
     .await?;
     let start_cs_id = resolve_optional_commit_id(

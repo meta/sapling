@@ -65,7 +65,7 @@ pub async fn create_repo_listeners<'a>(
     let rate_limiter = {
         let handle = config_store
             .get_config_handle_DEPRECATED(
-                rate_limit_config_path.ok_or(anyhow::anyhow!("rate_limit_config_path is None"))?,
+                rate_limit_config_path.context("rate_limit_config_path is None")?,
             )
             .ok();
 

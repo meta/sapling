@@ -542,7 +542,9 @@ macro_rules! impl_typed_hash_loadable {
                 let blobstore_key = id.blobstore_key();
                 let get = blobstore.get(ctx, &blobstore_key);
 
-                let bytes = get.await?.ok_or(LoadableError::Missing(blobstore_key.clone()))?;
+                let bytes = get
+                    .await?
+                    .ok_or_else(|| LoadableError::Missing(blobstore_key.clone()))?;
 
                 let blob: Blob<$typed> = Blob::new(id, bytes.into_raw_bytes());
                 let len = blob.len();

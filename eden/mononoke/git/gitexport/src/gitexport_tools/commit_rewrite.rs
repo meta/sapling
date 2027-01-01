@@ -262,7 +262,7 @@ pub async fn rewrite_partial_changesets<R: MononokeRepo>(
         progress_bar.finish();
     }
 
-    let head_cs_id = mb_head_cs_id.ok_or(Error::msg("No changesets were moved"))?;
+    let head_cs_id = mb_head_cs_id.context("No changesets were moved")?;
 
     info!("Setting master bookmark to the latest changeset");
 
@@ -428,9 +428,7 @@ async fn create_bonsai_for_new_repo<'a, R: MononokeRepo>(
     )?
     // This shouldn't happen because every changeset provided is modifying
     // at least one of the exported files.
-    .ok_or(Error::msg(
-        "Commit wasn't rewritten because it had no significant changes",
-    ))?;
+    .context("Commit wasn't rewritten because it had no significant changes")?;
 
     let rewritten_bcs = rewritten_bcs_mut.freeze()?;
 

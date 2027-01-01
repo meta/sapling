@@ -110,13 +110,14 @@ pub fn get_cg_version(header: PartHeader, field: &str) -> Result<changegroup::un
         .mparams()
         .get(field)
         .or_else(|| header.aparams().get(field));
-    let err = HgBundleError::CgDecode(format!(
-        "No changegroup version in Part Header in field {field}"
-    ))
-    .into();
 
     version
-        .ok_or(err)
+        .ok_or_else(|| {
+            HgBundleError::CgDecode(format!(
+                "No changegroup version in Part Header in field {field}"
+            ))
+            .into()
+        })
         .and_then(|version_bytes| {
             str::from_utf8(version_bytes)
                 .map_err(|e| HgBundleError::CgDecode(format!("{e:?}")).into())

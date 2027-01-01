@@ -438,11 +438,11 @@ async fn verify_git_submodule_expansion_small_to_large<'a>(
     // STEP 1: Assert that the submodule expansion data is available
     let sm_exp_data = sm_exp_data
         .as_ref()
-        .ok_or(anyhow!("submodule expansion data needed for validation"))?;
+        .context("submodule expansion data needed for validation")?;
     // STEP 2: Compute the expansion path and find its entry in the large repo
     let expansion_path = mover
         .move_path(&submodule_path)?
-        .ok_or(anyhow!("submodule path rewrites to nothing!"))?;
+        .context("submodule path rewrites to nothing!")?;
     let expansion_entry = large_root_id
         .find_entry(
             ctx.clone(),
@@ -451,9 +451,9 @@ async fn verify_git_submodule_expansion_small_to_large<'a>(
         )
         .await?;
     let expansion_manifest_id = expansion_entry
-        .ok_or(anyhow!("No submodule expansion entry in large repo"))?
+        .context("No submodule expansion entry in large repo")?
         .into_tree()
-        .ok_or(anyhow!("submodule path doesn't rewrite to a directory"))?;
+        .context("submodule path doesn't rewrite to a directory")?;
 
     // STEP 3: Adjust the submodule deps
     let adjusted_submodule_deps =
@@ -558,7 +558,7 @@ async fn verify_git_submodule_expansion_large_to_small<'a>(
     // STEP 1: Assert that the submodule expansion data is available
     let sm_exp_data = sm_exp_data
         .as_ref()
-        .ok_or(anyhow!("submodule expansion data needed for validation"))?;
+        .context("submodule expansion data needed for validation")?;
 
     // STEP 2: Compute the submodule path and find its entry in the small repo
     let submodule_path = if let Some(submodule_path) = mover.move_path(&expansion_path)? {
@@ -574,13 +574,13 @@ async fn verify_git_submodule_expansion_large_to_small<'a>(
         )
         .await?;
     let submodule_file_leaf: ContentManifestFile = submodule_entry
-        .ok_or(anyhow!(
-            "No manifest entry in small repo for submodule path {submodule_path}"
-        ))?
+        .with_context(|| {
+            format!("No manifest entry in small repo for submodule path {submodule_path}")
+        })?
         .into_leaf()
-        .ok_or(anyhow!(
-            "Small repo manifest entry for submodule path {submodule_path} is not a leaf"
-        ))?;
+        .with_context(|| {
+            format!("Small repo manifest entry for submodule path {submodule_path} is not a leaf")
+        })?;
 
     if submodule_file_leaf.file_type != FileType::GitSubmodule {
         return Err(anyhow!(
@@ -667,7 +667,7 @@ fn list_possible_expansion_and_metadata_paths<'a>(
         GitSubmodulesChangesAction::Expand => {
             let sm_exp_data = sm_exp_data
                 .as_ref()
-                .ok_or(anyhow!("submodule expansion data needed for validation"))?;
+                .context("submodule expansion data needed for validation")?;
             let mut expansion_to_metadata = Vec::new();
             let mut metadata_to_expansion = Vec::new();
 

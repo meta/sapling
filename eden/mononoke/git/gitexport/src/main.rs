@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Ok;
 use anyhow::Result;
-use anyhow::anyhow;
 use bookmarks_types::BookmarkKey;
 use commit_id::parse_commit_id;
 use derived_data_remote::RemoteDerivationArgs;
@@ -315,7 +315,7 @@ async fn async_main_impl(
             BookmarkFreshness::MostRecent,
         )
         .await?
-        .ok_or(anyhow!("Couldn't find master bookmark in temp repo."))?;
+        .context("Couldn't find master bookmark in temp repo.")?;
 
     if let Some(partial_graph_output) = args.print_graph_args.partial_graph_output.clone() {
         print_commit_graph(
@@ -381,9 +381,10 @@ async fn get_latest_changeset_context<R: MononokeRepo>(
         .await;
     };
 
-    let bookmark_name = args.latest_cs_bookmark.clone().ok_or(anyhow!(
-        "No bookmark or changeset id specified to search history"
-    ))?;
+    let bookmark_name = args
+        .latest_cs_bookmark
+        .clone()
+        .context("No bookmark or changeset id specified to search history")?;
 
     get_changeset_context_from_head_arg(repo_ctx, HeadChangesetArg::Bookmark(bookmark_name)).await
 }
@@ -434,7 +435,7 @@ async fn get_changeset_context_from_head_arg<R: MononokeRepo>(
             repo_ctx
                 .changeset(cs_id)
                 .await?
-                .ok_or(anyhow!("Provided starting changeset id not found"))
+                .context("Provided starting changeset id not found")
         }
         HeadChangesetArg::Bookmark(bookmark_name) => {
             let bookmark_key = BookmarkKey::from_str(bookmark_name.as_str())?;
@@ -442,9 +443,9 @@ async fn get_changeset_context_from_head_arg<R: MononokeRepo>(
             repo_ctx
                 .resolve_bookmark(&bookmark_key, BookmarkFreshness::MostRecent)
                 .await?
-                .ok_or(anyhow!(
-                    "Expected the repo to contain the bookmark: {bookmark_key}. It didn't"
-                ))
+                .with_context(|| {
+                    format!("Expected the repo to contain the bookmark: {bookmark_key}. It didn't")
+                })
         }
     }
 }

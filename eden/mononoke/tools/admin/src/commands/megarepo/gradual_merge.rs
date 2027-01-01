@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
+use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use blobstore::Loadable;
 use bookmarks::BookmarkKey;
 use bookmarks::BookmarksRef;
@@ -88,7 +88,7 @@ pub async fn run(ctx: &CoreContext, app: MononokeApp, args: GradualMergeArgs) ->
         args.commit_ids_args
             .named_commit_ids()
             .get("pre-deletion-commit")
-            .ok_or(anyhow!("pre-deletion-commit is required"))?,
+            .context("pre-deletion-commit is required")?,
     )
     .await?;
     let last_deletion_commit = resolve_commit_id(
@@ -97,7 +97,7 @@ pub async fn run(ctx: &CoreContext, app: MononokeApp, args: GradualMergeArgs) ->
         args.commit_ids_args
             .named_commit_ids()
             .get("last-deletion-commit")
-            .ok_or(anyhow!("last-deletion-commit is required"))?,
+            .context("last-deletion-commit is required")?,
     )
     .await?;
     let bookmark_to_merge_into = BookmarkKey::new(&args.target_bookmark)?;

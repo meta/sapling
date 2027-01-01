@@ -85,9 +85,11 @@ impl RepoShardedProcess for ModernSyncProcess {
 
         let source_repo_args = SourceRepoArgs::with_name(source_repo_name.clone());
         let repo: Repo = self.app.open_repo_unredacted(&source_repo_args).await?;
-        let config = repo.repo_config.modern_sync_config.clone().ok_or(anyhow!(
-            "No modern sync config found for repo {source_repo_name}"
-        ))?;
+        let config = repo
+            .repo_config
+            .modern_sync_config
+            .clone()
+            .with_context(|| format!("No modern sync config found for repo {source_repo_name}"))?;
 
         // Check that we can connect to the target repo
         let app_args = self.app.args::<ModernSyncArgs>()?;

@@ -5,6 +5,7 @@
  * GNU General Public License version 2.
  */
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
 use anyhow::ensure;
@@ -251,9 +252,9 @@ fn to_file_change(
                         copy_info: match tc.copy_from() {
                             Some((path, cs_id)) => {
                                 cloned!(mut parents);
-                                let index = parents.position(|parent| parent == *cs_id).ok_or(
-                                    anyhow::anyhow!("Copy from info doesn't match parents"),
-                                )?;
+                                let index = parents
+                                    .position(|parent| parent == *cs_id)
+                                    .context("Copy from info doesn't match parents")?;
                                 Some((to_hg_path_nonroot(path)?, index))
                             }
                             None => None,

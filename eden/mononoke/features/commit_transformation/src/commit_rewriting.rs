@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
-use anyhow::anyhow;
 use anyhow::bail;
 use blobrepo_utils::convert_diff_result_into_file_change_for_diamond_merge;
 use blobsync::copy_content;
@@ -99,9 +99,9 @@ pub async fn rewrite_commit<'a, R: Repo>(
             // Expand submodules -> no filters, but modify the file change
             // file types in the bonsai
             GitSubmodulesChangesAction::Expand => {
-                let submodule_expansion_data = mb_submodule_expansion_data.ok_or(
-                  anyhow!("Submodule expansion data not provided when submodules is enabled for small repo")
-              )?;
+                let submodule_expansion_data = mb_submodule_expansion_data.context(
+                    "Submodule expansion data not provided when submodules is enabled for small repo",
+                )?;
 
                 return sync_commit_with_submodule_expansion(
                     ctx,

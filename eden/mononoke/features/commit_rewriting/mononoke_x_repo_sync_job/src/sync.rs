@@ -676,7 +676,7 @@ where
         let mb_synced = mb_synced?;
         let synced = mb_synced
             .clone()
-            .ok_or(anyhow!("Failed to sync ancestor commit {ancestor_cs_id}"))?;
+            .with_context(|| format!("Failed to sync ancestor commit {ancestor_cs_id}"))?;
         res.push(synced);
         changesets_to_derive.push(synced);
 
