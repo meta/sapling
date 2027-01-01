@@ -2351,7 +2351,18 @@ class EdenConfig : private ConfigSettingManager {
 
   // [cas]
 
-  /** Allow an embedded CAS client when local CASd is unavailable. */
+  /**
+   * Only change this setting for testing.
+   */
+  ConfigSetting<std::string> casdSocketPath{
+      "cas:socket-path",
+      "/run/casd/casd.socket",
+      this};
+
+  /**
+   * Allow an embedded CAS client when local CASd is unavailable.
+   * Only change this setting for testing.
+   */
   ConfigSetting<bool> casUseEmbeddedFallback{
       "cas:use-embedded-fallback",
       true,
