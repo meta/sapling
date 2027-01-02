@@ -173,9 +173,17 @@ class Surface:
                 code = ord(ch)
                 if modifiers == Modifiers.NONE:
                     return code
-                if modifiers in [Modifiers.CTRL or Modifiers.RIGHT_CTRL]:
+                if modifiers & (Modifiers.CTRL | Modifiers.RIGHT_CTRL):
                     # emulate curses behavior, ord(upper) & 0x1f
+                    # Check CTRL first so Ctrl+Shift+<char> stays a control
+                    # code instead of becoming the uppercase character.
                     return ord(ch.upper()) & 0x1F
+                if modifiers & Modifiers.SHIFT:
+                    # Ghostty with modifyOtherKeys=2 sends Shift+A as
+                    # Char('a')+SHIFT instead of plain 'A' (0x41).
+                    # Normalize to uppercase so crecord keybindings like
+                    # 'A' (toggle all), 'G', 'J', 'H', 'F' work.
+                    return ord(ch.upper())
             case {"Function": fn}:
                 # curses.KEY_F0 = 264
                 if modifiers == Modifiers.NONE:
