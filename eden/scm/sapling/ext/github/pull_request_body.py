@@ -155,6 +155,10 @@ def create_pull_request_title_and_body(
      ...
     sapling.error.Abort: invalid github.pull-request-review-url-template 'https://review.example.com/{bogus}': 'bogus'
 
+    A two-character message is one title, not a title/body pair:
+    >>> create_pull_request_title_and_body("UI", [(1, 1)], 0, contributor_repo)
+    ('UI', '')
+
     Single commit stack:
     >>> title, body = create_pull_request_title_and_body("Foo", [(1, 1)], 0, contributor_repo)
     >>> print(title)
@@ -170,10 +174,10 @@ def create_pull_request_title_and_body(
     owner, name = repository.get_upstream_owner_and_name()
     pr = pr_numbers_and_num_commits[pr_numbers_index][0]
 
-    try:
-        title, body = commit_msg_or_title_body
-    except ValueError:
+    if isinstance(commit_msg_or_title_body, str):
         title, body = title_and_body(commit_msg_or_title_body)
+    else:
+        title, body = commit_msg_or_title_body
 
     body = _strip_stack_information(body)
     extra = []
