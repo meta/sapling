@@ -558,7 +558,7 @@ Create some commits for testing the editing of commits in batch using JSON input
   > }
   > EOF
 
-  $ sl metaedit -r "$A2::" --json-input-file jsoninput
+  $ HGEDITOR=false sl metaedit --batch -r "$A2::" --json-input-file jsoninput
 
   $ sl log -Gr 'all()' -T '{desc|firstline} {author}'
   o  C3 C3PO <c3po@tatooine.com>
