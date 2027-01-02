@@ -467,11 +467,13 @@ def version():
 def versionagedays() -> int:
     """Returns approximate age in days of the current version, or 0 if not available."""
     try:
+        # DATE_INT is the canonical build date (YYYYMMDD) extracted by the
+        # Rust version module; it already ignores non-date digit runs.
         approxbuilddate = datetime.datetime.strptime(
             str(bindings.version.DATE_INT), "%Y%m%d"
         )
         now = datetime.datetime.now()
-        return (now - approxbuilddate).days
+        return max(0, (now - approxbuilddate).days)
     except Exception:
         return 0
 
