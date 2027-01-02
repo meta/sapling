@@ -4,7 +4,7 @@ sidebar_position: 13
 
 ## fold | squash
 <!--
-  @generated SignedSource<<8e5581bd85dc208921fee5d8df9dc832>>
+  @generated SignedSource<<adc345a52acbe0ec784f48ecdcfd5ed8>>
   Run `./scripts/generate-command-markdown.py` to regenerate.
 -->
 
@@ -64,4 +64,4 @@ sl fold foo::. --exact
 | `-m`| `--message`| | use text as commit message|
 | `-l`| `--logfile`| | read commit message from file|
 | `-d`| `--date`| | record the specified date as commit date|
-| `-u`| `--user`| | record the specified user as committer|
+| `-u`| `--user`| | record the specified user as author|

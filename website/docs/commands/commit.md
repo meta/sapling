@@ -4,7 +4,7 @@ sidebar_position: 10
 
 ## commit | ci
 <!--
-  @generated SignedSource<<efc094d582467d6f1c228dd2892f6647>>
+  @generated SignedSource<<55f11f14a89ebef338f8cf3c935b049a>>
   Run `./scripts/generate-command-markdown.py` to regenerate.
 -->
 
@@ -67,4 +67,4 @@ sl commit --exclude "set:binary()"
 | `-m`| `--message`| | use text as commit message|
 | `-l`| `--logfile`| | read commit message from file|
 | `-d`| `--date`| | record the specified date as commit date|
-| `-u`| `--user`| | record the specified user as committer|
+| `-u`| `--user`| | record the specified user as author|

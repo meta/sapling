@@ -4,7 +4,7 @@ sidebar_position: 3
 
 ## amend | am
 <!--
-  @generated SignedSource<<8e240491fced53664751d1b5fe447fd5>>
+  @generated SignedSource<<42a307f5fcd7e6e6eec36aeb31e2b441>>
   Run `./scripts/generate-command-markdown.py` to regenerate.
 -->
 
@@ -61,5 +61,5 @@ conflict resolution process. Alternatively:
 | `-m`| `--message`| | use text as commit message|
 | `-l`| `--logfile`| | read commit message from file|
 | `-d`| `--date`| | record the specified date as commit date|
-| `-u`| `--user`| | record the specified user as committer|
+| `-u`| `--user`| | record the specified user as author|
 | | `--stack`| | incorporate corrections into stack. see &#x27;sl help absorb&#x27; for details|

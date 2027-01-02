@@ -261,7 +261,7 @@ def subtree_prefetch(ui, repo, *args, **opts):
             "U",
             "currentuser",
             False,
-            _("record the current user as committer"),
+            _("record the current user as author"),
         ),
         (
             "",

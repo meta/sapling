@@ -4,7 +4,7 @@ sidebar_position: 39
 
 ## split | spl
 <!--
-  @generated SignedSource<<36b7eb31a531e6c2ddea4f93655f4c76>>
+  @generated SignedSource<<5aff8cf35442e7ab7cc003518fde6e76>>
   Run `./scripts/generate-command-markdown.py` to regenerate.
 -->
 
@@ -29,4 +29,4 @@ Each new commit starts with the original commit message in your editor.
 | `-m`| `--message`| | use text as commit message|
 | `-l`| `--logfile`| | read commit message from file|
 | `-d`| `--date`| | record the specified date as commit date|
-| `-u`| `--user`| | record the specified user as committer|
+| `-u`| `--user`| | record the specified user as author|

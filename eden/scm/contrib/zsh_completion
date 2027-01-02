@@ -414,9 +414,9 @@ _hg_clone_opts=(
 
 _hg_date_user_opts=(
   '(--currentdate -D)'{-D,--currentdate}'[record the current date as commit date]'
-  '(--currentuser -U)'{-U,--currentuser}'[record the current user as committer]'
+  '(--currentuser -U)'{-U,--currentuser}'[record the current user as author]'
   '(--date -d)'{-d+,--date=}'[record the specified date as commit date]:date:'
-  '(--user -u)'{-u+,--user=}'[record the specified user as committer]:user:')
+  '(--user -u)'{-u+,--user=}'[record the specified user as author]:user:')
 
 _hg_gitlike_opts=(
   '(--git -g)'{-g,--git}'[use git extended diff format]')
@@ -506,7 +506,7 @@ _hg_cmd_backout() {
     '--merge[merge with old dirstate parent after backout]' \
     '(--date -d)'{-d+,--date=}'[record datecode as commit date]:date code:' \
     '--parent[parent to choose when backing out merge]' \
-    '(--user -u)'{-u+,--user=}'[record user as committer]:user:' \
+    '(--user -u)'{-u+,--user=}'[record user as author]:user:' \
     '(--rev -r)'{-r+,--rev=}'[revision]:revision:_hg_labels' \
     '(--message -m)'{-m+,--message=}'[use <text> as commit message]:text:' \
     '(--logfile -l)'{-l+,--logfile=}'[read commit message from <file>]:log file:_files'
@@ -578,7 +578,7 @@ _hg_cmd_commit() {
   '(--message -m)'{-m+,--message=}'[use <text> as commit message]:text:' \
   '(--logfile -l)'{-l+,--logfile=}'[read commit message from <file>]:log file:_files' \
   '(--date -d)'{-d+,--date=}'[record datecode as commit date]:date code:' \
-  '(--user -u)'{-u+,--user=}'[record user as committer]:user:' \
+  '(--user -u)'{-u+,--user=}'[record user as author]:user:' \
   '--amend[amend the parent of the working dir]' \
   '--close-branch[mark a branch as closed]' \
   '*:file:_hg_files'
@@ -707,7 +707,7 @@ _hg_cmd_import() {
   '--exact[apply patch to the nodes from which it was generated]' \
   '--import-branch[use any branch information in patch (implied by --exact)]' \
   '(--date -d)'{-d+,--date=}'[record datecode as commit date]:date code:' \
-  '(--user -u)'{-u+,--user=}'[record user as committer]:user:' \
+  '(--user -u)'{-u+,--user=}'[record user as author]:user:' \
   '(--similarity -s)'{-s+,--similarity=}'[guess renamed files by similarity (0<=s<=100)]:' \
   '*:patch:_files'
 }
@@ -935,7 +935,7 @@ _hg_cmd_tag() {
   '(--local -l)'{-l,--local}'[make the tag local]' \
   '(--message -m)'{-m+,--message=}'[message for tag commit log entry]:message:' \
   '(--date -d)'{-d+,--date=}'[record datecode as commit date]:date code:' \
-  '(--user -u)'{-u+,--user=}'[record user as committer]:user:' \
+  '(--user -u)'{-u+,--user=}'[record user as author]:user:' \
   '(--rev -r)'{-r+,--rev=}'[revision to tag]:revision:_hg_labels' \
   '(--force -f)'{-f,--force}'[force tag]' \
   '--remove[remove a tag]' \
@@ -1238,7 +1238,7 @@ _hg_cmd_record() {
   '--close-branch[mark a branch as closed, hiding it from the branch list]' \
   '--amend[amend the parent of the working dir]' \
   '(--date -d)'{-d+,--date=}'[record the specified date as commit date]:date:' \
-  '(--user -u)'{-u+,--user=}'[record the specified user as committer]:user:'
+  '(--user -u)'{-u+,--user=}'[record the specified user as author]:user:'
 }
 
 _hg_cmd_qrecord() {
