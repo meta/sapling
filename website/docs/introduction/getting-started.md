@@ -24,6 +24,19 @@ If you do not already have a global Sapling config file, the command above will 
 - macOS `~/Library/Preferences/sapling/sapling.conf`
 - Windows `%APPDATA%\sapling\sapling.conf`
 
+## Supported remotes
+
+Sapling runs Git under the hood to clone, pull and push Git repositories, so it works with any Git host. `sl clone` treats `https://` and `ssh://` URLs, as well as `user@host:path` addresses, as Git repositories. The GitHub integration is optional:
+
+| Remote | Support |
+| --- | --- |
+| Git, on any host, over HTTPS or SSH | ✅ Supported: clone, pull and push |
+| GitHub | ✅ Supported, plus pull request integration: `sl pr`, `sl ghstack`, pull request status in `sl ssl`, and [ReviewStack](/docs/addons/reviewstack.md) |
+| Mercurial server | ⚠️ Not supported, although Sapling started as a variant of Mercurial |
+| Mononoke (the Sapling server) | ⚠️ Experimental, and not yet supported outside Meta |
+
+If your repository is not on GitHub, skip the next section and clone with the URL your Git host gives you. Git uses the credentials you have already set up for it, such as an SSH key or a credential helper. See <SLCommand name="clone" /> for how `sl clone` interprets URLs, [Using Sapling with GitHub](/docs/git/github.md) for the GitHub workflow, and [Git support modes](/docs/git/git_support_modes.md) for how a Sapling clone differs from a Git clone.
+
 ## Authenticating with GitHub
 
 Sapling has a number of custom integrations with GitHub pull requests. In order to communicate with GitHub, Sapling needs a [personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token) to talk to the GitHub API. Rather than have Sapling manage your token, we recommend [installing the GitHub CLI (`gh`)](https://cli.github.com/) and using it to authenticate with GitHub as follows:
@@ -36,7 +49,7 @@ Note that the GitHub CLI is also GitHub's recommended solution for [caching your
 
 ## Cloning your first repo
 
-Assuming you authenticated with `gh` using `--git-protocol https`, make sure to be consistent and use the HTTPS URL (as opposed to the SSH URI) for your GitHub repo as an argument to `sl clone`:
+Assuming you authenticated with `gh` using `--git-protocol https`, make sure to be consistent and use the HTTPS URL (as opposed to the SSH URI) for your GitHub repo as an argument to `sl clone`. For a repository on another Git host, use the clone URL that host gives you:
 
 <pre>{`\
 $ sl clone ${gitHubRepo}
